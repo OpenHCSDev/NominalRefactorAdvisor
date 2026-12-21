@@ -1,6 +1,7 @@
 """Detect repeated `<outer_seq>.index(<loop_var>)` scans inside loops and comprehensions."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -8,11 +9,7 @@ from dataclasses import dataclass
 from functools import singledispatch
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    PerModuleIssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import ObservationTag
@@ -21,12 +18,7 @@ from nominal_refactor_advisor.semantic_match import is_ast
 _MAX_TRIVIAL_LITERAL_LEN = 4
 
 
-@dataclass(frozen=True)
-class _IndexHit:
-    line: int
-    receiver_expr: str
-    arg_expr: str
-    loop_vars: tuple[str, ...]
+_IndexHit = declare_record('_IndexHit', [('line', 'int'), ('receiver_expr', 'str'), ('arg_expr', 'str'), ('loop_vars', 'tuple[str, ...]')])
 
 
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
@@ -134,20 +126,11 @@ def _named_attr_receiver(expr: ast.expr, attr: str) -> ast.expr | None:
 def _extract_index_hit(node: ast.Call, active_loop_vars: frozenset[str]) -> _IndexHit | None:
     if not active_loop_vars or not node.args:
         return None
-    receiver = _named_attr_receiver(node.func, "index")
-    if receiver is None or _is_trivial_literal_receiver(receiver):
-        return None
-    if _loaded_names(receiver) & active_loop_vars:
+    receiver = _named_attr_receiver(node.func, 'index')
+    if receiver is None or _is_trivial_literal_receiver(receiver) or _loaded_names(receiver) & active_loop_vars:
         return None
     matched = sorted(_loaded_names(node.args[0]) & active_loop_vars)
-    if not matched:
-        return None
-    return _IndexHit(
-        line=node.lineno,
-        receiver_expr=ast.unparse(receiver),
-        arg_expr=ast.unparse(node.args[0]),
-        loop_vars=tuple(matched),
-    )
+    return None if not matched else _IndexHit(line=node.lineno, receiver_expr=ast.unparse(receiver), arg_expr=ast.unparse(node.args[0]), loop_vars=tuple(matched))
 
 
 def _walk_generators(
@@ -221,48 +204,23 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
         observation_tags=(ObservationTag.METHOD_ROLE,),
     )
 
-    def _build_hit_finding(
-        self,
-        file_path: str,
-        qualname: str,
-        hit: _IndexHit,
-        nearby_maps: tuple[str, ...],
-    ) -> RefactorFinding:
+    def _build_hit_finding(self, file_path: str, qualname: str, hit: _IndexHit, nearby_maps: tuple[str, ...]) -> RefactorFinding:
         other_maps = [m for m in nearby_maps if m != hit.receiver_expr]
         if other_maps:
-            shown = ", ".join(f"`{m}`" for m in other_maps[:3])
-            map_hint = (
-                f" This scope already indexes map owner(s) {shown}; "
-                "pre-index the fallback sequence into the same index map once before the loop."
-            )
+            shown = ', '.join((f'`{m}`' for m in other_maps[:3]))
+            map_hint = f' This scope already indexes map owner(s) {shown}; pre-index the fallback sequence into the same index map once before the loop.'
         else:
-            map_hint = (
-                " Pre-build a `{item: idx}` lookup dict once before the loop instead of "
-                "scanning with `.index(...)` on every iteration."
-            )
-        summary = (
-            f"`{qualname}` calls `{hit.receiver_expr}.index({hit.arg_expr})` inside a loop/"
-            f"comprehension over `{', '.join(hit.loop_vars)}` (O(N*M) repeated linear scan)."
-            f"{map_hint}"
-        )
-        return self.build_finding(
-            summary,
-            (SourceLocation(file_path=file_path, line=hit.line, symbol=qualname),),
-        )
+            map_hint = ' Pre-build a `{item: idx}` lookup dict once before the loop instead of scanning with `.index(...)` on every iteration.'
+        return self.build_finding(f"`{qualname}` calls `{hit.receiver_expr}.index({hit.arg_expr})` inside a loop/comprehension over `{', '.join(hit.loop_vars)}` (O(N*M) repeated linear scan).{map_hint}", (SourceLocation(file_path=file_path, line=hit.line, symbol=qualname),))
 
-    def _findings_for_module(
-        self,
-        module: ParsedModule,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source
-        if any(token not in source for token in ("def ", "for ", ".index(")):
+        if any((token not in source for token in ('def ', 'for ', '.index('))):
             return []
         findings: list[RefactorFinding] = []
         scopes: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         with module.transient_ast() as tree:
-            _collect_function_scopes(tree, "", scopes)
+            _collect_function_scopes(tree, '', scopes)
             for qualname, func_node in scopes:
                 hits: list[_IndexHit] = []
                 for stmt in func_node.body:
@@ -271,7 +229,5 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
                     continue
                 nearby_maps = _nearby_map_owners(func_node)
                 for hit in hits:
-                    findings.append(
-                        self._build_hit_finding(str(module.path), qualname, hit, nearby_maps)
-                    )
+                    findings.append(self._build_hit_finding(str(module.path), qualname, hit, nearby_maps))
         return findings

@@ -6,6 +6,7 @@ reason about partial views, confusability, and coherence.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -15,13 +16,8 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
-from nominal_refactor_advisor.export_tools import (
-    PublicExportPolicy,
-    derive_public_exports,
-)
-from nominal_refactor_advisor.registry_identity import (
-    RegistryProtocolMixin,
-)
+from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.json_reports import SemanticRecord
@@ -53,30 +49,10 @@ _ObservationAxis: TypeAlias = tuple[ObservationKind, StructuralExecutionLevel]
 _FiberGroupKey: TypeAlias = tuple[ObservationKind, StructuralExecutionLevel, str]
 
 
-@dataclass(frozen=True)
-class _CoherenceCohortCacheKey:
-    observation_kind: ObservationKind
-    execution_level: StructuralExecutionLevel
-    minimum_witnesses: int
-    minimum_fibers: int
+_CoherenceCohortCacheKey = declare_record('_CoherenceCohortCacheKey', [('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('minimum_witnesses', 'int'), ('minimum_fibers', 'int')])
 
 
-@dataclass(frozen=True)
-class StructuralObservation(SemanticRecord):
-    """Normalized structural fact emitted by a collected shape."""
-
-    file_path: str
-    owner_symbol: str
-    nominal_witness: str
-    line: int
-    observation_kind: ObservationKind
-    execution_level: StructuralExecutionLevel
-    observed_name: str
-    fiber_key: str
-
-    @property
-    def structural_identity(self) -> tuple[str, int, str]:
-        return (self.file_path, self.line, self.owner_symbol)
+StructuralObservation = declare_record('StructuralObservation', [('file_path', 'str'), ('owner_symbol', 'str'), ('nominal_witness', 'str'), ('line', 'int'), ('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('observed_name', 'str'), ('fiber_key', 'str')], _bases=(SemanticRecord,), namespace={'structural_identity': property(lambda self: (self.file_path, self.line, self.owner_symbol))})
 
 
 class StructuralObservationCarrier(ABC, metaclass=AutoRegisterMeta):
@@ -104,34 +80,10 @@ class ObservationGroup(
     observations: tuple[StructuralObservation, ...]
 
 
-@dataclass(frozen=True)
-class ObservationFiber(ObservationGroup):
-    """All observations that share one observation kind, level, and fiber key."""
-
-    fiber_key: str
-
-    @property
-    def observed_name(self) -> str:
-        return self.observations[0].observed_name
-
-    @property
-    def nominal_witnesses(self) -> tuple[str, ...]:
-        return sorted_tuple({item.nominal_witness for item in self.observations})
+ObservationFiber = declare_record('ObservationFiber', [('fiber_key', 'str')], _bases=(ObservationGroup,), namespace={'observed_name': property(lambda self: self.observations[0].observed_name), 'nominal_witnesses': property(lambda self: sorted_tuple({item.nominal_witness for item in self.observations}))})
 
 
-@dataclass(frozen=True)
-class NominalWitnessGroup(ObservationGroup):
-    """All observations of one witness under one observation kind and level."""
-
-    nominal_witness: str
-
-    @property
-    def observed_names(self) -> tuple[str, ...]:
-        return sorted_tuple({item.observed_name for item in self.observations})
-
-    @property
-    def fiber_keys(self) -> tuple[str, ...]:
-        return sorted_tuple({item.fiber_key for item in self.observations})
+NominalWitnessGroup = declare_record('NominalWitnessGroup', [('nominal_witness', 'str')], _bases=(ObservationGroup,), namespace={'observed_names': property(lambda self: sorted_tuple({item.observed_name for item in self.observations})), 'fiber_keys': property(lambda self: sorted_tuple({item.fiber_key for item in self.observations}))})
 
 
 _WitnessGroupsByAxis: TypeAlias = dict[
@@ -139,16 +91,7 @@ _WitnessGroupsByAxis: TypeAlias = dict[
 ]
 
 
-@dataclass(frozen=True)
-class ObservationCohort(SemanticRecord):
-    """Coherent cluster of fibers that share the same witness family."""
-
-    observation_kind: ObservationKind
-    execution_level: StructuralExecutionLevel
-    nominal_witnesses: tuple[str, ...]
-    fibers: tuple[ObservationFiber, ...]
-    observed_names = CollectionAttributeProjection[str]("fibers", "observed_name")
-    fiber_keys = CollectionAttributeProjection[str]("fibers", "fiber_key")
+ObservationCohort = declare_record('ObservationCohort', [('observation_kind', 'ObservationKind'), ('execution_level', 'StructuralExecutionLevel'), ('nominal_witnesses', 'tuple[str, ...]'), ('fibers', 'tuple[ObservationFiber, ...]')], _bases=(SemanticRecord,), namespace={'observed_names': CollectionAttributeProjection[str]('fibers', 'observed_name'), 'fiber_keys': CollectionAttributeProjection[str]('fibers', 'fiber_key')})
 
 
 @dataclass(frozen=True)
@@ -164,31 +107,8 @@ class ObservationGraph:
     def fibers(self) -> tuple[ObservationFiber, ...]:
         grouped: dict[_FiberGroupKey, list[StructuralObservation]] = {}
         for observation in self.observations:
-            key = (
-                observation.observation_kind,
-                observation.execution_level,
-                observation.fiber_key,
-            )
-            grouped.setdefault(key, []).append(observation)
-        fibers = [
-            ObservationFiber(
-                observation_kind=kind,
-                execution_level=execution_level,
-                fiber_key=fiber_key,
-                observations=sorted_tuple(
-                    items, key=lambda item: (item.file_path, item.line)
-                ),
-            )
-            for (kind, execution_level, fiber_key), items in grouped.items()
-        ]
-        return sorted_tuple(
-            fibers,
-            key=lambda item: (
-                item.observation_kind,
-                item.execution_level,
-                item.fiber_key,
-            ),
-        )
+            grouped.setdefault((observation.observation_kind, observation.execution_level, observation.fiber_key), []).append(observation)
+        return sorted_tuple([ObservationFiber(observation_kind=kind, execution_level=execution_level, fiber_key=fiber_key, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line))) for (kind, execution_level, fiber_key), items in grouped.items()], key=lambda item: (item.observation_kind, item.execution_level, item.fiber_key))
 
     @cached_property
     def _fibers_by_axis(self) -> dict[_ObservationAxis, tuple[ObservationFiber, ...]]:
@@ -234,39 +154,14 @@ class ObservationGraph:
         )
 
     @cached_property
-    def _witness_groups_by_axis(
-        self,
-    ) -> _WitnessGroupsByAxis:
-        grouped_by_axis: dict[
-            _ObservationAxis, dict[str, list[StructuralObservation]]
-        ] = {}
+    def _witness_groups_by_axis(self) -> _WitnessGroupsByAxis:
+        grouped_by_axis: dict[_ObservationAxis, dict[str, list[StructuralObservation]]] = {}
         for observation in self.observations:
-            axis = (observation.observation_kind, observation.execution_level)
-            grouped_by_axis.setdefault(axis, {}).setdefault(
-                observation.nominal_witness, []
-            ).append(observation)
-
+            grouped_by_axis.setdefault((observation.observation_kind, observation.execution_level), {}).setdefault(observation.nominal_witness, []).append(observation)
         groups_by_axis: _WitnessGroupsByAxis = {}
         for (observation_kind, execution_level), grouped in grouped_by_axis.items():
-            groups = [
-                NominalWitnessGroup(
-                    observation_kind=observation_kind,
-                    execution_level=execution_level,
-                    nominal_witness=nominal_witness,
-                    observations=sorted_tuple(
-                        items,
-                        key=lambda item: (
-                            item.file_path,
-                            item.line,
-                            item.owner_symbol,
-                        ),
-                    ),
-                )
-                for nominal_witness, items in grouped.items()
-            ]
-            groups_by_axis[(observation_kind, execution_level)] = sorted_tuple(
-                groups, key=lambda item: item.nominal_witness
-            )
+            groups = [NominalWitnessGroup(observation_kind=observation_kind, execution_level=execution_level, nominal_witness=nominal_witness, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line, item.owner_symbol))) for nominal_witness, items in grouped.items()]
+            groups_by_axis[observation_kind, execution_level] = sorted_tuple(groups, key=lambda item: item.nominal_witness)
         return groups_by_axis
 
     def coherence_cohorts_for(

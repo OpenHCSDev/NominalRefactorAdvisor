@@ -13,6 +13,7 @@ words are ignored. A candidate lists which word matched where, so the ranking ca
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import re
@@ -49,12 +50,7 @@ def _matches(word: str, vocabulary: Iterable[str]) -> str:
     return next((term for term in vocabulary if word in term or term in word), "")
 
 
-@dataclass(frozen=True)
-class _Evidence:
-    """Where one word of the intent matched a candidate, and how strongly."""
-
-    weight: int
-    where: str
+_Evidence = declare_record('_Evidence', [('weight', 'int'), ('where', 'str')])
 
 
 @dataclass

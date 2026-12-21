@@ -1,6 +1,7 @@
 """Sibling data-file carry analysis for module moves."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -15,12 +16,7 @@ from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextSpanReplacement,
-    TextFileCarryEnd,
-    TextFileChange,
-    TextFileEdit,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextSpanReplacement, TextFileCarryEnd, TextFileChange, TextFileEdit
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
 
@@ -72,9 +68,7 @@ class _ModuleSiblingData(ABC):
 
     def detail(self, name: str) -> str:
         """How a module-context name that stays behind reads in the refusal."""
-        if name in self.stays:
-            return f"{name} ({self.stays[name]})"
-        return name
+        return f'{name} ({self.stays[name]})' if name in self.stays else name
 
     @classmethod
     def of(
@@ -152,66 +146,16 @@ class _ModuleSiblingData(ABC):
         return _CarriedSiblingData(stays, texts)
 
 
-@dataclass(frozen=True)
-class _NoSiblingCarry(_ModuleSiblingData):
-    """No file beside the module moves with it."""
-
-    def carry(
-        self, context: CodemodSelectorContext, operation: RefactorRecipeOperation
-    ) -> tuple[TextFileChange, ...]:
-        del context, operation
-        return ()
+_NoSiblingCarry = declare_record('_NoSiblingCarry', _bases=(_ModuleSiblingData,), namespace={'carry': lambda self, context, operation: ()})
 
 
-@dataclass(frozen=True)
-class _CarriedSiblingData(_ModuleSiblingData):
-    files: tuple[tuple[str, str, str], ...]
-
-    def carry(
-        self, context: CodemodSelectorContext, operation: RefactorRecipeOperation
-    ) -> tuple[TextFileChange, ...]:
-        """Each file moves, and every data file the indexed code reads that spells
-        a moved file's project path follows it."""
-
-        return (
-            *(
-                change
-                for source, destination, text in self.files
-                for change in TextFileCarryEnd.carry(
-                    operation, source_path=source, destination_path=destination, text=text
-                )
-            ),
-            *path_edits(
-                context,
-                operation,
-                tuple((source, destination) for source, destination, _text in self.files),
-            ),
-        )
+_CarriedSiblingData = declare_record('_CarriedSiblingData', [('files', 'tuple[tuple[str, str, str], ...]')], _bases=(_ModuleSiblingData,), namespace={'carry': lambda self, context, operation: (*(change for source, destination, text in self.files for change in TextFileCarryEnd.carry(operation, source_path=source, destination_path=destination, text=text)), *path_edits(context, operation, tuple(((source, destination) for source, destination, _text in self.files))))})
 
 
-class _LocationRead(ABC):
-    """One read of where a module sits through `__file__`."""
-
-    @property
-    def sibling_names(self) -> frozenset[str]:
-        """The files beside the module this read names."""
-        return frozenset()
-
-    @property
-    def package_reads(self) -> frozenset[ast.Name]:
-        """The `__package__` reads this read accounts for."""
-        return frozenset()
+_LocationRead = declare_member('_LocationRead', (ABC,), sibling_names=property(lambda self: frozenset()), package_reads=property(lambda self: frozenset()))
 
 
-@dataclass(frozen=True)
-class _SiblingRead(_LocationRead):
-    """`Path(__file__).with_name(NAME)` or `Path(__file__).parent / NAME`."""
-
-    name: str
-
-    @property
-    def sibling_names(self) -> frozenset[str]:
-        return frozenset((self.name,))
+_SiblingRead = declare_record('_SiblingRead', [('name', 'str')], _bases=(_LocationRead,), namespace={'sibling_names': property(lambda self: frozenset((self.name,)))})
 
 
 @dataclass(frozen=True)
@@ -380,28 +324,7 @@ def project_manifests_governing(file_paths: Iterable[str]) -> tuple[Path, ...]:
     return tuple(sorted(manifests))
 
 
-@dataclass(frozen=True)
-class DataFilePathLiterals(ParsedModuleFact):
-    """The string constants of one module that spell a data file's path, such as
-    `"stack/native/repository-inputs.json"`. A fact of the parse, read from its
-    `ModuleNodeIndex`, so an unchanged module is read once per plan."""
-
-    literal: ClassVar[re.Pattern[str]] = re.compile(
-        r"(?:[\w.-]+/)+[\w.-]+\.(?:json|toml|ya?ml|cfg|ini|txt)"
-    )
-    paths: frozenset[str]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> DataFilePathLiterals:
-        if not cls.literal.search(parsed_module.source):
-            return cls(frozenset())
-        return cls(
-            frozenset(
-                node.value
-                for node in parsed_module.fact(ModuleNodeIndex).string_constants
-                if isinstance(node.value, str) and cls.literal.fullmatch(node.value)
-            )
-        )
+DataFilePathLiterals = declare_record('DataFilePathLiterals', [('literal', 'ClassVar[re.Pattern[str]]', re.compile('(?:[\\w.-]+/)+[\\w.-]+\\.(?:json|toml|ya?ml|cfg|ini|txt)')), ('paths', 'frozenset[str]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(frozenset()) if not cls.literal.search(parsed_module.source) else cls(frozenset((node.value for node in parsed_module.fact(ModuleNodeIndex).string_constants if isinstance(node.value, str) and cls.literal.fullmatch(node.value)))))})
 
 
 def path_edits(

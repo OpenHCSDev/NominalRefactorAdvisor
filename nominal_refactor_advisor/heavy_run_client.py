@@ -27,56 +27,20 @@ from typing import ClassVar, Self
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionWaitResult
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
-from zmqruntime.messages import (
-    CancelRequest,
-    CancelResponse,
-    ControlErrorResponse,
-    EndpointAudience,
-    EndpointLaunch,
-    EndpointLaunchMismatchError,
-    ExecuteRequest,
-    ExecuteResponse,
-    MessageFields,
-    ProcessIdentity,
-    ResponseType,
-    TaskProgress,
-)
+from zmqruntime.messages import CancelRequest, CancelResponse, ControlErrorResponse, EndpointAudience, EndpointLaunch, EndpointLaunchMismatchError, ExecuteRequest, ExecuteResponse, MessageFields, ProcessIdentity, ResponseType, TaskProgress
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.deadline import (
-    ScanDeadlineExceeded,
-    resume_active_scan_deadline_from_queue,
-    suspend_active_scan_deadline_for_queue,
-)
+from nominal_refactor_advisor.deadline import ScanDeadlineExceeded, resume_active_scan_deadline_from_queue, suspend_active_scan_deadline_for_queue
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
-from nominal_refactor_advisor.heavy_run_envelope import (
-    HeavyAnswer,
-    LocalHeavyAnswer,
-    HeavyRequest,
-    HeavyRequestOwner,
-    code_identity,
-)
-from nominal_refactor_advisor.heavy_run_memory_cost import (
-    HeavyJobMemoryCost,
-    WorkloadMemoryCost,
-    repository_of,
-)
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionBudget,
-    AdmissionLane,
-    ForecastAdmissionBudget,
-    HostMemoryReservations,
-)
+from nominal_refactor_advisor.heavy_run_envelope import HeavyAnswer, LocalHeavyAnswer, HeavyRequest, HeavyRequestOwner, code_identity
+from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, WorkloadMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionBudget, AdmissionLane, ForecastAdmissionBudget, HostMemoryReservations
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionCancelToken
-from nominal_refactor_advisor.operation_journal import (
-    HeavyOutcome,
-    OperationJournal,
-    SubmittedInputReceipt,
-)
+from nominal_refactor_advisor.operation_journal import HeavyOutcome, OperationJournal, SubmittedInputReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -131,10 +95,8 @@ class HeavyRunConfig(ZMQConfig):
 
     @staticmethod
     def _runtime_socket_base() -> Path:
-        uid_runtime = Path(f"/run/user/{os.getuid()}")
-        if uid_runtime.is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK):
-            return uid_runtime
-        return Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir())
+        uid_runtime = Path(f'/run/user/{os.getuid()}')
+        return uid_runtime if uid_runtime.is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())
 
     def socket_root(self) -> Path:
         cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
@@ -331,50 +293,27 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         return CancelResponse.from_dict(raw)
 
     @classmethod
-    def _cancel_on_interrupt(
-        cls,
-        client: HeavyRunClient,
-        execution_id: str,
-        request: HeavyRequest,
-        journal: OperationJournal,
-    ) -> HeavyOutcome:
+    def _cancel_on_interrupt(cls, client: HeavyRunClient, execution_id: str, request: HeavyRequest, journal: OperationJournal) -> HeavyOutcome:
         """Cancel the admitted execution on the server so worker + slot + memory are reaped."""
         on_main = threading.current_thread() is threading.main_thread()
         prev_int = signal.getsignal(signal.SIGINT) if on_main else None
-        prev_term = (
-            signal.getsignal(signal.SIGTERM)
-            if on_main and hasattr(signal, "SIGTERM")
-            else None
-        )
+        prev_term = signal.getsignal(signal.SIGTERM) if on_main and hasattr(signal, 'SIGTERM') else None
         if on_main:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            if hasattr(signal, "SIGTERM"):
+            if hasattr(signal, 'SIGTERM'):
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             try:
-                response = client.cancel_execution_reply(
-                    execution_id,
-                    timeout_ms=cls.cancel_timeout_ms,
-                )
+                response = client.cancel_execution_reply(execution_id, timeout_ms=cls.cancel_timeout_ms)
                 if response.status is not ResponseType.OK:
-                    detail = response.error or response.message or response.status.value
-                    print(
-                        f"nra: cancel request for execution {execution_id} returned "
-                        f"{response.status.value}: {detail}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                    print(f'nra: cancel request for execution {execution_id} returned {response.status.value}: {response.error or response.message or response.status.value}', file=sys.stderr, flush=True)
             except Exception as error:
-                print(
-                    f"nra: cancel request for execution {execution_id} failed: {error}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                print(f'nra: cancel request for execution {execution_id} failed: {error}', file=sys.stderr, flush=True)
             return journal.read(request.operation).interrupted_wait(execution_id)
         finally:
             if on_main and prev_int is not None:
                 signal.signal(signal.SIGINT, prev_int)
-            if on_main and prev_term is not None and hasattr(signal, "SIGTERM"):
+            if on_main and prev_term is not None and hasattr(signal, 'SIGTERM'):
                 signal.signal(signal.SIGTERM, prev_term)
 
 
@@ -419,34 +358,12 @@ class HostAdmissionLease:
     poll_seconds: ClassVar[float] = 0.5
 
     @classmethod
-    def for_request(
-        cls,
-        request: HeavyRequest,
-        receipt_inputs: SubmittedInputReceipt,
-        reservations: HostMemoryReservations,
-    ) -> HostAdmissionLease:
+    def for_request(cls, request: HeavyRequest, receipt_inputs: SubmittedInputReceipt, reservations: HostMemoryReservations) -> HostAdmissionLease:
         directory = request.resource_directory
         repository = repository_of(directory)
         lane = request.admission_lane
         memory_identity = request.memory_workload_identity(lambda: receipt_inputs)
-        memory_cost: HeavyJobMemoryCost = (
-            WorkloadMemoryCost.for_workload(
-                repository,
-                memory_identity,
-                lane=lane,
-                module_count=receipt_inputs.module_count,
-            )
-            if memory_identity
-            else HeavyJobMemoryCost.at(repository)
-        )
-        return cls(
-            reservations=reservations,
-            execution_id=request.operation.hex,
-            repository=repository,
-            directory=directory,
-            lane=lane,
-            required_kib=memory_cost.forecast_kib(0),
-        )
+        return cls(reservations=reservations, execution_id=request.operation.hex, repository=repository, directory=directory, lane=lane, required_kib=(WorkloadMemoryCost.for_workload(repository, memory_identity, lane=lane, module_count=receipt_inputs.module_count) if memory_identity else HeavyJobMemoryCost.at(repository)).forecast_kib(0))
 
     @classmethod
     def for_external_command(
@@ -559,15 +476,10 @@ class RunsHere(HeavyOutcome):
                 return terminal.answer().replay()
 
 
-def heavy_run[Invocation: HeavyRequestOwner](
-    run: Callable[[Invocation], int],
-) -> Callable[[Invocation], int]:
+def heavy_run[Invocation: HeavyRequestOwner](run: Callable[[Invocation], int]) -> Callable[[Invocation], int]:
     """Run an entry point through the host server with its owner's declared input scope."""
 
     @wraps(run)
     def heavy(invocation: Invocation) -> int:
-        if HeavyRun.holding():
-            return run(invocation)
-        return HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
-
+        return run(invocation) if HeavyRun.holding() else HeavyRunClient.outcome(invocation.heavy_request).result(lambda: run(invocation))
     return heavy

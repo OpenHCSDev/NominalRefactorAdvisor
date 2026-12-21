@@ -1,6 +1,7 @@
 """Native C3 derivation from source-proved, inert class declarations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import builtins
 import itertools
@@ -9,12 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache
-from typing import (
-    Generic,
-    TYPE_CHECKING,
-    TypeVar,
-    cast,
-)
+from typing import Generic, TYPE_CHECKING, TypeVar, cast
 
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -38,30 +34,14 @@ class NativeMroBase(AttributedStrEnum):
 
     @classmethod
     def for_python_type(cls, python_type: type) -> NativeMroBase | None:
-        for member in cls:
-            if python_type is member.python_type:
-                return member
-        return None
+        return next((member for member in cls if python_type is member.python_type), None)
 
 
 def _pure_builtin_types() -> tuple[type, ...]:
     """Every pure-C `builtins` class (excluding `object`) whose entire MRO stays
     in `builtins` with metaclass `type`: Python exposes each class's exact C3
     bases and own `vars()` without running repository code."""
-
-    seen: dict[type, None] = {}
-    for value in vars(builtins).values():
-        if (
-            isinstance(value, type)
-            and value is not object
-            and value.__module__ == "builtins"
-            and type(value) is type
-            and all(
-                ancestor.__module__ == "builtins" and type(ancestor) is type
-                for ancestor in value.__mro__
-            )
-        ):
-            seen[value] = None
+    seen: dict[type, None] = {value: None for value in vars(builtins).values() if isinstance(value, type) and value is not object and (value.__module__ == 'builtins') and (type(value) is type) and all((ancestor.__module__ == 'builtins' and type(ancestor) is type for ancestor in value.__mro__))}
     return tuple(seen)
 
 
@@ -133,12 +113,9 @@ class NativeStandIn:
     @staticmethod
     def stops(entry: type, member_name: str) -> bool | None:
         """Whether a lookup of `member_name` stops at `entry`, or None when `entry`
-        stands for no native."""
-
+            stands for no native."""
         stand_in = NativeStandIn.for_qualified_name(entry.__name__)
-        if stand_in is None or stand_in.entry is not entry:
-            return None
-        return member_name in stand_in.names
+        return None if stand_in is None or stand_in.entry is not entry else member_name in stand_in.names
 
 
 def native_root_type(qualified_name: str) -> type | None:
@@ -240,8 +217,6 @@ class ClassMroResolution(ABC):
 
     def append_mro_type_or_failure(self, bases: list[type]) -> ClassMroResolution | None:
         """Append the resolved MRO type to `bases`, or return this unresolved outcome."""
-
-        del bases
         return self
 
     def require_mro_type(self) -> DeclarationMroType[CompactIndexedClass]:
@@ -269,17 +244,7 @@ class ResolvedClassMro(ClassMroResolution):
         return self.declaration_type
 
 
-@dataclass(frozen=True)
-class OpenClassMro(ClassMroResolution):
-    """A class whose MRO stays open; each subclass is why. ``class_symbol`` is the class
-    where it opened: the requested class or one of its ancestors."""
-
-    mro_type = ConstantProperty[None](None)
-
-    def known_prefix(
-        self, authority: ClassMroAuthority, symbol: str
-    ) -> tuple[CompactIndexedClass, ...]:
-        return authority.single_base_prefix(symbol)
+OpenClassMro = declare_record('OpenClassMro', _bases=(ClassMroResolution,), namespace={'mro_type': ConstantProperty[None](None), 'known_prefix': lambda self, authority, symbol: authority.single_base_prefix(symbol)})
 
 
 class MissingDeclaration(OpenClassMro):
@@ -294,13 +259,7 @@ class DynamicClassDeclaration(OpenClassMro):
     """Class creation runs code: dynamic bases, keywords, a decorator or a creation hook."""
 
 
-class HierarchyViolation(OpenClassMro):
-    """The hierarchy itself admits no MRO, so no walk reads declarations past it."""
-
-    def known_prefix(
-        self, authority: ClassMroAuthority, symbol: str
-    ) -> tuple[CompactIndexedClass, ...]:
-        return ()
+HierarchyViolation = declare_member('HierarchyViolation', (OpenClassMro,), known_prefix=lambda self, authority, symbol: ())
 
 
 class CyclicHierarchy(HierarchyViolation):
@@ -369,46 +328,10 @@ class MroBasePolicy(ABC):
         return self.is_opaque(entry) if native is None else native
 
 
-class RuntimeProofBases(MroBasePolicy):
-    """The MRO Python builds at runtime: no scanned class runs code at creation,
-    and every base is known. A namespace-read native stands in inert: its own
-    order is itself then `object`, so C3 places the stand-in where it places the
-    native, and its creation hook binds no member a lookup reads."""
-
-    def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
-        return (
-            (
-                declaration.mro_bases_are_static
-                or declaration.mro_bases_are_named_or_subscripted
-            )
-            and not declaration.class_keyword_names
-            and declaration.class_decorators_are_promotion_safe
-            and not declaration.has_class_creation_hook
-        )
+RuntimeProofBases = declare_member('RuntimeProofBases', (MroBasePolicy,), creation_is_static=lambda self, declaration: (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and (not declaration.class_keyword_names) and declaration.class_decorators_are_promotion_safe and (not declaration.has_class_creation_hook))
 
 
-@dataclass(frozen=True)
-class ProvedCreationBases(RuntimeProofBases):
-    """The runtime order, also for a class whose creation runs code a proof reads.
-
-    Python builds the order from the bases a metaclass's `__new__` hands to
-    `type.__new__`, so creation code that passes them on unchanged, defines no
-    `mro` and assigns no `__bases__` leaves the order C3 gives the declared
-    bases. `keeps_order` is that proof's answer (`class_index.ClassCreationOrderProof`).
-    """
-
-    keeps_order: Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]
-
-    def creation_may_keep_order(self, declaration: CompactIndexedClass) -> bool:
-        return (
-            declaration.mro_bases_are_static
-            or declaration.mro_bases_are_named_or_subscripted
-        ) and declaration.class_decorators_are_promotion_safe
-
-    def creation_keeps_order(
-        self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]
-    ) -> bool:
-        return self.keeps_order(declaration, ancestry)
+ProvedCreationBases = declare_record('ProvedCreationBases', [('keeps_order', 'Callable[[CompactIndexedClass, tuple[CompactIndexedClass, ...]], bool]')], _bases=(RuntimeProofBases,), namespace={'creation_may_keep_order': lambda self, declaration: (declaration.mro_bases_are_static or declaration.mro_bases_are_named_or_subscripted) and declaration.class_decorators_are_promotion_safe, 'creation_keeps_order': lambda self, declaration, ancestry: self.keeps_order(declaration, ancestry)})
 
 
 @dataclass
@@ -433,10 +356,7 @@ class DeclaredBases(MroBasePolicy):
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
         return True
 
-    def subscripted_bases_failure(
-        self, declaration: CompactIndexedClass, bases: list[type]
-    ) -> DynamicClassDeclaration | None:
-        del declaration, bases
+    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> DynamicClassDeclaration | None:
         return None
 
     def foreign_base(self, qualified_name: str) -> type | None:
@@ -542,21 +462,10 @@ class ClassMroAuthority:
         if declaration is None:
             return MissingDeclaration(symbol)
         static = self.bases.creation_is_static(declaration)
-        if not static and not self.bases.creation_may_keep_order(declaration):
+        if not static and (not self.bases.creation_may_keep_order(declaration)):
             return DynamicClassDeclaration(symbol)
-        native_bases = tuple(
-            (
-                None
-                if reference.qualified_name in self.classes_by_symbol
-                else self.bases.foreign_base(reference.qualified_name)
-            )
-            for reference in declaration.base_references
-        )
-        if (
-            not declaration.base_references_are_complete
-            or len(declaration.resolved_base_symbols)
-            != sum(base is None for base in native_bases)
-        ):
+        native_bases = tuple((None if reference.qualified_name in self.classes_by_symbol else self.bases.foreign_base(reference.qualified_name) for reference in declaration.base_references))
+        if not declaration.base_references_are_complete or len(declaration.resolved_base_symbols) != sum((base is None for base in native_bases)):
             return UnresolvedBases(symbol)
         if declaration.base_bindings.unbound:
             return UnresolvedBases(symbol)
@@ -585,6 +494,4 @@ class ClassMroAuthority:
             projected = DeclarationMroType.from_declaration(declaration, tuple(bases))
         except TypeError:
             return InconsistentHierarchy(symbol)
-        if not static and not self.bases.creation_keeps_order(declaration, projected.declarations):
-            return DynamicClassDeclaration(symbol)
-        return ResolvedClassMro(symbol, projected)
+        return DynamicClassDeclaration(symbol) if not static and (not self.bases.creation_keeps_order(declaration, projected.declarations)) else ResolvedClassMro(symbol, projected)

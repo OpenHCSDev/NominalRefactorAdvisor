@@ -1,6 +1,7 @@
 """Captured external-module sources and their authenticated compact class records."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable
@@ -10,28 +11,11 @@ from pathlib import Path
 
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import (
-    _build_class_record,
-    _ClassDefListProbe,
-    _TopLevelImportStatementCollector,
-)
-from nominal_refactor_advisor.query_collector import (
-    _ClassBodyPrecollectProbe,
-    _ReferenceAndFieldCollector,
-)
-from nominal_refactor_advisor.query_compilation import (
-    ModuleCompilationStamp,
-    query_runtime_identity,
-)
-from nominal_refactor_advisor.query_records import (
-    QueryClassRecord,
-    query_cache_revision,
-)
-from nominal_refactor_advisor.query_syntax import (
-    QuerySourceSnapshot,
-    QuerySourceText,
-    QuerySyntaxInput,
-)
+from nominal_refactor_advisor.query_ast import _build_class_record, _collect_class_defs, _TopLevelImportStatementCollector
+from nominal_refactor_advisor.query_collector import _ClassBodyPrecollectProbe, _ReferenceAndFieldCollector
+from nominal_refactor_advisor.query_compilation import ModuleCompilationStamp, query_runtime_identity
+from nominal_refactor_advisor.query_records import QueryClassRecord, query_cache_revision
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -49,10 +33,7 @@ def parse_external_module_classes(
     imports = _TopLevelImportStatementCollector(identity)
     imports.walk_top_level(tree.body)
     top_bindings = imports.top_bindings
-    cls_probe = _ClassDefListProbe()
-    for stmt in tree.body:
-        cls_probe.visit(stmt)
-    class_defs = cls_probe.class_defs
+    class_defs = _collect_class_defs(tree.body)
     local_names = frozenset(cls_node.name for cls_node in class_defs)
     collector = _ReferenceAndFieldCollector.for_external(
         identity, top_bindings, local_names, tree
@@ -81,11 +62,7 @@ def parse_external_module_classes(
     return cls_map, top_bindings
 
 
-@dataclass(frozen=True)
-class ExternalModuleInput(ReprCacheTokenMixin, ModuleCompilationStamp):
-    """Every input to external class extraction, independent of its consumers."""
-
-    identity: PythonModulePathIdentity
+ExternalModuleInput = declare_record('ExternalModuleInput', [('identity', 'PythonModulePathIdentity')], _bases=(ReprCacheTokenMixin, ModuleCompilationStamp))
 
 
 @dataclass(frozen=True)
@@ -103,14 +80,9 @@ class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
     def syntax_input(self) -> QuerySyntaxInput:
         return self
 
-    def recover_tree(
-        self,
-        source_text: QuerySourceText,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-    ) -> ast.Module:
-        del syntax_bytes_for
+    def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         if source_text.digest != self.inputs.source_digest:
-            raise ValueError(f"External source text digest mismatch for {self.inputs.identity.import_name}")
+            raise ValueError(f'External source text digest mismatch for {self.inputs.identity.import_name}')
         return source_text.parse(str(self.inputs.identity.path))
 
 

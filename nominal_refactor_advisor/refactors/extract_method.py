@@ -7,24 +7,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import singledispatch
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    end_line_numbers,
-    statement_start_line,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_line_numbers, statement_start_line
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from collections.abc import Iterable
 
@@ -40,9 +27,7 @@ def _line_start_offsets(source: str) -> list[int]:
 
 def _source_segment_single_line(source: str, node: ast.AST) -> str:
     segment = ast.get_source_segment(source, node)
-    if not segment:
-        return ""
-    return " ".join(part.strip() for part in segment.splitlines()).strip()
+    return '' if not segment else ' '.join((part.strip() for part in segment.splitlines())).strip()
 
 
 def _end_line_of(stmt: ast.stmt) -> int:
@@ -51,9 +36,7 @@ def _end_line_of(stmt: ast.stmt) -> int:
 
 
 def _all_param_names(args: ast.arguments) -> tuple[str, ...]:
-    names: list[str] = []
-    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-        names.append(arg.arg)
+    names: list[str] = [arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
     if args.vararg:
         names.append(args.vararg.arg)
     if args.kwarg:
@@ -373,10 +356,7 @@ def _stmt_always_returns(_stmt: ast.stmt) -> bool:
         case ast.With() | ast.AsyncWith():
             return _stmts_always_return(_stmt.body)
         case ast.Try():
-            if _stmt.finalbody and _stmts_always_return(_stmt.finalbody):
-                return True
-            body_ok = _stmts_always_return(_stmt.body) or (bool(_stmt.orelse) and _stmts_always_return(_stmt.orelse))
-            return body_ok and all((_stmts_always_return(h.body) for h in _stmt.handlers))
+            return True if _stmt.finalbody and _stmts_always_return(_stmt.finalbody) else (_stmts_always_return(_stmt.body) or (bool(_stmt.orelse) and _stmts_always_return(_stmt.orelse))) and all((_stmts_always_return(h.body) for h in _stmt.handlers))
     return False
 
 

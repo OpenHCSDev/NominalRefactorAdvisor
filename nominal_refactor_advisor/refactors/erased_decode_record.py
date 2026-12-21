@@ -14,6 +14,7 @@ also checked for absent-key `KeyError` divergence and reported as an explicit
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Mapping, Sequence
@@ -24,27 +25,15 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statem
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.lexical_bindings import (
-    AsyncCompoundStatementVisitor,
-    FunctionArgumentSource,
-    ImportBoundNameProjection,
-)
+from nominal_refactor_advisor.lexical_bindings import AsyncCompoundStatementVisitor, FunctionArgumentSource, ImportBoundNameProjection
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SingleEvidenceSiteFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SingleEvidenceSiteFindingRecipeSynthesizer
 from nominal_refactor_advisor.restated_fact_observations import ErasedRecordSiteFamily
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
@@ -85,21 +74,7 @@ _TOTAL_SINGLE_ARG_DECODERS: frozenset[str] = frozenset({"str", "bool"})
 _ERASED_TYPE_NAMES: frozenset[str] = frozenset({"object", "Any", "None"})
 
 
-@dataclass(frozen=True)
-class _CoercedFieldPlan:
-    """One proved single-use field coercion foldable onto record construction."""
-
-    field_name: str
-    type_source: str
-    decoder_name: str
-    call_node: ast.Call
-    attr_node: ast.Attribute
-    or_default_source: str = ""
-
-    def wrap_raw_expression(self, raw_source: str) -> str:
-        if self.or_default_source:
-            return f"{self.decoder_name}({raw_source} or {self.or_default_source})"
-        return f"{self.decoder_name}({raw_source})"
+_CoercedFieldPlan = declare_record('_CoercedFieldPlan', [('field_name', 'str'), ('type_source', 'str'), ('decoder_name', 'str'), ('call_node', 'ast.Call'), ('attr_node', 'ast.Attribute'), ('or_default_source', 'str', '')], namespace={'wrap_raw_expression': lambda self, raw_source: f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'})
 
 
 class _RecordVariableAudit(AsyncCompoundStatementVisitor):
@@ -428,27 +403,12 @@ def _locate_sole_construction(
     )
 
 
-def _family_decoder_absent_key_obstruction(
-    snapshot: CodemodSourceSnapshot,
-    parsed: ParsedModule,
-    class_name: str,
-    call_node: ast.Call,
-    field_names: frozenset[str],
-) -> str:
+def _family_decoder_absent_key_obstruction(snapshot: CodemodSourceSnapshot, parsed: ParsedModule, class_name: str, call_node: ast.Call, field_names: frozenset[str]) -> str:
     """When `parsed` compares against a `DeclaredFamily`'s `declared_name` and the erased
     record carries a tag key, check whether that family's `_decode` methods raise `KeyError`
     on keys the erased record read via `.get()`."""
-
-    if not (field_names & {"type", "kind"}):
-        return ""
-    uses_get = any(
-        isinstance(kw.value, ast.Call)
-        and isinstance(kw.value.func, ast.Attribute)
-        and kw.value.func.attr == "get"
-        for kw in call_node.keywords
-    )
-    if not uses_get:
-        return ""
+    if not field_names & {'type', 'kind'} or not any((isinstance(kw.value, ast.Call) and isinstance(kw.value.func, ast.Attribute) and (kw.value.func.attr == 'get') for kw in call_node.keywords)):
+        return ''
     resolver = TypeArgumentResolver(parsed)
     index = parsed.syntax_index
     compared_symbols: set[str] = set()
@@ -460,48 +420,25 @@ def _family_decoder_absent_key_obstruction(
         if names and len(names) == 1:
             compared_symbols.add(names[0])
     if not compared_symbols:
-        return ""
+        return ''
     class_index = snapshot.compact_class_index
-    families = {
-        ancestor
-        for sym in compared_symbols
-        for ancestor in class_index.ancestor_symbols(sym)
-        if ancestor in class_index.classes_by_symbol
-        and class_index.classes_by_symbol[ancestor].is_abstract
-    }
+    families = {ancestor for sym in compared_symbols for ancestor in class_index.ancestor_symbols(sym) if ancestor in class_index.classes_by_symbol and class_index.classes_by_symbol[ancestor].is_abstract}
     for family_sym in sorted(families):
         for member_sym in sorted(class_index.descendant_symbols(family_sym)):
             member_cls = class_index.classes_by_symbol.get(member_sym)
             if member_cls is None:
                 continue
-            member_node = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(
-                    file_path=member_cls.file_path,
-                    qualname=member_cls.qualname,
-                ),
-            ).node
+            member_node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=member_cls.file_path, qualname=member_cls.qualname)).node
             for stmt in member_node.body:
-                if (
-                    isinstance(stmt, ast.FunctionDef)
-                    and stmt.name == "_decode"
-                    and len(stmt.args.args) >= 2
-                ):
+                if isinstance(stmt, ast.FunctionDef) and stmt.name == '_decode' and (len(stmt.args.args) >= 2):
                     raw_param = stmt.args.args[1].arg
                     for sub in ast.walk(stmt):
                         match sub:
-                            case ast.Subscript(
-                                value=ast.Name(id=target_name),
-                                slice=key_expr,
-                            ) if target_name == raw_param:
+                            case ast.Subscript(value=ast.Name(id=target_name), slice=key_expr) if target_name == raw_param:
                                 key = CompactValueExpression.project(key_expr).constant_string
                                 if key is not None:
-                                    return (
-                                        f"decoding through `{family_sym}` changes absent-key behaviour: "
-                                        f"`{member_cls.simple_name}._decode` subscripts `{raw_param}[{key!r}]` "
-                                        f"while `{class_name}` reads via `.get()`"
-                                    )
-    return ""
+                                    return f'decoding through `{family_sym}` changes absent-key behaviour: `{member_cls.simple_name}._decode` subscripts `{raw_param}[{key!r}]` while `{class_name}` reads via `.get()`'
+    return ''
 
 
 def _non_pure_outer_call_id(expr: ast.expr, folded_ids: frozenset[int]) -> int:

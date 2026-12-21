@@ -1,5 +1,6 @@
 """Syntactic measures: each counts one written pattern in a file's syntax, never by running it."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 import collections
@@ -27,32 +28,12 @@ from nominal_refactor_advisor.audit.identity import TypePositions
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, Scope
 from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, Measure, MechanismOwners, NodeCount, PatternMeasure
 from nominal_refactor_advisor.audit.project import Project
-from nominal_refactor_advisor.audit.gate import (
-    CleanChangedLines,
-    LocatedSource,
-    NamePosition,
-    OccurrenceMeasure,
-    OncePerSite,
-    PerFileMeasure,
-    PerFileModuleMeasure,
-    PerFileOccurrenceMeasure,
-    RosterPosition,
-)
+from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource, NamePosition, OccurrenceMeasure, OncePerSite, PerFileMeasure, PerFileModuleMeasure, PerFileOccurrenceMeasure, RosterPosition
 from nominal_refactor_advisor.audit.repository import ChangedSource
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
-class MetadataKeys(ast.NodeVisitor):
-    """The Python AST owns dispatch for literal and opaque metadata keys."""
-
-    def generic_visit(self, node: ast.AST) -> int:
-        return 1
-
-    def visit_Dict(self, node: ast.Dict) -> int:
-        return sum(typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)
-
-    def visit_Constant(self, node: ast.Constant) -> int:
-        return int(isinstance(node.value, str))
+MetadataKeys = declare_member('MetadataKeys', (ast.NodeVisitor,), generic_visit=lambda self, node: 1, visit_Dict=lambda self, node: sum((typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)), visit_Constant=lambda self, node: int(isinstance(node.value, str)))
 
 
 class StringFieldMetadata(PerFileOccurrenceMeasure):
@@ -319,12 +300,10 @@ class BoundaryView:
 
     def marks(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         """Whether one of the def's decorators is a declared absence boundary. The carried
-        markers answer unless a decorator is spelled from the def's own name, as in
-        ``@decode def decode``: only that spelling can have been hidden by the def's own
-        binding, so only then are the markers read again without it."""
-        if any(ast.unparse(decorator).split(".")[0] == node.name for decorator in node.decorator_list):
-            return self.unshadowed(node)
-        return any(marker.marks(decorator) for marker in self.markers for decorator in node.decorator_list)
+            markers answer unless a decorator is spelled from the def's own name, as in
+            ``@decode def decode``: only that spelling can have been hidden by the def's own
+            binding, so only then are the markers read again without it."""
+        return self.unshadowed(node) if any((ast.unparse(decorator).split('.')[0] == node.name for decorator in node.decorator_list)) else any((marker.marks(decorator) for marker in self.markers for decorator in node.decorator_list))
 
     def unshadowed(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         """The markers read through these scopes before the def binds its own name."""
@@ -619,58 +598,41 @@ class FamilyFlattened(PerFileModuleMeasure):
     @classmethod
     def flattened(cls, node: ast.Module) -> tuple[ast.AST, ...]:
         nodes = tuple(ast.walk(node))
-        # Only unique, literal module declarations are admitted as string values.
-        # Writes/parameters/imports in any scope conservatively keep a name open.
-        writes = collections.Counter(item.id for item in nodes
-                                     if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)))
-        writes.update(item.arg for item in nodes if isinstance(item, ast.arg))
-        writes.update(item.name for item in nodes if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+        writes = collections.Counter((item.id for item in nodes if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del))))
+        writes.update((item.arg for item in nodes if isinstance(item, ast.arg)))
+        writes.update((item.name for item in nodes if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))))
         for item in nodes:
             if isinstance(item, (ast.Import, ast.ImportFrom)):
-                writes.update(alias.asname or alias.name.split('.')[0] for alias in item.names)
+                writes.update((alias.asname or alias.name.split('.')[0] for alias in item.names))
         strings = {}
         for statement in node.body:
             match statement:
                 case ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str() as value)) | ast.AnnAssign(target=ast.Name(id=name), value=ast.Constant(value=str() as value)):
                     if writes[name] == 1:
                         strings[name] = value
-        properties = {"property"} if not writes["property"] else set()
+        properties = {'property'} if not writes['property'] else set()
         modules: dict[str, str] = {}
         sources = {module for module, _ in cls.descriptors}
         for statement in node.body:
             if isinstance(statement, ast.ImportFrom):
-                properties.update(alias.asname or alias.name for alias in statement.names
-                                  if (statement.module, alias.name) in cls.descriptors
-                                  and writes[alias.asname or alias.name] == 1)
+                properties.update((alias.asname or alias.name for alias in statement.names if (statement.module, alias.name) in cls.descriptors and writes[alias.asname or alias.name] == 1))
             elif isinstance(statement, ast.Import):
-                modules.update((alias.asname or alias.name, alias.name) for alias in statement.names
-                               if alias.name in sources and writes[alias.asname or alias.name] == 1)
-        identities = {returned for item in nodes
-                      if isinstance(item, ast.FunctionDef)
-                      and (returned := cls.identity_return(item, properties, modules)) is not None}
+                modules.update(((alias.asname or alias.name, alias.name) for alias in statement.names if alias.name in sources and writes[alias.asname or alias.name] == 1))
+        identities = {returned for item in nodes if isinstance(item, ast.FunctionDef) and (returned := cls.identity_return(item, properties, modules)) is not None}
 
         def string_value(value: ast.AST) -> str | None:
-            if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                return value.value
-            if isinstance(value, ast.Name) and value.id in strings:
-                return strings[value.id]
-            return None
-
+            return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else strings[value.id] if isinstance(value, ast.Name) and value.id in strings else None
         found: list[ast.AST] = []
         for item in nodes:
             match item:
                 case ast.Call(args=args, keywords=keywords):
-                    found.extend([item] * (sum(cls._flattened(a) for a in args) + sum(cls._flattened(k.value) for k in keywords)))
+                    found.extend([item] * (sum((cls._flattened(a) for a in args)) + sum((cls._flattened(k.value) for k in keywords))))
                 case ast.Return(value=result) if item not in identities:
                     found.extend([item] * cls._flattened(result))
                 case ast.Compare(left=left, ops=operators, comparators=rights):
                     for operator, right in zip(operators, rights, strict=True):
-                        left_string, right_string = string_value(left), string_value(right)
-                        # Presence validation and comparisons of two known values
-                        # do not choose a named behavior for a dynamic subject.
-                        if (isinstance(operator, (ast.Eq, ast.NotEq))
-                                and left_string != "" and right_string != ""
-                                and ((left_string is None) != (right_string is None))):
+                        left_string, right_string = (string_value(left), string_value(right))
+                        if isinstance(operator, (ast.Eq, ast.NotEq)) and left_string != '' and (right_string != '') and ((left_string is None) != (right_string is None)):
                             found.append(item)
                         left = right
         return tuple(found)
@@ -704,10 +666,7 @@ class FlatteningProjection(ast.NodeTransformer):
             self.owners.pop()
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        if (node.attr in FamilyFlattened.names and isinstance(node.value, ast.Name)
-                and node.value.id in {"cls", "self", *self.owners[-1:]}):
-            return ast.copy_location(ast.Constant(value=None), node)
-        return self.generic_visit(node)
+        return ast.copy_location(ast.Constant(value=None), node) if node.attr in FamilyFlattened.names and isinstance(node.value, ast.Name) and (node.value.id in {'cls', 'self', *self.owners[-1:]}) else self.generic_visit(node)
 
     def visit_Module(self, node: ast.Module) -> ast.AST:
         # `python -m` runs a module through this guard; it names the interpreter, not a family.
@@ -748,15 +707,7 @@ class TypeIdentity(OccurrenceMeasure, Headline):
 
     @staticmethod
     def occurrences(node: ast.AST) -> int:
-        if not isinstance(node, ast.Compare):
-            return 0
-        return sum(
-            isinstance(operator, (ast.Is, ast.IsNot))
-            and (TypeIdentity.is_type_call(left) or TypeIdentity.is_type_call(right))
-            for left, operator, right in zip(
-                [node.left, *node.comparators[:-1]], node.ops, node.comparators, strict=True
-            )
-        )
+        return 0 if not isinstance(node, ast.Compare) else sum((isinstance(operator, (ast.Is, ast.IsNot)) and (TypeIdentity.is_type_call(left) or TypeIdentity.is_type_call(right)) for left, operator, right in zip([node.left, *node.comparators[:-1]], node.ops, node.comparators, strict=True)))
 
 
 class LongBooleanChain(OccurrenceMeasure, Headline):

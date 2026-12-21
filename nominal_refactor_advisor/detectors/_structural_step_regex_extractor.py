@@ -1,6 +1,7 @@
 """Step/regex/extractor structural detector cohort."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -11,65 +12,24 @@ from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import ParsedModule, _walk_nodes
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.semantic_match import (
-    Maybe,
-    as_ast,
-    ast_sequence,
-    attribute_call_match,
-    constant_value,
-    name_id,
-    named_call_assignment,
-    single_assign_target,
-    single_item,
-)
+from nominal_refactor_advisor.semantic_match import Maybe, as_ast, ast_sequence, attribute_call_match, constant_value, name_id, named_call_assignment, single_assign_target, single_item
 from nominal_refactor_advisor.detectors._base import ClassMethodFamilyCandidate
-from nominal_refactor_advisor.detectors._substrate_support import (
-    statements_without_docstring,
-)
+from nominal_refactor_advisor.detectors._substrate_support import statements_without_docstring
 
 
-@dataclass(frozen=True)
-class AccumulatorFoldFamilyCandidate(ClassMethodFamilyCandidate):
-    accumulator_type_name: str
-    result_method_name: str
-    source_parameter_names: tuple[str, ...]
-    step_method_names: tuple[str, ...]
+AccumulatorFoldFamilyCandidate = declare_record('AccumulatorFoldFamilyCandidate', [('accumulator_type_name', 'str'), ('result_method_name', 'str'), ('source_parameter_names', 'tuple[str, ...]'), ('step_method_names', 'tuple[str, ...]')], _bases=(ClassMethodFamilyCandidate,))
 
 
-@dataclass(frozen=True)
-class RegexGroupExtractorFamilyCandidate(ClassMethodFamilyCandidate):
-    pattern_attribute_names: tuple[str, ...]
-    matcher_names: tuple[str, ...]
-    group_index: int
+RegexGroupExtractorFamilyCandidate = declare_record('RegexGroupExtractorFamilyCandidate', [('pattern_attribute_names', 'tuple[str, ...]'), ('matcher_names', 'tuple[str, ...]'), ('group_index', 'int')], _bases=(ClassMethodFamilyCandidate,))
 
 
-@dataclass(frozen=True)
-class _AccumulatorFoldStatements:
-    assign: ast.stmt
-    loop: ast.For
-    returned: ast.Return
+_AccumulatorFoldStatements = declare_record('_AccumulatorFoldStatements', [('assign', 'ast.stmt'), ('loop', 'ast.For'), ('returned', 'ast.Return')])
 
 
-@dataclass(frozen=True)
-class _AccumulatorFoldContext:
-    statements: _AccumulatorFoldStatements
-    accumulator_name: str
-    accumulator_type_name: str
-    step_call: ast.Call
+_AccumulatorFoldContext = declare_record('_AccumulatorFoldContext', [('statements', '_AccumulatorFoldStatements'), ('accumulator_name', 'str'), ('accumulator_type_name', 'str'), ('step_call', 'ast.Call')])
 
 
-@dataclass(frozen=True)
-class _AccumulatorFoldMethod:
-    method_name: str
-    line: int
-    source_parameter_name: str
-    accumulator_type_name: str
-    step_method_name: str
-    result_method_name: str
-
-    @property
-    def shape_key(self) -> tuple[str, str]:
-        return (self.accumulator_type_name, self.result_method_name)
+_AccumulatorFoldMethod = declare_record('_AccumulatorFoldMethod', [('method_name', 'str'), ('line', 'int'), ('source_parameter_name', 'str'), ('accumulator_type_name', 'str'), ('step_method_name', 'str'), ('result_method_name', 'str')], namespace={'shape_key': property(lambda self: (self.accumulator_type_name, self.result_method_name))})
 
 
 _ParsedFamilyMethod = TypeVar("_ParsedFamilyMethod")
@@ -104,29 +64,18 @@ def class_method_groups_shape_projector_project(method_parser: Callable[[ast.Fun
     return tuple(groups)
 
 
-def _accumulator_fold_method(
-    method: ast.FunctionDef,
-) -> _AccumulatorFoldMethod | None:
+def _accumulator_fold_method(method: ast.FunctionDef) -> _AccumulatorFoldMethod | None:
     body = statements_without_docstring(method.body)
     fold_shape = _accumulator_fold_shape(body)
     if fold_shape is None:
         return None
     accumulator_name, accumulator_type_name, loop, step_call, result_call = fold_shape
     args = method.args.args
-    offset = 1 if args and args[0].arg in {"self", "cls"} else 0
+    offset = 1 if args and args[0].arg in {'self', 'cls'} else 0
     if len(args) <= offset:
         return None
     source_parameter = args[offset].arg
-    if not (isinstance(loop.iter, ast.Name) and loop.iter.id == source_parameter):
-        return None
-    return _AccumulatorFoldMethod(
-        method_name=method.name,
-        line=method.lineno,
-        source_parameter_name=source_parameter,
-        accumulator_type_name=accumulator_type_name,
-        step_method_name=step_call.func.attr,
-        result_method_name=result_call.func.attr,
-    )
+    return None if not (isinstance(loop.iter, ast.Name) and loop.iter.id == source_parameter) else _AccumulatorFoldMethod(method_name=method.name, line=method.lineno, source_parameter_name=source_parameter, accumulator_type_name=accumulator_type_name, step_method_name=step_call.func.attr, result_method_name=result_call.func.attr)
 
 
 def _accumulator_fold_shape(
@@ -181,9 +130,7 @@ def _accumulator_initializer(statement: ast.stmt) -> tuple[str, str] | None:
         return None
     target = as_ast(single_assign_target(statement), ast.Name)
     call = as_ast(statement.value, ast.Call)
-    if target is None or call is None or call.args or call.keywords:
-        return None
-    return target.id, ast.unparse(call.func)
+    return None if target is None or call is None or call.args or call.keywords else (target.id, ast.unparse(call.func))
 
 
 def _accumulator_step_call(loop: ast.For, accumulator_name: str) -> ast.Call | None:
@@ -191,34 +138,12 @@ def _accumulator_step_call(loop: ast.For, accumulator_name: str) -> ast.Call | N
     expression = as_ast(single_item(loop.body), ast.Expr)
     call = as_ast(expression.value if expression is not None else None, ast.Call)
     arg = single_item(call.args) if call is not None else None
-    if not (
-        target is not None
-        and call is not None
-        and isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name)
-        and (call.func.value.id == accumulator_name)
-        and (not call.keywords)
-        and isinstance(arg, ast.Name)
-        and (arg.id == target.id)
-    ):
-        return None
-    return call
+    return None if not (target is not None and call is not None and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == accumulator_name) and (not call.keywords) and isinstance(arg, ast.Name) and (arg.id == target.id)) else call
 
 
-def _accumulator_result_call(
-    returned: ast.Return, accumulator_name: str
-) -> ast.Call | None:
+def _accumulator_result_call(returned: ast.Return, accumulator_name: str) -> ast.Call | None:
     call = as_ast(returned.value, ast.Call)
-    if not (
-        call is not None
-        and isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name)
-        and (call.func.value.id == accumulator_name)
-        and (not call.args)
-        and (not call.keywords)
-    ):
-        return None
-    return call
+    return None if not (call is not None and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == accumulator_name) and (not call.args) and (not call.keywords)) else call
 
 
 def _accumulator_fold_family_candidates(
@@ -263,26 +188,15 @@ class _RegexGroupExtractorMethod:
     )
 
     @classmethod
-    def from_method(
-        cls,
-        method: ast.FunctionDef,
-    ) -> _RegexGroupExtractorMethod | None:
-        statements = ast_sequence(
-            statements_without_docstring(method.body), ast.Assign, ast.Return
-        )
+    def from_method(cls, method: ast.FunctionDef) -> _RegexGroupExtractorMethod | None:
+        statements = ast_sequence(statements_without_docstring(method.body), ast.Assign, ast.Return)
         if statements is None:
             return None
         assign, returned = statements
         assignment = named_call_assignment(assign)
         if assignment is None:
             return None
-        matcher = attribute_call_match(
-            assignment.call,
-            method_names=cls.supported_matcher_names,
-            owner_type=ast.Attribute,
-            owner_name="self",
-            single_argument_required=True,
-        )
+        matcher = attribute_call_match(assignment.call, method_names=cls.supported_matcher_names, owner_type=ast.Attribute, owner_name='self', single_argument_required=True)
         if matcher is None:
             return None
         conditional = as_ast(returned.value, ast.IfExp)
@@ -291,23 +205,9 @@ class _RegexGroupExtractorMethod:
         group_call = as_ast(conditional.body, ast.Call)
         if not CompactValueExpression.project(conditional.orelse).value_is_none_literal or group_call is None:
             return None
-        group = attribute_call_match(
-            group_call,
-            method_name="group",
-            owner_type=ast.Name,
-            owner_name=assignment.target_name,
-            single_argument_required=True,
-        )
+        group = attribute_call_match(group_call, method_name='group', owner_type=ast.Name, owner_name=assignment.target_name, single_argument_required=True)
         group_index = constant_value(group.single_argument) if group else None
-        if not isinstance(group_index, int):
-            return None
-        return cls(
-            method_name=method.name,
-            line=method.lineno,
-            pattern_attribute_name=matcher.owner.attr,
-            matcher_name=matcher.attribute.attr,
-            group_index=group_index,
-        )
+        return None if not isinstance(group_index, int) else cls(method_name=method.name, line=method.lineno, pattern_attribute_name=matcher.owner.attr, matcher_name=matcher.attribute.attr, group_index=group_index)
 
 
 def _regex_group_extractor_family_candidates(

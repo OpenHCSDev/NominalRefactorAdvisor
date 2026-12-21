@@ -14,6 +14,7 @@ ranked by the copies its hoist deletes, `(classes - 1) × declarations`.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import json
@@ -30,23 +31,13 @@ from weakref import ReferenceType, finalize, ref
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.codemod_arguments import (
-    AdoptMixinArguments,
-    ComposeBasesArguments,
-    ExtractMixinArguments,
-)
+from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, ComposeBasesArguments, ExtractMixinArguments
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import LabelledKind, QueryClassRecord
 from nominal_refactor_advisor.query_report_rows import TextReportRow
-from nominal_refactor_advisor.query_verbs.base import (
-    MergedSiblingsQueryVerbMixin,
-    PlanEmittingQueryMixin,
-    SubtreeScopedQueryVerb,
-)
-from nominal_refactor_advisor.refactors.compose_bases import (
-    collect_direct_base_introspection_sites,
-)
+from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMixin, PlanEmittingQueryMixin, SubtreeScopedQueryVerb
+from nominal_refactor_advisor.refactors.compose_bases import collect_direct_base_introspection_sites
 
 
 _ENUM_BASE_NAMES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"})
@@ -126,15 +117,7 @@ def _is_named_tuple_class(index: RepositoryQueryIndex, record: QueryClassRecord)
     return bool(_ancestor_base_short_names(index, record) & _NAMED_TUPLE_BASE_NAMES)
 
 
-@dataclass(frozen=True, order=True)
-class Declaration:
-    """One declaration as classes write it: its name, display text, and full-AST digest."""
-
-    name: str
-    text: str
-    digest: str = ""
-    is_method: bool = False
-    loc: int = field(default=1, compare=False)
+Declaration = declare_record('Declaration', [('name', 'str'), ('text', 'str'), ('digest', 'str', ''), ('is_method', 'bool', False), ('loc', 'int', field(default=1, compare=False))], order=True)
 
 
 def _pascal_token(raw_name: str) -> str:
@@ -150,8 +133,7 @@ def _pascal_token(raw_name: str) -> str:
 
 
 def _to_snake_module(pascal_name: str) -> str:
-    snake = re.sub(r"(?<!^)(?=[A-Z])", "_", pascal_name).lower()
-    return snake or "shared_bases"
+    return re.sub('(?<!^)(?=[A-Z])', '_', pascal_name).lower() or 'shared_bases'
 
 
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
@@ -162,40 +144,23 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     header_overhead_loc: ClassVar[int] = 3
 
     @classmethod
-    def existing_pure_owner(
-        cls,
-        index: RepositoryQueryIndex,
-        block: SharedBlock,
-        import_cache: dict[str, frozenset[str]],
-    ) -> str | None:
+    def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None:
         """Return a top-level class in `block.classes` declaring ONLY `block.declarations`
-        with no import cycle against the adopting classes (zero-new-class `adopt-mixin`)."""
-        decl_names = frozenset(d.name for d in block.declarations)
+            with no import cycle against the adopting classes (zero-new-class `adopt-mixin`)."""
+        decl_names = frozenset((d.name for d in block.declarations))
         if not decl_names:
             return None
         candidates: list[tuple[int, int, str]] = []
         for fqn in block.classes:
             rec = index.classes_by_fqn.get(fqn)
-            if rec is None or "." in rec.local_qualname:
+            if rec is None or '.' in rec.local_qualname:
                 continue
-            own_non_dunder = frozenset(
-                m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
-            )
-            if own_non_dunder != decl_names:
+            if frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != decl_names:
                 continue
-            other_mods = {
-                index.classes_by_fqn[other].owner_module
-                for other in block.classes
-                if other != fqn and other in index.classes_by_fqn
-            } - {rec.owner_module}
-            if other_mods and (
-                SharedDeclarations.transitive_internal_imports_for(
-                    index, rec.owner_module, import_cache
-                )
-                & other_mods
-            ):
+            other_mods = {index.classes_by_fqn[other].owner_module for other in block.classes if other != fqn and other in index.classes_by_fqn} - {rec.owner_module}
+            if other_mods and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods:
                 continue
-            if any(fqn in index.c3_mro(other) for other in block.classes if other != fqn):
+            if any((fqn in index.c3_mro(other) for other in block.classes if other != fqn)):
                 continue
             candidates.append((len(rec.resolved_bases), rec.stop_line - rec.start_line, fqn))
         if not candidates:
@@ -204,29 +169,17 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         return candidates[0][2]
 
     @classmethod
-    def preferred_destination_modules(
-        cls,
-        index: RepositoryQueryIndex,
-        declarations: tuple[Declaration, ...],
-    ) -> tuple[str, ...]:
+    def preferred_destination_modules(cls, index: RepositoryQueryIndex, declarations: tuple[Declaration, ...]) -> tuple[str, ...]:
         """Existing owner modules checked before consumer modules for acyclic placement."""
-        del index, declarations
         return ()
 
     @classmethod
     def estimated_net_loc(cls, class_count: int, declarations: tuple[Declaration, ...]) -> int:
-        removed_loc = (class_count - 1) * sum(item.loc for item in declarations)
-        return cls.header_overhead_loc - removed_loc
+        return cls.header_overhead_loc - (class_count - 1) * sum((item.loc for item in declarations))
 
     @classmethod
-    def skips_covered_non_methods(
-        cls,
-        declarations: tuple[Declaration, ...],
-        covered_names: frozenset[str],
-    ) -> bool:
-        if any(declaration.is_method for declaration in declarations):
-            return False
-        return covered_names >= {declaration.name for declaration in declarations}
+    def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool:
+        return False if any((declaration.is_method for declaration in declarations)) else covered_names >= {declaration.name for declaration in declarations}
 
     @classmethod
     def non_negative_tier(cls, estimated_net_loc: int) -> int:
@@ -234,7 +187,6 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
 
     @classmethod
     def admits_chain_block(cls, block: SharedBlock) -> bool:
-        del block
         return True
 
     @classmethod
@@ -290,11 +242,8 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
         return step
 
     @classmethod
-    def layout_bucket(
-        cls, index: RepositoryQueryIndex, record: QueryClassRecord
-    ) -> type[_ClassLayout] | None:
+    def layout_bucket(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
         """Compatibility bucket for `record`, or `None` if `record` cannot inherit a mixin for this kind."""
-        del index, record
         return _AnyLayout
 
     @classmethod
@@ -337,36 +286,17 @@ class _MemberDeclarations(SharedKind):
         return locs
 
     @classmethod
-    def declarations(
-        cls, index: RepositoryQueryIndex, record: QueryClassRecord
-    ) -> Iterator[Declaration]:
-        del index
+    def declarations(cls, index: RepositoryQueryIndex, record: QueryClassRecord) -> Iterator[Declaration]:
         bodies = dict(record.method_digests)
         locs = cls._member_loc_by_line(record)
         for name, _kind, line, signature, abstract, is_function in record.members:
             if cls.compares(name, is_function, abstract):
-                digest = bodies.get(name, "")
-                yield Declaration(
-                    name,
-                    cls.text(signature, digest),
-                    digest,
-                    is_method=is_function,
-                    loc=locs.get((name, line), 1),
-                )
+                digest = bodies.get(name, '')
+                yield Declaration(name, cls.text(signature, digest), digest, is_method=is_function, loc=locs.get((name, line), 1))
 
 
-def _field_layout_bucket(
-    index: RepositoryQueryIndex, record: QueryClassRecord
-) -> type[_ClassLayout] | None:
-    if _is_named_tuple_class(index, record):
-        return None
-    if _is_typed_dict_class(index, record):
-        return _TypedDictLayout
-    if _is_enum_class(index, record):
-        return _EnumLayout
-    if record.is_dataclass_class:
-        return _FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout
-    return _PlainClassLayout
+def _field_layout_bucket(index: RepositoryQueryIndex, record: QueryClassRecord) -> type[_ClassLayout] | None:
+    return None if _is_named_tuple_class(index, record) else _TypedDictLayout if _is_typed_dict_class(index, record) else _EnumLayout if _is_enum_class(index, record) else (_FrozenDataclassLayout if record.is_frozen else _MutableDataclassLayout) if record.is_dataclass_class else _PlainClassLayout
 
 
 class FieldKind(_MemberDeclarations):
@@ -412,26 +342,7 @@ _UNHOISTABLE_DUNDER_METHODS: frozenset[str] = frozenset(
 )
 
 
-class MethodKind(_MemberDeclarations):
-    """Concrete methods: equal when name, decorators, parameters and body are equal."""
-
-    label = "method"
-
-    @classmethod
-    def layout_bucket(
-        cls, index: RepositoryQueryIndex, record: QueryClassRecord
-    ) -> type[_ClassLayout] | None:
-        if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record):
-            return None
-        return _AnyLayout
-
-    @classmethod
-    def compares(cls, name: str, is_function: bool, abstract: bool) -> bool:
-        return is_function and not abstract and name not in _UNHOISTABLE_DUNDER_METHODS
-
-    @classmethod
-    def text(cls, signature: str, body: str) -> str:
-        return f"{signature} #{body}"
+MethodKind = declare_member('MethodKind', (_MemberDeclarations,), label='method', layout_bucket=classmethod(lambda cls, index, record: None if _is_named_tuple_class(index, record) or _is_typed_dict_class(index, record) else _AnyLayout), compares=classmethod(lambda cls, name, is_function, abstract: is_function and (not abstract) and (name not in _UNHOISTABLE_DUNDER_METHODS)), text=classmethod(lambda cls, signature, body: f'{signature} #{body}'))
 
 
 class MemberKind(SharedKind):
@@ -456,27 +367,19 @@ class MemberKind(SharedKind):
 _INTROSPECTED_BASES_CACHE: dict[int, frozenset[str]] = {}
 
 
-def _resolve_target_parts_fqn(
-    index: RepositoryQueryIndex,
-    module_name: str,
-    parts: tuple[str, ...],
-    import_bindings: Mapping[str, str],
-) -> str | None:
+def _resolve_target_parts_fqn(index: RepositoryQueryIndex, module_name: str, parts: tuple[str, ...], import_bindings: Mapping[str, str]) -> str | None:
     if len(parts) == 1:
         ident = parts[0]
-        local_fqn = f"{module_name}.{ident}"
+        local_fqn = f'{module_name}.{ident}'
         if local_fqn in index.classes_by_fqn:
             return local_fqn
         imported = import_bindings.get(ident)
-        if imported is not None:
-            return index._resolve_class_fqn(imported) or imported
-        return index._resolve_class_fqn(ident)
+        return index._resolve_class_fqn(imported) or imported if imported is not None else index._resolve_class_fqn(ident)
     imported_root = import_bindings.get(parts[0])
     if imported_root is not None:
-        candidate = ".".join((imported_root, *parts[1:]))
+        candidate = '.'.join((imported_root, *parts[1:]))
         return index._resolve_class_fqn(candidate) or candidate
-    dotted = ".".join(parts)
-    return index._resolve_class_fqn(dotted)
+    return index._resolve_class_fqn('.'.join(parts))
 
 
 def _direct_base_introspected_fqns(index: RepositoryQueryIndex) -> frozenset[str]:
@@ -529,13 +432,7 @@ class BaseKind(SharedKind):
     )
 
     @classmethod
-    def existing_pure_owner(
-        cls,
-        index: RepositoryQueryIndex,
-        block: SharedBlock,
-        import_cache: dict[str, frozenset[str]],
-    ) -> str | None:
-        del index, block, import_cache
+    def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None:
         return None
 
     @classmethod
@@ -554,17 +451,11 @@ class BaseKind(SharedKind):
         return tuple(mods)
 
     @classmethod
-    def skips_covered_non_methods(
-        cls,
-        declarations: tuple[Declaration, ...],
-        covered_names: frozenset[str],
-    ) -> bool:
-        del declarations, covered_names
+    def skips_covered_non_methods(cls, declarations: tuple[Declaration, ...], covered_names: frozenset[str]) -> bool:
         return False
 
     @classmethod
     def non_negative_tier(cls, estimated_net_loc: int) -> int:
-        del estimated_net_loc
         return 1
 
     @classmethod
@@ -663,19 +554,7 @@ class SharedBlock(TextReportRow):
         return payload
 
     def lines(self) -> list[str]:
-        header = self.kind.format_block_header(
-            len(self.classes),
-            len(self.declarations),
-            self.copies,
-            self.estimated_net_loc,
-        )
-        return [
-            header,
-            *(f"    class  {cls}" for cls in self.classes),
-            *(f"    shared {declaration.text}" for declaration in self.declarations),
-            *(f"    already on a common base: {owner}" for owner in self.already_declared),
-            f"    Next: {self.command}",
-        ]
+        return [self.kind.format_block_header(len(self.classes), len(self.declarations), self.copies, self.estimated_net_loc), *(f'    class  {cls}' for cls in self.classes), *(f'    shared {declaration.text}' for declaration in self.declarations), *(f'    already on a common base: {owner}' for owner in self.already_declared), f'    Next: {self.command}']
 
 
 class SharedDeclarations:
@@ -778,8 +657,7 @@ class SharedDeclarations:
 
     def _selector(self, fqn: str) -> str:
         record = self.index.classes_by_fqn[fqn]
-        path = self.index.module_source_path(record.owner_module)
-        return f'{path}:{record.local_qualname}'
+        return f'{self.index.module_source_path(record.owner_module)}:{record.local_qualname}'
 
     @staticmethod
     def transitive_internal_imports_for(
@@ -838,84 +716,34 @@ class SharedDeclarations:
         return candidate
 
     @classmethod
-    def choose_acyclic_destination(
-        cls,
-        index: RepositoryQueryIndex,
-        classes: tuple[str, ...],
-        target_name: str,
-        import_cache: dict[str, frozenset[str]],
-        *,
-        preferred_modules: tuple[str, ...] = (),
-    ) -> tuple[Path, tuple[str, ...]]:
+    def choose_acyclic_destination(cls, index: RepositoryQueryIndex, classes: tuple[str, ...], target_name: str, import_cache: dict[str, frozenset[str]], *, preferred_modules: tuple[str, ...]=()) -> tuple[Path, tuple[str, ...]]:
+
         def _sel(fqn: str) -> str:
             rec = index.classes_by_fqn[fqn]
-            return f"{index.module_source_path(rec.owner_module)}:{rec.local_qualname}"
-
+            return f'{index.module_source_path(rec.owner_module)}:{rec.local_qualname}'
         by_module: dict[str, list[str]] = defaultdict(list)
         for fqn in classes:
             by_module[index.classes_by_fqn[fqn].owner_module].append(fqn)
         src_mods = frozenset(by_module)
         if len(src_mods) == 1:
-            only_mod = next(iter(src_mods))
-            return (
-                Path(index.module_source_path(only_mod)),
-                tuple(_sel(fqn) for fqn in classes),
-            )
+            return (Path(index.module_source_path(next(iter(src_mods)))), tuple((_sel(fqn) for fqn in classes)))
         if preferred_modules:
-            pref_cycle_free = [
-                mod_name
-                for mod_name in preferred_modules
-                if mod_name in index.modules_by_name
-                and not (
-                    cls.transitive_internal_imports_for(index, mod_name, import_cache)
-                    & (src_mods - {mod_name})
-                )
-            ]
+            pref_cycle_free = [mod_name for mod_name in preferred_modules if mod_name in index.modules_by_name and (not cls.transitive_internal_imports_for(index, mod_name, import_cache) & src_mods - {mod_name})]
             if pref_cycle_free:
-                anchor_mod = min(
-                    pref_cycle_free,
-                    key=lambda m: (
-                        0 if m in src_mods else 1,
-                        -len(by_module.get(m, ())),
-                        index.relpath(index.module_source_path(m)),
-                    ),
-                )
+                anchor_mod = min(pref_cycle_free, key=lambda m: (0 if m in src_mods else 1, -len(by_module.get(m, ())), index.relpath(index.module_source_path(m))))
                 anchor_fqns = by_module.get(anchor_mod, [])
                 anchor_set = frozenset(anchor_fqns)
                 ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
-                return (
-                    Path(index.module_source_path(anchor_mod)),
-                    tuple(_sel(fqn) for fqn in ordered_fqns),
-                )
-        cycle_free = [
-            mod_name
-            for mod_name in src_mods
-            if not (
-                cls.transitive_internal_imports_for(index, mod_name, import_cache)
-                & (src_mods - {mod_name})
-            )
-        ]
+                return (Path(index.module_source_path(anchor_mod)), tuple((_sel(fqn) for fqn in ordered_fqns)))
+        cycle_free = [mod_name for mod_name in src_mods if not cls.transitive_internal_imports_for(index, mod_name, import_cache) & src_mods - {mod_name}]
         if cycle_free:
-            anchor_mod = min(
-                cycle_free,
-                key=lambda m: (
-                    -len(by_module[m]),
-                    index.relpath(index.module_source_path(m)),
-                ),
-            )
+            anchor_mod = min(cycle_free, key=lambda m: (-len(by_module[m]), index.relpath(index.module_source_path(m))))
             anchor_fqns = by_module[anchor_mod]
             anchor_set = frozenset(anchor_fqns)
             ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
-            return (
-                Path(index.module_source_path(anchor_mod)),
-                tuple(_sel(fqn) for fqn in ordered_fqns),
-            )
+            return (Path(index.module_source_path(anchor_mod)), tuple((_sel(fqn) for fqn in ordered_fqns)))
         parent_dirs = [str(Path(index.module_source_path(m)).parent) for m in src_mods]
-        common_dir = Path(os.path.commonpath(parent_dirs))
-        return (
-            common_dir / f"{_to_snake_module(target_name)}.py",
-            tuple(_sel(fqn) for fqn in classes),
-        )
+        return (Path(os.path.commonpath(parent_dirs)) / f'{_to_snake_module(target_name)}.py', tuple((_sel(fqn) for fqn in classes)))
 
     def _destination_and_ordered_sources(
         self,
@@ -1087,56 +915,12 @@ class SharedMembersQueryVerb(
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        classes = [
-            record
-            for record in index.classes_by_fqn.values()
-            if cls.in_scope(args, cls.location(index, record))
-        ]
+        classes = [record for record in index.classes_by_fqn.values() if cls.in_scope(args, cls.location(index, record))]
         grid = SharedDeclarations(index, args.kind, classes)
         blocks = grid.blocks(args.min_declarations, min_classes=args.min_classes)
         if args.emit_plan:
             steps = grid.chain_steps(blocks, limit=args.limit)
-            plan_payload: dict[str, object] = {
-                "root": str(index.root),
-                "kind": args.kind.label,
-                "in_subtrees": list(cls.scoped_subtrees(args)),
-                "suppressed_classitis_blocks": grid.suppressed_classitis_blocks,
-                "steps": steps,
-                "chain_command": (
-                    f"nra codemod chain --root {index.root} --skip-unproved --plan -"
-                ),
-            }
-            return QueryResult.from_lines(
-                [json.dumps({"steps": steps}, indent=2)],
-                plan_payload,
-            )
-        suppressed_note = (
-            f" suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}"
-            if grid.suppressed_classitis_blocks
-            else ""
-        )
-        lines = [
-            cls.heading(index, args),
-            (
-                f"  summary: kind={args.kind.label} classes={len(classes)} "
-                f"shared declarations={len(grid.columns)} blocks={len(blocks)} "
-                f"copies={sum(block.copies for block in blocks)}{suppressed_note}"
-            ),
-            *(
-                [f"  stopped after {grid.max_extents} class sets: blocks below are incomplete"]
-                if grid.truncated
-                else []
-            ),
-            *(line for block in args.limit.take(blocks) for line in block.lines()),
-            *args.limit.more(len(blocks), "  "),
-        ]
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "kind": args.kind.label,
-                "in_subtrees": list(cls.scoped_subtrees(args)),
-                "suppressed_classitis_blocks": grid.suppressed_classitis_blocks,
-                "blocks": [block.to_payload() for block in blocks],
-            },
-        )
+            plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --plan -'}
+            return QueryResult.from_lines([json.dumps({'steps': steps}, indent=2)], plan_payload)
+        suppressed_note = f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else ''
+        return QueryResult.from_lines([cls.heading(index, args), f'  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{suppressed_note}', *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})

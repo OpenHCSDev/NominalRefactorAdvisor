@@ -1,6 +1,8 @@
 """Source-derived declarations participating in module-move plans."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -14,80 +16,25 @@ from typing import ClassVar, Self, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.assignment_projection import (
-    AssignmentStatementNameProjection,
-    SingleAssignmentAndValueNameProjection,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    exception_types,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    REGISTERED_TYPE_LINEAGE,
-    SharedRegistryRootBase,
-    is_docstring_statement,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    NamedDeclarationSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    DirectModuleImportBindingIdentity as DirectModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    FromModuleImportBindingIdentity as FromModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    ModuleImportBinding as ModuleImportBinding,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    ModuleImportBindingIdentity as ModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_graph import (
-    SourceModuleImportGraph as SourceModuleImportGraph,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ModuleImportScope as ModuleImportScope,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    TypeCheckingGuardProjection as TypeCheckingGuardProjection,
-)
-from nominal_refactor_advisor.codemod_imports import (
-    ModuleImportInsertionPoint as ModuleImportInsertionPoint,
-)
-from nominal_refactor_advisor.codemod_imports import (
-    RequestedImportStatement as RequestedImportStatement,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    ExtendedNodeSpan,
-    Include,
-    SourceLineSpan,
-    SourceNodeSpan,
-    SourceSpanDeletion,
-    SourceTextGeometry,
-    SourceTextSpan,
-)
+from nominal_refactor_advisor.assignment_projection import AssignmentStatementNameProjection, SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.ast_field_decoders import exception_types, optional_values
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, REGISTERED_TYPE_LINEAGE, SharedRegistryRootBase, is_docstring_statement
+from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
+from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity as DirectModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_bindings import FromModuleImportBindingIdentity as FromModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBinding as ModuleImportBinding
+from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBindingIdentity as ModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph as SourceModuleImportGraph
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope as ModuleImportScope
+from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProjection as TypeCheckingGuardProjection
+from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint as ModuleImportInsertionPoint
+from nominal_refactor_advisor.codemod_imports import RequestedImportStatement as RequestedImportStatement
+from nominal_refactor_advisor.codemod_source_edits import ExtendedNodeSpan, Include, SourceLineSpan, SourceNodeSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary
-from nominal_refactor_advisor.declaration_dependencies import (
-    DeclarationDependencyProjection,
-    ModuleLexicalDependencyProjection,
-    MovableDeclaration,
-)
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportAlias as ImportAlias,
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-)
-from nominal_refactor_advisor.public_exports import (
-    ModulePublicExportSourceAuthority,
-    module_public_export_contract,
-)
+from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyProjection, ModuleLexicalDependencyProjection, MovableDeclaration
+from nominal_refactor_advisor.lexical_bindings import ImportAlias as ImportAlias, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority, module_public_export_contract
 from nominal_refactor_advisor.semantic_match import single_item
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from typing import Any
@@ -241,95 +188,32 @@ class _ModuleExportBindingAuthority:
             module=self.module,
         )
 
-    def dependency_resolution(
-        self,
-        name: str,
-        binding: _StarProjectedModuleImportBinding,
-        import_graph: SourceModuleImportGraph,
-    ) -> _ModuleImportDependencyResolution:
+    def dependency_resolution(self, name: str, binding: _StarProjectedModuleImportBinding, import_graph: SourceModuleImportGraph) -> _ModuleImportDependencyResolution:
         exposure = module_public_export_contract(self.parsed_module).exposure_for(name)
         if exposure.introduces_uncertainty:
-            return _ModuleImportDependencyResolution.unresolved_star(
-                self.source_file.module_name
-            )
+            return _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name)
         if not exposure.proves_public_exposure:
             return _ModuleImportDependencyResolution()
-        imported_identities = tuple(
-            dict.fromkeys(
-                identity
-                for _binding, identity in self.symbol_table.resolved_import_bindings(
-                    name,
-                    import_graph=import_graph,
-                    permits_guarded_import=False,
-                )
-            )
-        )
+        imported_identities = tuple(dict.fromkeys((identity for _binding, identity in self.symbol_table.resolved_import_bindings(name, import_graph=import_graph, permits_guarded_import=False))))
         if len(imported_identities) == 1:
-            return _ModuleImportDependencyResolution.from_candidates(
-                ((binding, imported_identities[0]),)
-            )
+            return _ModuleImportDependencyResolution.from_candidates(((binding, imported_identities[0]),))
         if imported_identities:
-            return _ModuleImportDependencyResolution.unresolved_star(
-                self.source_file.module_name
-            )
-        local_bindings = tuple(
-            statement
-            for statement in self.symbol_table.binding_statements(name)
-            if not isinstance(statement, ast.Import | ast.ImportFrom)
-        )
-        if len(local_bindings) == 1:
-            return _ModuleImportDependencyResolution.from_candidates(
-                (
-                    (
-                        binding,
-                        FromModuleImportBindingIdentity(
-                            module_name=self.source_file.module_name,
-                            member_name=name,
-                        ),
-                    ),
-                )
-            )
-        if local_bindings or self.symbol_table.star_import_projections:
-            return _ModuleImportDependencyResolution.unresolved_star(
-                self.source_file.module_name
-            )
-        return _ModuleImportDependencyResolution()
+            return _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name)
+        local_bindings = tuple((statement for statement in self.symbol_table.binding_statements(name) if not isinstance(statement, ast.Import | ast.ImportFrom)))
+        return _ModuleImportDependencyResolution.from_candidates(((binding, FromModuleImportBindingIdentity(module_name=self.source_file.module_name, member_name=name)),)) if len(local_bindings) == 1 else _ModuleImportDependencyResolution.unresolved_star(self.source_file.module_name) if local_bindings or self.symbol_table.star_import_projections else _ModuleImportDependencyResolution()
 
 
 @dataclass(frozen=True)
 class _StarProjectedModuleImportBinding(ModuleImportBinding):
     """Explicit destination import derived from a proven source star binding."""
 
-    def register_candidate(
-        self,
-        *,
-        key: tuple[ModuleImportBindingIdentity, ModuleImportScope],
-        identity: ModuleImportBindingIdentity,
-        explicit_by_key: dict[
-            tuple[ModuleImportBindingIdentity, ModuleImportScope],
-            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
-        ],
-        fallback_by_key: dict[
-            tuple[ModuleImportBindingIdentity, ModuleImportScope],
-            tuple[ModuleImportBinding, ModuleImportBindingIdentity],
-        ],
-    ) -> None:
-        del explicit_by_key
+    def register_candidate(self, *, key: tuple[ModuleImportBindingIdentity, ModuleImportScope], identity: ModuleImportBindingIdentity, explicit_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]], fallback_by_key: dict[tuple[ModuleImportBindingIdentity, ModuleImportScope], tuple[ModuleImportBinding, ModuleImportBindingIdentity]]) -> None:
         fallback_by_key.setdefault(key, (self, identity))
 
     def requires_source_removal(self, kept_names: Collection[str]) -> bool:
-        del kept_names
         return False
 
-    def can_prune_unused_binding(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        file_path: str,
-        bound_name: str,
-        binding_count: int,
-    ) -> bool:
-        del import_graph, file_path, bound_name, binding_count
+    def can_prune_unused_binding(self, import_graph: SourceModuleImportGraph, *, file_path: str, bound_name: str, binding_count: int) -> bool:
         return False
 
 
@@ -353,51 +237,13 @@ class _ModuleStarImportProjection:
             if any(alias.name == "*" for alias in statement.names)
         )
 
-    def dependency_resolution(
-        self,
-        name: str,
-        *,
-        source_file_path: str,
-        import_graph: SourceModuleImportGraph,
-    ) -> _ModuleImportDependencyResolution:
+    def dependency_resolution(self, name: str, *, source_file_path: str, import_graph: SourceModuleImportGraph) -> _ModuleImportDependencyResolution:
         source_file = import_graph.source_file_for_path(source_file_path)
-        module_name = (
-            None
-            if source_file is None
-            else (
-                source_file.module_path_identity.resolve_import_from_module(
-                    imported_module=self.statement.module,
-                    level=self.statement.level,
-                )
-            )
-        )
-        imported_file = (
-            None
-            if module_name is None
-            else import_graph.unique_source_file_for_module_name(module_name)
-        )
-        imported_node = (
-            None
-            if imported_file is None
-            else import_graph.module_nodes_by_file_path.get(imported_file.file_path)
-        )
-        binding = _StarProjectedModuleImportBinding(
-            name=name,
-            request=RequestedImportStatement(
-                ast.ImportFrom(
-                    module=self.statement.module,
-                    names=[ast.alias(name=name)],
-                    level=self.statement.level,
-                ),
-                scope=self.scope,
-            ),
-        )
-        if imported_file is None or imported_node is None:
-            return _ModuleImportDependencyResolution.unresolved_star(module_name)
-        return _ModuleExportBindingAuthority(
-            source_file=imported_file,
-            module=imported_node,
-        ).dependency_resolution(name, binding, import_graph)
+        module_name = None if source_file is None else source_file.module_path_identity.resolve_import_from_module(imported_module=self.statement.module, level=self.statement.level)
+        imported_file = None if module_name is None else import_graph.unique_source_file_for_module_name(module_name)
+        imported_node = None if imported_file is None else import_graph.module_nodes_by_file_path.get(imported_file.file_path)
+        binding = _StarProjectedModuleImportBinding(name=name, request=RequestedImportStatement(ast.ImportFrom(module=self.statement.module, names=[ast.alias(name=name)], level=self.statement.level), scope=self.scope))
+        return _ModuleImportDependencyResolution.unresolved_star(module_name) if imported_file is None or imported_node is None else _ModuleExportBindingAuthority(source_file=imported_file, module=imported_node).dependency_resolution(name, binding, import_graph)
 
 
 
@@ -504,49 +350,19 @@ class ModuleSymbolTable:
                 pending.extend(ast.iter_child_nodes(node))
         return tuple(found)
 
-    def insertion_line_after_bindings(
-        self,
-        names: Iterable[str],
-        import_scopes: Iterable[ModuleImportScope] = (),
-    ) -> int:
+    def insertion_line_after_bindings(self, names: Iterable[str], import_scopes: Iterable[ModuleImportScope]=()) -> int:
         """Return the first line after every selected top-level binding."""
-
-        import_boundary = ModuleImportInsertionPoint(
-            self.source,
-            self.file_path,
-            self.module,
-        ).line_number
-        binding_end_lines = tuple(
-            statement.end_lineno or statement.lineno
-            for name in names
-            for statement in self.binding_statements(name)
-        )
-        guarded_import_end_lines = tuple(
-            guard.end_lineno or guard.lineno
-            for scope in import_scopes
-            if scope.is_guarded
-            for guard in TypeCheckingGuardProjection.from_module(self.module).guards
-        )
-        candidate = max(
-            (
-                import_boundary,
-                *(line_number + 1 for line_number in binding_end_lines),
-                *(line_number + 1 for line_number in guarded_import_end_lines),
-            )
-        )
+        import_boundary = ModuleImportInsertionPoint(self.source, self.file_path, self.module).line_number
+        binding_end_lines = tuple((statement.end_lineno or statement.lineno for name in names for statement in self.binding_statements(name)))
+        guarded_import_end_lines = tuple((guard.end_lineno or guard.lineno for scope in import_scopes if scope.is_guarded for guard in TypeCheckingGuardProjection.from_module(self.module).guards))
+        candidate = max((import_boundary, *(line_number + 1 for line_number in binding_end_lines), *(line_number + 1 for line_number in guarded_import_end_lines)))
         script_guard_line = self.first_script_guard_start_line()
-        if script_guard_line is not None and candidate > script_guard_line:
-            return script_guard_line
-        return candidate
+        return script_guard_line if script_guard_line is not None and candidate > script_guard_line else candidate
 
     def first_script_guard_start_line(self) -> int | None:
         """Return the 1-based start line of the first top-level ``if __name__ == "__main__":`` guard."""
-
         geometry = SourceTextGeometry(self.source)
-        for statement in self.module.body:
-            if is_script_guard(statement):
-                return geometry.node_start_line(SourceNodeSpan(statement, Include))
-        return None
+        return next((geometry.node_start_line(SourceNodeSpan(statement, Include)) for statement in self.module.body if is_script_guard(statement)), None)
 
     @staticmethod
     def bound_names_for_statement(statement: ast.stmt) -> tuple[str, ...]:
@@ -817,36 +633,16 @@ class ModuleSymbolTable:
             if ImportAlias.from_alias(alias).declares_reexport
         )
 
-    def referenced_names_excluding_statements(
-        self,
-        excluded_indices: frozenset[int],
-        candidate_names: Iterable[str],
-    ) -> frozenset[str]:
+    def referenced_names_excluding_statements(self, excluded_indices: frozenset[int], candidate_names: Iterable[str]) -> frozenset[str]:
         """Conservatively retain names referenced outside `excluded_indices`."""
-
         candidates = frozenset(candidate_names)
         if not candidates:
             return frozenset()
-        retained_statements = [
-            statement
-            for stmt_idx, statement in enumerate(self.module.body)
-            if stmt_idx not in excluded_indices
-        ]
-        lexical_names = ModuleLexicalDependencyProjection.from_module(
-            self.module
-        ).referenced_names_excluding_statements(
-            excluded_indices,
-            candidates,
-        )
+        retained_statements = [statement for stmt_idx, statement in enumerate(self.module.body) if stmt_idx not in excluded_indices]
+        lexical_names = ModuleLexicalDependencyProjection.from_module(self.module).referenced_names_excluding_statements(excluded_indices, candidates)
         retained_module = ast.Module(body=retained_statements, type_ignores=[])
         public_export = ModulePublicExportSourceAuthority.from_module(retained_module)
-        public_export_names = frozenset(
-            name
-            for name in candidates
-            if public_export is not None
-            and public_export.name_references(name)
-        )
-        return lexical_names | public_export_names
+        return lexical_names | frozenset((name for name in candidates if public_export is not None and public_export.name_references(name)))
 
     def referenced_names_excluding(
         self,
@@ -994,62 +790,16 @@ class SourceTopLevelDeclaration(
         return (self.node,)
 
 
-@dataclass(frozen=True)
-class BlockBoundarySourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
-    """Block-level top-level declaration separated by two blank lines at the destination."""
-
-    @property
-    def destination_boundary(self) -> SourceInsertionBoundary:
-        return SourceInsertionBoundary.TWO_BLANK_LINES
+BlockBoundarySourceTopLevelDeclarationABC = declare_record('BlockBoundarySourceTopLevelDeclarationABC', _bases=(SourceTopLevelDeclaration,), namespace={'destination_boundary': property(lambda self: SourceInsertionBoundary.TWO_BLANK_LINES)})
 
 
-@dataclass(frozen=True)
-class NamedSourceTopLevelDeclaration(BlockBoundarySourceTopLevelDeclarationABC):
-    """Movable class or function declaration carrying its native name."""
-
-    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-
-    @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        if not isinstance(
-            statement,
-            ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-        ):
-            return None
-        return cls(source_path=source_path, node=statement)
-
-    name = AliasProperty[str]('node.name')
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return NamedDeclarationSourceAuthority(self.node, source).name_span
+NamedSourceTopLevelDeclaration = declare_record('NamedSourceTopLevelDeclaration', [('node', 'ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef')], _bases=(BlockBoundarySourceTopLevelDeclarationABC,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None if not isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) else cls(source_path=source_path, node=statement)), 'name': AliasProperty[str]('node.name'), 'name_span': lambda self, source: NamedDeclarationSourceAuthority(self.node, source).name_span})
 
 
-@dataclass(frozen=True)
-class AssignedBindingSourceTopLevelDeclarationABC(SourceTopLevelDeclaration):
-    """Top-level declaration whose bound names are introduced through assignment-like syntax."""
-
-    @property
-    def assigned_binding_names(self) -> frozenset[str]:
-        return frozenset(self.bound_names)
+AssignedBindingSourceTopLevelDeclarationABC = declare_record('AssignedBindingSourceTopLevelDeclarationABC', _bases=(SourceTopLevelDeclaration,), namespace={'assigned_binding_names': property(lambda self: frozenset(self.bound_names))})
 
 
-@dataclass(frozen=True)
-class DocumentableAssignmentDeclarationABC(AssignedBindingSourceTopLevelDeclarationABC):
-    """Assignment-form declaration that may carry a trailing attribute docstring."""
-
-    def documented_by(self, following: ast.stmt) -> SourceTopLevelDeclaration:
-        if not is_docstring_statement(following):
-            return self
-        return DocumentedAssignedSourceTopLevelDeclaration(
-            source_path=self.source_path,
-            node=self.node,
-            declaration=self,
-            docstring=cast(ast.Expr, following),
-        )
+DocumentableAssignmentDeclarationABC = declare_record('DocumentableAssignmentDeclarationABC', _bases=(AssignedBindingSourceTopLevelDeclarationABC,), namespace={'documented_by': lambda self, following: self if not is_docstring_statement(following) else DocumentedAssignedSourceTopLevelDeclaration(source_path=self.source_path, node=self.node, declaration=self, docstring=cast(ast.Expr, following))})
 
 
 @dataclass(frozen=True)
@@ -1059,17 +809,8 @@ class AssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclarationABC):
     node: ast.Assign | ast.AnnAssign
 
     @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        if SingleAssignmentAndValueNameProjection(statement).pair is None:
-            return None
-        return cls(
-            source_path=source_path,
-            node=cast(ast.Assign | ast.AnnAssign, statement),
-        )
+    def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None:
+        return None if SingleAssignmentAndValueNameProjection(statement).pair is None else cls(source_path=source_path, node=cast(ast.Assign | ast.AnnAssign, statement))
 
     @property
     def name(self) -> str:
@@ -1090,7 +831,6 @@ class AssignedSourceTopLevelDeclaration(DocumentableAssignmentDeclarationABC):
 
 def _unpacked_target_names(target: ast.expr) -> tuple[str, ...] | None:
     """Return flattened leaf binding names for a tuple/list unpacking target."""
-
     if not isinstance(target, ast.Tuple | ast.List) or not target.elts:
         return None
     names: list[str] = []
@@ -1103,9 +843,7 @@ def _unpacked_target_names(target: ast.expr) -> tuple[str, ...] | None:
             stack.extend(reversed(current.elts))
         else:
             return None
-    if len(set(names)) != len(names):
-        return None
-    return tuple(names)
+    return None if len(set(names)) != len(names) else tuple(names)
 
 
 @dataclass(frozen=True)
@@ -1121,10 +859,7 @@ class MultiNameSourceTopLevelDeclarationABC(AssignedBindingSourceTopLevelDeclara
     bound_names = AliasProperty[tuple[str, ...]]('declared_names')
 
     def name_span(self, source: str) -> SourceTextSpan:
-        del source
-        raise ValueError(
-            f"{type(self).__name__} {self.declared_names!r} does not have a single rename target span"
-        )
+        raise ValueError(f'{type(self).__name__} {self.declared_names!r} does not have a single rename target span')
 
 
 @dataclass(frozen=True)
@@ -1137,40 +872,25 @@ class UnpackedAssignedSourceTopLevelDeclaration(
     node: ast.Assign
 
     @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
+    def from_supported_statement(cls, source_path: str, statement: ast.stmt) -> SourceTopLevelDeclaration | None:
         if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
             return None
         names = _unpacked_target_names(statement.targets[0])
-        if names is None:
-            return None
-        return cls(
-            source_path=source_path,
-            node=statement,
-            declared_names=names,
-        )
+        return None if names is None else cls(source_path=source_path, node=statement, declared_names=names)
 
 
 def _conditional_branch_statement_probe(node: ast.AST):
     match node:
         case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Assign() | ast.AnnAssign() | ast.TypeAlias() | ast.Pass():
-            del node
             return True
         case ast.If():
             return _all_conditional_branch_declarations((*node.body, *node.orelse))
         case _:
-            del node
             return False
 
 
 def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool:
-    for stmt in statements:
-        if not _conditional_branch_statement_probe(stmt):
-            return False
-    return True
+    return all((not not _conditional_branch_statement_probe(stmt) for stmt in statements))
 
 
 def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ...]] | None:
@@ -1183,10 +903,7 @@ def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ..
     if not _all_conditional_branch_declarations((*node.body, *node.orelse)):
         return _result
     bound = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((node,))))
-    if not bound or '__all__' in bound:
-        return _result
-    _result = (node, bound)
-    return _result
+    return _result if not bound or '__all__' in bound else (node, bound)
 
 
 @dataclass(frozen=True)
@@ -1216,88 +933,13 @@ class ConditionalSourceTopLevelDeclaration(
         )
 
 
-@dataclass(frozen=True)
-class TypeAliasSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
-    """Movable ``type Name = ...`` alias (PEP 695)."""
-
-    node: ast.TypeAlias
-
-    @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        if not isinstance(statement, ast.TypeAlias):
-            return None
-        return cls(source_path=source_path, node=statement)
-
-    name = AliasProperty[str]('node.name.id')
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return SourceTextSpan.from_offsets(
-            SourceTextGeometry(source).required_node_offsets(self.node.name)
-        )
+TypeAliasSourceTopLevelDeclaration = declare_record('TypeAliasSourceTopLevelDeclaration', [('node', 'ast.TypeAlias')], _bases=(AssignedBindingSourceTopLevelDeclarationABC,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None if not isinstance(statement, ast.TypeAlias) else cls(source_path=source_path, node=statement)), 'name': AliasProperty[str]('node.name.id'), 'name_span': lambda self, source: SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(self.node.name))})
 
 
-@dataclass(frozen=True)
-class AnnotatedSourceTopLevelDeclaration(AssignedBindingSourceTopLevelDeclarationABC):
-    """``name: Type`` with no value. It binds nothing until code assigns the name (a
-    ``global`` rebinding in an initializer, say), but it is the module's
-    declaration of the name and its type, and moves with the code that assigns it."""
-
-    node: ast.AnnAssign
-
-    @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        if not (
-            isinstance(statement, ast.AnnAssign)
-            and not optional_values(statement)
-            and isinstance(statement.target, ast.Name)
-        ):
-            return None
-        return cls(source_path=source_path, node=statement)
-
-    @property
-    def name(self) -> str:
-        return cast(ast.Name, self.node.target).id
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return SourceTextSpan.from_offsets(
-            SourceTextGeometry(source).required_node_offsets(self.node.target)
-        )
+AnnotatedSourceTopLevelDeclaration = declare_record('AnnotatedSourceTopLevelDeclaration', [('node', 'ast.AnnAssign')], _bases=(AssignedBindingSourceTopLevelDeclarationABC,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None if not (isinstance(statement, ast.AnnAssign) and (not optional_values(statement)) and isinstance(statement.target, ast.Name)) else cls(source_path=source_path, node=statement)), 'name': property(lambda self: cast(ast.Name, self.node.target).id), 'name_span': lambda self, source: SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(self.node.target))})
 
 
-@dataclass(frozen=True)
-class WrappedSourceTopLevelDeclaration(SourceTopLevelDeclaration):
-    """A top-level declaration extended with companion statements that move with it."""
-
-    declaration: SourceTopLevelDeclaration
-
-    @classmethod
-    def from_supported_statement(
-        cls,
-        source_path: str,
-        statement: ast.stmt,
-    ) -> SourceTopLevelDeclaration | None:
-        """Wrapped declarations span multiple statements; `SourceTopLevelDeclarationIndex` builds them."""
-
-        return None
-
-    name = AliasProperty[str]('declaration.name')
-
-    bound_names = AliasProperty[tuple[str, ...]]('declaration.bound_names')
-
-    def name_span(self, source: str) -> SourceTextSpan:
-        return self.declaration.name_span(source)
-
-    assigned_binding_names = AliasProperty[frozenset[str]]('declaration.assigned_binding_names')
-
-    destination_boundary = AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')
+WrappedSourceTopLevelDeclaration = declare_record('WrappedSourceTopLevelDeclaration', [('declaration', 'SourceTopLevelDeclaration')], _bases=(SourceTopLevelDeclaration,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None), 'name': AliasProperty[str]('declaration.name'), 'bound_names': AliasProperty[tuple[str, ...]]('declaration.bound_names'), 'name_span': lambda self, source: self.declaration.name_span(source), 'assigned_binding_names': AliasProperty[frozenset[str]]('declaration.assigned_binding_names'), 'destination_boundary': AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')})
 
 
 @dataclass(frozen=True)
@@ -1348,11 +990,7 @@ class CompanionStatementsSourceTopLevelDeclaration(WrappedSourceTopLevelDeclarat
         return (*self.declaration.statements, *self.companions)
 
 
-@dataclass(frozen=True)
-class SingledispatchSourceTopLevelDeclaration(CompanionStatementsSourceTopLevelDeclaration):
-    """A `@singledispatch` function together with its `@name.register(...) def _(...)` overloads."""
-
-    handlers = AliasProperty[tuple[ast.stmt, ...]]('companions')
+SingledispatchSourceTopLevelDeclaration = declare_record('SingledispatchSourceTopLevelDeclaration', _bases=(CompanionStatementsSourceTopLevelDeclaration,), namespace={'handlers': AliasProperty[tuple[ast.stmt, ...]]('companions')})
 
 
 @dataclass(frozen=True)
@@ -1370,13 +1008,7 @@ class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     @cached_property
     def source_spans(self) -> tuple[SourceNodeSpan, ...]:
         base_spans = self.declaration.source_spans
-        last_span = base_spans[-1]
-        extended_last = ExtendedNodeSpan(
-            last_span.node,
-            decorator_policy=Include,
-            through=self.carried[-1],
-        )
-        return (*base_spans[:-1], extended_last)
+        return (*base_spans[:-1], ExtendedNodeSpan(base_spans[-1].node, decorator_policy=Include, through=self.carried[-1]))
 
     @property
     def statements(self) -> tuple[ast.stmt, ...]:
@@ -1411,53 +1043,22 @@ def _root_callee_identifier(expr: ast.expr) -> str | None:
     return current.id if isinstance(current, ast.Name) else None
 
 
-def _post_def_companion_owner(
-    statement: ast.stmt,
-    declared_before: frozenset[str],
-    all_declared: frozenset[str],
-) -> str | None:
+def _post_def_companion_owner(statement: ast.stmt, declared_before: frozenset[str], all_declared: frozenset[str]) -> str | None:
     """Return the owning top-level declaration name for a post-def attachment or
     registration statement that moves with that declaration:
     - `<owner>.<attr> = <expr>` where `<owner>` was declared above, or
     - `<external_reg>(...)(<owner>)` / `<external_reg>(<owner>, ...)` where the
       root callee is not locally declared and every referenced local symbol was
       declared above."""
-
     match statement:
-        case ast.Assign(
-            targets=[ast.Attribute(value=ast.Name(id=owner))],
-        ) if owner in declared_before:
+        case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=owner))]) if owner in declared_before:
             return owner
         case ast.Expr(value=ast.Call() as call):
             root_callee = _root_callee_identifier(call.func)
             if root_callee is None or root_callee in all_declared:
                 return None
-            local_refs = frozenset(
-                node.id
-                for node in ast.walk(call)
-                if isinstance(node, ast.Name)
-                and isinstance(node.ctx, ast.Load)
-                and node.id in all_declared
-            )
-            if not local_refs or not (local_refs <= declared_before):
-                return None
-            if (
-                isinstance(call.func, ast.Call)
-                and len(call.args) == 1
-                and not call.keywords
-                and isinstance(call.args[0], ast.Name)
-                and call.args[0].id in declared_before
-            ):
-                return call.args[0].id
-            if len(local_refs) == 1:
-                return next(iter(local_refs))
-            if (
-                call.args
-                and isinstance(call.args[0], ast.Name)
-                and call.args[0].id in declared_before
-            ):
-                return call.args[0].id
-            return None
+            local_refs = frozenset((node.id for node in ast.walk(call) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in all_declared)))
+            return None if not local_refs or not local_refs <= declared_before else call.args[0].id if isinstance(call.func, ast.Call) and len(call.args) == 1 and (not call.keywords) and isinstance(call.args[0], ast.Name) and (call.args[0].id in declared_before) else next(iter(local_refs)) if len(local_refs) == 1 else call.args[0].id if call.args and isinstance(call.args[0], ast.Name) and (call.args[0].id in declared_before) else None
         case _:
             return None
 
@@ -1483,32 +1084,15 @@ def _is_owned_singledispatch_handler(
 
 def _any_singledispatch_register_owner(statement: ast.stmt) -> str | None:
     """Return `owner` when `statement` is a top-level function decorated with `@owner.register(...)`."""
-
-    if not (
-        isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and statement.decorator_list
-    ):
+    if not (isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.decorator_list):
         return None
-    owners = {
-        owner
-        for dec in statement.decorator_list
-        if (owner := _register_decorator_owner(dec)) is not None
-    }
-    if len(owners) != 1:
-        return None
-    return next(iter(owners))
+    owners = {owner for dec in statement.decorator_list if (owner := _register_decorator_owner(dec)) is not None}
+    return None if len(owners) != 1 else next(iter(owners))
 
 
 def _singledispatch_register_owner(statement: ast.stmt) -> str | None:
     """Return `owner` when `statement` is `@owner.register(...) def _(...)`."""
-
-    if not (
-        isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and statement.name == "_"
-        and statement.decorator_list
-    ):
-        return None
-    return _any_singledispatch_register_owner(statement)
+    return None if not (isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == '_' and statement.decorator_list) else _any_singledispatch_register_owner(statement)
 
 
 def _contiguous_statement_runs(
@@ -1540,40 +1124,15 @@ def _is_main_guard_operand_pair(left: ast.expr, right: ast.expr) -> bool:
 
 def is_script_guard(statement: ast.stmt) -> bool:
     """`if __name__ == "__main__":`, what running the module as a script does."""
-
     test = statement.test if isinstance(statement, ast.If) else None
-    if not isinstance(test, ast.Compare):
-        return False
-    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
-        return False
-    return _is_main_guard_operand_pair(
-        test.left, test.comparators[0]
-    ) or _is_main_guard_operand_pair(test.comparators[0], test.left)
+    return False if not isinstance(test, ast.Compare) or len(test.ops) != 1 or (not isinstance(test.ops[0], ast.Eq)) else _is_main_guard_operand_pair(test.left, test.comparators[0]) or _is_main_guard_operand_pair(test.comparators[0], test.left)
 
 
 def stays_in_shell(statement: ast.stmt, *, first: bool) -> bool:
     """What a module emptied of its declarations may still hold and dissolve: its
     imports (guarded by a bare `if` included), a script guard, its docstring and
     `__all__`. Anything else would stop running once nothing imports the shell."""
-
-    if isinstance(statement, (ast.Import, ast.ImportFrom)) or is_script_guard(statement):
-        return True
-    if first and isinstance(statement, ast.Expr) and isinstance(
-        statement.value, ast.Constant
-    ) and isinstance(statement.value.value, str):
-        return True
-    if isinstance(statement, ast.Assign) and all(
-        isinstance(target, ast.Name) and target.id == "__all__"
-        for target in statement.targets
-    ):
-        return True
-    if ModuleOptionalImportBlock.is_optional_import_statement(statement):
-        return True
-    return (
-        isinstance(statement, ast.If)
-        and not statement.orelse
-        and all(isinstance(inner, ast.Import | ast.ImportFrom) for inner in statement.body)
-    )
+    return True if isinstance(statement, (ast.Import, ast.ImportFrom)) or is_script_guard(statement) or (first and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)) or (isinstance(statement, ast.Assign) and all((isinstance(target, ast.Name) and target.id == '__all__' for target in statement.targets))) or ModuleOptionalImportBlock.is_optional_import_statement(statement) else isinstance(statement, ast.If) and (not statement.orelse) and all((isinstance(inner, ast.Import | ast.ImportFrom) for inner in statement.body))
 
 
 def _carried_statement(statement: ast.stmt) -> bool:
@@ -1711,21 +1270,12 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
             for name, binding_statements in statements.items()
         }
 
-    def declaration_if_unambiguous(
-        self,
-        name: str,
-    ) -> SourceTopLevelDeclaration | None:
+    def declaration_if_unambiguous(self, name: str) -> SourceTopLevelDeclaration | None:
         declarations = self.declarations_by_name.get(name, ())
         if len(declarations) != 1:
             return None
         declaration = declarations[0]
-        if not all(
-            len(self.declarations_by_name.get(bound_name, ())) == 1
-            and self.binding_statements_by_name.get(bound_name, ()) == (declaration.node,)
-            for bound_name in declaration.bound_names
-        ) or not self._occupies_distinct_source_lines(declaration):
-            return None
-        return declaration
+        return None if not all((len(self.declarations_by_name.get(bound_name, ())) == 1 and self.binding_statements_by_name.get(bound_name, ()) == (declaration.node,) for bound_name in declaration.bound_names)) or not self._occupies_distinct_source_lines(declaration) else declaration
 
     @cached_property
     def named_singledispatch_handlers_by_owner(
@@ -1847,25 +1397,12 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
 
     def carrying(self, declaration: SourceTopLevelDeclaration) -> SourceTopLevelDeclaration:
         """`declaration` with the run of carried statements right after it, if any."""
-
         body = self.module.body
         claimed = self._claimed_companion_ids
         last = declaration.statements[-1]
-        after = next(index for index, statement in enumerate(body) if statement is last) + 1
-        carried = tuple(
-            takewhile(
-                lambda stmt: _carried_statement(stmt) and id(stmt) not in claimed,
-                body[after:],
-            )
-        )
-        if not carried:
-            return declaration
-        return CarryingSourceTopLevelDeclaration(
-            source_path=self.source_path,
-            node=declaration.node,
-            declaration=declaration,
-            carried=carried,
-        )
+        after = next((index for index, statement in enumerate(body) if statement is last)) + 1
+        carried = tuple(takewhile(lambda stmt: _carried_statement(stmt) and id(stmt) not in claimed, body[after:]))
+        return declaration if not carried else CarryingSourceTopLevelDeclaration(source_path=self.source_path, node=declaration.node, declaration=declaration, carried=carried)
 
     def required_declarations(
         self,
@@ -1912,33 +1449,27 @@ class _OptionalImportHandlerTypeVisitor(_OptionalImportErrorNameVisitor):
         self.valid = True
 
 
-class _OptionalImportBranchStmtVisitor(ast.NodeVisitor):
-    """Classify one statement inside an optional `try: import ...` block."""
+def _optional_import_branch_stmt_visitor(_root):
+    permitted = False
+    is_import = False
 
-    def __init__(self) -> None:
-        self.permitted = False
-        self.is_import = False
+    def _permit(node: ast.stmt) -> None:
+        nonlocal permitted
+        permitted = True
 
-    def visit_Import(self, node: ast.Import) -> None:
-        self.is_import = True
-        self.permitted = all(alias.name != "*" for alias in node.names)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.is_import = True
-        self.permitted = node.level == 0 and all(
-            alias.name != "*" for alias in node.names
-        )
-
-    def _permit(self, node: ast.stmt) -> None:
-        del node
-        self.permitted = True
-
-    visit_Assign = _permit
-    visit_AnnAssign = _permit
-    visit_FunctionDef = _permit
-    visit_AsyncFunctionDef = _permit
-    visit_ClassDef = _permit
-    visit_Pass = _permit
+    def _visit(_node):
+        nonlocal is_import, permitted
+        match _node:
+            case ast.Import() as node:
+                is_import = True
+                permitted = all((alias.name != '*' for alias in node.names))
+            case ast.ImportFrom() as node:
+                is_import = True
+                permitted = node.level == 0 and all((alias.name != '*' for alias in node.names))
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (permitted, is_import)
 
 
 def _optional_import_try_visitor_fn(_target: ast.AST) -> ast.Try | None:
@@ -1960,9 +1491,8 @@ def _catches_import_error_only(handler: ast.ExceptHandler) -> bool:
 def _inspect_optional_import_branch_stmt(statement: ast.stmt) -> tuple[bool, bool]:
     """Return `(permitted, is_import)` for one statement in a `try`/`except`/`else` branch."""
 
-    visitor = _OptionalImportBranchStmtVisitor()
-    visitor.visit(statement)
-    return visitor.permitted, visitor.is_import
+    _visitor_permitted, _visitor_is_import = _optional_import_branch_stmt_visitor(statement)
+    return _visitor_permitted, _visitor_is_import
 
 
 @dataclass(frozen=True)
@@ -1988,51 +1518,23 @@ class ModuleOptionalImportBlock:
         )
 
     @classmethod
-    def _matching_try_and_names(
-        cls,
-        statement: ast.stmt,
-    ) -> tuple[ast.Try, tuple[str, ...]] | None:
+    def _matching_try_and_names(cls, statement: ast.stmt) -> tuple[ast.Try, tuple[str, ...]] | None:
         _matcher_try_stmt = _optional_import_try_visitor_fn(statement)
         try_stmt = _matcher_try_stmt
         if try_stmt is None or not try_stmt.handlers or try_stmt.finalbody:
             return None
-        body_checks = tuple(
-            _inspect_optional_import_branch_stmt(inner) for inner in try_stmt.body
-        )
-        if not any(is_import for _, is_import in body_checks) or not all(
-            permitted for permitted, _ in body_checks
-        ):
+        body_checks = tuple((_inspect_optional_import_branch_stmt(inner) for inner in try_stmt.body))
+        if not any((is_import for _, is_import in body_checks)) or not all((permitted for permitted, _ in body_checks)) or (not all((_catches_import_error_only(handler) for handler in try_stmt.handlers))):
             return None
-        if not all(
-            _catches_import_error_only(handler) for handler in try_stmt.handlers
-        ):
-            return None
-        other_statements = (
-            *(inner for handler in try_stmt.handlers for inner in handler.body),
-            *try_stmt.orelse,
-        )
-        if not all(
-            _inspect_optional_import_branch_stmt(inner)[0]
-            for inner in other_statements
-        ):
+        other_statements = (*(inner for handler in try_stmt.handlers for inner in handler.body), *try_stmt.orelse)
+        if not all((_inspect_optional_import_branch_stmt(inner)[0] for inner in other_statements)):
             return None
         branch_statements = (*try_stmt.body, *other_statements)
-        bound_names = tuple(
-            dict.fromkeys(
-                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(branch_statements)
-            )
-        )
+        bound_names = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(branch_statements)))
         if not bound_names:
             return None
-        dependency_names = DeclarationDependencyProjection.from_declarations(
-            (try_stmt,)
-        ).names
-        unresolved = (
-            dependency_names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT
-        )
-        if unresolved:
-            return None
-        return try_stmt, bound_names
+        dependency_names = DeclarationDependencyProjection.from_declarations((try_stmt,)).names
+        return None if dependency_names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT else (try_stmt, bound_names)
 
     @classmethod
     def is_optional_import_statement(cls, statement: ast.stmt) -> bool:
@@ -2093,7 +1595,6 @@ def _single_binding_assign_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
                 _result = (name, value)
             return _result
         case _:
-            del node
             return None
 
 
@@ -2107,7 +1608,6 @@ class _OptionalImportCallProbe(ShallowAstNodeProbe):
         self._seen_constant = False
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        del node
         self._seen_constant = True
 
     def _is_constant_expr(self, expr: ast.expr) -> bool:
@@ -2192,9 +1692,7 @@ class ModuleLoggerDeclaration:
                 return None
 
     @staticmethod
-    def _optional_import_shape(
-        statements: tuple[ast.stmt, ...],
-    ) -> tuple[str, str, bool, str] | None:
+    def _optional_import_shape(statements: tuple[ast.stmt, ...]) -> tuple[str, str, bool, str] | None:
         if len(statements) != 1:
             return None
         matched = _single_binding_assign_probe(statements[0])
@@ -2203,14 +1701,7 @@ class ModuleLoggerDeclaration:
         bound_name, assigned_value = matched
         call_probe = _OptionalImportCallProbe()
         call_probe.visit(assigned_value)
-        if not call_probe.helper_name:
-            return None
-        return (
-            bound_name,
-            call_probe.helper_name,
-            call_probe.is_module_attr,
-            call_probe.call_source,
-        )
+        return None if not call_probe.helper_name else (bound_name, call_probe.helper_name, call_probe.is_module_attr, call_probe.call_source)
 
     @classmethod
     def is_logger_declaration_statements(
@@ -2334,30 +1825,12 @@ class SourceTopLevelSymbolMoveSelection:
         )
 
     @classmethod
-    def exact(
-        cls,
-        source_path: str,
-        module: ast.Module,
-        symbol_qualnames: Iterable[str],
-    ) -> SourceTopLevelSymbolMoveSelection:
-        declaration_index = SourceTopLevelDeclarationIndex(
-            source_path=source_path,
-            module=module,
-        )
+    def exact(cls, source_path: str, module: ast.Module, symbol_qualnames: Iterable[str]) -> SourceTopLevelSymbolMoveSelection:
+        declaration_index = SourceTopLevelDeclarationIndex(source_path=source_path, module=module)
         names = tuple(symbol_qualnames)
         declarations = declaration_index.required_declarations(names)
-        selected_names = frozenset(
-            bound_name
-            for declaration in declarations
-            for bound_name in declaration.bound_names
-        )
-        if ModuleSymbolTable.declared_names_of(module) <= selected_names:
-            return WholeModuleSymbolMoveSelection.of(declaration_index, declarations)
-        return cls(
-            source_path=source_path,
-            requested_declarations=declarations,
-            declarations=declarations,
-        )
+        selected_names = frozenset((bound_name for declaration in declarations for bound_name in declaration.bound_names))
+        return WholeModuleSymbolMoveSelection.of(declaration_index, declarations) if ModuleSymbolTable.declared_names_of(module) <= selected_names else cls(source_path=source_path, requested_declarations=declarations, declarations=declarations)
 
     @classmethod
     def dependency_closure(

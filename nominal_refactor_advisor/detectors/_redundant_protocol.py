@@ -9,60 +9,25 @@ Shares one `AstFreeCollectedFamily` per-module projection (`RedundantProtocolMod
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    path_outside_scope as _path_outside_scope,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, path_outside_scope as _path_outside_scope, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _CollapseAstProbe,
-    _SingleValueAstProbe,
-    _base_simple_name,
-    _declares_open_extension_attr,
-)
-from nominal_refactor_advisor.refactors.collapse_protocol import (
-    _AllExportFinder,
-    _AnyReferenceFinder,
-    _ContractBodyInspector,
-    _ThinModuleStatementProbe,
-    _StructuralSatisfierIndex,
-    _TopLevelClassCollector,
-    _is_protocol_class,
-    _minimal_inheritance_roots,
-    _mro_member_sets_for_class,
-    _structural_satisfiers,
-    evaluate_collapse_protocol_finding,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _SingleValueAstProbe, _base_simple_name, _declares_open_extension_attr
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _ThinModuleStatementProbe, _StructuralSatisfierIndex, _TopLevelClassCollector, _is_protocol_class, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -75,32 +40,10 @@ _PROTOCOL_BASE_NAME = "Protocol"
 _PROTECTED_FILENAMES = frozenset({"__init__.py", "__main__.py"})
 
 
-@dataclass(frozen=True, slots=True)
-class ProtocolDeclRecord(FastSlottedState):
-    """Per-class facts for a top-level `Protocol` declaration."""
-
-    qualname: str
-    simple_name: str
-    line: int
-    required_methods: frozenset[str]
-    required_attrs: frozenset[str]
-    is_generic: bool
-    has_same_module_ref: bool
-    is_thin_contract_module: bool
+ProtocolDeclRecord = declare_record('ProtocolDeclRecord', [('qualname', 'str'), ('simple_name', 'str'), ('line', 'int'), ('required_methods', 'frozenset[str]'), ('required_attrs', 'frozenset[str]'), ('is_generic', 'bool'), ('has_same_module_ref', 'bool'), ('is_thin_contract_module', 'bool')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class RedundantProtocolModuleProjection(FastSlottedState):
-    """AST-free per-module projection for P165 redundant-protocol detection."""
-
-    file_path: str
-    module_name: str
-    is_test: bool
-    imported_modules: frozenset[str]
-    imported_names_by_module: tuple[tuple[str, frozenset[str]], ...]
-    bare_imported_modules: frozenset[str]
-    referenced_names: frozenset[str]
-    protocols: tuple[ProtocolDeclRecord, ...]
+RedundantProtocolModuleProjection = declare_record('RedundantProtocolModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('imported_modules', 'frozenset[str]'), ('imported_names_by_module', 'tuple[tuple[str, frozenset[str]], ...]'), ('bare_imported_modules', 'frozenset[str]'), ('referenced_names', 'frozenset[str]'), ('protocols', 'tuple[ProtocolDeclRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
 class _ModuleNameAndImportCollector(ast.NodeVisitor):
@@ -115,12 +58,10 @@ class _ModuleNameAndImportCollector(ast.NodeVisitor):
 
     def _resolve_relative(self, node: ast.ImportFrom) -> str:
         if node.level == 0:
-            return node.module or ""
-        parts = self._module_name.split(".")
-        prefix = parts[: -node.level] if node.level <= len(parts) else []
-        if node.module:
-            return ".".join([*prefix, node.module])
-        return ".".join(prefix)
+            return node.module or ''
+        parts = self._module_name.split('.')
+        prefix = parts[:-node.level] if node.level <= len(parts) else []
+        return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -158,12 +99,7 @@ def _class_is_direct_protocol(node: ast.ClassDef) -> bool:
 
 
 def _class_is_generic_protocol(node: ast.ClassDef) -> bool:
-    if node.type_params:
-        return True
-    return any(
-        _subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, "Generic"}
-        for base in node.bases
-    )
+    return True if node.type_params else any((_subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, 'Generic'} for base in node.bases))
 
 
 def _module_only_declares_protocols(tree_mod: ast.Module, file_path: str) -> bool:
@@ -496,13 +432,7 @@ class RedundantProtocolDetector(
         return matches
 
     @staticmethod
-    def _unique_owner_symbol(
-        class_index: CompactClassFamilyIndex,
-        proto_sym: str,
-        proto: ProtocolDeclRecord,
-        explicit_descendants: Sequence[str],
-        get_satisfier_index: Callable[[], _StructuralSatisfierIndex],
-    ) -> str | None:
+    def _unique_owner_symbol(class_index: CompactClassFamilyIndex, proto_sym: str, proto: ProtocolDeclRecord, explicit_descendants: Sequence[str], get_satisfier_index: Callable[[], _StructuralSatisfierIndex]) -> str | None:
         if explicit_descendants:
             roots = _minimal_inheritance_roots(class_index, explicit_descendants)
             if len(roots) != 1:
@@ -511,55 +441,15 @@ class RedundantProtocolDetector(
             owner_lineage = frozenset((owner_sym, *class_index.descendant_symbols(owner_sym)))
             req_all = proto.required_methods | proto.required_attrs
             if len(req_all) >= 2 and proto.required_methods:
-                other_sats = [
-                    s
-                    for s in _structural_satisfiers(
-                        class_index,
-                        proto_sym,
-                        proto.required_methods,
-                        proto.required_attrs,
-                        satisfier_index=get_satisfier_index(),
-                    )
-                    if s not in owner_lineage
-                ]
-                if other_sats:
+                if [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage]:
                     return None
             return owner_sym
-
         req_all = proto.required_methods | proto.required_attrs
         if len(req_all) < 2 or not proto.required_methods:
             return None
-        satisfiers = _structural_satisfiers(
-            class_index,
-            proto_sym,
-            proto.required_methods,
-            proto.required_attrs,
-            satisfier_index=get_satisfier_index(),
-        )
+        satisfiers = _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())
         roots = _minimal_inheritance_roots(class_index, satisfiers)
-        if len(roots) != 1:
-            return None
-        return roots[0]
+        return None if len(roots) != 1 else roots[0]
 
 
-class RedundantProtocolFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P165 dead/single-owner Protocols."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[RedundantProtocolDetector], ...]:
-        return (RedundantProtocolDetector,)
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "collapsing a redundant protocol requires source context",
-                (NeededInput.PROOF,),
-            )
-        return evaluate_collapse_protocol_finding(self, finding, context)
+RedundantProtocolFindingRecipeSynthesizer = declare_member('RedundantProtocolFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (RedundantProtocolDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context))

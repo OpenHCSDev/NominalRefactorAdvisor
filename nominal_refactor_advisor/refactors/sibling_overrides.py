@@ -12,6 +12,7 @@ new intermediate base is declared to hold the member.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -23,107 +24,34 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    alias_names,
-    optional_values,
-    statement_start_line,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModuleSet,
-    ParsedModuleSetFact,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values, statement_start_line
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ParsedModuleSetFact, PythonSourcePathPolicy
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.class_body import ClassBodyDeclaration
-from nominal_refactor_advisor.class_index import (
-    PER_CLASS_NAMES,
-    ClassBodyDeclarationKind,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-)
+from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyDeclarationKind, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.class_references import ClassReferenceRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassBodySourceAuthority,
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceNodeSpan,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-    SourceTokenDelimiter,
-    TokenDelimiterScanState,
-)
-from nominal_refactor_advisor.codemod_statement_source import (
-    StatementDeletionSource,
-    StatementSource,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceInsertion, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement, SourceTokenDelimiter, TokenDelimiterScanState
+from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource, StatementSource
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.registration_facets import _direct_class_assignments
-from nominal_refactor_advisor.class_creation_store import (
-    ABSTRACT_HOOKS_META,
-    AUTO_REGISTER_META,
-)
-from nominal_refactor_advisor.refactors.class_creation import (
-    MroWalk,
-    declared_names,
-    resolve_constant_str_expr,
-    resolve_module_call_expr,
-)
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    ClassMemberMoveProofContext,
-)
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ClassReferenceSites,
-    DeclaredIntermediateBaseMixin,
-    KeptDocumentation,
-    OverlapClass,
-    RestatedDeclarations,
-    is_typing_self_qualified_name,
-    movable_members,
-    obsolete_import_edits,
-    require_static_c3,
-    required_name_imports,
-    source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    PrewarmTypeCheckerMixin,
-)
-from nominal_refactor_advisor.refactors.restated_overrides import (
-    HeaderAnnotationSlot,
-    HeaderSlotAligner,
-    MemberDeletionCreationProof,
-    NamespaceReaders,
-    RETURN_ANNOTATION_SLOT,
-    RestatedOverrideDeletion,
-    ReturnAnnotationSlot,
-    method_header_annotations,
-    next_binder,
-)
+from nominal_refactor_advisor.class_creation_store import ABSTRACT_HOOKS_META, AUTO_REGISTER_META
+from nominal_refactor_advisor.refactors.class_creation import MroWalk, declared_names, resolve_constant_str_expr, resolve_module_call_expr
+from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext
+from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, DeclaredIntermediateBaseMixin, KeptDocumentation, OverlapClass, RestatedDeclarations, is_typing_self_qualified_name, movable_members, obsolete_import_edits, require_static_c3, required_name_imports, source_rewrite_target
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.restated_overrides import HeaderAnnotationSlot, HeaderSlotAligner, MemberDeletionCreationProof, NamespaceReaders, RETURN_ANNOTATION_SLOT, RestatedOverrideDeletion, ReturnAnnotationSlot, method_header_annotations, next_binder
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
@@ -240,20 +168,11 @@ class SiblingOverrideCandidate:
         try:
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every sibling overrides `{self.declaring.qualname}.{self.name}` identically; `{self.home.qualname}` already exists to hold it once.').with_proved_operation(operation, context)
         except ValueError as error:
-            if bool(finding.metrics.picked_base):
-                return owner._evaluate_intermediate_base_recipe(finding, context, self)
-            return owner.stopped_evaluation(error)
+            return owner._evaluate_intermediate_base_recipe(finding, context, self) if bool(finding.metrics.picked_base) else owner.stopped_evaluation(error)
         return owner.executable_evaluation(recipe)
 
 
-@dataclass(frozen=True)
-class Override:
-    """One class's own declaration of a member some scanned ancestor declares."""
-
-    symbol: str
-    declaration: ClassBodyDeclaration
-    ordered: bool
-    """Whether the class's C3 order is proved."""
+Override = declare_record('Override', [('symbol', 'str'), ('declaration', 'ClassBodyDeclaration'), ('ordered', 'bool')])
 
 
 def _restates_next_binder(
@@ -358,98 +277,34 @@ def _every_non_answering_descendant_is_abstract(
     return True
 
 
-def _no_intervening_binder_to_home(
-    verdicts: ClassOverlapVerdicts,
-    answering: frozenset[str],
-    home: str,
-    name: str,
-) -> bool:
+def _no_intervening_binder_to_home(verdicts: ClassOverlapVerdicts, answering: frozenset[str], home: str, name: str) -> bool:
     """Whether no class sits between any answering sibling and `home` binding `name`."""
-
     for symbol in answering:
         try:
             order = verdicts.linearized(symbol)
         except NeedsInput:
             return False
-        if home not in order:
-            return False
-        if next_binder(verdicts, order[1 : order.index(home)], name) is not None:
+        if home not in order or next_binder(verdicts, order[1:order.index(home)], name) is not None:
             return False
     return True
 
 
-def _shared_direct_parent(
-    verdicts: ClassOverlapVerdicts,
-    declaring: str,
-    answering_symbols: tuple[str, ...],
-) -> str | None:
+def _shared_direct_parent(verdicts: ClassOverlapVerdicts, declaring: str, answering_symbols: tuple[str, ...]) -> str | None:
     """Deepest scanned direct base shared by every answering class at or beneath `declaring`."""
-
     if not answering_symbols:
         return None
     index = verdicts.class_index
     first_bases = index.classes_by_symbol[answering_symbols[0]].resolved_base_symbols
-    shared_direct = [
-        symbol
-        for symbol in first_bases
-        if symbol in index.classes_by_symbol
-        and (
-            symbol == declaring
-            or declaring in index.ancestor_symbols(symbol)
-        )
-        and all(
-            symbol in index.classes_by_symbol[child].resolved_base_symbols
-            for child in answering_symbols
-        )
-    ]
-    if not shared_direct:
-        return None
-    return max(
-        shared_direct,
-        key=lambda sym: (len(index.ancestor_symbols(sym)), sym),
-    )
+    shared_direct = [symbol for symbol in first_bases if symbol in index.classes_by_symbol and (symbol == declaring or declaring in index.ancestor_symbols(symbol)) and all((symbol in index.classes_by_symbol[child].resolved_base_symbols for child in answering_symbols))]
+    return None if not shared_direct else max(shared_direct, key=lambda sym: (len(index.ancestor_symbols(sym)), sym))
 
 
-def _home_for(
-    verdicts: ClassOverlapVerdicts,
-    declaring: str,
-    name: str,
-    answering: frozenset[str],
-    otherwise: frozenset[str],
-    unanswered: bool,
-) -> str | None:
+def _home_for(verdicts: ClassOverlapVerdicts, declaring: str, name: str, answering: frozenset[str], otherwise: frozenset[str], unanswered: bool) -> str | None:
     """The existing class the shared answer belongs on, if one exists."""
-
-    index, bodies = verdicts.class_index, verdicts.bodies
-    shared = frozenset.intersection(
-        *(frozenset(index.ancestor_symbols(symbol)) for symbol in answering)
-    )
-    beneath = [
-        symbol
-        for symbol in shared
-        if symbol in bodies.declarations_by_symbol
-        and declaring in index.ancestor_symbols(symbol)
-        and name not in bodies.declarations_of(symbol)
-        and not any(symbol in index.ancestor_symbols(other) for other in otherwise)
-        and _every_non_answering_descendant_is_abstract(verdicts, symbol, answering, name)
-        and _no_intervening_binder_to_home(verdicts, answering, symbol, name)
-    ]
-    if beneath:
-        return max(
-            beneath, key=lambda symbol: (len(index.ancestor_symbols(symbol)), symbol)
-        )
-    if (
-        not otherwise
-        and (
-            unanswered
-            or _every_non_answering_descendant_is_abstract(
-                verdicts, declaring, answering, name
-            )
-        )
-        and _no_intervening_binder_to_home(verdicts, answering, declaring, name)
-    ):
-        return declaring
-    return None
+    index, bodies = (verdicts.class_index, verdicts.bodies)
+    shared = frozenset.intersection(*(frozenset(index.ancestor_symbols(symbol)) for symbol in answering))
+    beneath = [symbol for symbol in shared if symbol in bodies.declarations_by_symbol and declaring in index.ancestor_symbols(symbol) and (name not in bodies.declarations_of(symbol)) and (not any((symbol in index.ancestor_symbols(other) for other in otherwise))) and _every_non_answering_descendant_is_abstract(verdicts, symbol, answering, name) and _no_intervening_binder_to_home(verdicts, answering, symbol, name)]
+    return max(beneath, key=lambda symbol: (len(index.ancestor_symbols(symbol)), symbol)) if beneath else declaring if not otherwise and (unanswered or _every_non_answering_descendant_is_abstract(verdicts, declaring, answering, name)) and _no_intervening_binder_to_home(verdicts, answering, declaring, name) else None
 
 
 @ScanCache.cached
@@ -616,74 +471,26 @@ def _merge_nearest_sibling_candidates(
     )
 
 
-def sibling_override_candidates(
-    verdicts: ClassOverlapVerdicts,
-) -> tuple[SiblingOverrideCandidate, ...]:
+def sibling_override_candidates(verdicts: ClassOverlapVerdicts) -> tuple[SiblingOverrideCandidate, ...]:
     """Every inherited member overridden identically by two or more independent siblings."""
-
-    index, bodies = verdicts.class_index, verdicts.bodies
-    settled_key = not any(
-        p.has_unsettled_field_declarations for p in verdicts.projections
-    )
+    index, bodies = (verdicts.class_index, verdicts.bodies)
+    settled_key = not any((p.has_unsettled_field_declarations for p in verdicts.projections))
     if ScanCache.active() is not None:
         slots = _base_sibling_override_slots()
         base_entry = slots.get(settled_key)
         if base_entry is not None:
-            (
-                base_projs,
-                base_index,
-                base_overrides_by_symbol,
-                base_candidates_by_declaring,
-            ) = base_entry
+            base_projs, base_index, base_overrides_by_symbol, base_candidates_by_declaring = base_entry
             base_by_path = {p.file_path: p for p in base_projs}
             cur_projs = tuple(verdicts.projections)
             cur_by_path = {p.file_path: p for p in cur_projs}
-            changed = tuple(
-                p for p in cur_projs if base_by_path.get(p.file_path) is not p
-            )
-            removed = tuple(
-                p for path, p in base_by_path.items() if path not in cur_by_path
-            )
+            changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
+            removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
             if len(changed) + len(removed) <= 64:
-                old_by_sym = {
-                    c.symbol: c
-                    for p in (
-                        *(
-                            base_by_path[p.file_path]
-                            for p in changed
-                            if p.file_path in base_by_path
-                        ),
-                        *removed,
-                    )
-                    for c in p.classes
-                }
+                old_by_sym = {c.symbol: c for p in (*(base_by_path[p.file_path] for p in changed if p.file_path in base_by_path), *removed) for c in p.classes}
                 new_by_sym = {c.symbol: c for p in changed for c in p.classes}
 
                 def _so_sig(c: CompactIndexedClass) -> tuple[object, ...]:
-                    return (
-                        c.base_references,
-                        c.base_references_are_complete,
-                        c.resolved_base_symbols,
-                        c.declared_base_names,
-                        c.mro_bases_are_static,
-                        c.star_resolution,
-                        c.abstract_method_names,
-                        c.metaclass_names,
-                        tuple(
-                            (
-                                d.kind,
-                                d.name,
-                                d.digest,
-                                d.bindings,
-                                d.deferred,
-                                d.unbound,
-                                d.field_declaration,
-                                d.reads_its_class,
-                            )
-                            for d in c.body_declarations
-                        ),
-                    )
-
+                    return (c.base_references, c.base_references_are_complete, c.resolved_base_symbols, c.declared_base_names, c.mro_bases_are_static, c.star_resolution, c.abstract_method_names, c.metaclass_names, tuple(((d.kind, d.name, d.digest, d.bindings, d.deferred, d.unbound, d.field_declaration, d.reads_its_class) for d in c.body_declarations)))
                 semantically_changed: set[str] = set()
                 line_shifted_syms: dict[str, CompactIndexedClass] = {}
                 for sym in old_by_sym.keys() | new_by_sym.keys():
@@ -691,10 +498,7 @@ def sibling_override_candidates(
                     new_c = new_by_sym.get(sym)
                     if old_c is None or new_c is None or _so_sig(old_c) != _so_sig(new_c):
                         semantically_changed.add(sym)
-                    elif old_c.line != new_c.line or any(
-                        od.line != nd.line
-                        for od, nd in zip(old_c.body_declarations, new_c.body_declarations)
-                    ):
+                    elif old_c.line != new_c.line or any((od.line != nd.line for od, nd in zip(old_c.body_declarations, new_c.body_declarations))):
                         line_shifted_syms[sym] = new_c
                 affected_symbols: set[str] = set(semantically_changed)
                 for sym in semantically_changed:
@@ -709,52 +513,25 @@ def sibling_override_candidates(
                         affected_symbols.add(sym)
                         for anc, _name, _ov in base_overrides_by_symbol[sym]:
                             affected_declarers.add(anc)
-                candidates_by_declaring: dict[
-                    str,
-                    tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...],
-                ] = {}
+                candidates_by_declaring: dict[str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...]] = {}
                 for decl, entries in base_candidates_by_declaring.items():
                     if decl not in bodies.declarations_by_symbol or decl in affected_declarers:
                         continue
                     if decl in line_shifted_syms:
                         new_decl = line_shifted_syms[decl]
-                        entries = tuple(
-                            (key, replace(cand, declaring=new_decl))
-                            for key, cand in entries
-                        )
-                    elif any(
-                        cand.home is not None and cand.home.symbol in line_shifted_syms
-                        for _key, cand in entries
-                    ):
-                        entries = tuple(
-                            (
-                                key,
-                                (
-                                    replace(cand, home=line_shifted_syms[cand.home.symbol])
-                                    if cand.home is not None
-                                    and cand.home.symbol in line_shifted_syms
-                                    else cand
-                                ),
-                            )
-                            for key, cand in entries
-                        )
+                        entries = tuple(((key, replace(cand, declaring=new_decl)) for key, cand in entries))
+                    elif any((cand.home is not None and cand.home.symbol in line_shifted_syms for _key, cand in entries)):
+                        entries = tuple(((key, replace(cand, home=line_shifted_syms[cand.home.symbol]) if cand.home is not None and cand.home.symbol in line_shifted_syms else cand) for key, cand in entries))
                     candidates_by_declaring[decl] = entries
-                # Gather overrides for affected_declarers only, reusing cached
-                # per-symbol overrides for unchanged descendants.
                 relevant_descendants: set[str] = set()
                 for decl in affected_declarers:
                     if decl in bodies.declarations_by_symbol:
                         relevant_descendants.update(index.descendant_symbols(decl))
-                overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = (
-                    defaultdict(lambda: defaultdict(list))
-                )
+                overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = defaultdict(lambda: defaultdict(list))
                 for sym in relevant_descendants:
                     if sym not in bodies.declarations_by_symbol:
                         continue
-                    if sym in affected_symbols:
-                        sym_overrides = _symbol_overrides(verdicts, sym)
-                    else:
-                        sym_overrides = base_overrides_by_symbol.get(sym, ())
+                    sym_overrides = _symbol_overrides(verdicts, sym) if sym in affected_symbols else base_overrides_by_symbol.get(sym, ())
                     for ancestor, name, ov in sym_overrides:
                         if ancestor in affected_declarers:
                             overriding_by_decl[ancestor][name].append(ov)
@@ -763,20 +540,15 @@ def sibling_override_candidates(
                     if entries:
                         candidates_by_declaring[decl] = entries
                 return _merge_nearest_sibling_candidates(index, candidates_by_declaring)
-
     overrides_by_symbol: dict[str, tuple[tuple[str, str, Override], ...]] = {}
-    overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+    overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = defaultdict(lambda: defaultdict(list))
     for symbol in bodies.declarations_by_symbol:
         sym_overrides = _symbol_overrides(verdicts, symbol)
         if sym_overrides:
             overrides_by_symbol[symbol] = sym_overrides
             for ancestor, name, ov in sym_overrides:
                 overriding_by_decl[ancestor][name].append(ov)
-    candidates_by_declaring: dict[
-        str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...]
-    ] = {}
+    candidates_by_declaring: dict[str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...]] = {}
     for declaring, by_name in overriding_by_decl.items():
         entries = _candidates_for_declaring(verdicts, declaring, by_name)
         if entries:
@@ -784,65 +556,35 @@ def sibling_override_candidates(
     if ScanCache.active() is not None:
         slots = _base_sibling_override_slots()
         if settled_key not in slots:
-            slots[settled_key] = (
-                tuple(verdicts.projections),
-                index,
-                overrides_by_symbol,
-                candidates_by_declaring,
-            )
+            slots[settled_key] = (tuple(verdicts.projections), index, overrides_by_symbol, candidates_by_declaring)
     return _merge_nearest_sibling_candidates(index, candidates_by_declaring)
 
 
-def focused_sibling_override_candidates(
-    verdicts: ClassOverlapVerdicts,
-    target_symbols: frozenset[str],
-) -> tuple[SiblingOverrideCandidate, ...]:
+def focused_sibling_override_candidates(verdicts: ClassOverlapVerdicts, target_symbols: frozenset[str]) -> tuple[SiblingOverrideCandidate, ...]:
     """Compute `sibling_override_candidates` touching `target_symbols` without scanning unrelated families."""
-
-    index, bodies = verdicts.class_index, verdicts.bodies
-    target_declarers = frozenset(
-        ancestor
-        for sym in target_symbols
-        if sym in bodies.declarations_by_symbol
-        for ancestor in index.ancestor_symbols(sym)
-        if ancestor in bodies.declarations_by_symbol
-    )
+    index, bodies = (verdicts.class_index, verdicts.bodies)
+    target_declarers = frozenset((ancestor for sym in target_symbols if sym in bodies.declarations_by_symbol for ancestor in index.ancestor_symbols(sym) if ancestor in bodies.declarations_by_symbol))
     if not target_declarers:
         return ()
     relevant_descendants: set[str] = set()
     for decl in target_declarers:
         relevant_descendants.update(index.descendant_symbols(decl))
-    overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+    overriding_by_decl: defaultdict[str, defaultdict[str, list[Override]]] = defaultdict(lambda: defaultdict(list))
     for sym in relevant_descendants:
         if sym not in bodies.declarations_by_symbol:
             continue
         for ancestor, name, ov in _symbol_overrides(verdicts, sym):
             if ancestor in target_declarers:
                 overriding_by_decl[ancestor][name].append(ov)
-    candidates_by_declaring: dict[
-        str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...]
-    ] = {}
+    candidates_by_declaring: dict[str, tuple[tuple[tuple[str, frozenset[str]], SiblingOverrideCandidate], ...]] = {}
     for declaring, by_name in overriding_by_decl.items():
-        filtered_by_name = {
-            name: overrides
-            for name, overrides in by_name.items()
-            if len(overrides) >= 2
-            and any(ov.symbol in target_symbols for ov in overrides)
-        }
+        filtered_by_name = {name: overrides for name, overrides in by_name.items() if len(overrides) >= 2 and any((ov.symbol in target_symbols for ov in overrides))}
         if not filtered_by_name:
             continue
         entries = _candidates_for_declaring(verdicts, declaring, filtered_by_name)
         if entries:
             candidates_by_declaring[declaring] = entries
-    if not candidates_by_declaring:
-        return ()
-    return tuple(
-        candidate
-        for candidate in _merge_nearest_sibling_candidates(index, candidates_by_declaring)
-        if any(indexed.symbol in target_symbols for indexed, _line in candidate.answering)
-    )
+    return () if not candidates_by_declaring else tuple((candidate for candidate in _merge_nearest_sibling_candidates(index, candidates_by_declaring) if any((indexed.symbol in target_symbols for indexed, _line in candidate.answering))))
 
 
 def _is_property_statement(statement: ast.stmt) -> bool:
@@ -859,65 +601,35 @@ def _is_property_statement(statement: ast.stmt) -> bool:
 
 def _self_return_form(spelling: str, class_name: str) -> str | None:
     """Map a sibling's self-typed return annotation to `Self` or `Self | None`."""
-
-    if spelling in (class_name, "Self", "typing.Self"):
-        return "Self"
-    if spelling in (
-        f"{class_name} | None",
-        f"None | {class_name}",
-        "Self | None",
-        "None | Self",
-        "typing.Self | None",
-        "None | typing.Self",
-    ):
-        return "Self | None"
-    return None
+    return 'Self' if spelling in (class_name, 'Self', 'typing.Self') else 'Self | None' if spelling in (f'{class_name} | None', f'None | {class_name}', 'Self | None', 'None | Self', 'typing.Self | None', 'None | typing.Self') else None
 
 
-def _canonical_annotation_symbol(
-    snapshot: CodemodSourceSnapshot,
-    qualified_name: str,
-) -> str:
-    verdicts = snapshot.class_overlap_verdicts
-    ancestor = verdicts.ancestor(qualified_name)
-    if ancestor is not None:
-        return ancestor.symbol
-    return qualified_name
+def _canonical_annotation_symbol(snapshot: CodemodSourceSnapshot, qualified_name: str) -> str:
+    ancestor = snapshot.class_overlap_verdicts.ancestor(qualified_name)
+    return ancestor.symbol if ancestor is not None else qualified_name
 
 
-def _aligned_supertype_annotation(
-    snapshot: CodemodSourceSnapshot,
-    children: tuple[OverlapClass, ...],
-    annotations_by_index: list[dict[HeaderAnnotationSlot, str]],
-    slot: HeaderAnnotationSlot,
-) -> str | None:
+def _aligned_supertype_annotation(snapshot: CodemodSourceSnapshot, children: tuple[OverlapClass, ...], annotations_by_index: list[dict[HeaderAnnotationSlot, str]], slot: HeaderAnnotationSlot) -> str | None:
     """Return a sibling's annotation that is a supertype of every other sibling's
     annotation on `slot` (either `object`, or a scanned/installed class ancestor of all
     other siblings' types): contravariantly sound for parameters and covariantly sound
     for returns."""
-
-    annotated = [
-        (children[index], slot_map[slot])
-        for index, slot_map in enumerate(annotations_by_index)
-        if slot in slot_map
-    ]
-    if any(spelling == "object" for _child, spelling in annotated):
-        return "object"
+    annotated = [(children[index], slot_map[slot]) for index, slot_map in enumerate(annotations_by_index) if slot in slot_map]
+    if any((spelling == 'object' for _child, spelling in annotated)):
+        return 'object'
     bindings = snapshot.module_binding_proof
     verdicts = snapshot.class_overlap_verdicts
     class_index = verdicts.class_index
     resolved: list[tuple[str, str]] = []
     for child, spelling in annotated:
         try:
-            expr = ast.parse(spelling, mode="eval").body
+            expr = ast.parse(spelling, mode='eval').body
         except SyntaxError:
             return None
         if not isinstance(expr, (ast.Name, ast.Attribute)):
             return None
         parsed = snapshot.parsed_module_for_source_path(child.file_path)
-        witness = bindings.reference_or_builtin_witness_at(
-            parsed, expr, line=child.node.lineno
-        )
+        witness = bindings.reference_or_builtin_witness_at(parsed, expr, line=child.node.lineno)
         if witness is None:
             return None
         symbol = _canonical_annotation_symbol(snapshot, witness.qualified_name)
@@ -926,19 +638,13 @@ def _aligned_supertype_annotation(
         resolved.append((symbol, spelling))
 
     def _is_ancestor(candidate_sym: str, other_sym: str) -> bool:
-        if other_sym == candidate_sym:
-            return True
-        if other_sym in class_index.classes_by_symbol and candidate_sym in class_index.ancestor_symbols(other_sym):
+        if other_sym == candidate_sym or (other_sym in class_index.classes_by_symbol and candidate_sym in class_index.ancestor_symbols(other_sym)):
             return True
         try:
             return candidate_sym in verdicts.linearized(other_sym)
         except NeedsInput:
             return False
-
-    for candidate_sym, candidate_spelling in resolved:
-        if all(_is_ancestor(candidate_sym, other_sym) for other_sym, _other_spelling in resolved):
-            return candidate_spelling
-    return None
+    return next((candidate_spelling for candidate_sym, candidate_spelling in resolved if all((_is_ancestor(candidate_sym, other_sym) for other_sym, _other_spelling in resolved))), None)
 
 
 class _SiblingHeaderSlotAligner(HeaderSlotAligner):
@@ -1132,18 +838,8 @@ class HeaderAnnotationPlan:
         written = StatementSource(source=patched, node=stmt).member_source(indentation)
         return ((written if keeps else first.undocumented(patched, stmt, written), True),)
 
-    def extra_imports(
-        self, destination_file_path: str, rationale: str
-    ) -> tuple[ModuleImportMutation, ...]:
-        if not self.imports_typing_self:
-            return ()
-        return (
-            ModuleImportMutation.from_source(
-                file_path=destination_file_path,
-                import_source="from typing import Self",
-                rationale=rationale,
-            ),
-        )
+    def extra_imports(self, destination_file_path: str, rationale: str) -> tuple[ModuleImportMutation, ...]:
+        return () if not self.imports_typing_self else (ModuleImportMutation.from_source(file_path=destination_file_path, import_source='from typing import Self', rationale=rationale),)
 
 
 def _insert_return_annotation_before_colon(source: str, return_annotation: str) -> str:
@@ -1184,25 +880,10 @@ class HomePlacement(ABC):
     ) -> SourceTextSpanReplacement:
         raise NotImplementedError
 
-    def lifted_statements_for_imports(
-        self,
-        home: OverlapClass,
-        first: RestatedDeclarations,
-        annotation_plan: HeaderAnnotationPlan,
-    ) -> tuple[ast.stmt, ...]:
-        del home
-        return annotation_plan.rewritten_statements(
-            first.statements, strip_typing_self=True
-        )
+    def lifted_statements_for_imports(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan) -> tuple[ast.stmt, ...]:
+        return annotation_plan.rewritten_statements(first.statements, strip_typing_self=True)
 
-    def effective_extra_imports(
-        self,
-        home: OverlapClass,
-        first: RestatedDeclarations,
-        annotation_plan: HeaderAnnotationPlan,
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        del first
+    def effective_extra_imports(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan, rationale: str) -> tuple[ModuleImportMutation, ...]:
         return annotation_plan.extra_imports(home.file_path, rationale)
 
     @abstractmethod
@@ -1220,28 +901,11 @@ class HomePlacement(ABC):
 class InsertIntoHome(HomePlacement):
     """Insert the lifted member into an intermediate ancestor that does not bind it yet."""
 
-    def replacement(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        home: OverlapClass,
-        first: RestatedDeclarations,
-        documentation: KeptDocumentation,
-        annotation_plan: HeaderAnnotationPlan = HeaderAnnotationPlan(),
-    ) -> SourceTextSpanReplacement:
-        home_source = snapshot.sources_by_file_path[home.file_path]
-        body = ClassBodySourceAuthority(home.node, home_source)
-        return body.declaration_block_replacement(
-            annotation_plan.member_sources(snapshot, first, body.indentation, documentation)
-        )
+    def replacement(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, first: RestatedDeclarations, documentation: KeptDocumentation, annotation_plan: HeaderAnnotationPlan=HeaderAnnotationPlan()) -> SourceTextSpanReplacement:
+        body = ClassBodySourceAuthority(home.node, snapshot.sources_by_file_path[home.file_path])
+        return body.declaration_block_replacement(annotation_plan.member_sources(snapshot, first, body.indentation, documentation))
 
-    def obsolete_home_edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        home: OverlapClass,
-        lifted_statements: tuple[ast.stmt, ...],
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del snapshot, home, lifted_statements, rationale
+    def obsolete_home_edits(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, lifted_statements: tuple[ast.stmt, ...], rationale: str) -> tuple[NominalSourceEdit, ...]:
         return ()
 
 
@@ -1263,29 +927,15 @@ class ReplaceHomeStub(HomePlacement):
             and first.statements[0].targets[0].id == self.stub.target.id
         )
 
-    def _preserves_method_return_stub(
-        self,
-        home: OverlapClass,
-        first: RestatedDeclarations,
-        annotation_plan: HeaderAnnotationPlan,
-    ) -> bool:
-        if not (
-            isinstance(self.stub, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and self.stub.returns is not None
-            and len(first.statements) == 1
-            and isinstance(first.statements[0], (ast.FunctionDef, ast.AsyncFunctionDef))
-        ):
+    def _preserves_method_return_stub(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan) -> bool:
+        if not (isinstance(self.stub, (ast.FunctionDef, ast.AsyncFunctionDef)) and self.stub.returns is not None and (len(first.statements) == 1) and isinstance(first.statements[0], (ast.FunctionDef, ast.AsyncFunctionDef))):
             return False
         stub_ret = ast.unparse(self.stub.returns)
         override_ret = dict(annotation_plan.overrides).get(RETURN_ANNOTATION_SLOT)
         if override_ret is not None:
-            if _self_return_form(stub_ret, home.node.name) == override_ret:
-                return False
-            return override_ret != stub_ret
+            return False if _self_return_form(stub_ret, home.node.name) == override_ret else override_ret != stub_ret
         stmt = first.statements[0]
-        if stmt.returns is None:
-            return True
-        return ast.unparse(stmt.returns) != stub_ret
+        return True if stmt.returns is None else ast.unparse(stmt.returns) != stub_ret
 
     def lifted_statements_for_imports(
         self,
@@ -1302,16 +952,8 @@ class ReplaceHomeStub(HomePlacement):
         copied.returns = None
         return (copied,)
 
-    def effective_extra_imports(
-        self,
-        home: OverlapClass,
-        first: RestatedDeclarations,
-        annotation_plan: HeaderAnnotationPlan,
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        if self._preserves_method_return_stub(home, first, annotation_plan):
-            return ()
-        return annotation_plan.extra_imports(home.file_path, rationale)
+    def effective_extra_imports(self, home: OverlapClass, first: RestatedDeclarations, annotation_plan: HeaderAnnotationPlan, rationale: str) -> tuple[ModuleImportMutation, ...]:
+        return () if self._preserves_method_return_stub(home, first, annotation_plan) else annotation_plan.extra_imports(home.file_path, rationale)
 
     def replacement(
         self,
@@ -1373,61 +1015,25 @@ class ReplaceHomeStub(HomePlacement):
             replacement_source=rendered,
         )
 
-    def _rendered_replacement(
-        self,
-        home_source: str,
-        indentation: str,
-        first: RestatedDeclarations,
-        member_sources: tuple[tuple[str, bool], ...],
-    ) -> str:
-        # Preserve an unvalued contract annotation (e.g. `kind: ClassVar[type]`) when
-        # replacing it with a plain assignment (`kind = Export`), so dataclass/type
-        # checkers keep the ClassVar or declared type contract.
+    def _rendered_replacement(self, home_source: str, indentation: str, first: RestatedDeclarations, member_sources: tuple[tuple[str, bool], ...]) -> str:
         if self._preserves_ann_assign_stub(first):
             assert isinstance(self.stub, ast.AnnAssign)
             assert isinstance(self.stub.target, ast.Name)
             assert isinstance(first.statements[0], ast.Assign)
             stub_line = home_source.splitlines(keepends=True)[self.stub.lineno - 1]
-            newline = "\r\n" if stub_line.endswith("\r\n") else "\n"
-            annotation = ast.unparse(self.stub.annotation)
-            value = ast.unparse(first.statements[0].value)
-            extras = "".join(text for text, _is_fn in member_sources[1:])
-            return f"{indentation}{self.stub.target.id}: {annotation} = {value}{newline}{extras}"
-        return "".join(text for text, _is_fn in member_sources)
+            newline = '\r\n' if stub_line.endswith('\r\n') else '\n'
+            return f"{indentation}{self.stub.target.id}: {ast.unparse(self.stub.annotation)} = {ast.unparse(first.statements[0].value)}{newline}{''.join((text for text, _is_fn in member_sources[1:]))}"
+        return ''.join((text for text, _is_fn in member_sources))
 
-    def obsolete_home_edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        home: OverlapClass,
-        lifted_statements: tuple[ast.stmt, ...],
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def obsolete_home_edits(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, lifted_statements: tuple[ast.stmt, ...], rationale: str) -> tuple[NominalSourceEdit, ...]:
         kept_nodes: list[ast.AST] = list(lifted_statements)
         if isinstance(self.stub, ast.AnnAssign) and self.stub.value is None:
             kept_nodes.append(self.stub.annotation)
-        elif (
-            isinstance(self.stub, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and self.stub.returns is not None
-        ):
+        elif isinstance(self.stub, (ast.FunctionDef, ast.AsyncFunctionDef)) and self.stub.returns is not None:
             kept_nodes.append(self.stub.returns)
-        lifted_names = {
-            node.id
-            for statement in kept_nodes
-            for node in ast.walk(statement)
-            if isinstance(node, ast.Name)
-        }
-        dropped_loads = tuple(
-            node
-            for node in ast.walk(self.stub)
-            if isinstance(node, ast.Name)
-            and isinstance(node.ctx, ast.Load)
-            and node.id not in lifted_names
-        )
-        if dropped_loads:
-            return obsolete_import_edits(
-                snapshot, home.file_path, dropped_loads, rationale
-            )
-        return ()
+        lifted_names = {node.id for statement in kept_nodes for node in ast.walk(statement) if isinstance(node, ast.Name)}
+        dropped_loads = tuple((node for node in ast.walk(self.stub) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id not in lifted_names)))
+        return obsolete_import_edits(snapshot, home.file_path, dropped_loads, rationale) if dropped_loads else ()
 
 
 @dataclass(frozen=True)
@@ -1859,73 +1465,24 @@ class SiblingOverrideLift(SiblingOverrideMove):
                     NeededInput.PROOF,
                 )
 
-    def edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         home = self.home
         first = self.lifted_restatement
         documentation = KeptDocumentation(self.children, first.deleted_names)
         rationale = documentation.rationale(rationale)
-        home_source = snapshot.sources_by_file_path[home.file_path]
-        body = ClassBodySourceAuthority(home.node, home_source)
-        home_replacement = self.placement.replacement(
-            snapshot, home, first, documentation, self.annotation_plan
-        )
-        home_edits: list[NominalSourceEdit] = [
-            *body.geometry.physical_edits(
-                file_path=home.file_path,
-                replacements=(home_replacement,),
-                rationale=rationale,
-            ),
-            *required_name_imports(
-                snapshot,
-                self.placement.lifted_statements_for_imports(
-                    home, first, self.annotation_plan
-                ),
-                first.restating,
-                home,
-                rationale,
-            ),
-            *self.placement.effective_extra_imports(
-                home, first, self.annotation_plan, rationale
-            ),
-            *self.placement.obsolete_home_edits(
-                snapshot,
-                home,
-                self.annotation_plan.rewritten_statements(first.statements),
-                rationale,
-            ),
-        ]
+        body = ClassBodySourceAuthority(home.node, snapshot.sources_by_file_path[home.file_path])
+        home_replacement = self.placement.replacement(snapshot, home, first, documentation, self.annotation_plan)
+        home_edits: list[NominalSourceEdit] = [*body.geometry.physical_edits(file_path=home.file_path, replacements=(home_replacement,), rationale=rationale), *required_name_imports(snapshot, self.placement.lifted_statements_for_imports(home, first, self.annotation_plan), first.restating, home, rationale), *self.placement.effective_extra_imports(home, first, self.annotation_plan, rationale), *self.placement.obsolete_home_edits(snapshot, home, self.annotation_plan.rewritten_statements(first.statements), rationale)]
         for restatement in self.restated:
             child = restatement.restating
-            deletion = StatementDeletionSource(
-                source=snapshot.sources_by_file_path[child.file_path],
-                node=child.node,
-                file_path=child.file_path,
-            )
-            home_edits.extend(
-                deletion.physical_edits(
-                    file_path=child.file_path,
-                    replacements=deletion.replacements_for_statements(
-                        restatement.written_statements
-                    ),
-                    rationale=rationale,
-                )
-            )
+            deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[child.file_path], node=child.node, file_path=child.file_path)
+            home_edits.extend(deletion.physical_edits(file_path=child.file_path, replacements=deletion.replacements_for_statements(restatement.written_statements), rationale=rationale))
             if child.file_path != home.file_path:
-                home_edits.extend(
-                    obsolete_import_edits(
-                        snapshot, child.file_path, restatement.statements, rationale
-                    )
-                )
+                home_edits.extend(obsolete_import_edits(snapshot, child.file_path, restatement.statements, rationale))
         return tuple(home_edits)
 
     def rationale(self) -> str:
-        siblings = ", ".join(f"`{child.qualname}`" for child in self.children)
-        return (
-            f"Lifts `{self.candidate.name}` onto `{self.home.qualname}` and deletes "
-            f"the identical sibling copies from {siblings}."
-        )
+        return f"Lifts `{self.candidate.name}` onto `{self.home.qualname}` and deletes the identical sibling copies from {', '.join((f'`{child.qualname}`' for child in self.children))}."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2042,19 +1599,11 @@ def _is_none_literal(expr: ast.AST) -> bool:
     return probe.is_none
 
 
-def _call_arg_expr(
-    call_node: ast.Call,
-    keywords: CallKeywords,
-    *,
-    name: str,
-    position: int,
-) -> ast.expr | None:
+def _call_arg_expr(call_node: ast.Call, keywords: CallKeywords, *, name: str, position: int) -> ast.expr | None:
     for entry in keywords.named:
         if entry.name == name:
             return entry.value
-    if len(call_node.args) > position:
-        return call_node.args[position]
-    return None
+    return call_node.args[position] if len(call_node.args) > position else None
 
 
 def _parse_registry_descriptor_call(
@@ -2173,24 +1722,9 @@ class _AutoRegisterScanState:
     def resolved_registry_key(self) -> str | None:
         return self.registry_key if self.skip_if_no_key is True else None
 
-    def inspect_ancestor(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        ancestor: OverlapClass,
-        *,
-        keyword_registry_key_params: frozenset[str] = frozenset(),
-        flag_registry_key_exprs: Mapping[str, tuple[OverlapClass, ast.expr]] = {},
-    ) -> bool:
+    def inspect_ancestor(self, snapshot: CodemodSourceSnapshot, ancestor: OverlapClass, *, keyword_registry_key_params: frozenset[str]=frozenset(), flag_registry_key_exprs: Mapping[str, tuple[OverlapClass, ast.expr]]={}) -> bool:
         """Apply one ancestor's direct `AutoRegisterMeta` settings; False if disqualified."""
-
-        attrs = _AutoRegisterClassAttributes.from_class_node(ancestor.node)
-        return attrs.apply_to(
-            self,
-            snapshot,
-            ancestor,
-            keyword_registry_key_params=keyword_registry_key_params,
-            flag_registry_key_exprs=flag_registry_key_exprs,
-        )
+        return _AutoRegisterClassAttributes.from_class_node(ancestor.node).apply_to(self, snapshot, ancestor, keyword_registry_key_params=keyword_registry_key_params, flag_registry_key_exprs=flag_registry_key_exprs)
 
 
 @dataclass
@@ -2409,12 +1943,7 @@ def _init_subclass_registry_key_bindings(
     return frozenset(dynamic_params), flag_exprs
 
 
-def _autoregister_skips_unkeyed_intermediate(
-    snapshot: CodemodSourceSnapshot,
-    parent: OverlapClass,
-    order: tuple[str, ...],
-    moved_members: frozenset[str] = frozenset(),
-) -> bool:
+def _autoregister_skips_unkeyed_intermediate(snapshot: CodemodSourceSnapshot, parent: OverlapClass, order: tuple[str, ...], moved_members: frozenset[str]=frozenset()) -> bool:
     """Whether `parent`'s `AutoRegisterMeta` family skips an unnamed intermediate.
 
     `AutoRegisterMeta.__new__` skips registration before touching the registry
@@ -2424,37 +1953,20 @@ def _autoregister_skips_unkeyed_intermediate(
     its configured `key_attribute` is `None` (or unset / annotation-only) on
     `parent` and not moved.
     """
-
     if _unimplemented_abstract_methods(snapshot, parent, order, moved_members):
         return True
-
     index = snapshot.class_overlap_verdicts.class_index
-    ancestors = tuple(
-        parent if symbol == parent.symbol else OverlapClass.for_symbol(snapshot, symbol)
-        for symbol in order
-        if index.class_for(symbol) is not None
-    )
-    keyword_registry_key_params, flag_registry_key_exprs = (
-        _init_subclass_registry_key_bindings(ancestors)
-    )
+    ancestors = tuple((parent if symbol == parent.symbol else OverlapClass.for_symbol(snapshot, symbol) for symbol in order if index.class_for(symbol) is not None))
+    keyword_registry_key_params, flag_registry_key_exprs = _init_subclass_registry_key_bindings(ancestors)
     scan_state = _AutoRegisterScanState()
     for ancestor in ancestors:
-        if not scan_state.inspect_ancestor(
-            snapshot,
-            ancestor,
-            keyword_registry_key_params=keyword_registry_key_params,
-            flag_registry_key_exprs=flag_registry_key_exprs,
-        ):
+        if not scan_state.inspect_ancestor(snapshot, ancestor, keyword_registry_key_params=keyword_registry_key_params, flag_registry_key_exprs=flag_registry_key_exprs):
             return False
-
     registry_key = scan_state.resolved_registry_key()
-    if registry_key is None:
-        return False
-    if registry_key in moved_members:
+    if registry_key is None or registry_key in moved_members:
         return False
     for ancestor in ancestors:
-        assignments = _direct_class_assignments(ancestor.node)
-        if (value := assignments.get(registry_key)) is not None:
+        if (value := _direct_class_assignments(ancestor.node).get(registry_key)) is not None:
             match value:
                 case ast.Constant(value=None):
                     return True
@@ -2463,14 +1975,8 @@ def _autoregister_skips_unkeyed_intermediate(
     return True
 
 
-def _creation_keywords_for_intermediate(
-    snapshot: CodemodSourceSnapshot,
-    parent: OverlapClass,
-    *,
-    moved_members: frozenset[str] = frozenset(),
-) -> tuple[str, ...]:
+def _creation_keywords_for_intermediate(snapshot: CodemodSourceSnapshot, parent: OverlapClass, *, moved_members: frozenset[str]=frozenset()) -> tuple[str, ...]:
     """Copy `declared_name=None`-style opt-out keywords from a registering parent."""
-
     keywords: list[str] = []
     for keyword in parent.node.keywords:
         match keyword:
@@ -2479,36 +1985,23 @@ def _creation_keywords_for_intermediate(
     if keywords:
         return tuple(keywords)
     index = snapshot.class_overlap_verdicts.class_index
-    verdicts = snapshot.class_overlap_verdicts
-    order = verdicts.linearized(parent.symbol)
+    order = snapshot.class_overlap_verdicts.linearized(parent.symbol)
     for symbol in order:
-        if symbol.rsplit(".", 1)[-1] == DeclaredFamily.__name__:
-            return ("declared_name",)
+        if symbol.rsplit('.', 1)[-1] == DeclaredFamily.__name__:
+            return ('declared_name',)
         indexed = index.class_for(symbol)
         if indexed is None:
             continue
-        if any(
-            base.rsplit(".", 1)[-1] == DeclaredFamily.__name__
-            for base in indexed.declared_base_names
-        ):
-            return ("declared_name",)
+        if any((base.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for base in indexed.declared_base_names)):
+            return ('declared_name',)
     for symbol in order:
         indexed = index.class_for(symbol)
         if indexed is None:
             continue
-        if any(
-            meta.rsplit(".", 1)[-1] == "AutoRegisterMeta"
-            for meta in indexed.metaclass_names
-        ):
-            if _autoregister_skips_unkeyed_intermediate(
-                snapshot, parent, order, moved_members=moved_members
-            ):
+        if any((meta.rsplit('.', 1)[-1] == 'AutoRegisterMeta' for meta in indexed.metaclass_names)):
+            if _autoregister_skips_unkeyed_intermediate(snapshot, parent, order, moved_members=moved_members):
                 return ()
-            raise NeedsInput(
-                f"`{parent.qualname}` uses `AutoRegisterMeta` and declares no `None` "
-                "creation keyword that keeps an unnamed intermediate out of the registry",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{parent.qualname}` uses `AutoRegisterMeta` and declares no `None` creation keyword that keeps an unnamed intermediate out of the registry', NeededInput.PROOF)
     return ()
 
 
@@ -2626,39 +2119,21 @@ def _init_subclass_skips_indirect_intermediate(
     return True
 
 
-def _require_intermediate_init_subclass_safe(
-    snapshot: CodemodSourceSnapshot,
-    parent: OverlapClass,
-    creation_keywords: tuple[str, ...],
-) -> None:
+def _require_intermediate_init_subclass_safe(snapshot: CodemodSourceSnapshot, parent: OverlapClass, creation_keywords: tuple[str, ...]) -> None:
     """Refuse inserting an unnamed intermediate subclass when an ancestor's custom
     `__init_subclass__` would run on it without an opt-out creation keyword."""
-
     if creation_keywords:
         return
     index = snapshot.class_overlap_verdicts.class_index
-    verdicts = snapshot.class_overlap_verdicts
-    order = verdicts.linearized(parent.symbol)
+    order = snapshot.class_overlap_verdicts.linearized(parent.symbol)
     for symbol in order:
         indexed = index.class_for(symbol)
-        if indexed is None or "__init_subclass__" not in indexed.method_names:
+        if indexed is None or '__init_subclass__' not in indexed.method_names:
             continue
-        ancestor = (
-            parent
-            if symbol == parent.symbol
-            else OverlapClass.for_symbol(snapshot, symbol)
-        )
-        if _init_subclass_skips_indirect_intermediate(
-            ancestor.node,
-            ancestor.qualname.rsplit(".", 1)[-1],
-            is_direct_parent=(symbol == parent.symbol),
-        ):
+        ancestor = parent if symbol == parent.symbol else OverlapClass.for_symbol(snapshot, symbol)
+        if _init_subclass_skips_indirect_intermediate(ancestor.node, ancestor.qualname.rsplit('.', 1)[-1], is_direct_parent=symbol == parent.symbol):
             continue
-        raise NeedsInput(
-            f"`{indexed.qualname}` declares `__init_subclass__` and `{parent.qualname}` "
-            "declares no `None` creation keyword that keeps an unnamed intermediate out of it",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'`{indexed.qualname}` declares `__init_subclass__` and `{parent.qualname}` declares no `None` creation keyword that keeps an unnamed intermediate out of it', NeededInput.PROOF)
 
 
 @dataclass(frozen=True)
@@ -2730,64 +2205,10 @@ class ChildBaseRebase(ABC):
         return frozenset()
 
 
-@dataclass(frozen=True)
-class ReplaceDirectBase(ChildBaseRebase):
-    """This sibling directly lists `parent`: replace `parent` with `base_name`."""
-
-    base_expr: ast.expr
-    parent_symbol: str
-    replaces_parent: bool = True
-
-    def new_base_items(
-        self,
-        header: ClassHeaderSpanSourceAuthority,
-        base_name: str,
-    ) -> tuple[str, ...]:
-        return tuple(
-            base_name if base is self.base_expr else header.item_source_in(header.source, base)
-            for base in header.node.bases
-        )
-
-    def replaced_base_nodes(self) -> tuple[ast.AST, ...]:
-        return (self.base_expr,)
-
-    def new_base_symbols(
-        self,
-        current_bases: tuple[str, ...],
-        new_symbol: str,
-    ) -> tuple[str, ...]:
-        return tuple(
-            new_symbol if symbol == self.parent_symbol else symbol
-            for symbol in current_bases
-        )
-
-    def direct_base_spelling(self) -> str | None:
-        return ast.unparse(self.base_expr)
-
-    def changed_direct_bases(self) -> frozenset[str]:
-        return frozenset((self.parent_symbol,))
+ReplaceDirectBase = declare_record('ReplaceDirectBase', [('base_expr', 'ast.expr'), ('parent_symbol', 'str'), ('replaces_parent', 'bool', True)], _bases=(ChildBaseRebase,), namespace={'new_base_items': lambda self, header, base_name: tuple((base_name if base is self.base_expr else header.item_source_in(header.source, base) for base in header.node.bases)), 'replaced_base_nodes': lambda self: (self.base_expr,), 'new_base_symbols': lambda self, current_bases, new_symbol: tuple((new_symbol if symbol == self.parent_symbol else symbol for symbol in current_bases)), 'direct_base_spelling': lambda self: ast.unparse(self.base_expr), 'changed_direct_bases': lambda self: frozenset((self.parent_symbol,))})
 
 
-@dataclass(frozen=True)
-class PrependIntermediateBase(ChildBaseRebase):
-    """This sibling inherits `parent` indirectly: prepend `base_name`."""
-
-    def new_base_items(
-        self,
-        header: ClassHeaderSpanSourceAuthority,
-        base_name: str,
-    ) -> tuple[str, ...]:
-        return (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases))
-
-    def replaced_base_nodes(self) -> tuple[ast.AST, ...]:
-        return ()
-
-    def new_base_symbols(
-        self,
-        current_bases: tuple[str, ...],
-        new_symbol: str,
-    ) -> tuple[str, ...]:
-        return (new_symbol, *current_bases)
+PrependIntermediateBase = declare_record('PrependIntermediateBase', _bases=(ChildBaseRebase,), namespace={'new_base_items': lambda self, header, base_name: (base_name, *(header.item_source_in(header.source, base) for base in header.node.bases)), 'replaced_base_nodes': lambda self: (), 'new_base_symbols': lambda self, current_bases, new_symbol: (new_symbol, *current_bases)})
 
 
 @dataclass(frozen=True)
@@ -2977,40 +2398,12 @@ class NewBasePlacement(ABC):
         """Wrap rendered class lines with separating blank lines for this placement."""
         raise NotImplementedError
 
-    def insertion_edit(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent_spelling: str,
-        creation_keywords: tuple[str, ...],
-        docstring: str,
-        first: RestatedDeclarations,
-        documentation: KeptDocumentation,
-        rationale: str,
-        annotation_plan: HeaderAnnotationPlan = HeaderAnnotationPlan(),
-    ) -> SourceInsertion:
-        source = snapshot.sources_by_file_path[self.file_path]
-        lines = source.splitlines(keepends=True)
+    def insertion_edit(self, snapshot: CodemodSourceSnapshot, base_name: str, parent_spelling: str, creation_keywords: tuple[str, ...], docstring: str, first: RestatedDeclarations, documentation: KeptDocumentation, rationale: str, annotation_plan: HeaderAnnotationPlan=HeaderAnnotationPlan()) -> SourceInsertion:
+        lines = snapshot.sources_by_file_path[self.file_path].splitlines(keepends=True)
         indent_line, insertion_line = self._placement_lines()
         header = lines[indent_line - 1]
-        indentation = header[: len(header) - len(header.lstrip())]
-        class_lines = _rendered_class_lines(
-            snapshot,
-            indentation,
-            base_name,
-            parent_spelling,
-            creation_keywords,
-            docstring,
-            first,
-            documentation,
-            annotation_plan,
-        )
-        return SourceInsertion(
-            file_path=self.file_path,
-            insertion_line=insertion_line,
-            inserted_lines=self._wrap_class_lines(class_lines),
-            rationale=rationale,
-        )
+        indentation = header[:len(header) - len(header.lstrip())]
+        return SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, inserted_lines=self._wrap_class_lines(_rendered_class_lines(snapshot, indentation, base_name, parent_spelling, creation_keywords, docstring, first, documentation, annotation_plan)), rationale=rationale)
 
     @abstractmethod
     def extra_imports(
@@ -3068,74 +2461,14 @@ class SameModuleBeforeFirstSibling(NewBasePlacement):
     def _wrap_class_lines(self, class_lines: tuple[str, ...]) -> tuple[str, ...]:
         return (*class_lines, "\n\n")
 
-    def extra_imports(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent: OverlapClass,
-        children: tuple[OverlapClass, ...],
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        del snapshot, base_name, parent, children, rationale
+    def extra_imports(self, snapshot: CodemodSourceSnapshot, base_name: str, parent: OverlapClass, children: tuple[OverlapClass, ...], rationale: str) -> tuple[ModuleImportMutation, ...]:
         return ()
 
 
-@dataclass(frozen=True)
-class SameModuleImportingParent(SameModuleBeforeFirstSibling):
-    """Declare the new base above the earliest sibling and import `parent` there."""
-
-    def extra_imports(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent: OverlapClass,
-        children: tuple[OverlapClass, ...],
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        del base_name, children
-        return (
-            ModuleImportMutation.from_source(
-                file_path=self.file_path,
-                import_source=snapshot.module_import_graph.required_import_source(
-                    importing_file_path=self.file_path,
-                    imported_file_path=parent.file_path,
-                    imported_name=parent.facts.simple_name,
-                ),
-                rationale=rationale,
-            ),
-        )
+SameModuleImportingParent = declare_record('SameModuleImportingParent', _bases=(SameModuleBeforeFirstSibling,), namespace={'extra_imports': lambda self, snapshot, base_name, parent, children, rationale: (ModuleImportMutation.from_source(file_path=self.file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=self.file_path, imported_file_path=parent.file_path, imported_name=parent.facts.simple_name), rationale=rationale),)})
 
 
-@dataclass(frozen=True)
-class ParentModuleAfterParent(NewBasePlacement):
-    """Declare the new base right after `parent` in `parent`'s module and import it into
-    each sibling module."""
-
-    parent: OverlapClass
-
-    file_path = AliasProperty[str]('parent.file_path')
-
-    anchor = AliasProperty[OverlapClass]('parent')
-
-    def _placement_lines(self) -> tuple[int, int]:
-        end_line = self.parent.node.end_lineno or self.parent.node.lineno
-        return self.parent.node.lineno, end_line + 1
-
-    def _wrap_class_lines(self, class_lines: tuple[str, ...]) -> tuple[str, ...]:
-        return ("\n\n", *class_lines)
-
-    def extra_imports(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        parent: OverlapClass,
-        children: tuple[OverlapClass, ...],
-        rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        del parent
-        return _base_imports_into_sibling_modules(
-            snapshot, self.file_path, base_name, children, rationale
-        )
+ParentModuleAfterParent = declare_record('ParentModuleAfterParent', [('parent', 'OverlapClass')], _bases=(NewBasePlacement,), namespace={'file_path': AliasProperty[str]('parent.file_path'), 'anchor': AliasProperty[OverlapClass]('parent'), '_placement_lines': lambda self: (self.parent.node.lineno, (self.parent.node.end_lineno or self.parent.node.lineno) + 1), '_wrap_class_lines': lambda self, class_lines: ('\n\n', *class_lines), 'extra_imports': lambda self, snapshot, base_name, parent, children, rationale: _base_imports_into_sibling_modules(snapshot, self.file_path, base_name, children, rationale)})
 
 
 @dataclass(frozen=True)
@@ -3267,60 +2600,28 @@ class SiblingOverrideBaseExtraction(
         return SiblingBaseRebase(declaring, tuple(per_child))
 
     @staticmethod
-    def _select_placement(
-        snapshot: CodemodSourceSnapshot,
-        rebase: SiblingBaseRebase,
-        children: tuple[OverlapClass, ...],
-        base_name: str,
-    ) -> tuple[NewBasePlacement, str]:
-        del base_name
+    def _select_placement(snapshot: CodemodSourceSnapshot, rebase: SiblingBaseRebase, children: tuple[OverlapClass, ...], base_name: str) -> tuple[NewBasePlacement, str]:
         parent = rebase.parent
-        sibling_files = {child.file_path for child in children}
-        if len(sibling_files) == 1:
-            first_index, first_sibling = min(
-                enumerate(children), key=lambda pair: pair[1].node.lineno
-            )
+        if len({child.file_path for child in children}) == 1:
+            first_index, first_sibling = min(enumerate(children), key=lambda pair: pair[1].node.lineno)
             direct_spelling = rebase.direct_base_spelling_for(first_index)
             if direct_spelling is not None:
-                return SameModuleBeforeFirstSibling(first_sibling), direct_spelling
+                return (SameModuleBeforeFirstSibling(first_sibling), direct_spelling)
             parsed = snapshot.parsed_module_for_source_path(first_sibling.file_path)
-            witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-                parsed,
-                ast.Name(id=parent.facts.simple_name, ctx=ast.Load()),
-                line=first_sibling.node.lineno,
-            )
+            witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(parsed, ast.Name(id=parent.facts.simple_name, ctx=ast.Load()), line=first_sibling.node.lineno)
             if witness is not None:
                 if witness.qualified_name == parent.symbol:
-                    return (
-                        SameModuleBeforeFirstSibling(first_sibling),
-                        parent.facts.simple_name,
-                    )
-                raise NeedsInput(
-                    f"`{parent.facts.simple_name}` in {first_sibling.file_path} refers "
-                    f"to `{witness.qualified_name}`, not `{parent.symbol}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            return (
-                SameModuleImportingParent(first_sibling),
-                parent.facts.simple_name,
-            )
-        return ParentModuleAfterParent(parent), parent.facts.simple_name
+                    return (SameModuleBeforeFirstSibling(first_sibling), parent.facts.simple_name)
+                raise NeedsInput(f'`{parent.facts.simple_name}` in {first_sibling.file_path} refers to `{witness.qualified_name}`, not `{parent.symbol}`', NeededInput.SOURCE_CHANGE)
+            return (SameModuleImportingParent(first_sibling), parent.facts.simple_name)
+        return (ParentModuleAfterParent(parent), parent.facts.simple_name)
 
     @staticmethod
-    def _require_base_name_unbound(
-        snapshot: CodemodSourceSnapshot,
-        base_name: str,
-        placement: NewBasePlacement,
-        children: tuple[OverlapClass, ...],
-    ) -> None:
+    def _require_base_name_unbound(snapshot: CodemodSourceSnapshot, base_name: str, placement: NewBasePlacement, children: tuple[OverlapClass, ...]) -> None:
         checked_paths = sorted({placement.file_path, *(c.file_path for c in children)})
         for file_path in checked_paths:
-            module = snapshot.module_nodes_by_file_path[file_path]
-            if base_name in _module_top_level_bound_names(module):
-                raise NeedsInput(
-                    f"`{base_name}` is already bound in {file_path}",
-                    NeededInput.OWNER_PICK,
-                )
+            if base_name in _module_top_level_bound_names(snapshot.module_nodes_by_file_path[file_path]):
+                raise NeedsInput(f'`{base_name}` is already bound in {file_path}', NeededInput.OWNER_PICK)
 
     @staticmethod
     def _require_post_rebase_mro_safe(
@@ -3477,12 +2778,7 @@ class SiblingOverrideBaseExtraction(
         )
 
     def rationale(self) -> str:
-        siblings = ", ".join(f"`{child.qualname}`" for child in self.children)
-        return (
-            f"Declares `{self.base_name}` beneath `{self.rebase.parent.qualname}` "
-            f"holding `{self.candidate.name}` once and deletes the identical sibling "
-            f"copies from {siblings}."
-        )
+        return f"Declares `{self.base_name}` beneath `{self.rebase.parent.qualname}` holding `{self.candidate.name}` once and deletes the identical sibling copies from {', '.join((f'`{child.qualname}`' for child in self.children))}."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3697,14 +2993,7 @@ class SiblingOverrideRebaseOntoHolder:
         )
 
     def rationale(self) -> str:
-        siblings = ", ".join(
-            f"`{other.restating.qualname}`" for other in self.copies.restated
-        )
-        return (
-            f"Rebases {siblings} onto `{self.holder.qualname}`, which already holds "
-            f"`{self.member_name}` over `{self.copies.rebase.parent.qualname}` and "
-            "nothing else, and deletes their identical copies."
-        )
+        return f"Rebases {', '.join((f'`{other.restating.qualname}`' for other in self.copies.restated))} onto `{self.holder.qualname}`, which already holds `{self.member_name}` over `{self.copies.rebase.parent.qualname}` and nothing else, and deletes their identical copies."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3740,108 +3029,28 @@ class SiblingOverrideFindingRecipeSynthesizer(
     ancestor holds only these siblings, rebase them onto the sibling that is already
     exactly the parent plus the member, or else into a picked intermediate base."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "lifting a sibling override needs source context and its sibling evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('lifting a sibling override needs source context and its sibling evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
-        evidence_keys = frozenset(
-            (location.file_path, location.symbol) for location in finding.evidence
-        )
-        candidate = next(
-            (
-                cand
-                for cand in sibling_override_candidates(snapshot.class_overlap_verdicts)
-                if frozenset(
-                    (indexed.file_path, f"{indexed.qualname}.{cand.name}")
-                    for indexed, _line in cand.answering
-                )
-                == evidence_keys
-            ),
-            None,
-        )
-        if candidate is None:
-            return self.rejected_evaluation(
-                "the sibling override left the source",
-                (NeededInput.PROOF,),
-            )
-        return candidate.evaluate_override_recipe(finding, context, self)
+        evidence_keys = frozenset(((location.file_path, location.symbol) for location in finding.evidence))
+        candidate = next((cand for cand in sibling_override_candidates(snapshot.class_overlap_verdicts) if frozenset(((indexed.file_path, f'{indexed.qualname}.{cand.name}') for indexed, _line in cand.answering)) == evidence_keys), None)
+        return self.rejected_evaluation('the sibling override left the source', (NeededInput.PROOF,)) if candidate is None else candidate.evaluate_override_recipe(finding, context, self)
 
-    def _evaluate_intermediate_base_recipe(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-        candidate: SiblingOverrideCandidate,
-    ) -> FindingRecipeEvaluation:
+    def _evaluate_intermediate_base_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, candidate: SiblingOverrideCandidate) -> FindingRecipeEvaluation:
         for holder, _line in candidate.answering:
-            holder_operation = RebaseSiblingOverrideOntoHolderOperation(
-                target=source_rewrite_target(holder),
-                member_name=candidate.name,
-                sibling_targets=tuple(
-                    source_rewrite_target(indexed)
-                    for indexed, _ in candidate.answering
-                    if indexed.symbol != holder.symbol
-                ),
-            )
+            holder_operation = RebaseSiblingOverrideOntoHolderOperation(target=source_rewrite_target(holder), member_name=candidate.name, sibling_targets=tuple((source_rewrite_target(indexed) for indexed, _ in candidate.answering if indexed.symbol != holder.symbol)))
             try:
-                recipe = RefactorRecipe(
-                    recipe_id=f"{finding.stable_id}-{holder_operation.operation_key()}",
-                    reason=(
-                        f"`{holder.qualname}` is already `{candidate.declaring.qualname}` plus "
-                        f"`{candidate.name}`; the other siblings inherit it there."
-                    ),
-                ).with_proved_operation(holder_operation, context)
+                recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{holder_operation.operation_key()}', reason=f'`{holder.qualname}` is already `{candidate.declaring.qualname}` plus `{candidate.name}`; the other siblings inherit it there.').with_proved_operation(holder_operation, context)
             except ValueError:
                 continue
             return self.executable_evaluation(recipe)
         base_pick = finding.metrics.picked_base
         if base_pick is None:
-            if candidate.unordered:
-                return self.stopped_evaluation(
-                    NeedsInput(
-                        f"lookup order of {', '.join(f'`{name}`' for name in candidate.unordered)} "
-                        "is not proved (a base has no source the scan reads)",
-                        NeededInput.PROOF,
-                    )
-                )
-            if candidate.name.startswith("__") and candidate.name.endswith("__"):
-                return self.stopped_evaluation(
-                    NeedsInput(
-                        f"`{candidate.declaring.qualname}.{candidate.name}` is a dunder member",
-                        NeededInput.PROOF,
-                    )
-                )
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"no existing class beneath `{candidate.declaring.qualname}` holds "
-                    f"`{candidate.name}` for only these siblings; supply a new intermediate "
-                    "base name and one-line judgement in `--codemod-owner-picks`",
-                    NeededInput.OWNER_PICK,
-                )
-            )
-        operation = ExtractSiblingOverrideBaseOperation(
-            target=source_rewrite_target(candidate.declaring),
-            member_name=candidate.name,
-            sibling_targets=tuple(
-                source_rewrite_target(indexed) for indexed, _ in candidate.answering
-            ),
-            base_name=base_pick.name,
-            docstring=base_pick.judgement,
-        )
+            return self.stopped_evaluation(NeedsInput(f"lookup order of {', '.join((f'`{name}`' for name in candidate.unordered))} is not proved (a base has no source the scan reads)", NeededInput.PROOF)) if candidate.unordered else self.stopped_evaluation(NeedsInput(f'`{candidate.declaring.qualname}.{candidate.name}` is a dunder member', NeededInput.PROOF)) if candidate.name.startswith('__') and candidate.name.endswith('__') else self.stopped_evaluation(NeedsInput(f'no existing class beneath `{candidate.declaring.qualname}` holds `{candidate.name}` for only these siblings; supply a new intermediate base name and one-line judgement in `--codemod-owner-picks`', NeededInput.OWNER_PICK))
+        operation = ExtractSiblingOverrideBaseOperation(target=source_rewrite_target(candidate.declaring), member_name=candidate.name, sibling_targets=tuple((source_rewrite_target(indexed) for indexed, _ in candidate.answering)), base_name=base_pick.name, docstring=base_pick.judgement)
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Declares `{base_pick.name}` beneath `{candidate.declaring.qualname}` "
-                    f"to hold `{candidate.name}` once for these siblings."
-                ),
-            ).with_proved_operation(operation, context)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Declares `{base_pick.name}` beneath `{candidate.declaring.qualname}` to hold `{candidate.name}` once for these siblings.').with_proved_operation(operation, context)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

@@ -6,20 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._class_overlap import (
-    _focused_header_overlap_state,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._class_overlap import _focused_header_overlap_state
 from nominal_refactor_advisor.models import RefactorFinding, SiblingOverrideStepMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.sibling_override_steps import OmittedStep, SiblingOverrideStepCandidate, focused_sibling_override_step_candidates, sibling_override_step_candidates
@@ -90,17 +80,8 @@ class SiblingOverrideStepDetector(
 
     supports_focused_report_scope = True
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[SiblingOverrideStepCandidate, ...]:
-        del config
-        verdicts = context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index),
-        )
-        return sibling_override_step_candidates(verdicts, context.projections)
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[SiblingOverrideStepCandidate, ...]:
+        return sibling_override_step_candidates(context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index)), context.projections)
 
     def detect_focused_report_scope(
         self,
@@ -145,41 +126,13 @@ class SiblingOverrideStepDetector(
         )
 
     def _finding_for_candidate(self, candidate: SiblingOverrideStepCandidate) -> RefactorFinding:
-        classes = ", ".join(f"`{indexed.qualname}`" for indexed, _ in candidate.overriding)
+        classes = ', '.join((f'`{indexed.qualname}`' for indexed, _ in candidate.overriding))
         declaring = candidate.declaring.qualname
-        owner = (
-            f"`{declaring}.{candidate.name}` is an abstract hook, so the whole sequence is theirs"
-            if candidate.unanswered
-            else f"`{declaring}.{candidate.name}` has an answer of its own they replace"
-        )
-        restated = (
-            ""
-            if not candidate.restated
-            else "; every one of them calls "
-            + ", ".join(f"`self.{call}()`" for call in candidate.restated)
-            + f": {len(candidate.restated)} step(s) of the sequence written once per class"
-        )
-        omitted = "".join(
-            f"; `{step.omitting.qualname}` alone does not call `self.{step.call}()`, and it reads `self.{step.call.split('.', 1)[0]}`"
-            for step in candidate.omitted
-        )
+        owner = f'`{declaring}.{candidate.name}` is an abstract hook, so the whole sequence is theirs' if candidate.unanswered else f'`{declaring}.{candidate.name}` has an answer of its own they replace'
+        restated = '' if not candidate.restated else '; every one of them calls ' + ', '.join((f'`self.{call}()`' for call in candidate.restated)) + f': {len(candidate.restated)} step(s) of the sequence written once per class'
+        omitted = ''.join((f"; `{step.omitting.qualname}` alone does not call `self.{step.call}()`, and it reads `self.{step.call.split('.', 1)[0]}`" for step in candidate.omitted))
         step_count = len(candidate.restated) + len(candidate.omitted)
-        micro_note = (
-            " (Low-leverage 2-sibling 1-step case: only extract if net LOC/AST decreases; "
-            "do not add template+hook boilerplate for a 1-line expression.)"
-            if len(candidate.overriding) <= 2 and step_count <= 1
-            else ""
-        )
-        return self.build_finding(
-            f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.{micro_note}",
-            candidate.evidence,
-            metrics=SiblingOverrideStepMetrics(
-                declaring_symbol=candidate.declaring.symbol,
-                method_name=candidate.name,
-                overrider_count=len(candidate.overriding),
-                step_count=len(candidate.restated) + len(candidate.omitted),
-            ),
-        )
+        return self.build_finding(f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.{(' (Low-leverage 2-sibling 1-step case: only extract if net LOC/AST decreases; do not add template+hook boilerplate for a 1-line expression.)' if len(candidate.overriding) <= 2 and step_count <= 1 else '')}", candidate.evidence, metrics=SiblingOverrideStepMetrics(declaring_symbol=candidate.declaring.symbol, method_name=candidate.name, overrider_count=len(candidate.overriding), step_count=len(candidate.restated) + len(candidate.omitted)))
 
     def evaluate_recipe_for_finding(
         self,

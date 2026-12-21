@@ -3,12 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    JsonReport,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 

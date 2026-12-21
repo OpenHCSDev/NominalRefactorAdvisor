@@ -1,33 +1,18 @@
 """Source-path matching and resolution for codemod plans."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from dataclasses import dataclass
-from functools import (
-    cached_property,
-    lru_cache,
-)
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Self
 
-from nominal_refactor_advisor.source_identity import (
-    resolved_source_path_text,
-    source_path_text,
-)
+from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_text
 from nominal_refactor_advisor.source_index import SourceIndex
 
 
-class ExactSourcePathResolution:
-    """Resolve an indexed source path exactly as provided by the DSL."""
-
-    @staticmethod
-    def matching_paths(
-        requested_path: str,
-        projection: SourcePathCandidateSet,
-    ) -> tuple[str, ...]:
-        return tuple(
-            candidate for candidate in projection.paths if candidate == requested_path
-        )
+ExactSourcePathResolution = declare_member('ExactSourcePathResolution', matching_paths=staticmethod(lambda requested_path, projection: tuple((candidate for candidate in projection.paths if candidate == requested_path))))
 
 
 class NormalizedSourcePathResolution(ExactSourcePathResolution):
@@ -98,11 +83,7 @@ class SourcePathCandidateSet:
     paths: tuple[str, ...]
 
     @classmethod
-    def from_paths(
-        cls,
-        candidate_paths: tuple[str, ...],
-    ) -> SourcePathCandidateSet:
-        del cls
+    def from_paths(cls, candidate_paths: tuple[str, ...]) -> SourcePathCandidateSet:
         return _source_path_candidate_set(candidate_paths)
 
     @cached_property
@@ -126,25 +107,7 @@ def _source_path_candidate_set(
     return SourcePathCandidateSet(tuple(sorted(set(candidate_paths))))
 
 
-@dataclass(frozen=True)
-class SourcePathCandidateAuthority:
-    """Base authority for resolving DSL paths against indexed source files."""
-
-    requested_path: str
-    candidate_set: SourcePathCandidateSet
-
-    @classmethod
-    def from_source_index(
-        cls,
-        requested_path: str,
-        source_index: SourceIndex,
-    ) -> Self:
-        return cls(
-            requested_path=requested_path,
-            candidate_set=SourcePathCandidateSet.from_paths(
-                source_index.target_file_paths
-            ),
-        )
+SourcePathCandidateAuthority = declare_record('SourcePathCandidateAuthority', [('requested_path', 'str'), ('candidate_set', 'SourcePathCandidateSet')], namespace={'from_source_index': classmethod(lambda cls, requested_path, source_index: cls(requested_path=requested_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths)))})
 
 
 @dataclass(frozen=True)
@@ -153,9 +116,7 @@ class SourcePathResolutionAuthority(SourcePathCandidateAuthority):
 
     def optional_path(self) -> str | None:
         matches = self.matching_paths()
-        if matches[1:]:
-            return None
-        return (matches + (None,))[0]
+        return None if matches[1:] else (matches + (None,))[0]
 
     def required_path(self) -> str:
         matches = self.matching_paths()

@@ -13,32 +13,18 @@ All three detectors share one cached single-pass AST projection (`NonNominalAndC
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -107,72 +93,25 @@ _MIN_NAMEDTUPLE_FIELDS = 3
 _MIN_FREE_FUNCTION_RECEIVER_CLUSTER = 4
 
 
-@dataclass(frozen=True)
-class CodecTargetReference:
-    """One direct codec boundary reference to a class name."""
-
-    target_name: str
-    line: int
-    label: str
+CodecTargetReference = declare_record('CodecTargetReference', [('target_name', 'str'), ('line', 'int'), ('label', 'str')])
 
 
-@dataclass(frozen=True, slots=True)
-class DataclassFieldTypeRef:
-    """Referenced type names in one direct dataclass field annotation."""
-
-    class_name: str
-    field_name: str
-    line: int
-    referenced_names: tuple[str, ...]
+DataclassFieldTypeRef = declare_record('DataclassFieldTypeRef', [('class_name', 'str'), ('field_name', 'str'), ('line', 'int'), ('referenced_names', 'tuple[str, ...]')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class StructuralRecordItem:
-    """Shared coordinates of a top-level structural record declaration."""
-
-    class_name: str
-    line: int
-    field_count: int
+StructuralRecordItem = declare_record('StructuralRecordItem', [('class_name', 'str'), ('line', 'int'), ('field_count', 'int')], slots=True)
 
 
-@dataclass(frozen=True)
-class StructuralDictRecord(StructuralRecordItem):
-    """One top-level `TypedDict` declaration."""
-
-    is_total_false: bool
+StructuralDictRecord = declare_record('StructuralDictRecord', [('is_total_false', 'bool')], _bases=(StructuralRecordItem,))
 
 
-@dataclass(frozen=True)
-class StructuralTupleRecord(StructuralRecordItem):
-    """One top-level `NamedTuple` declaration."""
-
-    has_mutable_field: bool
+StructuralTupleRecord = declare_record('StructuralTupleRecord', [('has_mutable_field', 'bool')], _bases=(StructuralRecordItem,))
 
 
-@dataclass(frozen=True)
-class ReceiverFreeFuncItem:
-    """One top-level function taking a same-module nominal class as parameter 1."""
-
-    receiver_class: str
-    func_name: str
-    line: int
+ReceiverFreeFuncItem = declare_record('ReceiverFreeFuncItem', [('receiver_class', 'str'), ('func_name', 'str'), ('line', 'int')])
 
 
-@dataclass(frozen=True)
-class NonNominalAndCodecModuleProjection:
-    """Compact cached per-module facts for P168, P169, and P170."""
-
-    file_path: str
-    module_name: str
-    is_test_module: bool
-    uses_field_codec: bool
-    uses_numba: bool
-    codec_targets: tuple[CodecTargetReference, ...]
-    field_type_refs: tuple[DataclassFieldTypeRef, ...]
-    dict_records: tuple[StructuralDictRecord, ...]
-    tuple_records: tuple[StructuralTupleRecord, ...]
-    kwargs_unpacked_types: frozenset[str]
-    receiver_free_funcs: tuple[ReceiverFreeFuncItem, ...]
+NonNominalAndCodecModuleProjection = declare_record('NonNominalAndCodecModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test_module', 'bool'), ('uses_field_codec', 'bool'), ('uses_numba', 'bool'), ('codec_targets', 'tuple[CodecTargetReference, ...]'), ('field_type_refs', 'tuple[DataclassFieldTypeRef, ...]'), ('dict_records', 'tuple[StructuralDictRecord, ...]'), ('tuple_records', 'tuple[StructuralTupleRecord, ...]'), ('kwargs_unpacked_types', 'frozenset[str]'), ('receiver_free_funcs', 'tuple[ReceiverFreeFuncItem, ...]')])
 
 
 def _string_constant_name_probe(node: ast.AST):
@@ -234,26 +173,16 @@ def _first_tuple_element_probe(node: ast.AST) -> ast.expr | None:
 
 def _constant_false_probe(node: ast.AST):
     node = as_ast(node, ast.Constant)
-    if node is None:
-        return False
-    _result = False
-    if node.value is False:
-        _result = True
-    return _result
+    return False if node is None else True if node.value is False else False
 
 
 def _excluded_receiver_annotation_probe(node: ast.AST):
     match node:
         case ast.BinOp():
-            del node
             return True
         case ast.Subscript():
-            _result = False
-            if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS:
-                _result = True
-            return _result
+            return True if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS else False
         case _:
-            del node
             return False
 
 
@@ -316,12 +245,8 @@ def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
                 _result = ctor_name
             return _result
         case ast.Name():
-            _result = ''
-            if node.id in local_var_types:
-                _result = local_var_types[node.id]
-            return _result
+            return local_var_types[node.id] if node.id in local_var_types else ''
         case _:
-            del node, local_var_types
             return ''
 
 
@@ -360,27 +285,20 @@ def _top_level_index_probe(_roots: Iterable[ast.AST]):
     return (func_return_types, same_module_nominal_classes)
 
 
-class _TopLevelDeclInspector(ShallowAstNodeProbe):
-    """Inspect top-level class and function declarations in one pass."""
+def _top_level_decl_inspector(_roots, collector: _ModuleNonNominalCodecCollector):
+    _collector = collector
 
-    def __init__(self, collector: _ModuleNonNominalCodecCollector) -> None:
-        self._collector = collector
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._collector.inspect_top_level_class(node)
-
-    def _inspect_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._collector.inspect_top_level_function(node)
-
-    visit_FunctionDef = _inspect_function
-    visit_AsyncFunctionDef = _inspect_function
+    def _inspect_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        _collector.inspect_top_level_function(node)
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef() as node:
+                _collector.inspect_top_level_class(node)
 
 
 def _leaf_name(expr: ast.expr) -> str:
     terminal = ExpressionReference.decoded(expr).terminal_name
-    if terminal:
-        return terminal
-    return _string_constant_name_probe(expr)
+    return terminal if terminal else _string_constant_name_probe(expr)
 
 
 def _decorator_name(expr: ast.expr) -> str:
@@ -438,9 +356,7 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         self._func_return_types = _index_probe_func_return_types
 
     def collect(self, module: ast.Module) -> None:
-        decl_inspector = _TopLevelDeclInspector(self)
-        for stmt in module.body:
-            decl_inspector.visit(stmt)
+        _top_level_decl_inspector(module.body, self)
         self.visit(module)
 
     def inspect_top_level_class(self, node: ast.ClassDef) -> None:
@@ -524,10 +440,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            root = alias.name.split(".", 1)[0]
-            if root in _NUMBA_IMPORT_ROOTS:
+            if alias.name.split('.', 1)[0] in _NUMBA_IMPORT_ROOTS:
                 self.uses_numba = True
-            if any(part in _CODEC_IMPORT_MARKERS for part in alias.name.split(".")):
+            if any((part in _CODEC_IMPORT_MARKERS for part in alias.name.split('.'))):
                 self.uses_field_codec = True
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -663,12 +578,7 @@ def _class_ancestor_simple_names(
     return frozenset(names)
 
 
-class _NonNominalAndCodecDetector(
-    SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],
-):
-    """Shared substrate for P168, P169, and P170 detectors."""
-
-    primary_projection_family = NonNominalAndCodecModuleFamily
+_NonNominalAndCodecDetector = declare_member('_NonNominalAndCodecDetector', (SingleProjectionSpecDetector[NonNominalAndCodecModuleProjection],), primary_projection_family=NonNominalAndCodecModuleFamily)
 
 
 class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
@@ -694,15 +604,9 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        if not any(proj.uses_field_codec for proj in projections):
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        if not any((proj.uses_field_codec for proj in projections)):
             return []
-
         vulnerable_by_name: dict[str, list[tuple[CompactIndexedClass, str]]] = defaultdict(list)
         codec_root_witness: dict[str, SourceLocation] = {}
         for symbol, indexed in sorted(class_index.classes_by_symbol.items()):
@@ -710,10 +614,7 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
                 continue
             ancestors = _class_ancestor_simple_names(class_index, symbol, indexed)
             if ancestors & _CODEC_BOUND_RECORD_BASES:
-                codec_root_witness.setdefault(
-                    indexed.simple_name,
-                    SourceLocation(indexed.file_path, indexed.line, indexed.qualname),
-                )
+                codec_root_witness.setdefault(indexed.simple_name, SourceLocation(indexed.file_path, indexed.line, indexed.qualname))
             if not indexed.dataclass_declaration.fields:
                 continue
             intercepted = sorted(ancestors & _CODEC_INTERCEPTED_CONTAINER_BASES)
@@ -722,35 +623,21 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
             if ancestors & _WIRE_REPRESENTATION_BASES:
                 continue
             methods = frozenset(indexed.method_names)
-            if "to_wire" in methods and "from_wire" in methods:
+            if 'to_wire' in methods and 'from_wire' in methods:
                 continue
             vulnerable_by_name[indexed.simple_name].append((indexed, intercepted[0]))
-
         if not vulnerable_by_name:
             return []
-
         field_edges: dict[str, list[tuple[str, SourceLocation]]] = defaultdict(list)
         for proj in projections:
             if proj.is_test_module:
                 continue
             for target_ref in proj.codec_targets:
-                codec_root_witness.setdefault(
-                    target_ref.target_name,
-                    SourceLocation(
-                        proj.file_path,
-                        target_ref.line,
-                        f"{target_ref.label}({target_ref.target_name})",
-                    ),
-                )
+                codec_root_witness.setdefault(target_ref.target_name, SourceLocation(proj.file_path, target_ref.line, f'{target_ref.label}({target_ref.target_name})'))
             for field_ref in proj.field_type_refs:
-                loc = SourceLocation(
-                    proj.file_path,
-                    field_ref.line,
-                    f"{field_ref.class_name}.{field_ref.field_name}",
-                )
+                loc = SourceLocation(proj.file_path, field_ref.line, f'{field_ref.class_name}.{field_ref.field_name}')
                 for ref_name in field_ref.referenced_names:
                     field_edges[field_ref.class_name].append((ref_name, loc))
-
         reached_witness: dict[str, SourceLocation] = dict(codec_root_witness)
         queue: deque[str] = deque(codec_root_witness)
         while queue:
@@ -759,29 +646,17 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
                 if child_name not in reached_witness:
                     reached_witness[child_name] = edge_loc
                     queue.append(child_name)
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for cls_name, entries in sorted(vulnerable_by_name.items()):
             witness = reached_witness.get(cls_name)
             if witness is None:
                 continue
             for indexed, container_base in entries:
-                if in_scope_paths and (
-                    indexed.file_path not in in_scope_paths
-                    and witness.file_path not in in_scope_paths
-                ):
+                if in_scope_paths and (indexed.file_path not in in_scope_paths and witness.file_path not in in_scope_paths):
                     continue
                 primary = SourceLocation(indexed.file_path, indexed.line, indexed.qualname)
                 evidence = (primary,) if witness == primary else (primary, witness)
-                summary = (
-                    f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` "
-                    f"without `WireValue`/`FieldRepresentation` while participating in "
-                    f"`FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches "
-                    f"`{container_base}`'s container decoder ahead of dataclass decoding and "
-                    f"silently decodes it back as a plain container); split the container view "
-                    f"from the serialized record or inherit `WireValue`."
-                )
-                matches.append((summary, evidence))
+                matches.append((f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` without `WireValue`/`FieldRepresentation` while participating in `FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches `{container_base}`'s container decoder ahead of dataclass decoding and silently decodes it back as a plain container); split the container view from the serialized record or inherit `WireValue`.", evidence))
         return matches
 
 
@@ -803,17 +678,10 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
         (ObservationTag.INTERFACE_IDENTITY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         all_kwargs_unpacked: set[str] = set()
         for proj in projections:
             all_kwargs_unpacked.update(proj.kwargs_unpacked_types)
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test_module:
@@ -825,35 +693,15 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
                     continue
                 if td.is_total_false and td.field_count < 2:
                     continue
-                summary = (
-                    f"`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field "
-                    f"`TypedDict` not used for `Unpack`/`**kwargs` typing; `TypedDict` is "
-                    f"purely structural (`dict` at runtime) and cannot join nominal MRO "
-                    f"hierarchies (Paper1 Thm 3.2). Promote to `@dataclass(frozen=True, slots=True)`."
-                )
-                matches.append(
-                    (
-                        summary,
-                        (SourceLocation(proj.file_path, td.line, f"{proj.module_name}.{td.class_name}"),),
-                    )
-                )
+                summary = f'`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field `TypedDict` not used for `Unpack`/`**kwargs` typing; `TypedDict` is purely structural (`dict` at runtime) and cannot join nominal MRO hierarchies (Paper1 Thm 3.2). Promote to `@dataclass(frozen=True, slots=True)`.'
+                matches.append((summary, (SourceLocation(proj.file_path, td.line, f'{proj.module_name}.{td.class_name}'),)))
             if proj.uses_numba:
                 continue
             for nt in proj.tuple_records:
-                if nt.field_count < _MIN_NAMEDTUPLE_FIELDS and not nt.has_mutable_field:
+                if nt.field_count < _MIN_NAMEDTUPLE_FIELDS and (not nt.has_mutable_field):
                     continue
-                summary = (
-                    f"`{proj.module_name}.{nt.class_name}` declares a `{nt.field_count}`-field "
-                    f"`NamedTuple` outside a Numba kernel; `NamedTuple` cannot inherit shared "
-                    f"concrete bases or capability mixins (IMPL-3). Promote to "
-                    f"`@dataclass(frozen=True, slots=True)`."
-                )
-                matches.append(
-                    (
-                        summary,
-                        (SourceLocation(proj.file_path, nt.line, f"{proj.module_name}.{nt.class_name}"),),
-                    )
-                )
+                summary = f'`{proj.module_name}.{nt.class_name}` declares a `{nt.field_count}`-field `NamedTuple` outside a Numba kernel; `NamedTuple` cannot inherit shared concrete bases or capability mixins (IMPL-3). Promote to `@dataclass(frozen=True, slots=True)`.'
+                matches.append((summary, (SourceLocation(proj.file_path, nt.line, f'{proj.module_name}.{nt.class_name}'),)))
         return matches
 
 
@@ -874,21 +722,10 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
         (ObservationTag.INTERFACE_IDENTITY,),
     )
 
-    def _focused_target_modules(
-        self,
-        modules: ParsedModuleSet,
-        in_scope_modules: tuple[ParsedModule, ...],
-    ) -> tuple[ParsedModule, ...]:
-        del modules
+    def _focused_target_modules(self, modules: ParsedModuleSet, in_scope_modules: tuple[ParsedModule, ...]) -> tuple[ParsedModule, ...]:
         return in_scope_modules
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[NonNominalAndCodecModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test_module:
@@ -901,18 +738,10 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
             for receiver_cls, funcs in sorted(by_receiver.items()):
                 if len(funcs) < _MIN_FREE_FUNCTION_RECEIVER_CLUSTER:
                     continue
-                sample = ", ".join(f"`{f.func_name}`" for f in funcs[:5])
-                extra = f" (+{len(funcs) - 5} more)" if len(funcs) > 5 else ""
-                summary = (
-                    f"`{proj.module_name}` defines {len(funcs)} top-level functions taking "
-                    f"same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving "
-                    f"them onto `{receiver_cls}` is guaranteed acyclic and brings them into "
-                    f"`{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6)."
-                )
-                evidence = tuple(
-                    SourceLocation(proj.file_path, f.line, f"{proj.module_name}.{f.func_name}")
-                    for f in funcs[:6]
-                )
+                sample = ', '.join((f'`{f.func_name}`' for f in funcs[:5]))
+                extra = f' (+{len(funcs) - 5} more)' if len(funcs) > 5 else ''
+                summary = f"`{proj.module_name}` defines {len(funcs)} top-level functions taking same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving them onto `{receiver_cls}` is guaranteed acyclic and brings them into `{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6)."
+                evidence = tuple((SourceLocation(proj.file_path, f.line, f'{proj.module_name}.{f.func_name}') for f in funcs[:6]))
                 matches.append((summary, evidence))
         return matches
 

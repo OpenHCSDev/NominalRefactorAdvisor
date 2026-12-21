@@ -18,9 +18,7 @@ def run_git_authority_run(root: Path, *arguments: str) -> subprocess.CompletedPr
 
 
 def git_command_output_success_lines(result: subprocess.CompletedProcess[str]) -> tuple[str, ...]:
-    if result.returncode != 0:
-        return ()
-    return tuple(result.stdout.splitlines())
+    return () if result.returncode != 0 else tuple(result.stdout.splitlines())
 
 
 def changed_python_paths(root: Path, compare_ref: str = "HEAD") -> tuple[str, ...]:

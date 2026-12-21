@@ -21,9 +21,7 @@ _MYPY_OVERRIDE_RE = re.compile(
 
 def _finding_loc(finding: RefactorFinding) -> tuple[str, int, str]:
     primary = finding.primary_evidence
-    if primary is None:
-        return ("", 0, "")
-    return (primary.file_path, primary.line, primary.symbol)
+    return ('', 0, '') if primary is None else (primary.file_path, primary.line, primary.symbol)
 
 
 @dataclass(frozen=True, slots=True)

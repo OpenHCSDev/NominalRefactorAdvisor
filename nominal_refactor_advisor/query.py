@@ -4,6 +4,7 @@ Dispatches every `QueryVerb` the `query_verbs` package registers over `Repositor
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import argparse
 import importlib
@@ -23,10 +24,7 @@ from nominal_refactor_advisor.agent_tasks import UNDERSTAND, render_sections
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.query_cross_repo import (
-    load_sibling_indexes,
-    with_sibling_uses,
-)
+from nominal_refactor_advisor.query_cross_repo import load_sibling_indexes, with_sibling_uses
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_root import add_option, normalize
@@ -102,10 +100,7 @@ def registered_query_verbs() -> dict[str, type[QueryVerb]]:
     return dict(sorted(QueryVerb.__registry__.items()))
 
 
-class QueryProgress(CliProgress):
-    """The query command's progress label, derived from its command declaration."""
-
-    command_prefix = QueryVerb.command_prefix
+QueryProgress = declare_member('QueryProgress', (CliProgress,), command_prefix=QueryVerb.command_prefix)
 
 
 class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
@@ -172,30 +167,18 @@ def parse_query_argv(
     return verb_cls, args
 
 
-def _scope_matching_nothing(
-    index: RepositoryQueryIndex, subtrees: Sequence[str]
-) -> QueryResult | None:
+def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> QueryResult | None:
     """`--in PREFIX` that names no indexed file, said instead of an empty answer.
 
     `--in` filters by path from the repository root, so `--in toad` in a `src/` layout matches no
     file and every verb answered "0 sites" as if nothing called the target (agy-toad-ui, #nra
     31261). A prefix matching nothing says so, with the prefixes that end in the same path."""
-
     paths = [index.relpath(module.source_path) for module in index.modules]
     for prefix in normalize_subtree_prefixes(subtrees):
-        if any(matches_subtrees(path, (prefix,)) for path in paths):
+        if any((matches_subtrees(path, (prefix,)) for path in paths)):
             continue
-        tail = f"/{prefix}/"
-        suggestions = sorted(
-            {
-                rooted[1 : rooted.index(tail) + len(tail) - 1]
-                for rooted in (f"/{path}" for path in paths)
-                if tail in rooted
-            }
-        )
-        return QueryResult.not_found(
-            "indexed file under --in", prefix, index.root, suggestions=suggestions[:5]
-        )
+        tail = f'/{prefix}/'
+        return QueryResult.not_found('indexed file under --in', prefix, index.root, suggestions=sorted({rooted[1:rooted.index(tail) + len(tail) - 1] for rooted in (f'/{path}' for path in paths) if tail in rooted})[:5])
     return None
 
 
@@ -262,27 +245,22 @@ def _run_query_through_heavy_server(
     return _dispatch(invocation)
 
 
-def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool = False) -> int:
+def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
     """Execute `nra query ...` from CLI argv and print result to stdout."""
-
     if not argv:
         _build_query_parser(registered_query_verbs()).print_help()
         return 0
-
     verbs = _verbs_for_argv(argv)
     parser = _build_query_parser(verbs)
     args = parser.parse_args(list(argv))
-    verb_cls = verbs.get(args.verb or "")
+    verb_cls = verbs.get(args.verb or '')
     if not verb_cls:
         parser.print_help()
         return 2
-
     try:
         normalize(args)
         root_path = verb_cls.resolve_root(args)
-        resolved_with_roots = tuple(
-            ExecutionWorkingDirectory.resolve(root) for root in args.with_roots
-        )
+        resolved_with_roots = tuple((ExecutionWorkingDirectory.resolve(root) for root in args.with_roots))
         for root in (root_path, *resolved_with_roots):
             SourceRoot.admit(root)
     except (ValueError, OSError) as error:
@@ -292,94 +270,38 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool = False) -> int:
         with QueryProgress.run():
             if not resolved_with_roots:
                 fast_t0 = time.perf_counter()
-                fast_hit = verb_cls.fast_absent_result(
-                    root_path,
-                    args,
-                    include_tests=bool(args.include_tests),
-                )
+                fast_hit = verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))
                 if fast_hit is not None:
                     fast_result, coverage = fast_hit
-                    record_ghost_hit(
-                        f"nra:query:{verb_cls.verb_name}",
-                        repo="NominalRefactorAdvisor",
-                    )
+                    record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
                     if not verb_cls.suppresses_read_footer(args):
-                        fast_result = fast_result.extended(
-                            [
-                                "",
-                                f"READ: {coverage}"
-                                " (add --with ROOT to count a consumer repository's uses)",
-                            ],
-                            read_roots=[coverage],
-                        )
+                        fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
                     if args.timing:
-                        print(
-                            f"[nra query] modules=0 cached=0 parsed=0 "
-                            f"load={time.perf_counter() - fast_t0:.3f}s",
-                            file=sys.stderr,
-                        )
+                        print(f'[nra query] modules=0 cached=0 parsed=0 load={time.perf_counter() - fast_t0:.3f}s', file=sys.stderr)
                     if args.json:
                         print(json.dumps(fast_result.json_payload, indent=2, sort_keys=True))
                     else:
                         print(fast_result.text)
                     return fast_result.exit_code
-            cache_dir_override = (
-                ExecutionWorkingDirectory.resolve(args.cache_dir)
-                if args.cache_dir
-                else None
-            )
+            cache_dir_override = ExecutionWorkingDirectory.resolve(args.cache_dir) if args.cache_dir else None
             try:
-                index = RepositoryQueryIndex.load(
-                    root_path,
-                    include_tests=bool(args.include_tests),
-                    use_cache=not bool(args.no_cache),
-                    cache_dir=cache_dir_override,
-                )
-                siblings = load_sibling_indexes(
-                    tuple(str(root) for root in resolved_with_roots),
-                    include_tests=bool(args.include_tests),
-                    use_cache=not bool(args.no_cache),
-                    cache_dir=cache_dir_override,
-                )
+                index = RepositoryQueryIndex.load(root_path, include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
+                siblings = load_sibling_indexes(tuple((str(root) for root in resolved_with_roots)), include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
             except (ValueError, OSError, SyntaxError) as error:
                 parser.error(str(error))
-            skipped_foreign = (
-                *index.skipped_foreign_syntax,
-                *(
-                    item
-                    for sibling in siblings
-                    for item in sibling.skipped_foreign_syntax
-                ),
-            )
+            skipped_foreign = (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))
             if skipped_foreign:
-                print(
-                    f"[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax "
-                    f"(e.g. {skipped_foreign[0].format_notice()}); "
-                    "pass --root <owned_file_or_dir> to scope to owned sources",
-                    file=sys.stderr,
-                )
-            QueryProgress.phase(f"Resolving {args.verb} query")
+                print(f'[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax (e.g. {skipped_foreign[0].format_notice()}); pass --root <owned_file_or_dir> to scope to owned sources', file=sys.stderr)
+            QueryProgress.phase(f'Resolving {args.verb} query')
             result = execute_query_with_index(index, verb_cls, args, siblings)
-
             if args.timing:
-                print(
-                    f"[nra query] modules={len(index.modules)} "
-                    f"cached={index.cache_hit_count} parsed={index.parsed_count} "
-                    f"load={index.load_seconds:.3f}s",
-                    file=sys.stderr,
-                )
-
+                print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
             if args.json:
                 print(json.dumps(result.json_payload, indent=2, sort_keys=True))
             else:
                 print(result.text)
             return result.exit_code
-
-    if use_heavy_run:
-        return _run_query_through_heavy_server(
-            tuple(argv), root_path, resolved_with_roots, _run_local
-        )
-    return _run_local()
+    return _run_query_through_heavy_server(tuple(argv), root_path, resolved_with_roots, _run_local) if use_heavy_run else _run_local()
 
 def process_main() -> int:
     """Entry point for the standalone `nra-query` console script."""

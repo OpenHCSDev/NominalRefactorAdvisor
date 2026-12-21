@@ -1,5 +1,6 @@
 """A plan package's documents, and the checks run on it before agents receive it."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import re
 import zipfile
@@ -16,11 +17,7 @@ def anchor(heading: str) -> str:
     return re.sub(r"[^a-z0-9 -]", "", heading.lower()).strip().replace(" ", "-")
 
 
-@dataclass(frozen=True)
-class Link:
-    source: str
-    target: str
-    fragment: str
+Link = declare_record('Link', [('source', 'str'), ('target', 'str'), ('fragment', 'str')])
 
 
 @dataclass(frozen=True)
@@ -117,26 +114,13 @@ class CheckResult(ABC):
     def render(self, check: str) -> str: ...
 
 
-class Passed(CheckResult):
-    def render(self, check: str) -> str:
-        return f"{check}: OK"
+Passed = declare_member('Passed', (CheckResult,), render=lambda self, check: f'{check}: OK')
 
 
-@dataclass(frozen=True)
-class NeedsReview(CheckResult):
-    lines: tuple[str, ...]
-
-    def render(self, check: str) -> str:
-        return "\n".join([f"{check}: {len(self.lines)} lines to review", *(f"    {line}" for line in self.lines[:30])])
+NeedsReview = declare_record('NeedsReview', [('lines', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'render': lambda self, check: '\n'.join([f'{check}: {len(self.lines)} lines to review', *(f'    {line}' for line in self.lines[:30])])})
 
 
-@dataclass(frozen=True)
-class Failed(CheckResult):
-    problems: tuple[str, ...]
-    fails = True
-
-    def render(self, check: str) -> str:
-        return "\n".join([f"{check}: {len(self.problems)} FAILED", *(f"    {p}" for p in self.problems)])
+Failed = declare_record('Failed', [('problems', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'fails': True, 'render': lambda self, check: '\n'.join([f'{check}: {len(self.problems)} FAILED', *(f'    {p}' for p in self.problems)])})
 
 
 class Check(Family, ABC, root=True, affix="Check"):

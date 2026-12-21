@@ -219,15 +219,11 @@ class Project[Guard](MechanismOwners, Repository, ABC):
 
     def measuring_sources(self) -> tuple[Path, ...]:
         """Every module loaded in this process under the project's own source roots, plus the
-        audit package: measuring subprocesses import it themselves, so sys.modules alone would
-        miss a change to it. Sorted."""
+            audit package: measuring subprocesses import it themselves, so sys.modules alone would
+            miss a change to it. Sorted."""
         roots = self.source_roots()
-        origins = (Path(origin).resolve() for module in list(sys.modules.values())
-                   if isinstance(module, types.ModuleType)
-                   and (origin := module.__dict__.get("__file__")))
-        loaded = {path for path in origins if any(path.is_relative_to(root) for root in roots)}
-        audited = {path.resolve() for path in AUDIT_PACKAGE.rglob("*.py")}
-        return tuple(sorted(loaded | audited))
+        origins = (Path(origin).resolve() for module in list(sys.modules.values()) if isinstance(module, types.ModuleType) and (origin := module.__dict__.get('__file__')))
+        return tuple(sorted({path for path in origins if any((path.is_relative_to(root) for root in roots))} | {path.resolve() for path in AUDIT_PACKAGE.rglob('*.py')}))
 
     def measuring_code(self) -> bytes:
         """The measuring code (see measuring_sources), and every installed distribution: the

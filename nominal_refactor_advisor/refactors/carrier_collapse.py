@@ -4,46 +4,26 @@ import ast
 import copy
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import (
-    Iterable,
-    Mapping,
-)
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import (
-    ClassVar,
-    cast,
-)
+from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
-from nominal_refactor_advisor.carrier_collapse import (
-    CarrierCollapseCallEdge,
-    CarrierCollapseParticipant,
-    ClosedCarrierCollapseComponent,
-)
+from nominal_refactor_advisor.carrier_collapse import CarrierCollapseCallEdge, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
-from nominal_refactor_advisor.parameter_conveyor import (
-    ClosedParameterConveyorComponentBuilder,
-)
-from nominal_refactor_advisor.quoted_reference import (
-    DeclaredInterpreter,
-    ModuleReferenceScope,
-)
+from nominal_refactor_advisor.parameter_conveyor import ClosedParameterConveyorComponentBuilder
+from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_index import AstTargetDigest
 
@@ -62,19 +42,7 @@ class _CarrierCollapseNameLoadTransformer(ast.NodeTransformer):
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
         field_name = self.fields_by_parameter_name.get(node.id)
-        if field_name is None or not isinstance(node.ctx, ast.Load):
-            return node
-        return ast.copy_location(
-            ast.Attribute(
-                value=ast.Name(
-                    id=self.carrier_parameter_name,
-                    ctx=ast.Load(),
-                ),
-                attr=field_name,
-                ctx=ast.Load(),
-            ),
-            node,
-        )
+        return node if field_name is None or not isinstance(node.ctx, ast.Load) else ast.copy_location(ast.Attribute(value=ast.Name(id=self.carrier_parameter_name, ctx=ast.Load()), attr=field_name, ctx=ast.Load()), node)
 
 
 @dataclass(frozen=True)
@@ -255,24 +223,10 @@ class _ClosedCarrierCollapseSourceRewrite:
             )
         return tuple(rewrites)
 
-    def _carrier_annotation(
-        self,
-        target: AstTargetDigest,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> ast.expr:
+    def _carrier_annotation(self, target: AstTargetDigest, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.expr:
         """The carrier class as a reference where the participant's module resolves it, else quoted."""
-
         name = self.authority_target.name
-        if ModuleReferenceScope(
-            self.context.module_nodes_by_file_path[target.file_path]
-        ).resolves(
-            name,
-            node.lineno,
-            annotation=True,
-            interpreter=DeclaredInterpreter.of(Path(target.file_path)),
-        ):
-            return ast.Name(id=name, ctx=ast.Load())
-        return ast.Constant(value=name)
+        return ast.Name(id=name, ctx=ast.Load()) if ModuleReferenceScope(self.context.module_nodes_by_file_path[target.file_path]).resolves(name, node.lineno, annotation=True, interpreter=DeclaredInterpreter.of(Path(target.file_path))) else ast.Constant(value=name)
 
     @cached_property
     def participant_rewrites_by_symbol(
@@ -290,50 +244,17 @@ class _ClosedCarrierCollapseSourceRewrite:
         }
 
     def source_edits(self) -> tuple[NominalSourceEdit, ...]:
-        call_replacements = tuple(
-            (edge.resolved_call.context.file_path, self._call_replacement(edge))
-            for edge in self.component.edges
-        )
+        call_replacements = tuple(((edge.resolved_call.context.file_path, self._call_replacement(edge)) for edge in self.component.edges))
         call_spans_by_file_path: dict[str, list[SourceTextSpan]] = defaultdict(list)
-        replacements_by_file_path: dict[
-            str,
-            list[SourceTextSpanReplacement],
-        ] = defaultdict(list)
+        replacements_by_file_path: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         for file_path, replacement in call_replacements:
-            call_spans_by_file_path[file_path].append(
-                SourceTextSpan(replacement.start_offset, replacement.end_offset)
-            )
+            call_spans_by_file_path[file_path].append(SourceTextSpan(replacement.start_offset, replacement.end_offset))
             replacements_by_file_path[file_path].append(replacement)
         for rewrite in self.participant_rewrites:
-            geometry = self.geometries_by_file_path[rewrite.target.file_path]
-            parameter_span = geometry.function_parameter_span(rewrite.node)
-            replacements_by_file_path[rewrite.target.file_path].append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=parameter_span.start_offset,
-                    end_offset=parameter_span.end_offset,
-                    replacement_source=rewrite.rewritten_arguments_source,
-                )
-            )
-            replacements_by_file_path[rewrite.target.file_path].extend(
-                self._participant_name_replacements(
-                    rewrite,
-                    call_spans_by_file_path.get(rewrite.target.file_path, ()),
-                )
-            )
-        physical_edits = tuple(
-            edit
-            for file_path, replacements in sorted(replacements_by_file_path.items())
-            for edit in self.geometries_by_file_path[file_path].physical_edits(
-                file_path=file_path,
-                replacements=replacements,
-                rationale=self.rationale
-                or (
-                    "Replace a closed flat parameter component with its existing "
-                    "nominal carrier."
-                ),
-            )
-        )
-        return (*self.import_mutations, *physical_edits)
+            parameter_span = self.geometries_by_file_path[rewrite.target.file_path].function_parameter_span(rewrite.node)
+            replacements_by_file_path[rewrite.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=parameter_span.start_offset, end_offset=parameter_span.end_offset, replacement_source=rewrite.rewritten_arguments_source))
+            replacements_by_file_path[rewrite.target.file_path].extend(self._participant_name_replacements(rewrite, call_spans_by_file_path.get(rewrite.target.file_path, ())))
+        return (*self.import_mutations, *tuple((edit for file_path, replacements in sorted(replacements_by_file_path.items()) for edit in self.geometries_by_file_path[file_path].physical_edits(file_path=file_path, replacements=replacements, rationale=self.rationale or 'Replace a closed flat parameter component with its existing nominal carrier.'))))
 
     @cached_property
     def import_mutations(self) -> tuple[ModuleImportMutation, ...]:
@@ -381,27 +302,13 @@ class _ClosedCarrierCollapseSourceRewrite:
             raise ValueError(f"Participant {participant.symbol!r} has no function node")
         return target, node
 
-    def _require_reconstructible_participant(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-        geometry: SourceTextGeometry,
-    ) -> None:
-        parameter_span = geometry.function_parameter_span(node)
-        if geometry.span_contains_comment(parameter_span):
-            raise ValueError(
-                f"Participant {node.name!r} has comments inside its signature"
-            )
-        nested_scopes = tuple(
-            nested
-            for nested in walk_function_body_nodes(node.body)
-            if isinstance(nested, self._nested_scope_types)
-        )
-        if nested_scopes:
-            raise ValueError(
-                f"Participant {node.name!r} contains nested lexical scopes"
-            )
+    def _require_reconstructible_participant(self, node: ast.FunctionDef | ast.AsyncFunctionDef, geometry: SourceTextGeometry) -> None:
+        if geometry.span_contains_comment(geometry.function_parameter_span(node)):
+            raise ValueError(f'Participant {node.name!r} has comments inside its signature')
+        if tuple((nested for nested in walk_function_body_nodes(node.body) if isinstance(nested, self._nested_scope_types))):
+            raise ValueError(f'Participant {node.name!r} contains nested lexical scopes')
         if node.type_comment is not None:
-            raise ValueError(f"Participant {node.name!r} has a function type comment")
+            raise ValueError(f'Participant {node.name!r} has a function type comment')
 
     def _carrier_parameter_name(
         self,
@@ -437,67 +344,25 @@ class _ClosedCarrierCollapseSourceRewrite:
             alternatives=("carrier",),
         )
 
-    def _call_replacement(
-        self,
-        edge: CarrierCollapseCallEdge,
-    ) -> SourceTextSpanReplacement:
+    def _call_replacement(self, edge: CarrierCollapseCallEdge) -> SourceTextSpanReplacement:
         resolved_call = edge.resolved_call
         geometry = self.geometries_by_file_path[resolved_call.context.file_path]
         source_span = resolved_call.call.source_span
         start_offset, end_offset = geometry.byte_span_offsets(source_span)
-        span = SourceTextSpan(start_offset, end_offset)
-        if geometry.span_contains_comment(span):
-            raise ValueError(
-                f"Component call at {resolved_call.context.file_path}:"
-                f"{resolved_call.call.line} contains comments"
-            )
+        if geometry.span_contains_comment(SourceTextSpan(start_offset, end_offset)):
+            raise ValueError(f'Component call at {resolved_call.context.file_path}:{resolved_call.call.line} contains comments')
         node = self._call_node(resolved_call.context.file_path, source_span)
         rewritten = copy.deepcopy(node)
-        mapped_names = frozenset(
-            parameter_name for _field_name, parameter_name in edge.field_mapping
-        )
-        positional_parameter_names = tuple(
-            parameter.name
-            for parameter in resolved_call.call_signature.parameters
-            if parameter.kind.accepts_positional and not parameter.kind.variadic
-        )
-        rewritten.args = [
-            argument
-            for index, argument in enumerate(rewritten.args)
-            if index >= len(positional_parameter_names)
-            or positional_parameter_names[index] not in mapped_names
-        ]
-        rewritten.keywords = [
-            keyword for keyword in rewritten.keywords if keyword.arg not in mapped_names
-        ]
+        mapped_names = frozenset((parameter_name for _field_name, parameter_name in edge.field_mapping))
+        positional_parameter_names = tuple((parameter.name for parameter in resolved_call.call_signature.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
+        rewritten.args = [argument for index, argument in enumerate(rewritten.args) if index >= len(positional_parameter_names) or positional_parameter_names[index] not in mapped_names]
+        rewritten.keywords = [keyword for keyword in rewritten.keywords if keyword.arg not in mapped_names]
         for source_participant_symbol in edge.carrier_source_participant_symbols:
-            transformer = self.participant_rewrites_by_symbol[
-                source_participant_symbol
-            ].transformer
-            rewritten.args = [
-                cast(ast.expr, transformer.visit(argument))
-                for argument in rewritten.args
-            ]
-            rewritten.keywords = [
-                ast.keyword(
-                    arg=keyword.arg,
-                    value=cast(ast.expr, transformer.visit(keyword.value)),
-                )
-                for keyword in rewritten.keywords
-            ]
-        rewritten.keywords.append(
-            ast.keyword(
-                arg=self.carrier_parameter_names[edge.callee_symbol],
-                value=edge.carrier_value_reference(
-                    self.carrier_parameter_names
-                ).as_expression(),
-            )
-        )
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start_offset,
-            end_offset=end_offset,
-            replacement_source=ast.unparse(rewritten),
-        )
+            transformer = self.participant_rewrites_by_symbol[source_participant_symbol].transformer
+            rewritten.args = [cast(ast.expr, transformer.visit(argument)) for argument in rewritten.args]
+            rewritten.keywords = [ast.keyword(arg=keyword.arg, value=cast(ast.expr, transformer.visit(keyword.value))) for keyword in rewritten.keywords]
+        rewritten.keywords.append(ast.keyword(arg=self.carrier_parameter_names[edge.callee_symbol], value=edge.carrier_value_reference(self.carrier_parameter_names).as_expression()))
+        return SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=ast.unparse(rewritten))
 
     def _call_node(self, file_path: str, source_span: SourceByteSpan) -> ast.Call:
         matches = tuple(

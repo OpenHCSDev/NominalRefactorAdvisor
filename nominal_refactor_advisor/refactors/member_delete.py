@@ -28,30 +28,14 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.codemod_statement_source import AttachedCommentDeletionSource
-from nominal_refactor_advisor.foreign_family import (
-    AssignmentStatement,
-    AttributeAccess,
-    FunctionDefinition,
-    NameExpression,
-    StarredArgument,
-)
+from nominal_refactor_advisor.foreign_family import AssignmentStatement, AttributeAccess, FunctionDefinition, NameExpression, StarredArgument
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import TypedReceiver, name_arguments
-from nominal_refactor_advisor.refactors.member_rename import (
-    FamilyMember,
-    FieldPassingCall,
-    class_scope_nodes,
-    declares,
-    namespace_object,
-)
+from nominal_refactor_advisor.refactors.member_rename import FamilyMember, FieldPassingCall, class_scope_nodes, declares, namespace_object
 
 
 @dataclass(frozen=True, order=True)
@@ -73,18 +57,12 @@ class DeletedMember(FamilyMember):
 
 
     @staticmethod
-    def _writes_self_member(
-        assignment: AssignmentStatement,
-        self_name: str,
-        member_name: str,
-    ) -> bool:
+    def _writes_self_member(assignment: AssignmentStatement, self_name: str, member_name: str) -> bool:
         if len(assignment.targets) != 1:
             return False
         target = assignment.targets[0]
         for attr in AttributeAccess.within((target,)):
-            if attr.attr != member_name:
-                return False
-            return any(name.id == self_name for name in NameExpression.within((attr.value,)))
+            return False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,))))
         return False
 
     @classmethod
@@ -191,12 +169,7 @@ class DeletedMember(FamilyMember):
     def declaring_bodies(self) -> tuple[tuple[str, ast.ClassDef], ...]:
         base = super().declaring_bodies
         seen = {id(body) for _fp, body in base}
-        extra = tuple(
-            (file_path, body)
-            for file_path, body in self.family_bodies
-            if id(body) not in seen and self._init_instance_writes(body, self.member_name)
-        )
-        return (*base, *extra)
+        return (*base, *tuple(((file_path, body) for file_path, body in self.family_bodies if id(body) not in seen and self._init_instance_writes(body, self.member_name))))
 
     @cached_property
     def deleted_statements(self) -> dict[ast.ClassDef, tuple[ast.stmt, ...]]:
@@ -246,34 +219,15 @@ class DeletedMember(FamilyMember):
         for read in self.remaining_reads():
             key = (read.file_path, read.line)
             existing = by_site.get(key)
-            if existing is None or (read.proven and not existing.proven):
+            if existing is None or (read.proven and (not existing.proven)):
                 by_site[key] = read
         remaining = sorted(by_site.values())
         if not remaining:
             return
         proven = [site for site in remaining if site.proven]
         unresolved = [site for site in remaining if not site.proven]
-        if proven and unresolved:
-            lines = [
-                f"{self.where} needs every read of it gone first; {len(remaining)} remain "
-                f"({len(proven)} proven on the family, {len(unresolved)} unresolved same-name receiver(s)):",
-                f"  proven family reads ({len(proven)}):",
-                *(f"    {site}" for site in proven),
-                f"  unresolved same-name receivers ({len(unresolved)}):",
-                *(f"    {site}" for site in unresolved),
-            ]
-        elif proven:
-            lines = [
-                f"{self.where} needs every read of it gone first; {len(proven)} proven family read(s) remain:",
-                *(f"  {site}" for site in proven),
-            ]
-        else:
-            lines = [
-                f"{self.where} needs every read of it gone first; 0 proven family reads remain, "
-                f"{len(unresolved)} unresolved same-name receiver(s) remain:",
-                *(f"  {site}" for site in unresolved),
-            ]
-        raise NeedsInput("\n".join(lines), NeededInput.SOURCE_CHANGE)
+        lines = [f'{self.where} needs every read of it gone first; {len(remaining)} remain ({len(proven)} proven on the family, {len(unresolved)} unresolved same-name receiver(s)):', f'  proven family reads ({len(proven)}):', *(f'    {site}' for site in proven), f'  unresolved same-name receivers ({len(unresolved)}):', *(f'    {site}' for site in unresolved)] if proven and unresolved else [f'{self.where} needs every read of it gone first; {len(proven)} proven family read(s) remain:', *(f'  {site}' for site in proven)] if proven else [f'{self.where} needs every read of it gone first; 0 proven family reads remain, {len(unresolved)} unresolved same-name receiver(s) remain:', *(f'  {site}' for site in unresolved)]
+        raise NeedsInput('\n'.join(lines), NeededInput.SOURCE_CHANGE)
 
     def remaining_reads(self) -> Iterator[RemainingRead]:
         """Every site that still reads the member once its declarations are gone."""

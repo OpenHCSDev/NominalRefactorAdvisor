@@ -51,77 +51,32 @@ class ClassReferenceRole(StrEnum):
 
     def positional_bindings(self, parent: ast.AST | None) -> int:
         """How many arguments or subpatterns this read binds to fields by position."""
-
-        if self is ClassReferenceRole.CONSTRUCTION and isinstance(parent, ast.Call):
-            return len(parent.args)
-        if self is ClassReferenceRole.CLASS_PATTERN and isinstance(parent, ast.MatchClass):
-            return len(parent.patterns)
-        return 0
+        return len(parent.args) if self is ClassReferenceRole.CONSTRUCTION and isinstance(parent, ast.Call) else len(parent.patterns) if self is ClassReferenceRole.CLASS_PATTERN and isinstance(parent, ast.MatchClass) else 0
 
     @classmethod
-    def of_reference(
-        cls,
-        node: ast.expr,
-        parent: ast.AST | None,
-        grandparent: ast.AST | None,
-        import_aliases: Mapping[str, str],
-        as_type: bool,
-    ) -> ClassReferenceRole:
+    def of_reference(cls, node: ast.expr, parent: ast.AST | None, grandparent: ast.AST | None, import_aliases: Mapping[str, str], as_type: bool) -> ClassReferenceRole:
         """The role one read of a name plays, from the syntax around it.
 
-        `as_type` says the read sits in a type form (`reads_as_type`). There a
-        subscript `G[C]` names `C` as a type parameter, as a bare `x: C` does: it
-        looks nothing up by `C`, so it is no type key.
-        """
-
+                `as_type` says the read sits in a type form (`reads_as_type`). There a
+                subscript `G[C]` names `C` as a type parameter, as a bare `x: C` does: it
+                looks nothing up by `C`, so it is no type key.
+                """
         if isinstance(parent, ast.Call) and parent.func is node:
             return cls.CONSTRUCTION
-        type_test_operand = (
-            parent.args[1]
-            if isinstance(parent, ast.Call)
-            and (_is_builtin_call(parent, "isinstance") or _is_builtin_call(parent, "issubclass"))
-            and len(parent.args) == 2
-            else None
-        )
-        if type_test_operand is node or (
-            isinstance(parent, ast.Tuple)
-            and isinstance(grandparent, ast.Call)
-            and (
-                _is_builtin_call(grandparent, "isinstance")
-                or _is_builtin_call(grandparent, "issubclass")
-            )
-            and len(grandparent.args) == 2
-            and grandparent.args[1] is parent
-        ):
+        if (parent.args[1] if isinstance(parent, ast.Call) and (_is_builtin_call(parent, 'isinstance') or _is_builtin_call(parent, 'issubclass')) and (len(parent.args) == 2) else None) is node or (isinstance(parent, ast.Tuple) and isinstance(grandparent, ast.Call) and (_is_builtin_call(grandparent, 'isinstance') or _is_builtin_call(grandparent, 'issubclass')) and (len(grandparent.args) == 2) and (grandparent.args[1] is parent)):
             return cls.TYPE_TEST
-        if (
-            isinstance(parent, ast.Compare)
-            and any(isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)) for op in parent.ops)
-            and any(
-                _is_builtin_call(operand, "type")
-                for operand in (parent.left, *parent.comparators)
-            )
-        ):
+        if isinstance(parent, ast.Compare) and any((isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)) for op in parent.ops)) and any((_is_builtin_call(operand, 'type') for operand in (parent.left, *parent.comparators))):
             return cls.TYPE_TEST
         if isinstance(parent, ast.MatchClass) and parent.cls is node:
             return cls.CLASS_PATTERN
-        if isinstance(parent, ast.Dict) and any(key is node for key in parent.keys):
+        if isinstance(parent, ast.Dict) and any((key is node for key in parent.keys)):
             return cls.TYPE_KEY
         if isinstance(parent, ast.Subscript) and parent.slice is node:
             if as_type:
                 return cls.OTHER
             subscripted = ExpressionReference.decoded(parent.value).attribute_chain
-            root = (
-                None
-                if subscripted is None
-                else import_aliases.get(subscripted[0], subscripted[0])
-            )
-            if subscripted is not None and (
-                (subscripted[0] not in import_aliases and hasattr(builtins, subscripted[0]))
-                or (root is not None and root.split(".", 1)[0] in _GENERIC_ALIAS_ROOTS)
-            ):
-                return cls.OTHER
-            return cls.TYPE_KEY
+            root = None if subscripted is None else import_aliases.get(subscripted[0], subscripted[0])
+            return cls.OTHER if subscripted is not None and (subscripted[0] not in import_aliases and hasattr(builtins, subscripted[0]) or (root is not None and root.split('.', 1)[0] in _GENERIC_ALIAS_ROOTS)) else cls.TYPE_KEY
         return cls.OTHER
 
 
@@ -156,19 +111,14 @@ def reads_as_type(index: int, nodes: Sequence[ast.AST], parents: Sequence[int]) 
     return False
 
 
-def subclass_test_subject(
-    node: ast.expr, parent: ast.AST | None, grandparent: ast.AST | None
-) -> ast.expr | None:
+def subclass_test_subject(node: ast.expr, parent: ast.AST | None, grandparent: ast.AST | None) -> ast.expr | None:
     """The class an `issubclass` call asks about, when `node` is what it is
     tested against, alone or in a tuple; a class's ancestry decides the answer."""
-
     call = grandparent if isinstance(parent, ast.Tuple) else parent
-    if not (_is_builtin_call(call, "issubclass") and len(call.args) == 2):
+    if not (_is_builtin_call(call, 'issubclass') and len(call.args) == 2):
         return None
     tested = call.args[1]
-    if tested is node or (isinstance(tested, ast.Tuple) and tested is parent):
-        return call.args[0]
-    return None
+    return call.args[0] if tested is node or (isinstance(tested, ast.Tuple) and tested is parent) else None
 
 
 class CompactClassReference(NamedTuple):

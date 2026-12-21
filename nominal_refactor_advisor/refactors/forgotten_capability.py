@@ -28,6 +28,7 @@ family's default, and nothing is reported. Abstract members (`ABC`, `@abstractme
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
@@ -36,22 +37,10 @@ from pathlib import Path
 
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
-    HoistRepeatedLeafMixinOperation,
-    RepeatedLeafMixinHoistProof,
-    _class_member_names,
-    _detector_hoist_mro_is_sound,
-    _identity_discriminated_names,
-    _is_hoistable_mixin,
-    _shares_domain_ancestor,
-)
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import HoistRepeatedLeafMixinOperation, RepeatedLeafMixinHoistProof, _class_member_names, _detector_hoist_mro_is_sound, _identity_discriminated_names, _is_hoistable_mixin, _shares_domain_ancestor
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -123,23 +112,16 @@ def _non_dunder_names_for_symbol(
     return result
 
 
-def _declared_names(
-    class_index: CompactClassFamilyIndex,
-    symbols: frozenset[str],
-    non_dunder_cache: dict[str, frozenset[str]] | None = None,
-) -> frozenset[str]:
+def _declared_names(class_index: CompactClassFamilyIndex, symbols: frozenset[str], non_dunder_cache: dict[str, frozenset[str]] | None=None) -> frozenset[str]:
     if not symbols:
         return frozenset()
     classes = class_index.classes_by_symbol
     if len(symbols) == 1:
-        only_symbol = next(iter(symbols))
-        return _non_dunder_names_for_symbol(classes, only_symbol, non_dunder_cache)
+        return _non_dunder_names_for_symbol(classes, next(iter(symbols)), non_dunder_cache)
     names: set[str] = set()
     for symbol in symbols:
         if symbol in classes:
-            names.update(
-                _non_dunder_names_for_symbol(classes, symbol, non_dunder_cache)
-            )
+            names.update(_non_dunder_names_for_symbol(classes, symbol, non_dunder_cache))
     return frozenset(names)
 
 
@@ -231,19 +213,9 @@ class ForgottenCapabilityCandidate:
         )
 
     @classmethod
-    def for_pair(
-        cls,
-        class_index: CompactClassFamilyIndex,
-        base_symbol: str,
-        mixin_symbol: str,
-        *,
-        members_cache: dict[str, tuple[str, ...]] | None = None,
-        non_dunder_cache: dict[str, frozenset[str]] | None = None,
-        is_discriminated: Callable[[str], bool] | None = None,
-    ) -> ForgottenCapabilityCandidate | None:
+    def for_pair(cls, class_index: CompactClassFamilyIndex, base_symbol: str, mixin_symbol: str, *, members_cache: dict[str, tuple[str, ...]] | None=None, non_dunder_cache: dict[str, frozenset[str]] | None=None, is_discriminated: Callable[[str], bool] | None=None) -> ForgottenCapabilityCandidate | None:
         """The forgotten-capability relation between family `base_symbol` and capability
-        `mixin_symbol`, or None when it does not hold."""
-
+                `mixin_symbol`, or None when it does not hold."""
         classes = class_index.classes_by_symbol
         base = classes.get(base_symbol)
         mixin = classes.get(mixin_symbol)
@@ -251,38 +223,22 @@ class ForgottenCapabilityCandidate:
             return None
         base_lineage = _lineage(class_index, base_symbol)
         mixin_lineage = _lineage(class_index, mixin_symbol)
-        if mixin_symbol in base_lineage or base_symbol in mixin_lineage:
+        if mixin_symbol in base_lineage or base_symbol in mixin_lineage or (not _is_family_base(base)) or (not _is_hoistable_mixin(mixin)) or _shares_domain_ancestor(class_index, mixin_symbol, base_symbol):
             return None
-        if not _is_family_base(base) or not _is_hoistable_mixin(mixin):
-            return None
-        if _shares_domain_ancestor(class_index, mixin_symbol, base_symbol):
-            return None
-        capability_names = _declared_names(
-            class_index, mixin_lineage - base_lineage, non_dunder_cache
-        )
+        capability_names = _declared_names(class_index, mixin_lineage - base_lineage, non_dunder_cache)
         if not capability_names:
             return None
         members = _family_members(class_index, base_symbol, members_cache)
-        if not frozenset(
-            _family_members(class_index, mixin_symbol, members_cache)
-        ) <= frozenset(members):
+        if not frozenset(_family_members(class_index, mixin_symbol, members_cache)) <= frozenset(members):
             return None
         holders: list[str] = []
         forgetters: list[str] = []
         refusals: list[CapabilityRefusal] = []
         for member in members:
-            member_lineage = _lineage(class_index, member)
-            if mixin_symbol in member_lineage:
+            if mixin_symbol in _lineage(class_index, member):
                 holders.append(member)
                 continue
-            refusal = CapabilityRefusal.of(
-                class_index,
-                member,
-                base_lineage,
-                mixin_lineage,
-                capability_names=capability_names,
-                non_dunder_cache=non_dunder_cache,
-            )
+            refusal = CapabilityRefusal.of(class_index, member, base_lineage, mixin_lineage, capability_names=capability_names, non_dunder_cache=non_dunder_cache)
             if refusal is None:
                 forgetters.append(member)
             else:
@@ -291,55 +247,13 @@ class ForgottenCapabilityCandidate:
             return None
         holders_set = frozenset(holders)
         members_set = frozenset(members)
-        if any(
-            sub_symbol in classes
-            and _is_family_base(classes[sub_symbol])
-            and holders_set
-            <= (
-                sub_members := frozenset(
-                    _family_members(class_index, sub_symbol, members_cache)
-                )
-            )
-            and sub_members < members_set
-            for sub_symbol in class_index.descendant_symbols(base_symbol)
-        ):
+        if any((sub_symbol in classes and _is_family_base(classes[sub_symbol]) and (holders_set <= (sub_members := frozenset(_family_members(class_index, sub_symbol, members_cache)))) and (sub_members < members_set) for sub_symbol in class_index.descendant_symbols(base_symbol))):
             return None
-        candidate = cls(
-            base=base,
-            mixin=mixin,
-            holders=tuple(classes[symbol] for symbol in holders),
-            forgetters=tuple(classes[symbol] for symbol in forgetters),
-            refusals=tuple(refusals),
-            covered=tuple(
-                classes[symbol]
-                for symbol in sorted(class_index.descendant_symbols(base_symbol))
-                if symbol in classes
-                and mixin_symbol in classes[symbol].resolved_base_symbols
-            ),
-        )
+        candidate = cls(base=base, mixin=mixin, holders=tuple((classes[symbol] for symbol in holders)), forgetters=tuple((classes[symbol] for symbol in forgetters)), refusals=tuple(refusals), covered=tuple((classes[symbol] for symbol in sorted(class_index.descendant_symbols(base_symbol)) if symbol in classes and mixin_symbol in classes[symbol].resolved_base_symbols)))
         if not candidate.establishes_forgetting:
             return None
-        covered_symbols = frozenset(cls_item.symbol for cls_item in candidate.covered)
-        if not (
-            _detector_hoist_mro_is_sound(
-                class_index,
-                base_symbol,
-                mixin_symbol,
-                covered_symbols,
-                prepend=True,
-            )
-            or _detector_hoist_mro_is_sound(
-                class_index,
-                base_symbol,
-                mixin_symbol,
-                covered_symbols,
-                prepend=False,
-            )
-        ):
-            return None
-        if is_discriminated is not None and is_discriminated(mixin.simple_name):
-            return None
-        return candidate
+        covered_symbols = frozenset((cls_item.symbol for cls_item in candidate.covered))
+        return None if not (_detector_hoist_mro_is_sound(class_index, base_symbol, mixin_symbol, covered_symbols, prepend=True) or _detector_hoist_mro_is_sound(class_index, base_symbol, mixin_symbol, covered_symbols, prepend=False)) or (is_discriminated is not None and is_discriminated(mixin.simple_name)) else candidate
 
     @property
     def holders_are_default(self) -> bool:
@@ -621,21 +535,11 @@ class ForgottenCapabilityHoistProof(RepeatedLeafMixinHoistProof):
     not get the capability, and the C3 check names it with its file and line."""
 
     @classmethod
-    def require_uncovered_members_kept(
-        cls,
-        index: CompactClassFamilyIndex,
-        base: OverlapClass,
-        mixin: OverlapClass,
-        covered_symbols: frozenset[str],
-    ) -> None:
-        del index, base, mixin, covered_symbols
+    def require_uncovered_members_kept(cls, index: CompactClassFamilyIndex, base: OverlapClass, mixin: OverlapClass, covered_symbols: frozenset[str]) -> None:
+        pass
 
 
-class HoistForgottenCapabilityOperation(HoistRepeatedLeafMixinOperation):
-    """Hoist a capability onto the family base so the members that forgot it get it,
-    and drop it from the classes that listed it themselves."""
-
-    proof_type = ForgottenCapabilityHoistProof
+HoistForgottenCapabilityOperation = declare_member('HoistForgottenCapabilityOperation', (HoistRepeatedLeafMixinOperation,), proof_type=ForgottenCapabilityHoistProof)
 
 
 

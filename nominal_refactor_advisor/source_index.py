@@ -1,6 +1,7 @@
 """Source-address index for compact, evidence-grounded agent targeting."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import gc
@@ -12,33 +13,12 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Generic, TypeAlias, TypeVar
 
-from nominal_refactor_advisor.ast_tools import (
-    ClassFunctionStackNodeVisitor,
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleFact,
-    PythonModulePathAuthority,
-    flush_family_sqlite_stores,
-    frozen_gc_scope,
-    release_process_heap_pages,
-)
-from nominal_refactor_advisor.collection_algebra import (
-    UniqueIdentityIndexAuthority,
-    sorted_tuple,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_field_metadata,
-    json_report_property,
-)
+from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, PythonModulePathAuthority, flush_family_sqlite_stores, frozen_gc_scope, release_process_heap_pages
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.source_location import (
-    SourceLocation,
-    stable_source_location_id,
-)
+from nominal_refactor_advisor.source_location import SourceLocation, stable_source_location_id
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 SourceTargetIdentityValueT = TypeVar(
@@ -48,29 +28,13 @@ SourceTargetIdentityValueT = TypeVar(
 )
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTargetIdentity(Generic[SourceTargetIdentityValueT]):
-    """Source-index target identity fields shared by selectors and resolved spans."""
-
-    target_id: SourceTargetIdentityValueT
-    file_path: SourceTargetIdentityValueT
+SourceTargetIdentity = declare_record('SourceTargetIdentity', [('target_id', 'SourceTargetIdentityValueT'), ('file_path', 'SourceTargetIdentityValueT')], _bases=(Generic[SourceTargetIdentityValueT],), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class AstTargetGeometryKey:
-    """Stable key joining source-index target geometry to parsed AST nodes."""
-
-    qualname: str
-    line: int
-    end_line: int
+AstTargetGeometryKey = declare_record('AstTargetGeometryKey', [('qualname', 'str'), ('line', 'int'), ('end_line', 'int')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourceTargetSpan(SourceTargetIdentity[str], AstTargetGeometryKey):
-    """Resolved source-index target span shared by codemod analyses."""
-
-    target_id: str
-    file_path: str
+SourceTargetSpan = declare_record('SourceTargetSpan', [('target_id', 'str'), ('file_path', 'str')], _bases=(SourceTargetIdentity[str], AstTargetGeometryKey), kw_only=True)
 
 
 IndexKeyT = TypeVar("IndexKeyT")
@@ -81,30 +45,7 @@ StableIdPart: TypeAlias = str | int | bool | None | tuple[str, ...]
 TupleIndexItems: TypeAlias = dict[IndexKeyT, tuple[IndexValueT, ...]]
 
 
-@dataclass(frozen=True)
-class StableIdAuthority:
-    """Stable short identifiers for source-index rows."""
-
-    def build(self, namespace: str, parts: Iterable[StableIdPart]) -> str:
-        payload = "|".join((namespace, *(str(part) for part in parts)))
-        return hashlib.blake2s(payload.encode("utf-8"), digest_size=5).hexdigest()
-
-    def file_id(self, file_path: str) -> str:
-        return self.build("file", (file_path,))
-
-    def ast_target_id(
-        self,
-        *,
-        file_path: str,
-        node_kind: AstTargetNodeKind,
-        qualname: str,
-        line: int,
-        end_line: int,
-    ) -> str:
-        return self.build(
-            "ast-target",
-            (file_path, node_kind.value, qualname, line, end_line),
-        )
+StableIdAuthority = declare_record('StableIdAuthority', namespace={'build': lambda self, namespace, parts: hashlib.blake2s('|'.join((namespace, *(str(part) for part in parts))).encode('utf-8'), digest_size=5).hexdigest(), 'file_id': lambda self, file_path: self.build('file', (file_path,)), 'ast_target_id': lambda self, *, file_path, node_kind, qualname, line, end_line: self.build('ast-target', (file_path, node_kind.value, qualname, line, end_line))})
 
 
 STABLE_ID_AUTHORITY = StableIdAuthority()
@@ -215,25 +156,10 @@ class AstTargetDigest(DataclassJsonReport):
         return tuple(dict.fromkeys((self.qualname, self.name)))
 
 
-@dataclass(frozen=True, slots=True)
-class EvidenceDigest(DataclassJsonReport):
-    """Stable source-address row for one finding evidence coordinate."""
-
-    evidence_id: str
-    file_id: str | None
-    file_path: str
-    line: int
-    symbol: str
-    finding_ids: tuple[str, ...]
-    target_ids: tuple[str, ...] = ()
+EvidenceDigest = declare_record('EvidenceDigest', [('evidence_id', 'str'), ('file_id', 'str | None'), ('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('finding_ids', 'tuple[str, ...]'), ('target_ids', 'tuple[str, ...]', ())], _bases=(DataclassJsonReport,), slots=True)
 
 
-@dataclass(frozen=True)
-class SourceTargetKey:
-    """Human-readable source-index target label for one finding."""
-
-    target_id: str
-    label: str
+SourceTargetKey = declare_record('SourceTargetKey', [('target_id', 'str'), ('label', 'str')])
 
 
 @dataclass(frozen=True)
@@ -264,9 +190,7 @@ class TupleIndex(
         return self.items_by_key.values()
 
     def tuple_for_key(self, key: IndexKeyT) -> tuple[IndexValueT, ...]:
-        if key not in self.items_by_key:
-            return ()
-        return self.items_by_key[key]
+        return () if key not in self.items_by_key else self.items_by_key[key]
 
 @dataclass(frozen=True)
 class EvidenceTargetRelation:
@@ -318,29 +242,10 @@ class TargetsByFileIndex:
     def contains_file(self, file_path: str) -> bool:
         return file_path in self.targets_by_file_path
 
-    def smallest_enclosing_target(
-        self,
-        file_path: str,
-        start_line: int,
-        end_line: int,
-    ) -> AstTargetDigest | None:
+    def smallest_enclosing_target(self, file_path: str, start_line: int, end_line: int) -> AstTargetDigest | None:
         """Return the narrowest indexed declaration containing one source span."""
-
-        candidates = tuple(
-            target
-            for target in self.targets_by_file_path.tuple_for_key(file_path)
-            if target.contains_span(start_line, end_line)
-        )
-        if not candidates:
-            return None
-        return min(
-            candidates,
-            key=lambda target: (
-                target.end_line - target.line,
-                target.line,
-                target.qualname,
-            ),
-        )
+        candidates = tuple((target for target in self.targets_by_file_path.tuple_for_key(file_path) if target.contains_span(start_line, end_line)))
+        return None if not candidates else min(candidates, key=lambda target: (target.end_line - target.line, target.line, target.qualname))
 
 def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentityIndexAuthority[
         str, SourceLocation, SourceLocation
@@ -375,9 +280,7 @@ def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAut
 
 
 def _optional_file_id(file_path: str, file_ids_by_path: dict[str, str]) -> str | None:
-    if file_path not in file_ids_by_path:
-        return None
-    return file_ids_by_path[file_path]
+    return None if file_path not in file_ids_by_path else file_ids_by_path[file_path]
 
 
 @dataclass
@@ -464,10 +367,7 @@ class SourceIndex(DataclassJsonReport):
 
     def symbol_for_target(self, target: AstTargetDigest) -> str:
         """Derive a target's repository symbol from its owning source file."""
-
-        if target.node_kind.is_module:
-            return target.qualname
-        return f"{self.file_by_id[target.file_id].module_name}.{target.qualname}"
+        return target.qualname if target.node_kind.is_module else f'{self.file_by_id[target.file_id].module_name}.{target.qualname}'
 
     def with_findings(self, findings: Iterable[RefactorFinding]) -> SourceIndex:
         """This index's sources with evidence rows for `findings`, and only
@@ -544,9 +444,7 @@ class SourceIndex(DataclassJsonReport):
         return sorted_tuple(target_ids)
 
     def finding_ids_for_target_id(self, target_id: str) -> tuple[str, ...]:
-        if target_id not in self.finding_ids_by_target_id:
-            return ()
-        return self.finding_ids_by_target_id[target_id]
+        return () if target_id not in self.finding_ids_by_target_id else self.finding_ids_by_target_id[target_id]
 
     def source_target_keys_for_finding(
         self, finding: RefactorFinding
@@ -573,12 +471,7 @@ class SourceIndex(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True)
-class IndexedSourceAuthority:
-    """One source index paired with the exact source texts it indexes."""
-
-    source_index: SourceIndex
-    sources_by_file_path: Mapping[str, str]
+IndexedSourceAuthority = declare_record('IndexedSourceAuthority', [('source_index', 'SourceIndex'), ('sources_by_file_path', 'Mapping[str, str]')])
 
 
 @dataclass(frozen=True)
@@ -690,12 +583,7 @@ class AstTargetNodeIndex:
         }
 
 
-@dataclass(frozen=True)
-class AstTargetBuildArtifacts:
-    """AST target rows plus the parsed-node cache for those rows."""
-
-    targets: tuple[AstTargetDigest, ...]
-    node_index: AstTargetNodeIndex
+AstTargetBuildArtifacts = declare_record('AstTargetBuildArtifacts', [('targets', 'tuple[AstTargetDigest, ...]'), ('node_index', 'AstTargetNodeIndex')])
 
 
 @dataclass(frozen=True)
@@ -844,47 +732,17 @@ class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
         self.traverse_statements(node.body)
 
     def _function_node_kind(self) -> AstTargetNodeKind:
-        if self.class_stack:
-            return AstTargetNodeKind.METHOD
-        return AstTargetNodeKind.FUNCTION
+        return AstTargetNodeKind.METHOD if self.class_stack else AstTargetNodeKind.FUNCTION
 
-    def _append_target(
-        self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-        node_kind: AstTargetNodeKind,
-    ) -> None:
-        qualname = ".".join((*self.class_stack, *self.function_stack, node.name))
+    def _append_target(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, node_kind: AstTargetNodeKind) -> None:
+        qualname = '.'.join((*self.class_stack, *self.function_stack, node.name))
         line = node.lineno
         end_line = node.end_lineno or line
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            parameters = self._parameters(node)
-        else:
-            parameters = ()
+        parameters = self._parameters(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ()
         decorators = _decorator_names(node.decorator_list)
-        if isinstance(node, ast.ClassDef):
-            base_names = _base_names(node.bases)
-        else:
-            base_names = ()
-        target_id = STABLE_ID_AUTHORITY.ast_target_id(
-            file_path=self.file_path,
-            node_kind=node_kind,
-            qualname=qualname,
-            line=line,
-            end_line=end_line,
-        )
-        target = AstTargetDigest(
-            target_id=target_id,
-            file_id=self.file_id,
-            file_path=self.file_path,
-            node_kind=node_kind,
-            name=node.name,
-            qualname=qualname,
-            line=line,
-            end_line=end_line,
-            parameters=parameters,
-            decorators=decorators,
-            base_names=base_names,
-        )
+        base_names = _base_names(node.bases) if isinstance(node, ast.ClassDef) else ()
+        target_id = STABLE_ID_AUTHORITY.ast_target_id(file_path=self.file_path, node_kind=node_kind, qualname=qualname, line=line, end_line=end_line)
+        target = AstTargetDigest(target_id=target_id, file_id=self.file_id, file_path=self.file_path, node_kind=node_kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=parameters, decorators=decorators, base_names=base_names)
         self.targets.append(target)
         self.target_node_index.add(target_id, target, node)
 
@@ -968,31 +826,10 @@ def ast_target_digests_authority_module_target_digest(module: ParsedModule, file
     )
 
 
-@dataclass(frozen=True)
-class ModuleAstTargetArtifacts(ParsedModuleFact):
-    """One module's target rows and their parsed nodes. A fact of the parse,
-    so a plan's states, which hand unchanged parses from stage to stage, walk
-    each unchanged module's syntax tree once."""
-
-    artifacts: AstTargetBuildArtifacts
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> ModuleAstTargetArtifacts:
-        return cls(
-            ast_target_digests_authority_artifacts(
-                parsed_module, SourceFileDigest.from_module(parsed_module)
-            )
-        )
+ModuleAstTargetArtifacts = declare_record('ModuleAstTargetArtifacts', [('artifacts', 'AstTargetBuildArtifacts')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(ast_target_digests_authority_artifacts(parsed_module, SourceFileDigest.from_module(parsed_module))))})
 
 
-class AstTargetDigestFamily(CollectedFamily[AstTargetDigest]):
-    """Persistent SQLite-cached per-module AST target digests for lazy SourceIndex builds."""
-
-    item_type = AstTargetDigest
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[AstTargetDigest]:
-        return list(parsed_module.fact(ModuleAstTargetArtifacts).artifacts.targets)
+AstTargetDigestFamily = declare_member('AstTargetDigestFamily', (CollectedFamily[AstTargetDigest],), item_type=AstTargetDigest, collect=classmethod(lambda cls, parsed_module: list(parsed_module.fact(ModuleAstTargetArtifacts).artifacts.targets)))
 
 
 @dataclass(frozen=True)
@@ -1018,18 +855,10 @@ class EvidenceTargetResolver:
                 module_matches.append(target)
             else:
                 non_module_matches.append(target)
-        if symbol_matches:
-            return self._target_ids(symbol_matches)
-        if non_module_matches:
-            return self._target_ids(non_module_matches)
-        if module_matches:
-            return self._target_ids(module_matches)
-        return self._target_ids(line_matches)
+        return self._target_ids(symbol_matches) if symbol_matches else self._target_ids(non_module_matches) if non_module_matches else self._target_ids(module_matches) if module_matches else self._target_ids(line_matches)
 
     def _targets_in_file(self, file_path: str) -> tuple[AstTargetDigest, ...]:
-        if file_path not in self.targets_by_file:
-            return ()
-        return self.targets_by_file[file_path]
+        return () if file_path not in self.targets_by_file else self.targets_by_file[file_path]
 
     @staticmethod
     def _target_ids(targets: Iterable[AstTargetDigest]) -> tuple[str, ...]:

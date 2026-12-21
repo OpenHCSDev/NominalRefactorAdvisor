@@ -74,43 +74,15 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         changed_paths = changed_source_paths(index, args.diff_base)
-        changed = sorted(
-            module.import_name
-            for module in index.modules
-            if str(Path(module.source_path).resolve()) in changed_paths
-        )
-        graph = SourceDependencyGraph.from_query_index(
-            index, include_local_imports=bool(args.include_local)
-        )
-        reached_from: dict[str, str] = {
-            module: ("" if parent is None else parent)
-            for module, parent in graph.reverse_import_graph.closure_parents_from(
-                changed
-            ).items()
-        }
-
-        # pytest imports every `conftest.py` above a test file before the file itself.
-        affected_conftests = [
-            Path(index.modules_by_name[module].source_path).parent
-            for module in reached_from
-            if module.rsplit(".", 1)[-1] == "conftest"
-        ]
+        changed = sorted((module.import_name for module in index.modules if str(Path(module.source_path).resolve()) in changed_paths))
+        graph = SourceDependencyGraph.from_query_index(index, include_local_imports=bool(args.include_local))
+        reached_from: dict[str, str] = {module: '' if parent is None else parent for module, parent in graph.reverse_import_graph.closure_parents_from(changed).items()}
+        affected_conftests = [Path(index.modules_by_name[module].source_path).parent for module in reached_from if module.rsplit('.', 1)[-1] == 'conftest']
         for record in index.modules:
             directory = Path(record.source_path).parent
-            conftest = next(
-                (
-                    folder
-                    for folder in affected_conftests
-                    if directory.is_relative_to(folder)
-                ),
-                None,
-            )
+            conftest = next((folder for folder in affected_conftests if directory.is_relative_to(folder)), None)
             if conftest is not None and record.import_name not in reached_from:
-                conftest_module = next(
-                    module
-                    for module in reached_from
-                    if Path(index.modules_by_name[module].source_path) == conftest / "conftest.py"
-                )
+                conftest_module = next((module for module in reached_from if Path(index.modules_by_name[module].source_path) == conftest / 'conftest.py'))
                 reached_from[record.import_name] = conftest_module
 
         def chain(module: str) -> list[str]:
@@ -118,36 +90,5 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
             while reached_from.get(path[-1]):
                 path.append(reached_from[path[-1]])
             return path
-
-        affected = sorted(
-            (
-                index.relpath(index.modules_by_name[module].source_path),
-                module,
-            )
-            for module in reached_from
-            if cls.in_scope(args, index.relpath(index.modules_by_name[module].source_path))
-        )
-        lines = [
-            cls.heading(index, args) + f" since {args.diff_base}",
-            f"  changed modules ({len(changed)}): {', '.join(changed) or '(none)'}",
-            f"  affected ({len(affected)}):",
-            *(f"    {path}  via {' -> '.join(chain(module))}" for path, module in affected),
-            "  not seen: code reached by subprocess, a computed importlib name or an entry point",
-            *(
-                []
-                if index.include_tests
-                else ["  tests are not indexed: pass --include-tests to select test modules"]
-            ),
-        ]
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "diff_base": args.diff_base,
-                "changed_modules": changed,
-                "affected": [
-                    {"path": path, "module": module, "chain": chain(module)}
-                    for path, module in affected
-                ],
-            },
-        )
+        affected = sorted(((index.relpath(index.modules_by_name[module].source_path), module) for module in reached_from if cls.in_scope(args, index.relpath(index.modules_by_name[module].source_path))))
+        return QueryResult.from_lines([cls.heading(index, args) + f' since {args.diff_base}', f"  changed modules ({len(changed)}): {', '.join(changed) or '(none)'}", f'  affected ({len(affected)}):', *(f"    {path}  via {' -> '.join(chain(module))}" for path, module in affected), '  not seen: code reached by subprocess, a computed importlib name or an entry point', *([] if index.include_tests else ['  tests are not indexed: pass --include-tests to select test modules'])], {'root': str(index.root), 'diff_base': args.diff_base, 'changed_modules': changed, 'affected': [{'path': path, 'module': module, 'chain': chain(module)} for path, module in affected]})

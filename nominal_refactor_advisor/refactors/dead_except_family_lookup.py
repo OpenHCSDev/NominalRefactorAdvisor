@@ -7,27 +7,17 @@ catches that error instead, imported from the module declaring it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    exception_types,
-    import_modules,
-)
+from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.class_index import (
-    CompactCallableMemberDeclaration,
-    CompactIndexedClass,
-    DefinedOrAbsent,
-)
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactIndexedClass, DefinedOrAbsent
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
@@ -40,21 +30,11 @@ LOOKUP_NAME = "member_named"
 DEAD_CATCH_NAME = "KeyError"
 
 
-class DefiningDef(DefinedOrAbsent[tuple[CompactIndexedClass, int]]):
-    """The class and line of the `def` a member lookup reaches; none otherwise."""
-
-    def defined(
-        self, owner: CompactIndexedClass, declaration: CompactCallableMemberDeclaration
-    ) -> tuple[tuple[CompactIndexedClass, int], ...]:
-        return ((owner, declaration.line),)
+DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
 
 
 def _lookup_definition(root: ast.AST, line: int) -> list[ast.FunctionDef]:
-    _result: list[ast.FunctionDef] = []
-    for node in iter_ast_nodes(root, ast.FunctionDef):
-        if node.name == LOOKUP_NAME and node.lineno == line:
-            _result.append(node)
-    return _result
+    return [node for node in iter_ast_nodes(root, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line]
 
 
 class _RaisedClassNames(ast.NodeVisitor):
@@ -187,31 +167,16 @@ class RaisedLookupError:
         return ast.parse(installed.read_text(encoding="utf-8"))
 
     @classmethod
-    def declared_in(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        module: ast.Module,
-        owner: CompactIndexedClass,
-        name: str,
-    ) -> RaisedLookupError:
+    def declared_in(cls, snapshot: CodemodSourceSnapshot, module: ast.Module, owner: CompactIndexedClass, name: str) -> RaisedLookupError:
         _binding_declared, _binding_imported_from = _top_level_binding(module.body, name)
         if _binding_declared:
-            scanned = owner.file_path in snapshot.module_nodes_by_file_path
-            return cls(name, owner.module_name, owner.file_path if scanned else None)
+            return cls(name, owner.module_name, owner.file_path if owner.file_path in snapshot.module_nodes_by_file_path else None)
         if len(_binding_imported_from) == 1:
             return cls(name, _binding_imported_from[0], None)
-        raise NeedsInput(
-            f"`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared "
-            f"nor imported by name once at the top of {owner.module_name}",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared nor imported by name once at the top of {owner.module_name}', NeededInput.SOURCE_CHANGE)
 
     def import_source(self, snapshot: CodemodSourceSnapshot, source_path: str) -> str:
-        if self.declaring_file_path is not None:
-            return DeclaredNameImport.scanned_import_source(
-                snapshot, source_path, self.declaring_file_path, self.name
-            )
-        return f"from {self.module_name} import {self.name}"
+        return DeclaredNameImport.scanned_import_source(snapshot, source_path, self.declaring_file_path, self.name) if self.declaring_file_path is not None else f'from {self.module_name} import {self.name}'
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -222,10 +187,7 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
 
     handler_line: int
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _identifier, digest, function = self.target_node_from_context(snapshot)
         source_path = digest.file_path
         try_node, handler = self.guarded_handler(function)
@@ -234,49 +196,17 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         symbols = {resolver.symbol_for_reference(receiver) for receiver in _lookups_receivers}
         family_symbols = {symbol for symbol in symbols if symbol is not None}
         if not family_symbols or family_symbols != symbols:
-            raise NeedsInput(
-                f"a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} "
-                "does not resolve to a scanned family class",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} does not resolve to a scanned family class', NeededInput.PROOF)
         raised = {RaisedLookupError.of_family(snapshot, symbol) for symbol in family_symbols}
         if len(raised) != 1:
-            raise NeedsInput(
-                f"the lookups in the `try` at line {try_node.lineno} raise different errors: "
-                f"{sorted(error.name for error in raised)}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        (error,) = raised
+            raise NeedsInput(f'the lookups in the `try` at line {try_node.lineno} raise different errors: {sorted((error.name for error in raised))}', NeededInput.SOURCE_CHANGE)
+        error, = raised
         dead, sole = self.dead_catch(handler)
-        replacement = (
-            f"({DEAD_CATCH_NAME}, {error.name})"
-            if _lookups_other_sources and sole
-            else f"{DEAD_CATCH_NAME}, {error.name}"
-            if _lookups_other_sources
-            else error.name
-        )
+        replacement = f'({DEAD_CATCH_NAME}, {error.name})' if _lookups_other_sources and sole else f'{DEAD_CATCH_NAME}, {error.name}' if _lookups_other_sources else error.name
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
         start, end = geometry.required_node_offsets(dead)
-        header_edit = geometry.nominal_edit(
-            file_path=source_path,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start, end_offset=end, replacement_source=replacement
-                ),
-            ),
-            rationale=self.rationale_text(
-                f"Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of "
-                f"`{DEAD_CATCH_NAME}`, which it never does."
-            ),
-        )
-        import_edits = self.declared_name_import_edits(
-            snapshot,
-            source_path,
-            error.name,
-            error.import_source(snapshot, source_path),
-            self.rationale_text(f"Import `{error.name}`."),
-        )
-        return (*import_edits, header_edit)
+        header_edit = geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=self.rationale_text(f'Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of `{DEAD_CATCH_NAME}`, which it never does.'))
+        return (*self.declared_name_import_edits(snapshot, source_path, error.name, error.import_source(snapshot, source_path), self.rationale_text(f'Import `{error.name}`.')), header_edit)
 
     def guarded_handler(self, function: ast.AST) -> tuple[ast.Try, ast.ExceptHandler]:
         handlers = _handler_at_line(function, self.handler_line)

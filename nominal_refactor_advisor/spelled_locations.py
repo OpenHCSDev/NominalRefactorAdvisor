@@ -24,6 +24,7 @@ the string-identity rules count theirs.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -80,29 +81,24 @@ class Location:
         return " / ".join((f"{self.base}()", *(f'"{segment}"' for segment in self.segments)))
 
 
-class _PathChain(ShallowAstNodeProbe):
-    """The base and string segments of `base() / "a" / "b" / ...`, left to right."""
+def _path_chain(node: ast.BinOp) -> Location | None:
+    base = ''
+    (segments): list[str] = []
 
-    def __init__(self) -> None:
-        self.base = ""
-        self.segments: list[str] = []
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        if is_ast(node.op, ast.Div):
-            self.visit(node.left)
-            self.segments.extend(_constant_str_values(node.right)[:1] or ("",))
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if not node.args and not node.keywords:
-            self.base = ExpressionReference.decoded(node.func).qualified_name or ""
-
-    @classmethod
-    def location(cls, node: ast.BinOp) -> Location | None:
-        chain = cls()
-        chain.visit(node)
-        leading = tuple(chain.segments[:LOCATION_SEGMENTS])
-        named = len(leading) == LOCATION_SEGMENTS and all(leading)
-        return Location(chain.base, leading) if chain.base and named else None
+    def _visit(_node):
+        nonlocal base
+        match _node:
+            case ast.BinOp() as node:
+                if is_ast(node.op, ast.Div):
+                    _visit(node.left)
+                    segments.extend(_constant_str_values(node.right)[:1] or ('',))
+            case ast.Call() as node:
+                if not node.args and (not node.keywords):
+                    base = ExpressionReference.decoded(node.func).qualified_name or ''
+    _visit(node)
+    leading = tuple(segments[:LOCATION_SEGMENTS])
+    named = len(leading) == LOCATION_SEGMENTS and all(leading)
+    return Location(base, leading) if base and named else None
 
 
 
@@ -111,13 +107,7 @@ def _stored_context_probe(node: ast.AST) -> bool:
     return is_ast(node, (ast.Store, ast.Del))
 
 
-@dataclass(frozen=True)
-class EnvironmentUse:
-    """One spelling of an environment key, and whether it sets the key."""
-
-    site: TextSite
-    key: str
-    writes: bool
+EnvironmentUse = declare_record('EnvironmentUse', [('site', 'TextSite'), ('key', 'str'), ('writes', 'bool')])
 
 
 class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -143,7 +133,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.environment.extend(EnvironmentUse(self.site(node), key, writes) for key in keys)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        location = _PathChain.location(node)
+        location = _path_chain(node)
         if location is not None:
             self.locations.setdefault((location, node.lineno), self.site(node))
         self.generic_visit(node)
@@ -158,8 +148,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        mapping = ExpressionReference.decoded(node.value).qualified_name or ""
-        if mapping in ENVIRONMENT_MAPPINGS:
+        if (ExpressionReference.decoded(node.value).qualified_name or '') in ENVIRONMENT_MAPPINGS:
             self._use(node, _constant_str_values(node.slice), _stored_context_probe(node.ctx))
         self.generic_visit(node)
 
@@ -204,74 +193,13 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._use(node, EXPORT_LINE.findall(text), writes=True)
 
 
-@dataclass(frozen=True)
-class LocationSpelledTwice(TextSiteFinding):
-    site: TextSite
-    location: Location
-    others: tuple[str, ...]
-
-    pattern_id = PatternId.LOCATION_SPELLED_TWICE
-    detector_id = "location_spelled_twice"
-    title = "Diff spells a location another site already spells"
-    why = (
-        "One directory built from the same base and segments at several sites has no owner: "
-        "moving it means finding every spelling, and a missed one silently writes elsewhere "
-        "(Paper1 Thm 4.7)."
-    )
-    capability_gap = "name the location once and have every site ask that owner"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` builds `{self.location}`, which is also built at "
-            f"{', '.join(f'`{other}`' for other in self.others[:3])}. Name it once."
-        )
+LocationSpelledTwice = declare_record('LocationSpelledTwice', [('site', 'TextSite'), ('location', 'Location'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LOCATION_SPELLED_TWICE, 'detector_id': 'location_spelled_twice', 'title': 'Diff spells a location another site already spells', 'why': 'One directory built from the same base and segments at several sites has no owner: moving it means finding every spelling, and a missed one silently writes elsewhere (Paper1 Thm 4.7).', 'capability_gap': 'name the location once and have every site ask that owner', 'summary': property(lambda self: f"`{self.site.text}` builds `{self.location}`, which is also built at {', '.join((f'`{other}`' for other in self.others[:3]))}. Name it once.")})
 
 
-@dataclass(frozen=True)
-class EnvironmentFactSpelledTwice(TextSiteFinding):
-    site: TextSite
-    key: str
-    others: tuple[str, ...]
-
-    pattern_id = PatternId.ENVIRONMENT_FACT_SPELLED_TWICE
-    detector_id = "environment_fact_spelled_twice"
-    title = "Diff spells an environment key another module also sets or reads"
-    why = (
-        "An environment variable set in one module and read or set in another is one fact with "
-        "several owners: a launcher that forgets the export runs without it, and nothing fails "
-        "(Paper1 Thm 4.7)."
-    )
-    capability_gap = "own the key in one class that sets and reads it, and export through it"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` spells `{self.key}`, also spelled at "
-            f"{', '.join(f'`{other}`' for other in self.others[:3])}. Own it in one place."
-        )
+EnvironmentFactSpelledTwice = declare_record('EnvironmentFactSpelledTwice', [('site', 'TextSite'), ('key', 'str'), ('others', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_FACT_SPELLED_TWICE, 'detector_id': 'environment_fact_spelled_twice', 'title': 'Diff spells an environment key another module also sets or reads', 'why': 'An environment variable set in one module and read or set in another is one fact with several owners: a launcher that forgets the export runs without it, and nothing fails (Paper1 Thm 4.7).', 'capability_gap': 'own the key in one class that sets and reads it, and export through it', 'summary': property(lambda self: f"`{self.site.text}` spells `{self.key}`, also spelled at {', '.join((f'`{other}`' for other in self.others[:3]))}. Own it in one place.")})
 
 
-@dataclass(frozen=True)
-class EnvironmentReadWithoutWriter(TextSiteFinding):
-    site: TextSite
-    key: str
-
-    pattern_id = PatternId.ENVIRONMENT_READ_WITHOUT_WRITER
-    detector_id = "environment_read_without_writer"
-    title = "Diff reads a repository's environment key that nothing sets"
-    why = (
-        "A key named for this repository is set by nothing outside it, and nothing inside sets it "
-        "either: the read always takes its default, and the override it promises is dead."
-    )
-    capability_gap = "delete the dead override, or set the key where its owner decides it"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` reads `{self.key}`, which no code in the scan sets. "
-            "The override is dead: delete it or set it where it is decided."
-        )
+EnvironmentReadWithoutWriter = declare_record('EnvironmentReadWithoutWriter', [('site', 'TextSite'), ('key', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_READ_WITHOUT_WRITER, 'detector_id': 'environment_read_without_writer', 'title': "Diff reads a repository's environment key that nothing sets", 'why': 'A key named for this repository is set by nothing outside it, and nothing inside sets it either: the read always takes its default, and the override it promises is dead.', 'capability_gap': 'delete the dead override, or set the key where its owner decides it', 'summary': property(lambda self: f'`{self.site.text}` reads `{self.key}`, which no code in the scan sets. The override is dead: delete it or set it where it is decided.')})
 
 
 def spelled_locations_written(

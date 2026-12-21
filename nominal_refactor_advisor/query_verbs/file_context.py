@@ -1,6 +1,7 @@
 """Pre-edit file-context and MRO integrity alert verb (`nra query file-context`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import abc
 import argparse
@@ -13,21 +14,9 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import (
-    ClassDecl,
-    DeclareAccess,
-    QueryClassRecord,
-    QueryModuleRecord,
-    ReadAccess,
-    WriteAccess,
-)
+from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
-from nominal_refactor_advisor.role_suffixes import (
-    EXTERNAL_NON_FAMILY_BASES,
-    VISITOR_BASE_NAMES,
-    is_non_dunder_method,
-    trailing_role_suffix,
-)
+from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
 
 
 def _query_class_non_dunder_methods(cls_rec: QueryClassRecord) -> frozenset[str]:
@@ -36,24 +25,8 @@ def _query_class_non_dunder_methods(cls_rec: QueryClassRecord) -> frozenset[str]
     )
 
 
-def _query_class_is_unrooted_concrete(
-    cls_rec: QueryClassRecord,
-    index: RepositoryQueryIndex,
-) -> bool:
-    if cls_rec.is_abstract or cls_rec.short_name.startswith("Test"):
-        return False
-    if any(
-        base.rsplit(".", 1)[-1] in EXTERNAL_NON_FAMILY_BASES
-        or base.rsplit(".", 1)[-1] in VISITOR_BASE_NAMES
-        for base in cls_rec.raw_bases
-    ):
-        return False
-    repo_ancs = [
-        anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn
-    ]
-    if repo_ancs or index.all_subclasses(cls_rec.fqn):
-        return False
-    return True
+def _query_class_is_unrooted_concrete(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
+    return False if cls_rec.is_abstract or cls_rec.short_name.startswith('Test') or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES or base.rsplit('.', 1)[-1] in VISITOR_BASE_NAMES for base in cls_rec.raw_bases)) else not ([anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn] or index.all_subclasses(cls_rec.fqn))
 
 
 _CLOSED_MRO_STDLIB_BASES: frozenset[str] = frozenset(
@@ -122,68 +95,13 @@ class _MroAlertReceiverForm(ABC, metaclass=AutoRegisterMeta):
         )
 
 
-class _InstanceReceiverForm(_MroAlertReceiverForm):
-    """`self.attr`: a subclass may supply the attribute, so only same-file closed leaves are checked."""
-
-    form_name = "instance"
-
-    @classmethod
-    def names_receiver(cls, owner_hint: str, recv: str) -> bool:
-        return owner_hint == "self"
-
-    @classmethod
-    def admits_site(cls, src_path: str, mod_source_path: str) -> bool:
-        return src_path == mod_source_path
-
-    @classmethod
-    def checks_class(cls, cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
-        return _class_is_self_contained_leaf(cls_rec, index)
-
-    @classmethod
-    def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None:
-        return None if closed.instance_lookup_open else closed.attrs
+_InstanceReceiverForm = declare_member('_InstanceReceiverForm', (_MroAlertReceiverForm,), form_name='instance', names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint == 'self'), admits_site=classmethod(lambda cls, src_path, mod_source_path: src_path == mod_source_path), checks_class=classmethod(lambda cls, cls_rec, index: _class_is_self_contained_leaf(cls_rec, index)), known_attrs=classmethod(lambda cls, closed: None if closed.instance_lookup_open else closed.attrs))
 
 
-class _ExplicitClassReceiverForm(_MroAlertReceiverForm):
-    """`ClassName.attr`: resolves against ClassName's own MRO from any file, whatever its subclasses define."""
-
-    form_name = "explicit_class"
-    type_level_attrs = frozenset(
-        name
-        for name in dir(abc.ABCMeta)
-        if not (name.startswith("__") and name.endswith("__"))
-    )
-
-    @classmethod
-    def names_receiver(cls, owner_hint: str, recv: str) -> bool:
-        return owner_hint.rsplit(".", 1)[-1] == recv.rsplit(".", 1)[-1]
-
-    @classmethod
-    def admits_site(cls, src_path: str, mod_source_path: str) -> bool:
-        return True
-
-    @classmethod
-    def checks_class(cls, cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
-        return True
-
-    @classmethod
-    def known_attrs(cls, closed: _ClosedMro) -> frozenset[str] | None:
-        return closed.attrs | cls.type_level_attrs
+_ExplicitClassReceiverForm = declare_member('_ExplicitClassReceiverForm', (_MroAlertReceiverForm,), form_name='explicit_class', type_level_attrs=frozenset((name for name in dir(abc.ABCMeta) if not (name.startswith('__') and name.endswith('__')))), names_receiver=classmethod(lambda cls, owner_hint, recv: owner_hint.rsplit('.', 1)[-1] == recv.rsplit('.', 1)[-1]), admits_site=classmethod(lambda cls, src_path, mod_source_path: True), checks_class=classmethod(lambda cls, cls_rec, index: True), known_attrs=classmethod(lambda cls, closed: closed.attrs | cls.type_level_attrs))
 
 
-@dataclass(frozen=True)
-class _MroAlertRead:
-    """One attribute read whose receiver resolves to a class declared in the file under context."""
-
-    form: type[_MroAlertReceiverForm]
-    src_path: str
-    lineno: int
-    owner_hint: str
-    attr_name: str
-
-    @property
-    def access(self) -> str:
-        return f"{self.owner_hint}.{self.attr_name}"
+_MroAlertRead = declare_record('_MroAlertRead', [('form', 'type[_MroAlertReceiverForm]'), ('src_path', 'str'), ('lineno', 'int'), ('owner_hint', 'str'), ('attr_name', 'str')], namespace={'access': property(lambda self: f'{self.owner_hint}.{self.attr_name}')})
 
 
 @dataclass(frozen=True)
@@ -194,9 +112,7 @@ class _MroAlert:
     defining_classes: tuple[tuple[str, str], ...]
 
     def location(self, index: RepositoryQueryIndex, mod_source_path: str) -> str:
-        if self.read.src_path == mod_source_path:
-            return f"L{self.read.lineno}"
-        return f"{index.relpath(self.read.src_path)}:{self.read.lineno}"
+        return f'L{self.read.lineno}' if self.read.src_path == mod_source_path else f'{index.relpath(self.read.src_path)}:{self.read.lineno}'
 
     def line_text(self, index: RepositoryQueryIndex, mod_source_path: str) -> str:
         defined_note = ""
@@ -252,21 +168,7 @@ class _MroAlertAccessHandler(ABC, metaclass=AutoRegisterMeta):
 
 class _MroAlertWriteOrDeclareHandler(_MroAlertAccessHandler):
     @classmethod
-    def record(
-        cls,
-        *,
-        attr_name: str,
-        src_path: str,
-        lineno: int,
-        owner_hint: str,
-        recv: str,
-        mod_source_path: str,
-        file_class_fqns: set[str],
-        mro_ancestors: set[str],
-        writes_by_cls: dict[str, set[str]],
-        reads_by_cls: dict[str, list[_MroAlertRead]],
-    ) -> None:
-        del src_path, lineno, owner_hint, mod_source_path, file_class_fqns, reads_by_cls
+    def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv in mro_ancestors:
             writes_by_cls[recv].add(attr_name)
 
@@ -283,39 +185,16 @@ class _MroAlertReadHandler(_MroAlertAccessHandler):
     mode_name = ReadAccess.label
 
     @classmethod
-    def record(
-        cls,
-        *,
-        attr_name: str,
-        src_path: str,
-        lineno: int,
-        owner_hint: str,
-        recv: str,
-        mod_source_path: str,
-        file_class_fqns: set[str],
-        mro_ancestors: set[str],
-        writes_by_cls: dict[str, set[str]],
-        reads_by_cls: dict[str, list[_MroAlertRead]],
-    ) -> None:
-        del mro_ancestors, writes_by_cls
+    def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv not in file_class_fqns:
             return
         form = _MroAlertReceiverForm.naming(owner_hint, recv)
         if form is not None and form.admits_site(src_path, mod_source_path):
-            reads_by_cls[recv].append(
-                _MroAlertRead(form, src_path, lineno, owner_hint, attr_name)
-            )
+            reads_by_cls[recv].append(_MroAlertRead(form, src_path, lineno, owner_hint, attr_name))
 
 
-def _class_is_self_contained_leaf(
-    cls_rec: QueryClassRecord,
-    index: RepositoryQueryIndex,
-) -> bool:
-    if cls_rec.is_abstract or index.all_subclasses(cls_rec.fqn):
-        return False
-    if cls_rec.raw_bases or cls_rec.is_dataclass_class:
-        return True
-    return any(member[0] == "__init__" for member in cls_rec.members)
+def _class_is_self_contained_leaf(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
+    return False if cls_rec.is_abstract or index.all_subclasses(cls_rec.fqn) else True if cls_rec.raw_bases or cls_rec.is_dataclass_class else any((member[0] == '__init__' for member in cls_rec.members))
 
 
 def _injects_subclass_attrs(
@@ -334,12 +213,7 @@ def _injects_subclass_attrs(
     )
 
 
-@dataclass(frozen=True)
-class _ClosedMro:
-    """Attributes a class's MRO declares, and whether instance lookups can still reach undeclared ones."""
-
-    attrs: frozenset[str]
-    instance_lookup_open: bool
+_ClosedMro = declare_record('_ClosedMro', [('attrs', 'frozenset[str]'), ('instance_lookup_open', 'bool')])
 
 
 def _closed_mro(

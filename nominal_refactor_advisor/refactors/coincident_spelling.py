@@ -9,6 +9,7 @@ declares the same spelling. The spelling text is unchanged, so behaviour is too.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping
@@ -20,28 +21,15 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
 
 
-@dataclass(frozen=True)
-class SpelledComparison:
-    """One ``X.declared_name`` read inside a comparison: the consumer it sits in,
-    the class expression, and the class that expression resolves to."""
-
-    consumer: str
-    expression: ast.expr
-    symbol: str
+SpelledComparison = declare_record('SpelledComparison', [('consumer', 'str'), ('expression', 'ast.expr'), ('symbol', 'str')])
 
 
 @dataclass(frozen=True)
@@ -96,8 +84,7 @@ class SpellingOwner:
 
     @cached_property
     def members(self) -> frozenset[str]:
-        index = self.snapshot.compact_class_index
-        return frozenset((self.family_symbol, *index.descendant_symbols(self.family_symbol)))
+        return frozenset((self.family_symbol, *self.snapshot.compact_class_index.descendant_symbols(self.family_symbol)))
 
     @cached_property
     def by_spelling(self) -> Mapping[str, str]:

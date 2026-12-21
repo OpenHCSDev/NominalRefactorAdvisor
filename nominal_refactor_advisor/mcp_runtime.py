@@ -9,10 +9,7 @@ import threading
 from pathlib import Path
 from typing import BinaryIO
 
-from nominal_refactor_advisor.mcp_transport import (
-    _StdioJsonRpcTransport,
-    _decode_rpc_request,
-)
+from nominal_refactor_advisor.mcp_transport import _StdioJsonRpcTransport, _decode_rpc_request
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 
 
@@ -98,8 +95,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, default=defaults.home)
     args = parser.parse_args()
-    layout = RuntimeLayout(args.home, defaults.launcher_dir)
-    return mcp_runtime_gateway_serve(layout, sys.stdin.buffer, sys.stdout.buffer)
+    return mcp_runtime_gateway_serve(RuntimeLayout(args.home, defaults.launcher_dir), sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == '__main__':

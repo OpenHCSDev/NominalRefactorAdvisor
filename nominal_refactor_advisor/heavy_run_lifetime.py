@@ -30,9 +30,7 @@ class CoordinatorLifetime:
     def running(cls) -> CoordinatorLifetime:
         runtime = RuntimeRef.running()
         layout = RuntimeLayout.default()
-        if runtime.root.is_relative_to(layout.runtimes.resolve()):
-            return PublishedCoordinator(runtime.root, layout.current)
-        return cls()
+        return PublishedCoordinator(runtime.root, layout.current) if runtime.root.is_relative_to(layout.runtimes.resolve()) else cls()
 
     def refreshed(self) -> CoordinatorLifetime:
         return self
@@ -53,9 +51,7 @@ class PublishedCoordinator(CoordinatorLifetime):
 
     def refreshed(self) -> CoordinatorLifetime:
         published = self.current.resolve(strict=True)
-        if published != self.root:
-            return DrainingCoordinator(self.root, published)
-        return self
+        return DrainingCoordinator(self.root, published) if published != self.root else self
 
 
 @dataclass(frozen=True)

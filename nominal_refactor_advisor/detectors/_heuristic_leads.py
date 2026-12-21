@@ -1,6 +1,7 @@
 """High-recall source leads; no inferred owner or executable migration."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -13,64 +14,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self, TypeVar
 
-from nominal_refactor_advisor.ast_projection import (
-    AstNameFamily,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ModuleSyntaxIndex,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
+from nominal_refactor_advisor.ast_projection import AstNameFamily, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ModuleSyntaxIndex, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjectionFamily,
-    module_import_aliases,
-)
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, module_import_aliases
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.detectors._base import (
-    CANDIDATE_COLLECTION_AUTHORITY,
-    CompactGroupedShapeIssueDetector,
-    CompactMultiModuleProjectionDetectorMixin,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    PerModuleIssueDetector,
-    RequireAnyTargetProjectionMixin,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.models import (
-    AggregateSiteCountMetrics,
-    ForeignTypeSwitchMetrics,
-    RefactorFinding,
-    RepeatedModuleExpressionMetrics,
-)
-from nominal_refactor_advisor.observation_families import (
-    ModuleExpressionShapeFamily,
-    TypeTestModuleFamily,
-)
-from nominal_refactor_advisor.observation_shapes import (
-    DeclaredClassScope,
-    ModuleExpressionShape,
-    TypeTestModule,
-    TypeTestShape,
-)
+from nominal_refactor_advisor.detectors._base import CANDIDATE_COLLECTION_AUTHORITY, CompactGroupedShapeIssueDetector, CompactMultiModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, PerModuleIssueDetector, RequireAnyTargetProjectionMixin, finding_spec_template
+from nominal_refactor_advisor.models import AggregateSiteCountMetrics, ForeignTypeSwitchMetrics, RefactorFinding, RepeatedModuleExpressionMetrics
+from nominal_refactor_advisor.observation_families import ModuleExpressionShapeFamily, TypeTestModuleFamily
+from nominal_refactor_advisor.observation_shapes import DeclaredClassScope, ModuleExpressionShape, TypeTestModule, TypeTestShape
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SourceDesignLeadRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_literal_roster import (
-    RepeatedLiteralRosterFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_module_expression import (
-    RepeatedModuleExpressionFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_literal_roster import RepeatedLiteralRosterFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_module_expression import RepeatedModuleExpressionFindingRecipeSynthesizer
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -115,28 +72,14 @@ class _DecoratorTargetProbe(ShallowAstNodeProbe):
         return decorator if self._target is None else self._target
 
 
-def _resolved_decorator_name(
-    decorator: ast.expr,
-    import_aliases: Mapping[str, str],
-) -> str:
+def _resolved_decorator_name(decorator: ast.expr, import_aliases: Mapping[str, str]) -> str:
     target = _DecoratorTargetProbe().unwrap(decorator)
     chain = ExpressionReference.decoded(target).attribute_chain
-    if not chain:
-        return ""
-    head = import_aliases.get(chain[0], chain[0])
-    return ".".join((head, *chain[1:]))
+    return '' if not chain else '.'.join((import_aliases.get(chain[0], chain[0]), *chain[1:]))
 
 
-def _is_jit_kernel_decorator(
-    decorator: ast.expr,
-    import_aliases: Mapping[str, str],
-) -> bool:
-    if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator):
-        return True
-    return (
-        _resolved_decorator_name(decorator, import_aliases)
-        in _QUALIFIED_JIT_KERNEL_DECORATORS
-    )
+def _is_jit_kernel_decorator(decorator: ast.expr, import_aliases: Mapping[str, str]) -> bool:
+    return True if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator) else _resolved_decorator_name(decorator, import_aliases) in _QUALIFIED_JIT_KERNEL_DECORATORS
 
 
 def _jit_kernel_function_indices(
@@ -222,19 +165,7 @@ class LongConditionFactoringLeadDetector(
         return findings
 
 
-@dataclass(frozen=True)
-class RepeatedLiteralRosterMetrics(AggregateSiteCountMetrics):
-    """Distinct identity of one repeated literal roster within a module."""
-
-    module_name: str
-    container_kind: str
-    literals: tuple[str, ...]
-
-    def aggregate_identity_key(self) -> str:
-        return f"roster={self.module_name}:{self.container_kind}:{self.literals!r}"
-
-    def action_key_child_subject(self) -> str | None:
-        return f"{self.container_kind}:{self.literals!r}"
+RepeatedLiteralRosterMetrics = declare_record('RepeatedLiteralRosterMetrics', [('module_name', 'str'), ('container_kind', 'str'), ('literals', 'tuple[str, ...]')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'roster={self.module_name}:{self.container_kind}:{self.literals!r}', 'action_key_child_subject': lambda self: f'{self.container_kind}:{self.literals!r}'})
 
 
 class RepeatedLiteralRosterLeadDetector(
@@ -274,17 +205,9 @@ class RepeatedLiteralRosterLeadDetector(
         return any(stmt in assignments for stmt in body) and all(stmt in allowed for stmt in body)
 
     @staticmethod
-    def _is_single_assignment_data_payload(
-        is_data_doc: bool,
-        entries: list[tuple[SourceLocation, int, bool]],
-    ) -> bool:
+    def _is_single_assignment_data_payload(is_data_doc: bool, entries: list[tuple[SourceLocation, int, bool]]) -> bool:
         """Whether every repeated site is nested inside the same single top-level data assignment."""
-
-        if not is_data_doc:
-            return False
-        if not all(is_nested for _, _, is_nested in entries):
-            return False
-        return len({stmt_idx for _, stmt_idx, _ in entries}) == 1
+        return False if not is_data_doc or not all((is_nested for _, _, is_nested in entries)) else len({stmt_idx for _, stmt_idx, _ in entries}) == 1
 
     @staticmethod
     def _enclosing_top_stmt_index(
@@ -594,40 +517,21 @@ class ForeignTypeSwitchDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del context
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         type_test_modules = TypeTestModuleFamily.modules_in(projections_by_family)
-        class_modules = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
-        scope = DeclaredClassScope(
-            tuple(projection.module_name for projection in class_modules)
-        )
-        repo_roots = {
-            root
-            for projection in type_test_modules
-            for shape in projection.sites[:1]
-            if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path)))
-            is not None
-        }
+        class_modules = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
+        scope = DeclaredClassScope(tuple((projection.module_name for projection in class_modules)))
+        repo_roots = {root for projection in type_test_modules for shape in projection.sites[:1] if (root := DeclaredRoot.enclosing_repo_root(Path(shape.file_path))) is not None}
         groups: dict[str, list[TypeTestShape]] = defaultdict(list)
         for projection in type_test_modules:
             for shape in projection.sites:
                 if len(shape.owners) == 1 and shape.is_foreign_to(scope):
-                    (owner,) = shape.owners
-                    if owner and not any(
-                        DeclaredRoot.module_file(root, owner) is not None
-                        for root in repo_roots
-                    ):
+                    owner, = shape.owners
+                    if owner and (not any((DeclaredRoot.module_file(root, owner) is not None for root in repo_roots))):
                         groups[owner].append(shape)
         findings: list[RefactorFinding] = []
         for owner, shapes in groups.items():
-            relations = ForeignClassRelations.from_type_sets(shape.type_names for shape in shapes)
+            relations = ForeignClassRelations.from_type_sets((shape.type_names for shape in shapes))
             for cohort in relations.groups(tuple(shapes)):
                 finding = self._finding_from_group(owner, cohort, relations, config)
                 if finding is not None:
@@ -754,14 +658,8 @@ class ForeignClassRelations:
 
     @staticmethod
     def _shape(declared: type) -> tuple[object, ...] | None:
-        match_fields = vars(declared).get("__match_args__", ())
-        if not match_fields:
-            return None
-        field_types = tuple(
-            (field_name, repr(field_type))
-            for field_name, field_type in inspect.get_annotations(declared).items()
-        )
-        return (declared.__bases__, match_fields, field_types)
+        match_fields = vars(declared).get('__match_args__', ())
+        return None if not match_fields else (declared.__bases__, match_fields, tuple(((field_name, repr(field_type)) for field_name, field_type in inspect.get_annotations(declared).items())))
 
     def _nominal_families(self) -> Mapping[int, int]:
         """Class identity components from direct bases, not expanded MROs.
@@ -802,16 +700,12 @@ class ForeignClassRelations:
             identities: list[object] = list(site.type_names)
             if site.subject:
                 identities.append((site.file_path, site.symbol, site.subject))
-            identities.extend(
-                nominal_families[id(self.classes_by_name[name])]
-                for name in site.type_names
-            )
+            identities.extend((nominal_families[id(self.classes_by_name[name])] for name in site.type_names))
             for identity in identities:
                 first = first_by_identity.setdefault(identity, index)
                 if first != index:
                     edges.add(VertexIndexEdge.from_indices(first, index))
-        graph = UndirectedGraph(sites, tuple(edges))
-        return graph.connected_components
+        return UndirectedGraph(sites, tuple(edges)).connected_components
 
     def misses(
         self, type_sets: Iterable[tuple[str, ...]]

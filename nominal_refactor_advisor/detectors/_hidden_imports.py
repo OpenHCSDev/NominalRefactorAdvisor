@@ -1,6 +1,7 @@
 """Imports of scanned modules the load-time graph does not see."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -8,16 +9,8 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ScanCache
 
-from nominal_refactor_advisor.detectors._base import (
-    CompactContextCandidateDetector,
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.hidden_imports import (
-    CompactHiddenImportPlan,
-    HiddenImportModuleFacts,
-    HiddenImportModuleFamily,
-)
+from nominal_refactor_advisor.detectors._base import CompactContextCandidateDetector, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFacts, HiddenImportModuleFamily
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -65,29 +58,12 @@ class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](
         return CompactHiddenImportPlan.require(context)
 
 
-@dataclass(frozen=True)
-class HiddenImportCandidate:
-    """One module's hidden imports, as the plan judged them."""
-
-    file_path: str
-    module_name: str
-    line: int
-    accepted: int
-    reaching: tuple[str, ...]
-    """The module each import refused for a cycle would load the importer through."""
-    unpromotable: int
+HiddenImportCandidate = declare_record('HiddenImportCandidate', [('file_path', 'str'), ('module_name', 'str'), ('line', 'int'), ('accepted', 'int'), ('reaching', 'tuple[str, ...]'), ('unpromotable', 'int')])
 
 
 @ScanCache.cached
-def _focused_hidden_import_plan(
-    modules: ParsedModuleSet,
-) -> CompactHiddenImportPlan:
-    projections = tuple(
-        fact
-        for module in modules
-        for fact in module.family_batch(HiddenImportModuleFamily).items
-    )
-    return CompactHiddenImportPlan.from_projections(projections)
+def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan:
+    return CompactHiddenImportPlan.from_projections(tuple((fact for module in modules for fact in module.family_batch(HiddenImportModuleFamily).items)))
 
 
 class HiddenImportDetector(
@@ -112,94 +88,30 @@ class HiddenImportDetector(
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
+        if not target_modules or not any((fact.hidden for module in target_modules for fact in module.family_batch(HiddenImportModuleFamily).items)):
             return []
-        has_target_hidden = any(
-            fact.hidden
-            for module in target_modules
-            for fact in module.family_batch(HiddenImportModuleFamily).items
-        )
-        if not has_target_hidden:
-            return []
-        target_names = frozenset(m.module_name for m in target_modules)
+        target_names = frozenset((m.module_name for m in target_modules))
         context = _focused_hidden_import_plan(modules)
-        candidates = tuple(
-            HiddenImportCandidate(
-                summary.file_path,
-                summary.module_name,
-                summary.first_accepted_line,
-                summary.accepted_count,
-                summary.cycle_reaching,
-                summary.unpromotable_count,
-            )
-            for summary in context.module_summaries
-            if summary.module_name in target_names
-        )
+        candidates = tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in context.module_summaries if summary.module_name in target_names))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactHiddenImportPlan,
-        config: DetectorConfig,
-    ) -> tuple[HiddenImportCandidate, ...]:
-        del config
-        return tuple(
-            HiddenImportCandidate(
-                summary.file_path,
-                summary.module_name,
-                summary.first_accepted_line,
-                summary.accepted_count,
-                summary.cycle_reaching,
-                summary.unpromotable_count,
-            )
-            for summary in context.module_summaries
-        )
+    def _candidates_from_compact_context(self, context: CompactHiddenImportPlan, config: DetectorConfig) -> tuple[HiddenImportCandidate, ...]:
+        return tuple((HiddenImportCandidate(summary.file_path, summary.module_name, summary.first_accepted_line, summary.accepted_count, summary.cycle_reaching, summary.unpromotable_count) for summary in context.module_summaries))
 
     def _finding_for_candidate(self, candidate: HiddenImportCandidate) -> RefactorFinding:
-        kept = (
-            f"; {len(candidate.reaching)} stay, closing a cycle through "
-            + ", ".join(f"`{module}`" for module in sorted(set(candidate.reaching)))
-            if candidate.reaching
-            else ""
-        )
-        unpromotable = f"; {candidate.unpromotable} need a source change first" if candidate.unpromotable else ""
-        return self.build_finding(
-            f"`{candidate.module_name}` hides {candidate.accepted} import(s) that close no cycle{kept}{unpromotable}.",
-            (SourceLocation(candidate.file_path, candidate.line, candidate.module_name),),
-        )
+        return self.build_finding(f"`{candidate.module_name}` hides {candidate.accepted} import(s) that close no cycle{(f'; {len(candidate.reaching)} stay, closing a cycle through ' + ', '.join((f'`{module}`' for module in sorted(set(candidate.reaching)))) if candidate.reaching else '')}{(f'; {candidate.unpromotable} need a source change first' if candidate.unpromotable else '')}.", (SourceLocation(candidate.file_path, candidate.line, candidate.module_name),))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "promoting hidden imports needs source context and its module",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('promoting hidden imports needs source context and its module', (NeededInput.PROOF,))
         operation = PromoteHiddenImportsOperation(target=SourceRewriteTarget(file_path=evidence.file_path))
         plan = context.module_set.fact(HiddenImportPlan)
         accepted = plan.accepted_in(evidence.file_path)
         refused = plan.refused_in(evidence.file_path)
-        reason = (
-            f"Promote {len(accepted)} accepted hidden import(s); leave {len(refused)} "
-            "refused import(s) in place."
-            if refused
-            else "Each moved import closes no load-time cycle, even with every other accepted one in place."
-        )
-        return self.prove_operation_for_finding(
-            finding, context, operation, reason, recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
-        )
+        return self.prove_operation_for_finding(finding, context, operation, f'Promote {len(accepted)} accepted hidden import(s); leave {len(refused)} refused import(s) in place.' if refused else 'Each moved import closes no load-time cycle, even with every other accepted one in place.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 
 __all__ = (

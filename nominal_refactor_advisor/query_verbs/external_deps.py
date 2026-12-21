@@ -38,17 +38,11 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
 
     @classmethod
     def _target_is_root_override(cls, args: argparse.Namespace) -> bool:
-        if not args.pkg or not args.target:
-            return False
-        if args.root is not None or args.root_override is not None:
-            return False
-        return ExecutionWorkingDirectory.resolve(args.target).is_dir()
+        return False if not args.pkg or not args.target or args.root is not None or (args.root_override is not None) else ExecutionWorkingDirectory.resolve(args.target).is_dir()
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:
-        if cls._target_is_root_override(args):
-            return resolve(args.target, None)
-        return super().resolve_root(args)
+        return resolve(args.target, None) if cls._target_is_root_override(args) else super().resolve_root(args)
 
     @classmethod
     def execute(

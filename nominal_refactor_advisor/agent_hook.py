@@ -25,6 +25,7 @@ from, read from the install's `direct_url.json` and `git ls-remote`.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import functools
@@ -43,15 +44,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.agent_tasks import (
-    CLASS_SHAPE,
-    EXISTING_OWNER,
-    FIELD_ACCESSES,
-    FILE_CONTEXT,
-    FIND_SYMBOL,
-    MERGE_GATE,
-    AgentTask,
-)
+from nominal_refactor_advisor.agent_tasks import CLASS_SHAPE, EXISTING_OWNER, FIELD_ACCESSES, FILE_CONTEXT, FIND_SYMBOL, MERGE_GATE, AgentTask
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 
 HOOK_COMMAND = "nra-hook"
@@ -83,32 +76,7 @@ _CODEMOD = AgentTask(
 )
 
 
-@dataclass(frozen=True)
-class Hint:
-    """What one tool call is about to touch, and the NRA commands that answer it."""
-
-    target: str
-    tasks: tuple[tuple[AgentTask, str], ...]
-
-    def line(self) -> str:
-        commands = "; ".join(f"{task.question} `{command}`" for task, command in self.tasks)
-        return f"NRA (static, cached, sub-second) for `{self.target}`: {commands}."
-
-    def decision(self, text: str) -> dict[str, str]:
-        """The hook's verdict on the call: let it through with `text` in view."""
-        return {"additionalContext": text}
-
-    def already_said(self, seen: frozenset[str]) -> bool:
-        """Advice is said once per session per target."""
-        return self.target in seen
-
-    def combined(self, later: Hint) -> Hint:
-        """One command line's verdict from two of its hints: the first advice stands unless the
-        later one refuses."""
-        return later.overriding(self)
-
-    def overriding(self, earlier: Hint) -> Hint:
-        return earlier
+Hint = declare_record('Hint', [('target', 'str'), ('tasks', 'tuple[tuple[AgentTask, str], ...]')], namespace={'line': lambda self: f"NRA (static, cached, sub-second) for `{self.target}`: {'; '.join((f'{task.question} `{command}`' for task, command in self.tasks))}.", 'decision': lambda self, text: {'additionalContext': text}, 'already_said': lambda self, seen: self.target in seen, 'combined': lambda self, later: later.overriding(self), 'overriding': lambda self, earlier: earlier})
 
 
 @dataclass(frozen=True)
@@ -152,19 +120,7 @@ class IdentifierSearch(Hint):
         return self
 
 
-@dataclass(frozen=True)
-class PagedRead(IdentifierSearch):
-    """`sed -n 'a,bp' x.py`: paging Python source by line numbers, the fallback agents reach for
-    once grep is refused. Refused with the file's structure from NRA in hand."""
-
-    def line(self) -> str:
-        return (
-            f"Refused: paging {self.target} with sed. NRA (static, cached, sub-second): "
-            f"`nra query symbol NAME --source` for one declaration's exact source; "
-            f"`nra query file-context {self.target}` for every class, its MRO and peers. "
-            "To see exact lines before an edit, use the Read tool with offset and limit.\n"
-            + _nra_answer(("query", "file-context", self.target), self.cwd)
-        )
+PagedRead = declare_record('PagedRead', _bases=(IdentifierSearch,), namespace={'line': lambda self: f"Refused: paging {self.target} with sed. NRA (static, cached, sub-second): `nra query symbol NAME --source` for one declaration's exact source; `nra query file-context {self.target}` for every class, its MRO and peers. To see exact lines before an edit, use the Read tool with offset and limit.\n" + _nra_answer(('query', 'file-context', self.target), self.cwd)})
 
 
 def _nra_answer(arguments: Sequence[str], cwd: Path) -> str:
@@ -270,17 +226,8 @@ class EditUse(ToolUse):
 
     @staticmethod
     def hint(tool_input: Mapping[str, object], cwd: Path) -> Hint | None:
-        path = _python_file(tool_input.get("file_path"))
-        if not path:
-            return None
-        return Hint(
-            path,
-            (
-                (FILE_CONTEXT, FILE_CONTEXT.command.replace("path/to/file.py", path)),
-                (_CODEMOD, _CODEMOD.command),
-                (MERGE_GATE, MERGE_GATE.command.replace("PATHS", path)),
-            ),
-        )
+        path = _python_file(tool_input.get('file_path'))
+        return None if not path else Hint(path, ((FILE_CONTEXT, FILE_CONTEXT.command.replace('path/to/file.py', path)), (_CODEMOD, _CODEMOD.command), (MERGE_GATE, MERGE_GATE.command.replace('PATHS', path))))
 
 
 @dataclass(frozen=True)
@@ -302,9 +249,7 @@ class GrepInput:
 
     def over_python(self, cwd: Path) -> bool:
         """A `.py` path or glob, the Python type, or no filter over a directory holding a package."""
-        if ".py" in self.where() or self.type == "py":
-            return True
-        return not (self.glob or self.type) and _holds_package(cwd / (self.path or "."))
+        return True if '.py' in self.where() or self.type == 'py' else not (self.glob or self.type) and _holds_package(cwd / (self.path or '.'))
 
 
 class GrepUse(ToolUse):
@@ -322,27 +267,23 @@ class BashUse(ToolUse):
     @staticmethod
     def hint(tool_input: Mapping[str, object], cwd: Path) -> Hint | None:
         hints: list[Hint] = []
-        for pipeline in _shell_pipelines(str(tool_input.get("command") or "")):
+        for pipeline in _shell_pipelines(str(tool_input.get('command') or '')):
             upstream_python = False
             for raw in pipeline:
                 words = _unwrapped(raw)
                 program = words[0]
                 arguments = _ShellArguments.of(words[1:])
-                if program in _SHELL_SEARCHERS | {"git grep"} and arguments.operands:
+                if program in _SHELL_SEARCHERS | {'git grep'} and arguments.operands:
                     pattern, *paths = arguments.operands
-                    python = _searches_python(words[1:], pattern, paths, cwd, git=program == "git grep")
-                    if python or (upstream_python and not paths):
-                        source = "the repository" if program == "git grep" else "the pipeline's input"
-                        hints.append(_search_hint(pattern, " ".join(paths) or source, cwd))
-                files = [path for path in arguments.operands if path.endswith(".py")]
+                    if _searches_python(words[1:], pattern, paths, cwd, git=program == 'git grep') or (upstream_python and (not paths)):
+                        source = 'the repository' if program == 'git grep' else "the pipeline's input"
+                        hints.append(_search_hint(pattern, ' '.join(paths) or source, cwd))
+                files = [path for path in arguments.operands if path.endswith('.py')]
                 if files and _pages_by_line(words):
                     hints.append(PagedRead(files[0], (), (), cwd))
                 elif program in _SHELL_READERS and files:
                     hints.append(_read_hint(files[0]))
-                upstream_python = upstream_python or (
-                    Path(raw[0]).name in _PIPELINE_READERS
-                    and any(word.endswith(".py") for word in raw[1:])
-                )
+                upstream_python = upstream_python or (Path(raw[0]).name in _PIPELINE_READERS and any((word.endswith('.py') for word in raw[1:])))
         return functools.reduce(Hint.combined, hints) if hints else None
 
 
@@ -471,28 +412,14 @@ class SessionMemory:
 
 def staleness_note() -> str:
     """`installed NRA abc1234 is behind main def5678` when it is, else ""."""
-
-    origin = json.loads(
-        metadata.distribution("nominal-refactor-advisor").read_text("direct_url.json") or "{}"
-    )
-    installed = origin.get("vcs_info", {}).get("commit_id", "")
-    revision = origin.get("vcs_info", {}).get("requested_revision", "")
+    origin = json.loads(metadata.distribution('nominal-refactor-advisor').read_text('direct_url.json') or '{}')
+    installed = origin.get('vcs_info', {}).get('commit_id', '')
+    revision = origin.get('vcs_info', {}).get('requested_revision', '')
     if not installed or not revision:
-        return ""
-    listed = subprocess.run(
-        ("git", "ls-remote", origin["url"], revision),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    ).stdout.split()
+        return ''
+    listed = subprocess.run(('git', 'ls-remote', origin['url'], revision), capture_output=True, text=True, timeout=5, check=False).stdout.split()
     latest = listed[0] if listed else installed
-    if latest == installed:
-        return ""
-    return (
-        f" Installed NRA {installed[:8]} is behind {revision} {latest[:8]}: newer verbs and gates "
-        "exist; reinstall to get them."
-    )
+    return '' if latest == installed else f' Installed NRA {installed[:8]} is behind {revision} {latest[:8]}: newer verbs and gates exist; reinstall to get them.'
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ selected application runtime. This is observation, not a provider sandbox.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import __future__
@@ -64,24 +65,10 @@ class ImportedModuleSource:
             target()
 
 
-@dataclass(frozen=True, kw_only=True)
-class GenerationIdentity:
-    """The published namespace and immutable generator shared by request and result."""
-
-    module_name: str
-    generator_qualname: str
-    generator_sha256: str
+GenerationIdentity = declare_record('GenerationIdentity', [('module_name', 'str'), ('generator_qualname', 'str'), ('generator_sha256', 'str')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class BindingProbeInputs(GenerationIdentity):
-    module_source: str
-    module_sha256: str
-    generator_module: str
-    generator_source: str
-    output_path: str
-    import_roots: tuple[str, ...] = field(metadata={"nargs": "+"})
-    support_sources: tuple[str, ...] = field(metadata={"nargs": "*"})
+BindingProbeInputs = declare_record('BindingProbeInputs', [('module_source', 'str'), ('module_sha256', 'str'), ('generator_module', 'str'), ('generator_source', 'str'), ('output_path', 'str'), ('import_roots', 'tuple[str, ...]', field(metadata={'nargs': '+'})), ('support_sources', 'tuple[str, ...]', field(metadata={'nargs': '*'}))], _bases=(GenerationIdentity,), kw_only=True)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -123,59 +110,19 @@ class FrameProjection:
     """String fields selecting actual runtime objects at an observation boundary."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class ClassFrameProjection(FrameProjection):
-    """Names selecting producer, export and registration objects in one frame."""
-
-    producer_local: str
-    export_local: str
-    registration_local: str
+ClassFrameProjection = declare_record('ClassFrameProjection', [('producer_local', 'str'), ('export_local', 'str'), ('registration_local', 'str')], _bases=(FrameProjection,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class GeneratedBindingProbeRequest(BindingProbeRequest, ClassFrameProjection):
-    registration_module: str
-    registration_name: str
-    registration_source: str
-    registration_sha256: str
-    producer_module: str
-    producer_source: str
-    producer_sha256: str
-
-    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return GeneratedBindingProbe(self).run()
+GeneratedBindingProbeRequest = declare_record('GeneratedBindingProbeRequest', [('registration_module', 'str'), ('registration_name', 'str'), ('registration_source', 'str'), ('registration_sha256', 'str'), ('producer_module', 'str'), ('producer_source', 'str'), ('producer_sha256', 'str')], _bases=(BindingProbeRequest, ClassFrameProjection), kw_only=True, namespace={'execute': lambda self: GeneratedBindingProbe(self).run()})
 
 
-@dataclass(frozen=True, kw_only=True)
-class FactoryReturnProbeRequest(BindingProbeRequest):
-    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return FactoryReturnProbe(request=self).run()
+FactoryReturnProbeRequest = declare_record('FactoryReturnProbeRequest', _bases=(BindingProbeRequest,), kw_only=True, namespace={'execute': lambda self: FactoryReturnProbe(request=self).run()})
 
 
-@dataclass(frozen=True, kw_only=True)
-class LoadedSourceFrameProjection(FrameProjection):
-    """The source, namespace, returned function and input-directory selections."""
-
-    source_local: str
-    namespace_local: str
-    return_attribute: str
-    directory_attribute: str
+LoadedSourceFrameProjection = declare_record('LoadedSourceFrameProjection', [('source_local', 'str'), ('namespace_local', 'str'), ('return_attribute', 'str'), ('directory_attribute', 'str')], _bases=(FrameProjection,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class LoadedSourceProbeRequest(BindingProbeRequest, LoadedSourceFrameProjection):
-    """A declared function loaded from captured source into a lazy namespace."""
-
-    source_file: str
-    source_sha256: str
-    source_name: str
-    directory_module: str
-    directory_factory: str
-    directory_source: str
-    directory_sha256: str
-
-    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return LoadedSourceProbe(request=self).run()
+LoadedSourceProbeRequest = declare_record('LoadedSourceProbeRequest', [('source_file', 'str'), ('source_sha256', 'str'), ('source_name', 'str'), ('directory_module', 'str'), ('directory_factory', 'str'), ('directory_source', 'str'), ('directory_sha256', 'str')], _bases=(BindingProbeRequest, LoadedSourceFrameProjection), kw_only=True, namespace={'execute': lambda self: LoadedSourceProbe(request=self).run()})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -187,8 +134,7 @@ class GeneratedBindingObservation(GenerationIdentity):
 
     @classmethod
     def from_request(cls, request: BindingProbeInputs, name: str, producer: str) -> GeneratedBindingObservation:
-        context = {item.name: getattr(request, item.name) for item in fields(GenerationIdentity)}
-        return cls(**context, name=name, producer_name=producer)
+        return cls(**{item.name: getattr(request, item.name) for item in fields(GenerationIdentity)}, name=name, producer_name=producer)
 
     @classmethod
     def read(cls, path: Path) -> tuple[GeneratedBindingObservation, ...]:
@@ -232,11 +178,10 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
         return matches[0]
 
     def observe(self, frame: FrameType, event: str, value: object) -> None:
-        if event != "return" or frame.f_code != self.generator_code:
+        if event != 'return' or frame.f_code != self.generator_code:
             return
-        generator = sys.modules[self.request.generator_module]
-        if frame.f_globals is not vars(generator):
-            raise ValueError("Generator executed with a different module namespace")
+        if frame.f_globals is not vars(sys.modules[self.request.generator_module]):
+            raise ValueError('Generator executed with a different module namespace')
         self.capture(frame, value)
 
     @abstractmethod
@@ -331,14 +276,9 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
         for capture in self.captured:
             if not capture.belongs_to(self.request):
                 continue
-            previous = captures.setdefault(id(capture.exported), capture)
-            if previous.producer is not capture.producer:
-                raise ValueError("One generated object has ambiguous source producers")
-        return tuple(
-            GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__)
-            for name, value in sorted(vars(module).items())
-            if id(value) in captures
-        )
+            if captures.setdefault(id(capture.exported), capture).producer is not capture.producer:
+                raise ValueError('One generated object has ambiguous source producers')
+        return tuple((GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__) for name, value in sorted(vars(module).items()) if id(value) in captures))
 
 
 @dataclass(kw_only=True)
@@ -429,9 +369,8 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         parent = frame.f_back
         while parent is not None:
             if parent.f_code == self.generator_code:
-                generator = sys.modules[self.request.generator_module]
-                if parent.f_globals is not vars(generator):
-                    raise ValueError("Source loader executed in a different module namespace")
+                if parent.f_globals is not vars(sys.modules[self.request.generator_module]):
+                    raise ValueError('Source loader executed in a different module namespace')
                 return parent
             parent = parent.f_back
         return None
@@ -476,10 +415,9 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         namespace = frame.f_locals[self.request.namespace_local]
         execution = self.executions.get(id(namespace))
         if execution is None or execution[0] is not namespace:
-            raise ValueError("Loader namespace has no captured module execution")
-        function = execution[1]
-        if namespace[self.request.source_name] is not function:
-            raise ValueError("Loader replaced the function after captured source execution")
+            raise ValueError('Loader namespace has no captured module execution')
+        if namespace[self.request.source_name] is not execution[1]:
+            raise ValueError('Loader replaced the function after captured source execution')
         exported = getattr(value, self.request.return_attribute)
         if not inspect.isfunction(exported):
             raise ValueError("Loader's returned projection does not identify a Python function")
@@ -489,23 +427,21 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         directory_module = importlib.import_module(self.request.directory_module)
         require_source(directory_module, self.request.directory_source, self.request.directory_sha256)
         factory: object = directory_module
-        for name in self.request.directory_factory.split("."):
+        for name in self.request.directory_factory.split('.'):
             factory = getattr(factory, name)
         if not callable(factory):
-            raise ValueError("Recorded source directory factory is not callable")
+            raise ValueError('Recorded source directory factory is not callable')
         inspect.signature(factory).bind()
         directory = Path(getattr(factory(), self.request.directory_attribute)).resolve()
-        home = Path(os.environ["HOME"]).resolve()
-        if not directory.is_relative_to(home):
-            raise ValueError("Source directory factory escaped the private input home")
+        if not directory.is_relative_to(Path(os.environ['HOME']).resolve()):
+            raise ValueError('Source directory factory escaped the private input home')
         target = directory / Path(self.request.source_file).name
         directory.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as stream:
+        with target.open('xb') as stream:
             stream.write(self.source_bytes)
         module = super().load_namespace()
-        exported = getattr(module, self.request.source_name)
-        if id(exported) not in self.captured:
-            raise ValueError("Lazy namespace did not return the captured loader projection")
+        if id(getattr(module, self.request.source_name)) not in self.captured:
+            raise ValueError('Lazy namespace did not return the captured loader projection')
         return module
 
     def run(self) -> tuple[GeneratedBindingObservation, ...]:

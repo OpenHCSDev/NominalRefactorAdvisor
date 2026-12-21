@@ -6,6 +6,7 @@ asked ``node.field is None`` reads these instead.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterable
@@ -57,14 +58,7 @@ def declared_type_expressions(node: ast.AST) -> tuple[ast.expr, ...]:
     return declared_annotations(node)
 
 
-@dataclass(frozen=True)
-class AnnotatedParameter:
-    """A parameter together with the annotation it declares."""
-
-    node: ast.arg
-    annotation: ast.expr
-
-    arg = AliasProperty[str]('node.arg')
+AnnotatedParameter = declare_record('AnnotatedParameter', [('node', 'ast.arg'), ('annotation', 'ast.expr')], namespace={'arg': AliasProperty[str]('node.arg')})
 
 
 @dataclass(frozen=True)
@@ -244,18 +238,7 @@ TYPE_PARAMETERS = TypeParameterSyntax()
 
 def statement_start_line(statement: ast.stmt) -> int:
     """First line of `statement`, including any decorators on a class or function."""
-
-    if not isinstance(
-        statement,
-        ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    ):
-        return statement.lineno
-    decorator_lines = tuple(
-        decorator.lineno
-        for decorator in statement.decorator_list
-        if decorator.lineno
-    )
-    return min((*decorator_lines, statement.lineno))
+    return statement.lineno if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) else min((*tuple((decorator.lineno for decorator in statement.decorator_list if decorator.lineno)), statement.lineno))
 
 
 __all__ = (

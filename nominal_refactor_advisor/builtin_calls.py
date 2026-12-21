@@ -1,6 +1,7 @@
 """Syntax-only Python builtin call identities and decoded argument shapes."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC
@@ -287,10 +288,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     def getattr_without_default_arguments(self) -> tuple[ast.expr, ast.expr] | None:
         return None
 
-    def namespace_subscript_shape(
-        self, slice_node: ast.AST
-    ) -> tuple[str, str, ast.AST] | None:
-        del slice_node
+    def namespace_subscript_shape(self, slice_node: ast.AST) -> tuple[str, str, ast.AST] | None:
         return None
 
     def type_setattr_injection_mutators(self) -> tuple[BuiltinCallName, ...]:
@@ -314,10 +312,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
 
         return ()
 
-    def setattr_receiver_for_constant_name(
-        self, expected_name: str
-    ) -> ast.expr | None:
-        del expected_name
+    def setattr_receiver_for_constant_name(self, expected_name: str) -> ast.expr | None:
         return None
 
 
@@ -353,39 +348,13 @@ class AttributeAccessCall(BuiltinCall):
         return (self.object_argument, self.name_argument)
 
 
-@dataclass(frozen=True)
-class AttributeLookup(AttributeAccessCall):
-    """Reads or probes the attribute without changing the object."""
-
-    looks_up = True
-
-    def attribute_lookup_arguments(self) -> tuple[ast.expr, ast.expr]:
-        return (self.object_argument, self.name_argument)
+AttributeLookup = declare_record('AttributeLookup', _bases=(AttributeAccessCall,), namespace={'looks_up': True, 'attribute_lookup_arguments': lambda self: (self.object_argument, self.name_argument)})
 
 
-@dataclass(frozen=True)
-class Getattr(AttributeLookup):
-    signature = (BuiltinCallName.GETATTR, 2)
-    carries_default: ClassVar[bool] = False
-
-    def getattr_arguments(self) -> tuple[ast.expr, ast.expr]:
-        return (self.object_argument, self.name_argument)
-
-    def getattr_without_default_arguments(self) -> tuple[ast.expr, ast.expr] | None:
-        return (self.object_argument, self.name_argument)
+Getattr = declare_record('Getattr', [('carries_default', 'ClassVar[bool]', False)], _bases=(AttributeLookup,), namespace={'signature': (BuiltinCallName.GETATTR, 2), 'getattr_arguments': lambda self: (self.object_argument, self.name_argument), 'getattr_without_default_arguments': lambda self: (self.object_argument, self.name_argument)})
 
 
-@dataclass(frozen=True)
-class GetattrWithDefault(Getattr):
-    signature = (BuiltinCallName.GETATTR, 3)
-    carries_default = True
-
-    def getattr_without_default_arguments(self) -> None:
-        return None
-
-    @property
-    def description(self) -> str:
-        return f"{self.builtin} with default"
+GetattrWithDefault = declare_record('GetattrWithDefault', _bases=(Getattr,), namespace={'signature': (BuiltinCallName.GETATTR, 3), 'carries_default': True, 'getattr_without_default_arguments': lambda self: None, 'description': property(lambda self: f'{self.builtin} with default')})
 
 
 @dataclass(frozen=True)
@@ -393,11 +362,7 @@ class Hasattr(AttributeLookup):
     signature = (BuiltinCallName.HASATTR, 2)
 
 
-@dataclass(frozen=True)
-class AttributeMutation(AttributeAccessCall):
-    """Writes or deletes the attribute."""
-
-    looks_up = False
+AttributeMutation = declare_record('AttributeMutation', _bases=(AttributeAccessCall,), namespace={'looks_up': False})
 
 
 @dataclass(frozen=True)
@@ -425,20 +390,10 @@ class Delattr(AttributeMutation):
     signature = (BuiltinCallName.DELATTR, 2)
 
 
-@dataclass(frozen=True)
-class NamespaceCall(BuiltinCall):
-    """Returns the calling scope's namespace as a dictionary."""
-
-    def namespace_subscript_shape(
-        self, slice_node: ast.AST
-    ) -> tuple[str, str, ast.AST]:
-        return (f"{self.builtin}[]", f"{self.builtin}()", slice_node)
+NamespaceCall = declare_record('NamespaceCall', _bases=(BuiltinCall,), namespace={'namespace_subscript_shape': lambda self, slice_node: (f'{self.builtin}[]', f'{self.builtin}()', slice_node)})
 
 
-@dataclass(frozen=True)
-class Globals(NamespaceCall):
-    signature = (BuiltinCallName.GLOBALS, 0)
-    is_globals = True
+Globals = declare_record('Globals', _bases=(NamespaceCall,), namespace={'signature': (BuiltinCallName.GLOBALS, 0), 'is_globals': True})
 
 
 @dataclass(frozen=True)
@@ -446,22 +401,10 @@ class Locals(NamespaceCall):
     signature = (BuiltinCallName.LOCALS, 0)
 
 
-@dataclass(frozen=True)
-class TypeCall(BuiltinCall):
-    """A call of ``type``: a query of one object or the creation of a class."""
-
-    is_type_call = True
+TypeCall = declare_record('TypeCall', _bases=(BuiltinCall,), namespace={'is_type_call': True})
 
 
-@dataclass(frozen=True)
-class TypeQuery(TypeCall):
-    signature = (BuiltinCallName.TYPE, 1)
-
-    @property
-    def queried(self) -> ast.expr:
-        return self.node.args[0]
-
-    queried_type_subject = AliasProperty[ast.expr]('queried')
+TypeQuery = declare_record('TypeQuery', _bases=(TypeCall,), namespace={'signature': (BuiltinCallName.TYPE, 1), 'queried': property(lambda self: self.node.args[0]), 'queried_type_subject': AliasProperty[ast.expr]('queried')})
 
 
 @dataclass(frozen=True)

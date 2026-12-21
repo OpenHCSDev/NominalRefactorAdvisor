@@ -1,6 +1,7 @@
 """Anti-gaming MDL / code-size compression gates and leverage ranking for NRA."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.report_text import LineReport
 
@@ -20,9 +21,7 @@ from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.semantic_description_length import (
-    CompressionCertificate,
-)
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
@@ -62,13 +61,7 @@ class _ModuleSizeVisitor(ast.NodeVisitor):
         super().generic_visit(node)
 
 
-@dataclass(frozen=True)
-class CodeSizeDelta(DataclassJsonReport):
-    """Shared net class-count, logical-LOC, and AST-node delta across changed modules."""
-
-    class_delta: int = 0
-    loc_delta: int = 0
-    ast_node_delta: int = 0
+CodeSizeDelta = declare_record('CodeSizeDelta', [('class_delta', 'int', 0), ('loc_delta', 'int', 0), ('ast_node_delta', 'int', 0)], _bases=(DataclassJsonReport,))
 
 
 @dataclass(frozen=True)
@@ -288,12 +281,7 @@ def _normalize_rel_posix(path: str) -> str:
     return path.replace("\\", "/").lstrip("./")
 
 
-def touched_file_collapse_commands(
-    head_findings: Sequence[RefactorFinding],
-    changed_files: Sequence[str],
-    *,
-    limit: int = 3,
-) -> tuple[str, ...]:
+def touched_file_collapse_commands(head_findings: Sequence[RefactorFinding], changed_files: Sequence[str], *, limit: int=3) -> tuple[str, ...]:
     """Return concrete touched-file collapse/fix commands for net-negative moves."""
     if not head_findings or not changed_files:
         return ()
@@ -307,57 +295,26 @@ def touched_file_collapse_commands(
         rel = _normalize_rel_posix(primary.file_path)
         if rel not in changed_norm:
             continue
-        is_collapse_detector = finding.detector_id in _TOUCHED_COLLAPSE_DETECTORS
-        if not is_collapse_detector:
+        if not finding.detector_id in _TOUCHED_COLLAPSE_DETECTORS:
             continue
-        symbol = primary.symbol or ""
+        symbol = primary.symbol or ''
         line = primary.line
         dedup_key = (rel, finding.detector_id, symbol)
         if dedup_key in seen_keys:
             continue
         seen_keys.add(dedup_key)
-        target_label = f"{symbol} ({rel}:{line})" if symbol else f"{rel}:{line}"
-        if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol:
-            cmd = (
-                f"`nra codemod collapse-mixin {rel} --class {symbol} --apply` "
-                f"(or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) "
-                f"for `{target_label}`"
-            )
-        else:
-            cmd = (
-                f"`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` "
-                f"for `{target_label}`"
-            )
+        target_label = f'{symbol} ({rel}:{line})' if symbol else f'{rel}:{line}'
+        cmd = f'`nra codemod collapse-mixin {rel} --class {symbol} --apply` (or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) for `{target_label}`' if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol else f'`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` for `{target_label}`'
         commands.append(cmd)
         if len(commands) >= limit:
             break
     return tuple(commands)
 
 
-@dataclass(frozen=True, slots=True)
-class _LocatedGateRecord(DataclassJsonReport):
-    """Shared source location fields for compression-gate finding records."""
-
-    rel_path: str
-    line: int
-    symbol: str
+_LocatedGateRecord = declare_record('_LocatedGateRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(DataclassJsonReport,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class UncompressedHierarchySplitRecord(_LocatedGateRecord):
-    """Evidence for a negative-MDL additive class split that inflated LOC/AST."""
-
-    added_class_names: tuple[str, ...]
-    cleared_detectors: tuple[str, ...]
-    size_delta: ChangedCodeSizeDelta
-    suggested_collapse_commands: tuple[str, ...] = ()
-
-    def format_collapse_hint(self) -> str:
-        """Render touched-file net-negative collapse command(s) for inline finding output."""
-        if not self.suggested_collapse_commands:
-            return ""
-        joined = "; ".join(self.suggested_collapse_commands)
-        return f" Touched-file collapse move(s): {joined}."
+UncompressedHierarchySplitRecord = declare_record('UncompressedHierarchySplitRecord', [('added_class_names', 'tuple[str, ...]'), ('cleared_detectors', 'tuple[str, ...]'), ('size_delta', 'ChangedCodeSizeDelta'), ('suggested_collapse_commands', 'tuple[str, ...]', ())], _bases=(_LocatedGateRecord,), slots=True, namespace={'format_collapse_hint': lambda self: '' if not self.suggested_collapse_commands else f" Touched-file collapse move(s): {'; '.join(self.suggested_collapse_commands)}."})
 
 
 def _symbol_class_tokens(symbol: str) -> tuple[str, ...]:
@@ -421,71 +378,22 @@ def _filter_related_cleared_findings(
 
 
 
-def detect_uncompressed_hierarchy_split(
-    size_delta: ChangedCodeSizeDelta,
-    gone_findings: Sequence[RefactorFinding],
-    *,
-    head_findings: Sequence[RefactorFinding] = (),
-    changed_files: Sequence[str] = (),
-    provenance: tuple[CompactClassFamilyIndex, Path] | None = None,
-) -> UncompressedHierarchySplitRecord | None:
+def detect_uncompressed_hierarchy_split(size_delta: ChangedCodeSizeDelta, gone_findings: Sequence[RefactorFinding], *, head_findings: Sequence[RefactorFinding]=(), changed_files: Sequence[str]=(), provenance: tuple[CompactClassFamilyIndex, Path] | None=None) -> UncompressedHierarchySplitRecord | None:
     """Detect when a diff clears a minor/no-op finding by adding a class that inflates LOC & AST."""
-
-    if not gone_findings:
+    if not gone_findings or not (size_delta.class_delta > 0 and size_delta.loc_delta > 0 and (size_delta.ast_node_delta > 0) and bool(size_delta.added_classes)):
         return None
-    inflated = (
-        size_delta.class_delta > 0
-        and size_delta.loc_delta > 0
-        and size_delta.ast_node_delta > 0
-        and bool(size_delta.added_classes)
-    )
-    if not inflated:
-        return None
-
-    low_mdl_cleared = [
-        finding
-        for finding in gone_findings
-        if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS
-        or finding.metrics.estimated_removable_loc() <= 4
-    ]
+    low_mdl_cleared = [finding for finding in gone_findings if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS or finding.metrics.estimated_removable_loc() <= 4]
     if not low_mdl_cleared:
         return None
-
-    related_cleared = (
-        _filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1])
-        if provenance is not None
-        else low_mdl_cleared
-    )
+    related_cleared = _filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1]) if provenance is not None else low_mdl_cleared
     if not related_cleared:
         return None
-
     rel_path, first_cls, first_line = size_delta.added_classes[0]
-    added_names = tuple(dict.fromkeys(cls_name for _rel, cls_name, _ln in size_delta.added_classes))
-    cleared_ids = tuple(dict.fromkeys(finding.detector_id for finding in related_cleared))
-    collapse_cmds = touched_file_collapse_commands(head_findings, changed_files)
-    return UncompressedHierarchySplitRecord(
-        rel_path=rel_path,
-        line=first_line,
-        symbol=first_cls,
-        added_class_names=added_names,
-        cleared_detectors=cleared_ids,
-        size_delta=size_delta,
-        suggested_collapse_commands=collapse_cmds,
-    )
+    return UncompressedHierarchySplitRecord(rel_path=rel_path, line=first_line, symbol=first_cls, added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in size_delta.added_classes))), cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in related_cleared))), size_delta=size_delta, suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files))
 
 
 
-@dataclass(frozen=True)
-class RepoProdLocDelta(DataclassJsonReport):
-    """Production Python line delta for one repository root."""
-
-    repo_name: str
-    added_lines: int
-    deleted_lines: int
-
-    @property
-    def net_loc(self) -> int:
-        return self.added_lines - self.deleted_lines
+RepoProdLocDelta = declare_record('RepoProdLocDelta', [('repo_name', 'str'), ('added_lines', 'int'), ('deleted_lines', 'int')], _bases=(DataclassJsonReport,), namespace={'net_loc': property(lambda self: self.added_lines - self.deleted_lines)})
 
 
 @dataclass(frozen=True)
@@ -518,11 +426,9 @@ class CrossRepoProdNetLoc(DataclassJsonReport, LineReport):
 
 
 def _is_test_relpath(relpath: str) -> bool:
-    parts = relpath.replace("\\", "/").split("/")
+    parts = relpath.replace('\\', '/').split('/')
     filename = parts[-1]
-    if "tests" in parts or "test" in parts:
-        return True
-    return filename.startswith("test_") or filename.endswith("_test.py")
+    return True if 'tests' in parts or 'test' in parts else filename.startswith('test_') or filename.endswith('_test.py')
 
 
 def _parse_git_numstat_prod_py(stdout: str) -> tuple[int, int]:
@@ -544,18 +450,10 @@ def _parse_git_numstat_prod_py(stdout: str) -> tuple[int, int]:
 
 def _git_numstat(root: Path, args: tuple[str, ...]) -> tuple[int, int] | None:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "diff", "--numstat", *args, "--", "*.py"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        proc = subprocess.run(['git', '-C', str(root), 'diff', '--numstat', *args, '--', '*.py'], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    if proc.returncode != 0:
-        return None
-    return _parse_git_numstat_prod_py(proc.stdout)
+    return None if proc.returncode != 0 else _parse_git_numstat_prod_py(proc.stdout)
 
 
 def _git_toplevel(path: Path) -> Path | None:
@@ -587,26 +485,19 @@ def _git_repo_prod_loc_delta(root: Path) -> RepoProdLocDelta:
     return RepoProdLocDelta(repo_name=root.name, added_lines=added, deleted_lines=deleted)
 
 
-def compute_cross_repo_prod_net_loc(
-    primary_loc_delta: int,
-    context_roots: Sequence[Path],
-    *,
-    primary_repo_root: Path | None = None,
-) -> CrossRepoProdNetLoc | None:
+def compute_cross_repo_prod_net_loc(primary_loc_delta: int, context_roots: Sequence[Path], *, primary_repo_root: Path | None=None) -> CrossRepoProdNetLoc | None:
     """Compute combined production Python net LOC across primary repo and distinct `--with` sibling repos.
 
     Deduplicates candidate roots by canonical git toplevel so subdirectories inside the
     primary checkout (e.g. sibling package roots in a monorepo) or repeated subpaths inside
     the same external checkout are never double-counted.
     """
-
     if not context_roots:
         return None
     seen_roots: set[Path] = set()
     if primary_repo_root is not None:
         primary_top = _git_toplevel(primary_repo_root)
         seen_roots.add(primary_top if primary_top is not None else primary_repo_root.resolve())
-
     distinct_siblings: list[Path] = []
     for root in context_roots:
         top = _git_toplevel(root)
@@ -615,14 +506,7 @@ def compute_cross_repo_prod_net_loc(
             continue
         seen_roots.add(canonical)
         distinct_siblings.append(canonical)
-
-    if not distinct_siblings:
-        return None
-    sibling_deltas = tuple(_git_repo_prod_loc_delta(root) for root in distinct_siblings)
-    return CrossRepoProdNetLoc(
-        primary_loc_delta=primary_loc_delta,
-        sibling_deltas=sibling_deltas,
-    )
+    return None if not distinct_siblings else CrossRepoProdNetLoc(primary_loc_delta=primary_loc_delta, sibling_deltas=tuple((_git_repo_prod_loc_delta(root) for root in distinct_siblings)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -660,11 +544,7 @@ class CompressionGateVerdict(DataclassJsonReport, LineReport):
         return tuple(lines)
 
 
-def certify_nominal_composition_compression(
-    *,
-    base_modules: Sequence[ParsedModule],
-    head_modules: Sequence[ParsedModule],
-) -> CompressionCertificate | None:
+def certify_nominal_composition_compression(*, base_modules: Sequence[ParsedModule], head_modules: Sequence[ParsedModule]) -> CompressionCertificate | None:
     """Certify achieved direct-base factoring, not a future recipe's potential.
 
     The measured projection is nominal ancestry wiring. Generic arguments and
@@ -686,11 +566,7 @@ def certify_nominal_composition_compression(
     expansions: dict[str, tuple[str, ...]] = {}
     for symbol in added:
         declaration = current[symbol]
-        if declaration.direct_member_declarations or declaration.body_declarations:
-            return None
-        if not declaration.base_references_are_complete:
-            return None
-        if not declaration.class_decorators_are_promotion_safe:
+        if declaration.direct_member_declarations or declaration.body_declarations or (not declaration.base_references_are_complete) or (not declaration.class_decorators_are_promotion_safe):
             return None
         bases = declaration.resolved_base_symbols
         if len(bases) < 2 or added.intersection(bases):
@@ -699,120 +575,42 @@ def certify_nominal_composition_compression(
     consumers: Counter[str] = Counter()
     changed: list[str] = []
     before_edges = 0
-    after_edges = sum(len(bases) for bases in expansions.values())
+    after_edges = sum((len(bases) for bases in expansions.values()))
     for symbol, previous in original.items():
         following = current[symbol]
         if previous.resolved_base_symbols == following.resolved_base_symbols:
             continue
-        if not previous.base_references_are_complete or not following.base_references_are_complete:
+        if not previous.base_references_are_complete or not following.base_references_are_complete or tuple((parent for reference in following.resolved_base_symbols for parent in expansions.get(reference, (reference,)))) != previous.resolved_base_symbols:
             return None
-        expanded = tuple(
-            parent
-            for reference in following.resolved_base_symbols
-            for parent in expansions.get(reference, (reference,))
-        )
-        if expanded != previous.resolved_base_symbols:
-            return None
-        consumers.update(reference for reference in following.resolved_base_symbols if reference in added)
+        consumers.update((reference for reference in following.resolved_base_symbols if reference in added))
         changed.append(symbol)
         before_edges += len(previous.resolved_base_symbols)
         after_edges += len(following.resolved_base_symbols)
-    if any(consumers[symbol] < 2 for symbol in added):
+    if any((consumers[symbol] < 2 for symbol in added)):
         return None
-    certificate = CompressionCertificate.from_wiring_compression(
-        before_wiring_objects=before_edges,
-        after_wiring_objects=after_edges,
-        grammar_objects=len(added),
-        semantic_axes=changed,
-    )
+    certificate = CompressionCertificate.from_wiring_compression(before_wiring_objects=before_edges, after_wiring_objects=after_edges, grammar_objects=len(added), semantic_axes=changed)
     return certificate if certificate.pays_rent else None
 
 
-def evaluate_compression_gate(
-    size_delta: ChangedCodeSizeDelta,
-    *,
-    min_net_reduction: int = 0,
-    certified_mdl_savings: float = 0.0,
-    gone_finding_count: int = 0,
-    cross_repo_net_loc: CrossRepoProdNetLoc | None = None,
-) -> CompressionGateVerdict:
+def evaluate_compression_gate(size_delta: ChangedCodeSizeDelta, *, min_net_reduction: int=0, certified_mdl_savings: float=0.0, gone_finding_count: int=0, cross_repo_net_loc: CrossRepoProdNetLoc | None=None) -> CompressionGateVerdict:
     """Check whether a diff meets the required compression threshold.
 
     Requires structural compression (eliminating at least one finding, class/owner, or
     certified MDL duplicate) so local helper LOC trims with GONE: 0 and classes +0 cannot
     salami-slice past the gate.
     """
-
-    effective_loc_delta = (
-        cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta
-    )
+    effective_loc_delta = cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta
     eliminated_classes = max(0, -size_delta.class_delta)
-    has_structural_progress = (
-        gone_finding_count > 0
-        or size_delta.class_delta < 0
-        or certified_mdl_savings > 0.0
-    )
+    has_structural_progress = gone_finding_count > 0 or size_delta.class_delta < 0 or certified_mdl_savings > 0.0
     if min_net_reduction > 0:
-        loc_ok = (-effective_loc_delta) >= min_net_reduction
+        loc_ok = -effective_loc_delta >= min_net_reduction
         passed = loc_ok and has_structural_progress
-        if passed:
-            reason = (
-                f"Removed {-size_delta.loc_delta} net LOC (>= required {min_net_reduction}) "
-                f"with structural compression (GONE: {gone_finding_count}, "
-                f"classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f})."
-            )
-        elif loc_ok:
-            reason = (
-                f"Removed {-size_delta.loc_delta} net LOC (>= {min_net_reduction}) but achieved "
-                f"zero structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, "
-                f"certified MDL savings {certified_mdl_savings:.1f}). Eliminate at least one finding, "
-                "class/owner, or certified MDL duplicate instead of extracting local helpers."
-            )
-        else:
-            reason = (
-                f"Required at least {min_net_reduction} net LOC removed, "
-                f"but net LOC delta is {size_delta.loc_delta:+d} "
-                f"(net AST {size_delta.ast_node_delta:+d}, classes {size_delta.class_delta:+d}, "
-                f"GONE: {gone_finding_count})."
-            )
+        reason = f'Removed {-size_delta.loc_delta} net LOC (>= required {min_net_reduction}) with structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f}).' if passed else f'Removed {-size_delta.loc_delta} net LOC (>= {min_net_reduction}) but achieved zero structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f}). Eliminate at least one finding, class/owner, or certified MDL duplicate instead of extracting local helpers.' if loc_ok else f'Required at least {min_net_reduction} net LOC removed, but net LOC delta is {size_delta.loc_delta:+d} (net AST {size_delta.ast_node_delta:+d}, classes {size_delta.class_delta:+d}, GONE: {gone_finding_count}).'
     else:
-        size_compressed = (
-            size_delta.loc_delta < 0
-            or size_delta.ast_node_delta < 0
-            or certified_mdl_savings > 0.0
-        )
+        size_compressed = size_delta.loc_delta < 0 or size_delta.ast_node_delta < 0 or certified_mdl_savings > 0.0
         passed = size_compressed and has_structural_progress
-        if passed:
-            reason = (
-                f"Diff achieved structural compression (GONE: {gone_finding_count}, "
-                f"classes {size_delta.class_delta:+d}, net LOC {size_delta.loc_delta:+d}, "
-                f"certified MDL savings {certified_mdl_savings:.1f})."
-            )
-        elif size_compressed:
-            reason = (
-                f"Local code-size trim (net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}) "
-                f"achieved zero structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, "
-                f"certified MDL savings {certified_mdl_savings:.1f}). Eliminate at least one finding, "
-                "class/owner, or certified MDL duplicate instead of extracting local helpers."
-            )
-        else:
-            reason = (
-                f"Cleanup PR did not compress code size or MDL "
-                f"(net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}, "
-                f"classes {size_delta.class_delta:+d}, GONE: {gone_finding_count}, "
-                f"certified MDL savings {certified_mdl_savings:.1f}). "
-                "Pull a positive-MDL target from HIGH-LEVERAGE REFACTOR FRONTIER instead of farming micro-edits."
-            )
-    return CompressionGateVerdict(
-        passed=passed,
-        required_min_loc_reduction=min_net_reduction,
-        size_delta=size_delta,
-        certified_mdl_savings=certified_mdl_savings,
-        reason=reason,
-        gone_finding_count=gone_finding_count,
-        eliminated_class_count=eliminated_classes,
-        cross_repo_net_loc=cross_repo_net_loc,
-    )
+        reason = f'Diff achieved structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, net LOC {size_delta.loc_delta:+d}, certified MDL savings {certified_mdl_savings:.1f}).' if passed else f'Local code-size trim (net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}) achieved zero structural compression (GONE: {gone_finding_count}, classes {size_delta.class_delta:+d}, certified MDL savings {certified_mdl_savings:.1f}). Eliminate at least one finding, class/owner, or certified MDL duplicate instead of extracting local helpers.' if size_compressed else f'Cleanup PR did not compress code size or MDL (net LOC {size_delta.loc_delta:+d}, net AST {size_delta.ast_node_delta:+d}, classes {size_delta.class_delta:+d}, GONE: {gone_finding_count}, certified MDL savings {certified_mdl_savings:.1f}). Pull a positive-MDL target from HIGH-LEVERAGE REFACTOR FRONTIER instead of farming micro-edits.'
+    return CompressionGateVerdict(passed=passed, required_min_loc_reduction=min_net_reduction, size_delta=size_delta, certified_mdl_savings=certified_mdl_savings, reason=reason, gone_finding_count=gone_finding_count, eliminated_class_count=eliminated_classes, cross_repo_net_loc=cross_repo_net_loc)
 
 
 def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
@@ -821,31 +619,11 @@ def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
     return finding.pattern_id.is_micro_split or finding.metrics.is_micro_split_candidate()
 
 
-@dataclass(frozen=True)
-class RepoCompressionDefaults:
-    """Repo-level or resolved --diff-base gate policy from [tool.nominal-refactor-advisor]."""
-
-    require_compression: bool = False
-    min_net_reduction: int = 0
-    min_gone: int = 0
-    drain_plan: bool = False
-    fail_on_new: bool = False
-    fail_on_partial_sweep: bool = False
-    allow_partial_sweep: bool = False
-
-    @property
-    def optional_min_net_reduction(self) -> int | None:
-        return self.min_net_reduction if self.min_net_reduction > 0 else None
-
-    @property
-    def optional_min_gone(self) -> int | None:
-        return self.min_gone if self.min_gone > 0 else None
+RepoCompressionDefaults = declare_record('RepoCompressionDefaults', [('require_compression', 'bool', False), ('min_net_reduction', 'int', 0), ('min_gone', 'int', 0), ('drain_plan', 'bool', False), ('fail_on_new', 'bool', False), ('fail_on_partial_sweep', 'bool', False), ('allow_partial_sweep', 'bool', False)], namespace={'optional_min_net_reduction': property(lambda self: self.min_net_reduction if self.min_net_reduction > 0 else None), 'optional_min_gone': property(lambda self: self.min_gone if self.min_gone > 0 else None)})
 
 
 def _parse_nonneg_int_setting(raw: object) -> int:
-    if raw in (True, False) or raw is None:
-        return 0
-    return max(int(str(raw)), 0)
+    return 0 if raw in (True, False) or raw is None else max(int(str(raw)), 0)
 
 
 def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
@@ -882,20 +660,8 @@ def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
     return RepoCompressionDefaults()
 
 
-def resolve_diff_base_policy(
-    *,
-    start_path: Path,
-    require_compression: bool,
-    min_net_reduction: int = 0,
-    allow_zero_compression: bool = False,
-    min_gone: int = 0,
-    drain_plan: bool = False,
-    fail_on_new: bool = False,
-    fail_on_partial_sweep: bool = False,
-    allow_partial_sweep: bool = False,
-) -> RepoCompressionDefaults:
+def resolve_diff_base_policy(*, start_path: Path, require_compression: bool, min_net_reduction: int=0, allow_zero_compression: bool=False, min_gone: int=0, drain_plan: bool=False, fail_on_new: bool=False, fail_on_partial_sweep: bool=False, allow_partial_sweep: bool=False) -> RepoCompressionDefaults:
     """Combine CLI flags with pyproject.toml [tool.nominal-refactor-advisor] defaults."""
-
     defaults = load_repo_compression_defaults(start_path)
     if allow_zero_compression:
         effective_require = False
@@ -903,22 +669,7 @@ def resolve_diff_base_policy(
     else:
         effective_require = require_compression or defaults.require_compression
         effective_min_net = max(min_net_reduction, 0) or defaults.min_net_reduction
-    effective_min_gone = max(min_gone, 0) or defaults.min_gone
-    effective_partial_sweep = (
-        False
-        if allow_partial_sweep
-        else (fail_on_partial_sweep or defaults.fail_on_partial_sweep)
-    )
-    return replace(
-        defaults,
-        require_compression=effective_require,
-        min_net_reduction=effective_min_net,
-        min_gone=effective_min_gone,
-        drain_plan=drain_plan or defaults.drain_plan,
-        fail_on_new=fail_on_new or defaults.fail_on_new,
-        fail_on_partial_sweep=effective_partial_sweep,
-        allow_partial_sweep=allow_partial_sweep,
-    )
+    return replace(defaults, require_compression=effective_require, min_net_reduction=effective_min_net, min_gone=max(min_gone, 0) or defaults.min_gone, drain_plan=drain_plan or defaults.drain_plan, fail_on_new=fail_on_new or defaults.fail_on_new, fail_on_partial_sweep=False if allow_partial_sweep else fail_on_partial_sweep or defaults.fail_on_partial_sweep, allow_partial_sweep=allow_partial_sweep)
 
 
 def resolve_compression_gate_args(
@@ -949,17 +700,10 @@ class AutoFixPlanCoverage(DataclassJsonReport):
     remaining_autofix_files: tuple[str, ...] = ()
 
     def coverage_percent(self) -> float:
-        if self.total_autofix_count <= 0:
-            return 100.0
-        return round((100.0 * self.gone_autofix_count) / self.total_autofix_count, 1)
+        return 100.0 if self.total_autofix_count <= 0 else round(100.0 * self.gone_autofix_count / self.total_autofix_count, 1)
 
     def bulk_plan_command(self) -> str:
-        targets = (
-            " ".join(self.remaining_autofix_files)
-            if 0 < len(self.remaining_autofix_files) <= 4
-            else "."
-        )
-        return f"nra fix {targets} --apply --drop-failing"
+        return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply --drop-failing"
 
     def coverage_line(self) -> str:
         return (
@@ -972,11 +716,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
         if self.remaining_autofix_count <= 0:
             return None
         file_count = len(self.remaining_autofix_files)
-        scope = f" across {file_count} file(s)" if file_count > 0 else ""
-        return (
-            f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{scope}): "
-            f"`{self.bulk_plan_command()}`"
-        )
+        return f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{(f' across {file_count} file(s)' if file_count > 0 else '')}): `{self.bulk_plan_command()}`"
 
 
 @dataclass(frozen=True)
@@ -1042,14 +782,7 @@ _ABSTRACTION_BASE_NAMES = frozenset({"Protocol", "ABC", "Generic"})
 _ADAPTER_NAME_SUFFIXES = ("Adapter", "Wrapper", "Bridge", "Shim")
 
 
-@dataclass(frozen=True)
-class GeneralizationTaxRecord(_LocatedGateRecord):
-    """Newly added Protocol/generic base or adapter with <=1 consumer that inflated net LOC."""
-
-    abstraction_kind: str
-    class_loc: int
-    consumer_count: int
-    effective_loc_delta: int
+GeneralizationTaxRecord = declare_record('GeneralizationTaxRecord', [('abstraction_kind', 'str'), ('class_loc', 'int'), ('consumer_count', 'int'), ('effective_loc_delta', 'int')], _bases=(_LocatedGateRecord,))
 
 
 def _expr_tail_name(node: ast.expr) -> str:
@@ -1072,13 +805,12 @@ def _expr_tail_name(node: ast.expr) -> str:
 
 
 def _classify_added_abstraction(cls_node: ast.ClassDef) -> str:
-    base_names = {_expr_tail_name(base) for base in cls_node.bases}
-    if base_names & _ABSTRACTION_BASE_NAMES:
-        return "protocol_or_generic_base"
+    if {_expr_tail_name(base) for base in cls_node.bases} & _ABSTRACTION_BASE_NAMES:
+        return 'protocol_or_generic_base'
     for suffix in _ADAPTER_NAME_SUFFIXES:
         if cls_node.name.endswith(suffix):
-            return "adapter_wrapper"
-    return ""
+            return 'adapter_wrapper'
+    return ''
 
 
 def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:
@@ -1087,8 +819,7 @@ def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) ->
         if node.name in target_names:
             kind = _classify_added_abstraction(node)
             if kind:
-                end_line = node.end_lineno or node.lineno
-                cls_loc = max(1, end_line - node.lineno + 1)
+                cls_loc = max(1, (node.end_lineno or node.lineno) - node.lineno + 1)
                 _result.append((node.name, node.lineno, kind, cls_loc))
     return _result
 
@@ -1115,13 +846,11 @@ class _ConsumerCounterVisitor(ast.NodeVisitor):
 
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in self._tracked and self._current_class != node.id:
-            owner = self._current_class or self._module_key
-            self.consumers[node.id].add(f"{self._module_key}:{owner}")
+            self.consumers[node.id].add(f'{self._module_key}:{self._current_class or self._module_key}')
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in self._tracked and self._current_class != node.attr:
-            owner = self._current_class or self._module_key
-            self.consumers[node.attr].add(f"{self._module_key}:{owner}")
+            self.consumers[node.attr].add(f'{self._module_key}:{self._current_class or self._module_key}')
         self.generic_visit(node)
 
 
@@ -1238,16 +967,7 @@ _THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class ThinLeafCreationRecord(_LocatedGateRecord):
-    """Evidence that a diff minted a new thin subclass/DTO into an already-dense family."""
-
-    family_owner: str
-    family_kind: str
-    existing_sibling_count: int
-    thin_sibling_count: int
-    data_field_count: int
-    class_delta: int
+ThinLeafCreationRecord = declare_record('ThinLeafCreationRecord', [('family_owner', 'str'), ('family_kind', 'str'), ('existing_sibling_count', 'int'), ('thin_sibling_count', 'int'), ('data_field_count', 'int'), ('class_delta', 'int')], _bases=(_LocatedGateRecord,))
 
 
 @dataclass(frozen=True)
@@ -1263,18 +983,10 @@ class _ClassShape:
     non_trivial_method_count: int = 0
     is_abc: bool = False
 
-    def is_unsubclassed_candidate_sibling(
-        self,
-        *,
-        added_keys: frozenset[tuple[str, str]],
-        subclassed_names: set[str],
-        needed_bases: frozenset[str],
-    ) -> bool:
+    def is_unsubclassed_candidate_sibling(self, *, added_keys: frozenset[tuple[str, str]], subclassed_names: set[str], needed_bases: frozenset[str]) -> bool:
         loc = self.location
         sym = loc.symbol
-        if (loc.file_path, sym) in added_keys or sym in subclassed_names:
-            return False
-        return any(base in needed_bases for base in self.non_excluded_bases)
+        return False if (loc.file_path, sym) in added_keys or sym in subclassed_names else any((base in needed_bases for base in self.non_excluded_bases))
 
     @property
     def is_behavioral(self) -> bool:
@@ -1495,34 +1207,23 @@ def _is_heterogeneous_sum_family(
     )
 
 
-def _match_dense_family(
-    shape: _ClassShape,
-    existing_by_base: Mapping[str, Sequence[_ClassShape]],
-    existing_thin_dc_by_rel: Mapping[str, Sequence[_ClassShape]],
-    shapes_by_symbol: Mapping[str, _ClassShape],
-) -> tuple[str, str, int, int] | None:
+def _match_dense_family(shape: _ClassShape, existing_by_base: Mapping[str, Sequence[_ClassShape]], existing_thin_dc_by_rel: Mapping[str, Sequence[_ClassShape]], shapes_by_symbol: Mapping[str, _ClassShape]) -> tuple[str, str, int, int] | None:
     if shape.non_excluded_bases:
         best: tuple[str, str, int, int] | None = None
         for base in shape.non_excluded_bases:
             siblings = existing_by_base.get(base, ())
             if len(siblings) < _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS:
                 continue
-            thin_count = sum(1 for sib in siblings if sib.is_thin)
+            thin_count = sum((1 for sib in siblings if sib.is_thin))
             if thin_count < _THIN_LEAF_MIN_THIN_SIBLINGS:
                 continue
-            base_is_behavioral = base in shapes_by_symbol and shapes_by_symbol[base].is_behavioral
-            if _is_heterogeneous_sum_family(shape, base_is_behavioral, siblings):
+            if _is_heterogeneous_sum_family(shape, base in shapes_by_symbol and shapes_by_symbol[base].is_behavioral, siblings):
                 continue
             if best is None or len(siblings) > best[2]:
-                best = (base, "dense_subclass_family", len(siblings), thin_count)
+                best = (base, 'dense_subclass_family', len(siblings), thin_count)
         return best
     if shape.is_standalone_thin_dataclass:
         existing_dc = existing_thin_dc_by_rel.get(shape.location.file_path, ())
         if len(existing_dc) >= _THIN_LEAF_DENSE_MODULE_DATACLASS_MIN:
-            return (
-                shape.location.file_path,
-                "dense_module_dataclass_family",
-                len(existing_dc),
-                len(existing_dc),
-            )
+            return (shape.location.file_path, 'dense_module_dataclass_family', len(existing_dc), len(existing_dc))
     return None

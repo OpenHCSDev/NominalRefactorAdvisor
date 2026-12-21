@@ -105,23 +105,21 @@ class StoredRecords:
     @classmethod
     def held_values(cls, annotation: ast.expr) -> ast.expr:
         """The part of an annotation whose instances a row keeps: a `type[...]`
-        field keeps only the member's name, so its classes' fields are not stored."""
+            field keeps only the member's name, so its classes' fields are not stored."""
 
         class WithoutClassObjects(ast.NodeTransformer):
+
             def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
-                if StoredRecords.chain(node.value) in (("type",), ("Type",), ("typing", "Type")):
-                    return ast.Constant(value=None)
-                return self.generic_visit(node)
+                return ast.Constant(value=None) if StoredRecords.chain(node.value) in (('type',), ('Type',), ('typing', 'Type')) else self.generic_visit(node)
 
             def visit_Constant(self, node: ast.Constant) -> ast.AST:
                 if not isinstance(node.value, str):
                     return node
                 try:
-                    parsed = ast.parse(node.value, mode="eval").body
+                    parsed = ast.parse(node.value, mode='eval').body
                 except SyntaxError:
                     return node
                 return self.visit(parsed)
-
         return WithoutClassObjects().visit(copy.deepcopy(annotation))
 
     @classmethod
@@ -173,9 +171,7 @@ class StoredRecords:
         while isinstance(node, ast.Attribute):
             parts.append(node.attr)
             node = node.value
-        if not isinstance(node, ast.Name):
-            return None
-        return (node.id, *reversed(parts))
+        return None if not isinstance(node, ast.Name) else (node.id, *reversed(parts))
 
     def require_unstored(self, symbols: frozenset[str], deleted: str) -> None:
         """Refuse a deletion whose meaning a stored field can still hold."""

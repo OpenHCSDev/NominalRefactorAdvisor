@@ -11,13 +11,7 @@ import ast
 import textwrap
 from collections.abc import Sequence
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    exception_types,
-    match_guards,
-    match_patterns,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, exception_types, match_guards, match_patterns, variadic_parameters
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -125,11 +119,8 @@ def _parse_source_fragment(source: str) -> ast.AST | None:
 
 def names_loaded_in_source(source: str) -> frozenset[str]:
     """All `ast.Name` identifiers loaded by Python statement or expression `source`."""
-
     parsed = _parse_source_fragment(source)
-    if parsed is None:
-        return frozenset()
-    return names_loaded_in((parsed,))
+    return frozenset() if parsed is None else names_loaded_in((parsed,))
 
 
 def walk_comprehension_walrus_stores(node: ast.AST, stored: set[str]) -> None:
@@ -560,11 +551,8 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     return frozenset(live_in)
 
 
-def is_enclosed_in_loop(
-    function: FunctionNode, target_nodes: Sequence[ast.AST]
-) -> bool:
+def is_enclosed_in_loop(function: FunctionNode, target_nodes: Sequence[ast.AST]) -> bool:
     """True when any node in `target_nodes` executes inside a loop within `function`."""
-
     target_ids = {id(node) for node in target_nodes}
     if not target_ids:
         return False
@@ -576,14 +564,9 @@ def is_enclosed_in_loop(
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
                 return False
             case ast.For() | ast.AsyncFor() | ast.While():
-                if any(_walk(stmt, True) for stmt in node.body):
-                    return True
-                if any(_walk(stmt, in_loop) for stmt in node.orelse):
-                    return True
-                return False
-        return any(_walk(child, in_loop) for child in ast.iter_child_nodes(node))
-
-    return any(_walk(stmt, False) for stmt in function.body)
+                return bool(any((_walk(stmt, True) for stmt in node.body)) or any((_walk(stmt, in_loop) for stmt in node.orelse)))
+        return any((_walk(child, in_loop) for child in ast.iter_child_nodes(node)))
+    return any((_walk(stmt, False) for stmt in function.body))
 
 
 def names_referenced_outside(

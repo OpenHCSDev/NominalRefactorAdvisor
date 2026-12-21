@@ -1,6 +1,7 @@
 """Declaration-selected, source-preserving edits of authored calls."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -9,11 +10,7 @@ from functools import cached_property
 
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.product_flow import CompactCallArguments
 from nominal_refactor_advisor.product_flow_authority import CompactResolvedFunctionCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -165,17 +162,7 @@ class DeclaredCallExpressionRewriteABC(DeclaredCallRewriteABC):
         return self.expression_source
 
 
-@dataclass(frozen=True)
-class DeclaredCallExpressionRewrite(DeclaredCallExpressionRewriteABC):
-    """Replace the whole selected call with an authored expression."""
-
-    def replacement_span(self, node: ast.Call) -> SourceTextSpan:
-        return SourceTextSpan(*self.geometry.required_node_offsets(node))
+DeclaredCallExpressionRewrite = declare_record('DeclaredCallExpressionRewrite', _bases=(DeclaredCallExpressionRewriteABC,), namespace={'replacement_span': lambda self, node: SourceTextSpan(*self.geometry.required_node_offsets(node))})
 
 
-@dataclass(frozen=True)
-class DeclaredCallTargetRewrite(DeclaredCallExpressionRewriteABC):
-    """Replace only the callable expression, retaining the original arguments."""
-
-    def replacement_span(self, node: ast.Call) -> SourceTextSpan:
-        return SourceTextSpan(*self.geometry.required_node_offsets(node.func))
+DeclaredCallTargetRewrite = declare_record('DeclaredCallTargetRewrite', _bases=(DeclaredCallExpressionRewriteABC,), namespace={'replacement_span': lambda self, node: SourceTextSpan(*self.geometry.required_node_offsets(node.func))})

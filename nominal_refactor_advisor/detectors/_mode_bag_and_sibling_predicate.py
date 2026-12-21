@@ -19,32 +19,13 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    PerModuleIssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_sites
-from nominal_refactor_advisor.refactors.sibling_predicate import (
-    _AstMatchProbe,
-    _ClassBodyCollector,
-    _IdentityOpProbe,
-    _LiteralKindProbe,
-    _NameOnlyProbe,
-    _has_skipped_decorator,
-    _is_dunder,
-    _iter_method_predicates,
-    _terminal_name,
-)
-from nominal_refactor_advisor.relocation_observations import (
-    ScopedDefinition,
-    function_nodes,
-    optional_annotation,
-    scoped_definitions,
-)
+from nominal_refactor_advisor.refactors.sibling_predicate import _AstMatchProbe, _ClassBodyCollector, _IdentityOpProbe, _LiteralKindProbe, _NameOnlyProbe, _has_skipped_decorator, _is_dunder, _iter_method_predicates, _terminal_name
+from nominal_refactor_advisor.relocation_observations import ScopedDefinition, function_nodes, optional_annotation, scoped_definitions
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 from collections.abc import Iterable
@@ -58,7 +39,6 @@ class _ClassDefProbe(_AstMatchProbe):
     """True iff `node` is an `ast.ClassDef`."""
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
         self.matched = True
 
 
@@ -70,16 +50,12 @@ def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
     return frozenset(names)
 
 
-def _is_bool_annotation(annotation: ast.expr | None = None) -> bool:
-    if not annotation:
-        return False
-    return _terminal_name(annotation) == "bool"
+def _is_bool_annotation(annotation: ast.expr | None=None) -> bool:
+    return False if not annotation else _terminal_name(annotation) == 'bool'
 
 
-def _has_bool_default(default_expr: ast.expr | None = None) -> bool:
-    if not default_expr:
-        return False
-    return _LiteralKindProbe.is_bool_literal(default_expr)
+def _has_bool_default(default_expr: ast.expr | None=None) -> bool:
+    return False if not default_expr else _LiteralKindProbe.is_bool_literal(default_expr)
 
 
 def _parameter_defaults(
@@ -153,21 +129,12 @@ def _single_param_is_none_probe(node: ast.AST):
 
 def _single_target_assign_probe(node: ast.AST):
     node = as_ast(node, ast.Assign)
-    if node is None:
-        return ''
-    _result = ''
-    if len(node.targets) == 1:
-        _result = _NameOnlyProbe.extract(node.targets[0])
-    return _result
+    return '' if node is None else _NameOnlyProbe.extract(node.targets[0]) if len(node.targets) == 1 else ''
 
 
 def _is_pure_default_fill_if(stmt: ast.If, param: str) -> bool:
     """Exclude single-arm `if x is None: x = default` normalization guards."""
-    if stmt.orelse or len(stmt.body) != 1:
-        return False
-    if _single_param_is_none_probe(stmt.test) != param:
-        return False
-    return _single_target_assign_probe(stmt.body[0]) == param
+    return False if stmt.orelse or len(stmt.body) != 1 or _single_param_is_none_probe(stmt.test) != param else _single_target_assign_probe(stmt.body[0]) == param
 
 
 def _is_pure_default_fill_ifexp(expr: ast.IfExp, param: str) -> bool:
@@ -241,12 +208,8 @@ def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignatu
     return matches
 
 
-def _forwarded_mode_bag_calls(
-    sig: _ModeBagSignature,
-    leaf_mode_bag_names: frozenset[str],
-) -> list[tuple[int, str, frozenset[str], frozenset[str]]]:
-    probe = _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, leaf_mode_bag_names)
-    return probe
+def _forwarded_mode_bag_calls(sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]) -> list[tuple[int, str, frozenset[str], frozenset[str]]]:
+    return _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, leaf_mode_bag_names)
 
 
 class ModeBagParametersDetector(PerModuleIssueDetector):
@@ -275,23 +238,18 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
         (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
-        if is_test_module_path(module.file_path) or "def " not in module.source:
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
+        if is_test_module_path(module.file_path) or 'def ' not in module.source:
             return []
         candidates: list[_ModeBagSignature] = []
         for definition in scoped_definitions(module):
-            name = definition.node.name
-            if _is_dunder(name) or _has_skipped_decorator(definition.node):
+            if _is_dunder(definition.node.name) or _has_skipped_decorator(definition.node):
                 continue
             sig = _ModeBagSignature.from_definition(definition)
             if sig.is_candidate:
                 candidates.append(sig)
         if not candidates:
             return []
-
         findings: list[RefactorFinding] = []
         leaf_names: set[str] = set()
         leaf_sigs: set[int] = set()
@@ -301,34 +259,14 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
                 continue
             leaf_names.add(sig.definition.node.name)
             leaf_sigs.add(id(sig.definition.node))
-            symbol = f"{module.module_name}.{sig.definition.qualname}"
-            bool_list = ", ".join(sorted(hit_bools))
-            opt_list = ", ".join(sorted(hit_opts))
-            evidence = (
-                SourceLocation(
-                    file_path=module.file_path,
-                    line=sig.definition.node.lineno,
-                    symbol=symbol,
-                ),
-                *(
-                    SourceLocation(
-                        file_path=module.file_path,
-                        line=line,
-                        symbol=symbol,
-                    )
-                    for line in branch_lines[:5]
-                ),
-            )
-            summary = (
-                f"`{symbol}` branches on a mode bag: bool switch ({bool_list}) plus "
-                f"{len(hit_opts)} optional parameters ({opt_list}); replace the parameter bag "
-                "with a polymorphic policy/mode family instead of inlining `is not None` branches."
-            )
+            symbol = f'{module.module_name}.{sig.definition.qualname}'
+            bool_list = ', '.join(sorted(hit_bools))
+            opt_list = ', '.join(sorted(hit_opts))
+            evidence = (SourceLocation(file_path=module.file_path, line=sig.definition.node.lineno, symbol=symbol), *(SourceLocation(file_path=module.file_path, line=line, symbol=symbol) for line in branch_lines[:5]))
+            summary = f'`{symbol}` branches on a mode bag: bool switch ({bool_list}) plus {len(hit_opts)} optional parameters ({opt_list}); replace the parameter bag with a polymorphic policy/mode family instead of inlining `is not None` branches.'
             findings.append(self.build_finding(summary, evidence))
-
         if not leaf_names:
             return findings
-
         frozen_leaf_names = frozenset(leaf_names)
         for sig in candidates:
             if id(sig.definition.node) in leaf_sigs:
@@ -336,28 +274,13 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
             forwarded = _forwarded_mode_bag_calls(sig, frozen_leaf_names)
             if not forwarded:
                 continue
-            symbol = f"{module.module_name}.{sig.definition.qualname}"
+            symbol = f'{module.module_name}.{sig.definition.qualname}'
             first_line, callee_name, fwd_bools, fwd_opts = forwarded[0]
-            bool_list = ", ".join(sorted(fwd_bools))
-            opt_list = ", ".join(sorted(fwd_opts))
-            fwd_evidence = (
-                SourceLocation(
-                    file_path=module.file_path,
-                    line=sig.definition.node.lineno,
-                    symbol=symbol,
-                ),
-                SourceLocation(
-                    file_path=module.file_path,
-                    line=first_line,
-                    symbol=symbol,
-                ),
-            )
-            summary = (
-                f"`{symbol}` forwards mode bag ({bool_list}; {opt_list}) to `{callee_name}`; "
-                "pass a single polymorphic policy/mode family member across the call boundary."
-            )
+            bool_list = ', '.join(sorted(fwd_bools))
+            opt_list = ', '.join(sorted(fwd_opts))
+            fwd_evidence = (SourceLocation(file_path=module.file_path, line=sig.definition.node.lineno, symbol=symbol), SourceLocation(file_path=module.file_path, line=first_line, symbol=symbol))
+            summary = f'`{symbol}` forwards mode bag ({bool_list}; {opt_list}) to `{callee_name}`; pass a single polymorphic policy/mode family member across the call boundary.'
             findings.append(self.build_finding(summary, fwd_evidence))
-
         return findings
 
 
@@ -388,11 +311,8 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
         (ObservationTag.METHOD_ROLE, ObservationTag.BRANCH_DISPATCH),
     )
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        del config
-        if is_test_module_path(module.file_path) or "class " not in module.source:
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
+        if is_test_module_path(module.file_path) or 'class ' not in module.source:
             return []
         collector = _ClassBodyCollector()
         collector.visit(module.module)
@@ -411,81 +331,39 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
                     return cur
                 cur = parents[0]
             return cur
-
         for class_qualname, methods in collector.classes:
             by_key: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
             for method in methods:
                 for lineno, key, display in _iter_method_predicates(method):
                     if method.name not in by_key[key]:
                         by_key[key][method.name] = (lineno, display)
-            class_symbol = f"{module.module_name}.{class_qualname}"
+            class_symbol = f'{module.module_name}.{class_qualname}'
             root = _family_root(class_qualname)
             for key in sorted(by_key):
                 matched_methods = by_key[key]
-                first_method, (first_line, first_disp) = min(
-                    matched_methods.items(), key=lambda item: (item[1][0], item[0])
-                )
-                if class_qualname not in family_hits[(root, key)]:
-                    family_hits[(root, key)][class_qualname] = (first_line, first_method, first_disp)
+                first_method, (first_line, first_disp) = min(matched_methods.items(), key=lambda item: (item[1][0], item[0]))
+                if class_qualname not in family_hits[root, key]:
+                    family_hits[root, key][class_qualname] = (first_line, first_method, first_disp)
                 if len(matched_methods) < _MIN_SIBLING_PREDICATE_METHODS:
                     continue
                 emitted_class_keys.add((root, key))
                 ordered = sorted(matched_methods.items(), key=lambda item: item[1][0])
-                method_names = ", ".join(name for name, _ in ordered)
+                method_names = ', '.join((name for name, _ in ordered))
                 display_expr = ordered[0][1][1]
-                evidence = tuple(
-                    SourceLocation(
-                        file_path=module.file_path,
-                        line=lineno,
-                        symbol=f"{class_symbol}.{method_name}",
-                    )
-                    for method_name, (lineno, _disp) in ordered[:6]
-                )
+                evidence = tuple((SourceLocation(file_path=module.file_path, line=lineno, symbol=f'{class_symbol}.{method_name}') for method_name, (lineno, _disp) in ordered[:6]))
                 methods_by_name = {m.name: m for m in methods}
-                matched_method_nodes = [
-                    methods_by_name[name] for name, _ in ordered if name in methods_by_name
-                ]
-                narrowing_losses = narrowing_loss_sites(
-                    ast.parse(display_expr, mode="eval").body, matched_method_nodes
-                )
-                if narrowing_losses:
-                    narrowed_expr = narrowing_losses[0][2]
-                    summary = (
-                        f"`{class_symbol}` repeats Optional/type-narrowing guard `{display_expr}` "
-                        f"across {len(ordered)} sibling methods ({method_names}); a `-> bool` "
-                        f"helper would lose static narrowing for `{narrowed_expr}` — extract a "
-                        f"helper that returns the narrowed value (or `None`) instead."
-                    )
-                else:
-                    summary = (
-                        f"`{class_symbol}` repeats non-trivial predicate `{display_expr}` across "
-                        f"{len(ordered)} sibling methods ({method_names}); extract one shared "
-                        f"predicate helper (`nra codemod extract-predicate {module.file_path} "
-                        f"{class_qualname} {display_expr!r} <helper_name>`)."
-                    )
+                matched_method_nodes = [methods_by_name[name] for name, _ in ordered if name in methods_by_name]
+                narrowing_losses = narrowing_loss_sites(ast.parse(display_expr, mode='eval').body, matched_method_nodes)
+                summary = f'`{class_symbol}` repeats Optional/type-narrowing guard `{display_expr}` across {len(ordered)} sibling methods ({method_names}); a `-> bool` helper would lose static narrowing for `{narrowing_losses[0][2]}` — extract a helper that returns the narrowed value (or `None`) instead.' if narrowing_losses else f'`{class_symbol}` repeats non-trivial predicate `{display_expr}` across {len(ordered)} sibling methods ({method_names}); extract one shared predicate helper (`nra codemod extract-predicate {module.file_path} {class_qualname} {display_expr!r} <helper_name>`).'
                 findings.append(self.build_finding(summary, evidence))
-
         for (root, key), class_map in sorted(family_hits.items()):
             if (root, key) in emitted_class_keys or len(class_map) < 2:
                 continue
             ordered_classes = sorted(class_map.items(), key=lambda item: (item[1][0], item[0]))
             display_expr = ordered_classes[0][1][2]
-            root_symbol = f"{module.module_name}.{root}"
-            sites_label = ", ".join(
-                f"{cls_name}.{method_name}" for cls_name, (_ln, method_name, _d) in ordered_classes[:5]
-            )
-            evidence = tuple(
-                SourceLocation(
-                    file_path=module.file_path,
-                    line=lineno,
-                    symbol=f"{module.module_name}.{cls_name}.{method_name}",
-                )
-                for cls_name, (lineno, method_name, _disp) in ordered_classes[:6]
-            )
-            summary = (
-                f"`{root_symbol}` family repeats non-trivial predicate `{display_expr}` across "
-                f"{len(ordered_classes)} family classes ({sites_label}); hoist one shared "
-                f"predicate helper onto `{root_symbol}`."
-            )
+            root_symbol = f'{module.module_name}.{root}'
+            sites_label = ', '.join((f'{cls_name}.{method_name}' for cls_name, (_ln, method_name, _d) in ordered_classes[:5]))
+            evidence = tuple((SourceLocation(file_path=module.file_path, line=lineno, symbol=f'{module.module_name}.{cls_name}.{method_name}') for cls_name, (lineno, method_name, _disp) in ordered_classes[:6]))
+            summary = f'`{root_symbol}` family repeats non-trivial predicate `{display_expr}` across {len(ordered_classes)} family classes ({sites_label}); hoist one shared predicate helper onto `{root_symbol}`.'
             findings.append(self.build_finding(summary, evidence))
         return findings

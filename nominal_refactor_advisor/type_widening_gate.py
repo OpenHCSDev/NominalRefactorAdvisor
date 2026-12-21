@@ -1,6 +1,7 @@
 """Diff-base AST collector detecting type-annotation widening to `object` or `Any`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Sequence
@@ -23,31 +24,20 @@ _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({
 
 def is_erased_type_text(text: str) -> bool:
     """Return True when an unparsed annotation is `object`/`Any` (or `Optional`/union of it)."""
-    cleaned = text.strip().strip("'\"")
+    cleaned = text.strip().strip('\'"')
     if cleaned in _ERASED_TYPE_ATOMS:
         return True
-    if "|" in cleaned:
-        parts = [p.strip() for p in cleaned.split("|")]
-        non_none = [p for p in parts if p != "None"]
-        return bool(non_none) and all(p in _ERASED_TYPE_ATOMS for p in non_none)
-    for prefix in ("Optional[", "typing.Optional["):
-        if cleaned.startswith(prefix) and cleaned.endswith("]"):
-            inner = cleaned[len(prefix) : -1].strip()
-            return inner in _ERASED_TYPE_ATOMS
+    if '|' in cleaned:
+        parts = [p.strip() for p in cleaned.split('|')]
+        non_none = [p for p in parts if p != 'None']
+        return bool(non_none) and all((p in _ERASED_TYPE_ATOMS for p in non_none))
+    for prefix in ('Optional[', 'typing.Optional['):
+        if cleaned.startswith(prefix) and cleaned.endswith(']'):
+            return cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS
     return False
 
 
-@dataclass(frozen=True, slots=True)
-class TypeWideningRecord:
-    """One concrete type annotation widened to `object` or `Any` vs `--diff-base`."""
-
-    rel_path: str
-    line: int
-    symbol_key: str
-    slot_label: str
-    before_type: str
-    after_type: str
-    relocation_hint: str = ""
+TypeWideningRecord = declare_record('TypeWideningRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol_key', 'str'), ('slot_label', 'str'), ('before_type', 'str'), ('after_type', 'str'), ('relocation_hint', 'str', '')], slots=True)
 
 
 def _simple_name_target_extractor(root: ast.AST) -> str:
@@ -66,9 +56,7 @@ class _AnnotationMapCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.slots: dict[tuple[str, str], tuple[str, int]] = {}
 
     def _prefix(self) -> str:
-        if not self._class_stack:
-            return self._module_name
-        return f"{self._module_name}.{'.'.join(self._class_stack)}"
+        return self._module_name if not self._class_stack else f"{self._module_name}.{'.'.join(self._class_stack)}"
 
     def _record_arg_annotation(self, sym: str, prefix: str, arg: ast.arg) -> None:
         ann = arg.annotation

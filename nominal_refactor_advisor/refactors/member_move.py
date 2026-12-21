@@ -20,6 +20,7 @@ receiver is another class is that class's own method and stays; a call this proo
 refuses the move."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -33,22 +34,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES, CallKeywords
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod as AnsweredMethod,
-    ClassBinding as ClassBinding,
-    DeclaredClass as DeclaredClass,
-    ForeignClass as ForeignClass,
-    ImportedModule as ImportedModule,
-    ImportedName as ImportedName,
-    MethodCall as MethodCall,
-    MethodReference as MethodReference,
-    NameBinding as NameBinding,
-    NamedClass as NamedClass,
-    OtherClass as OtherClass,
-    OtherModule as OtherModule,
-    OutsideScan as OutsideScan,
-    ReceiverBinding as ReceiverBinding,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod as AnsweredMethod, ClassBinding as ClassBinding, DeclaredClass as DeclaredClass, ForeignClass as ForeignClass, ImportedModule as ImportedModule, ImportedName as ImportedName, MethodCall as MethodCall, MethodReference as MethodReference, NameBinding as NameBinding, NamedClass as NamedClass, OtherClass as OtherClass, OtherModule as OtherModule, OutsideScan as OutsideScan, ReceiverBinding as ReceiverBinding
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -56,19 +42,12 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
-from nominal_refactor_advisor.refactors.function_operations import (
-    imports_only_read_by,
-    method_deletion_offsets,
-)
+from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by, method_deletion_offsets
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -344,34 +323,15 @@ class SourceShape(metaclass=AutoRegisterMeta):
                 "moving it ahead would reorder their effects"
             )
 
-    def destination_argument_replacement(
-        self,
-        geometry: SourceTextGeometry,
-        call: MethodCall,
-        argument: PassedArgument,
-        passed: Sequence[ast.AST],
-        index: int,
-    ) -> SourceTextSpanReplacement:
+    def destination_argument_replacement(self, geometry: SourceTextGeometry, call: MethodCall, argument: PassedArgument, passed: Sequence[ast.AST], index: int) -> SourceTextSpanReplacement:
         argument_start, argument_end = geometry.required_node_offsets(argument.node)
         if index + 1 < len(passed):
-            return SourceTextSpanReplacement.from_offsets(
-                start_offset=argument_start,
-                end_offset=geometry.required_node_offsets(passed[index + 1])[0],
-                replacement_source="",
-            )
+            return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=geometry.required_node_offsets(passed[index + 1])[0], replacement_source='')
         if index:
-            return SourceTextSpanReplacement.from_offsets(
-                start_offset=geometry.required_node_offsets(passed[index - 1])[1],
-                end_offset=argument_end,
-                replacement_source="",
-            )
-        # The only argument: the parentheses close on it, with no line left for it.
+            return SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(passed[index - 1])[1], end_offset=argument_end, replacement_source='')
         call_end = geometry.required_node_offsets(call.call)[1]
         attribute_end = geometry.required_node_offsets(call.attribute)[1]
-        opening = attribute_end + geometry.source[attribute_end:call_end].index("(") + 1
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=opening, end_offset=call_end - 1, replacement_source="",
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=attribute_end + geometry.source[attribute_end:call_end].index('(') + 1, end_offset=call_end - 1, replacement_source='')
 
     def append_classmethod_receiver_replacement(
         self,
@@ -385,9 +345,7 @@ class SourceShape(metaclass=AutoRegisterMeta):
     @property
     def positional_parameters(self) -> tuple[ast.arg, ...]:
         """The positional parameters a call passes: every one after the leading self or cls."""
-
-        positional = self.moved.method.args.posonlyargs + self.moved.method.args.args
-        return tuple(positional[0 if self.leading_name is None else 1:])
+        return tuple((self.moved.method.args.posonlyargs + self.moved.method.args.args)[0 if self.leading_name is None else 1:])
 
     @property
     def call_parameters(self) -> tuple[ast.arg, ...]:
@@ -398,9 +356,7 @@ class SourceShape(metaclass=AutoRegisterMeta):
 
     def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
         target = self.leading_body_rename_target()
-        if self.leading_name is None or target is None:
-            return ()
-        return tuple((node, target) for node in self.moved.body_reads(self.leading_name))
+        return () if self.leading_name is None or target is None else tuple(((node, target) for node in self.moved.body_reads(self.leading_name)))
 
     def free_names(self) -> frozenset[str]:
         return frozenset()
@@ -499,20 +455,11 @@ class ClassBoundSource(SourceShape):
     """A staticmethod or classmethod: calls are spelled on the class itself, by its binding, or
     inside it on cls or self; the destination member takes no receiver from them."""
 
-    def bound_class(
-        self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...],
-    ) -> ClassBinding | None:
-        if isinstance(receiver, ast.Name) and receiver.id in {"cls", "self"}:
-            return None if enclosing not in self.moved.family else ImplicitClass(enclosing)
-        return super().bound_class(receiver, file_path, enclosing, scopes)
+    def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
+        return (None if enclosing not in self.moved.family else ImplicitClass(enclosing)) if isinstance(receiver, ast.Name) and receiver.id in {'cls', 'self'} else super().bound_class(receiver, file_path, enclosing, scopes)
 
 
-@dataclass(frozen=True)
-class StaticSource(ClassBoundSource):
-    """A staticmethod: nothing leads its parameters."""
-
-    decorators: ClassVar[tuple[str, ...] | None] = ("staticmethod",)
-    describes: ClassVar[str] = "a staticmethod"
+StaticSource = declare_record('StaticSource', [('decorators', 'ClassVar[tuple[str, ...] | None]', ('staticmethod',)), ('describes', 'ClassVar[str]', 'a staticmethod')], _bases=(ClassBoundSource,))
 
 
 @dataclass(frozen=True)
@@ -542,30 +489,13 @@ class ClassSource(ClassBoundSource):
         return frozenset({self.moved.source_class.name}) if self.moved.body_reads("cls") else frozenset()
 
 
-@dataclass(frozen=True)
-class ImplicitClass(ClassBinding):
-    """cls or self inside a family class: the runtime class is that class or any descendant."""
-
-    describes: ClassVar[str] = "through cls or self"
+ImplicitClass = declare_record('ImplicitClass', [('describes', 'ClassVar[str]', 'through cls or self')], _bases=(ClassBinding,))
 
 
-@dataclass(frozen=True)
-class PassedArgument:
-    """The destination as a call passes it positionally: the receiver takes its place as is."""
-
-    node: ast.AST
-    value: ast.expr
-
-    def spelled(self, parameter: str, receiver: str) -> str:
-        return receiver
+PassedArgument = declare_record('PassedArgument', [('node', 'ast.AST'), ('value', 'ast.expr')], namespace={'spelled': lambda self, parameter, receiver: receiver})
 
 
-@dataclass(frozen=True)
-class KeywordArgument(PassedArgument):
-    """The destination passed by keyword: the receiver takes its place under its own name."""
-
-    def spelled(self, parameter: str, receiver: str) -> str:
-        return f"{parameter}={receiver}"
+KeywordArgument = declare_record('KeywordArgument', _bases=(PassedArgument,), namespace={'spelled': lambda self, parameter, receiver: f'{parameter}={receiver}'})
 
 
 @dataclass(frozen=True)
@@ -674,10 +604,7 @@ class DestinationInstanceMethod(DestinationMember):
         index = snapshot.compact_class_index
         dest_symbol = self.moved.destination.required_symbol(snapshot)
         dest_family = frozenset((dest_symbol, *index.descendant_symbols(dest_symbol)))
-        typing = DeclaredReceiverTyping.from_projections(
-            snapshot.compact_class_projections, index
-        )
-        return typing, dest_family
+        return (DeclaredReceiverTyping.from_projections(snapshot.compact_class_projections, index), dest_family)
 
     def _require_argument_within_destination(self, call: MethodCall, value: ast.expr) -> None:
         """Refuse moving a method onto a destination class when a caller passes a
@@ -744,9 +671,7 @@ class DestinationClassMethod(DestinationMember):
     def signature_edits(self, signature: SignatureText) -> tuple[_Edit, ...]:
         receiver = self.moved.receiver_parameter
         leading = signature.leading(self.moved.source.leading_name)
-        if receiver is not None and leading is not None:
-            return (signature.replaced(leading, f"cls, {receiver}"),)
-        return () if leading is not None else (signature.prepended("cls"),)
+        return (signature.replaced(leading, f'cls, {receiver}'),) if receiver is not None and leading is not None else () if leading is not None else (signature.prepended('cls'),)
 
     def body_renames(self) -> tuple[tuple[ast.AST, str], ...]:
         return super().body_renames() + tuple((node, "cls") for node in self.moved.destination_reads)
@@ -793,9 +718,7 @@ def _edited(source: str, start: int, end: int, edits: tuple[_Edit, ...]) -> str:
 
 
 def _shifted(line: str, shift: int) -> str:
-    if shift >= 0:
-        return " " * shift + line if line.strip() else line
-    return line[min(-shift, len(line) - len(line.lstrip(" "))):]
+    return (' ' * shift + line if line.strip() else line) if shift >= 0 else line[min(-shift, len(line) - len(line.lstrip(' '))):]
 
 
 @dataclass(frozen=True)
@@ -852,53 +775,41 @@ class SignatureText:
         comma = self.source.rfind(",", self.opening, start)
         return (comma if comma >= 0 else start), end, ""
 
-    def prepended(self, text: str, without: ast.arg | None = None) -> _Edit:
+    def prepended(self, text: str, without: ast.arg | None=None) -> _Edit:
         """A new first parameter, on its own line when the first one stands on its own."""
-
-        remaining = tuple(parameter for parameter in self.parameters if parameter is not without)
+        remaining = tuple((parameter for parameter in self.parameters if parameter is not without))
         if not remaining:
-            return self.opening, self.opening, text
+            return (self.opening, self.opening, text)
         first = remaining[0]
         first_start = self.geometry.required_node_offsets(first)[0]
-        if "\n" in self.source[self.opening:first_start]:
-            return first_start, first_start, f"{text},\n{' ' * first.col_offset}"
-        return first_start, first_start, f"{text}, "
+        return (first_start, first_start, f"{text},\n{' ' * first.col_offset}") if '\n' in self.source[self.opening:first_start] else (first_start, first_start, f'{text}, ')
 
     def appended_keyword(self, text: str) -> _Edit:
         """A new keyword-only parameter: before `**kwargs` when the header takes them, else
-        after the last parameter, on its own line when that one stands on its own. A bare
-        `*` opens the keyword-only parameters when the header has neither `*args` nor any."""
-
+            after the last parameter, on its own line when that one stands on its own. A bare
+            `*` opens the keyword-only parameters when the header has neither `*args` nor any."""
         arguments = self.method.args
-        entries = (text,) if vararg_parameters(arguments) or arguments.kwonlyargs else ("*", text)
-        inline = ", ".join(entries)
+        entries = (text,) if vararg_parameters(arguments) or arguments.kwonlyargs else ('*', text)
+        inline = ', '.join(entries)
         for kwarg in kwarg_parameters(arguments):
-            stars = self.source.rindex("**", self.opening, self.geometry.required_node_offsets(kwarg)[0])
-            line_start = self.source.rfind("\n", self.opening, stars) + 1
+            stars = self.source.rindex('**', self.opening, self.geometry.required_node_offsets(kwarg)[0])
+            line_start = self.source.rfind('\n', self.opening, stars) + 1
             indent = self.source[line_start:stars]
-            if line_start and not indent.strip():
-                return stars, stars, "".join(f"{entry},\n{indent}" for entry in entries)
-            return stars, stars, f"{inline}, "
-        ends = [
-            self.geometry.required_node_offsets(node)[1]
-            for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults)
-            if node is not None
-        ]
+            return (stars, stars, ''.join((f'{entry},\n{indent}' for entry in entries))) if line_start and (not indent.strip()) else (stars, stars, f'{inline}, ')
+        ends = [self.geometry.required_node_offsets(node)[1] for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults) if node is not None]
         if not ends:
-            return self.opening, self.opening, inline
+            return (self.opening, self.opening, inline)
         end = max(ends)
-        last_start = max(self.geometry.required_node_offsets(node)[0] for node in self.parameters)
-        line_start = self.source.rfind("\n", 0, last_start) + 1
+        last_start = max((self.geometry.required_node_offsets(node)[0] for node in self.parameters))
+        line_start = self.source.rfind('\n', 0, last_start) + 1
         indent = self.source[line_start:last_start]
-        stands_alone = line_start > self.opening and not indent.strip() and (
-            re.match(r"[ \t]*,?[ \t]*(#[^\n]*)?\n", self.source[end:]) is not None
-        )
-        comma = re.match(r"[ \t]*,", self.source[end:])
+        stands_alone = line_start > self.opening and (not indent.strip()) and (re.match('[ \\t]*,?[ \\t]*(#[^\\n]*)?\\n', self.source[end:]) is not None)
+        comma = re.match('[ \\t]*,', self.source[end:])
         after = end if comma is None else end + comma.end()
         if stands_alone:
-            lines = "".join(f"\n{indent}{entry}," for entry in entries)
-            return after, after, lines if comma is not None else f",{lines[:-1]}"
-        return after, after, f" {inline}" if comma is not None else f", {inline}"
+            lines = ''.join((f'\n{indent}{entry},' for entry in entries))
+            return (after, after, lines if comma is not None else f',{lines[:-1]}')
+        return (after, after, f' {inline}' if comma is not None else f', {inline}')
 
 
 def carried_imports(
@@ -1013,35 +924,25 @@ class ModuleBinding(NamedTuple):
 def _binding(snapshot: CodemodSourceSnapshot, file_path: str, name: str) -> ModuleBinding:
     source_file = snapshot.module_import_graph.source_file_for_path(file_path)
     if source_file is None:
-        raise ValueError(f"{file_path} is outside the scan")
+        raise ValueError(f'{file_path} is outside the scan')
     identity = source_file.module_path_identity
     module = snapshot.module_nodes_by_file_path[file_path]
 
     def imported(statement: ast.ImportFrom) -> tuple[str, str] | None:
         for alias in statement.names:
             if ImportBoundNameProjection(statement).alias_bound_name(alias) == name:
-                module_name = identity.resolve_import_from_module(
-                    imported_module=statement.module, level=statement.level,
-                )
-                return str(module_name), alias.name
+                return (str(identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)), alias.name)
         return None
 
     def module_imported(statement: ast.Import) -> tuple[str, str] | None:
-        for alias in statement.names:
-            if ImportBoundNameProjection(statement).alias_bound_name(alias) == name:
-                return alias.name, ""
-        return None
-
+        return next(((alias.name, '') for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) == name), None)
     for statement in module.body:
         if isinstance(statement, ast.ImportFrom) and (declaration := imported(statement)):
             return ModuleBinding(declaration, ModuleImportScope.RUNTIME)
         if isinstance(statement, ast.Import) and (declaration := module_imported(statement)):
             return ModuleBinding(declaration, ModuleImportScope.RUNTIME)
         if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == name:
-            return ModuleBinding(
-                (str(snapshot.module_import_graph.module_name_for_file_path(file_path)), name),
-                ModuleImportScope.RUNTIME,
-            )
+            return ModuleBinding((str(snapshot.module_import_graph.module_name_for_file_path(file_path)), name), ModuleImportScope.RUNTIME)
     for statement in ModuleImportScope.TYPE_CHECKING.import_statements(module):
         if isinstance(statement, ast.ImportFrom) and (declaration := imported(statement)):
             return ModuleBinding(declaration, ModuleImportScope.TYPE_CHECKING)

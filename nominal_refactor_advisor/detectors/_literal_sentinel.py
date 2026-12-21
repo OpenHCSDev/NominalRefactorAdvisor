@@ -8,17 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    IssueDetector,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.models import (
-    CapabilityTag,
-    ObservationTag,
-    RefactorFinding,
-    SourceLocation,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
+from nominal_refactor_advisor.models import CapabilityTag, ObservationTag, RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex, package_of_module
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -55,15 +46,13 @@ def _self_attr_extractor_fn(_target: ast.AST):
     attr = ''
     match _target:
         case ast.Attribute() as node:
-            _base_name = _simple_name_extractor_fn(node.value)
-            if _base_name == 'self':
+            if _simple_name_extractor_fn(node.value) == 'self':
                 attr = node.attr
     return attr
 
 
 def _self_attr(node: ast.AST) -> str:
-    _extractor_attr = _self_attr_extractor_fn(node)
-    return _extractor_attr
+    return _self_attr_extractor_fn(node)
 
 
 def _domain_literal_extractor_fn(_target: ast.AST):
@@ -76,8 +65,7 @@ def _domain_literal_extractor_fn(_target: ast.AST):
                 found = True
                 value = val
         case ast.UnaryOp() as node:
-            _neg_is_usub = _negation_probe_fn(node.op)
-            if not _neg_is_usub:
+            if not _negation_probe_fn(node.op):
                 return (found, value)
             _inner_found, _inner_value = _numeric_constant_extractor(node.operand)
             if _inner_found:
@@ -143,8 +131,7 @@ def _tuple_contains_none_probe_fn(_target: ast.AST):
         case ast.Tuple() as node:
             for elt in node.elts:
                 if _is_none_constant(elt):
-                    contains_none = True
-                    return contains_none
+                    return True
     return contains_none
 
 
@@ -192,7 +179,6 @@ class _OrOpProbe(ast.NodeVisitor):
         self.is_or = False
 
     def visit_Or(self, node: ast.Or) -> None:
-        del node
         self.is_or = True
 
 
@@ -212,10 +198,7 @@ def _str_constant_probe(root: ast.AST):
 
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
-    if not body:
-        return body
-    _probe_is_docstring = _docstring_probe_fn(body[0])
-    return body[1:] if _probe_is_docstring else body
+    return body if not body else body[1:] if _docstring_probe_fn(body[0]) else body
 
 
 def _return_expr_extractor_fn(_target: ast.AST):
@@ -275,23 +258,14 @@ def _guard_return_coercion_matcher_fn(_target: ast.AST, fallback_expr: ast.AST) 
     return hit
 
 
-def _match_coercion_in_body(
-    body: list[ast.stmt],
-    optional_attrs: frozenset[str],
-) -> tuple[str, _ScalarLiteral, int] | None:
+def _match_coercion_in_body(body: list[ast.stmt], optional_attrs: frozenset[str]) -> tuple[str, _ScalarLiteral, int] | None:
     stmts = _strip_docstring(body)
     if len(stmts) == 1:
         _ret_exprs, _ret_lineno = _return_expr_extractor_fn(stmts[0])
-        if not _ret_exprs:
-            return None
-        _matcher_hit = _single_return_coercion_matcher_fn(_ret_exprs[0], optional_attrs, _ret_lineno)
-        return _matcher_hit
+        return None if not _ret_exprs else _single_return_coercion_matcher_fn(_ret_exprs[0], optional_attrs, _ret_lineno)
     if len(stmts) == 2:
         _tail_ret_exprs, _tail_ret_lineno = _return_expr_extractor_fn(stmts[1])
-        if not _tail_ret_exprs:
-            return None
-        _guard_hit = _guard_return_coercion_matcher_fn(stmts[0], _tail_ret_exprs[0])
-        return _guard_hit
+        return None if not _tail_ret_exprs else _guard_return_coercion_matcher_fn(stmts[0], _tail_ret_exprs[0])
     return None
 
 
@@ -340,8 +314,7 @@ def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, opti
     def _inspect_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node.name in _IGNORED_DUNDERS:
             return
-        pos_count = len(node.args.posonlyargs) + len(node.args.args)
-        if pos_count != 1:
+        if len(node.args.posonlyargs) + len(node.args.args) != 1:
             return
         if node.args.kwonlyargs:
             return
@@ -397,8 +370,7 @@ class _ModuleEnumCollector(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for base in node.bases:
-            _extractor_name = _simple_name_extractor_fn(base)
-            if _extractor_name in _ENUM_BASE_NAMES:
+            if _simple_name_extractor_fn(base) in _ENUM_BASE_NAMES:
                 assign_col = _EnumAssignCollector(node.name, self._module_name, self._sink)
                 for stmt in node.body:
                     assign_col.visit(stmt)
@@ -434,36 +406,21 @@ class LiteralSentinelCoercionDetector(IssueDetector):
         (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
     )
 
-    def _collect_findings(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
         return self._scan_modules(modules, lambda _p: True)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         return self._scan_modules(modules, includes_path)
 
-    def _scan_modules(
-        self,
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def _scan_modules(self, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         hits: list[_CoercionHit] = []
         for mod in modules:
             if not includes_path(mod.path):
                 continue
             source = mod.source
-            if any(token not in source for token in ("class ", "self.")):
+            if any((token not in source for token in ('class ', 'self.'))):
                 continue
-            if "None" not in source and "Optional" not in source:
+            if 'None' not in source and 'Optional' not in source:
                 continue
             scanner = _ClassCoercionScanner(mod.module_name, str(mod.path))
             with mod.transient_ast() as tree:
@@ -472,46 +429,21 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             hits.extend(scanner.hits)
         if not hits:
             return []
-
         enum_values = _collect_enum_member_values(modules)
-        wanted_member_names = frozenset(
-            name
-            for loc, attr_name, _lit_val, _mod_name in hits
-            for name in (attr_name, loc.symbol.rpartition(".")[2])
-            if name and not name.startswith("_")
-        )
-        reader_index = MemberReaderIndex.from_modules_for_names(
-            modules,
-            wanted_member_names,
-        )
+        wanted_member_names = frozenset((name for loc, attr_name, _lit_val, _mod_name in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and (not name.startswith('_'))))
+        reader_index = MemberReaderIndex.from_modules_for_names(modules, wanted_member_names)
         findings: list[RefactorFinding] = []
         for loc, attr_name, lit_val, mod_name in hits:
             owner_pkg = package_of_module(mod_name)
-            cross_enum_matches = [
-                f"`{enum_sym}` in `{enum_mod}`"
-                for enum_sym, enum_mod in enum_values.get(lit_val, ())
-                if enum_mod != mod_name
-                and (not owner_pkg or package_of_module(enum_mod) != owner_pkg)
-            ]
-            enum_note = ""
+            cross_enum_matches = [f'`{enum_sym}` in `{enum_mod}`' for enum_sym, enum_mod in enum_values.get(lit_val, ()) if enum_mod != mod_name and (not owner_pkg or package_of_module(enum_mod) != owner_pkg)]
+            enum_note = ''
             if cross_enum_matches:
-                preview = ", ".join(cross_enum_matches[:3])
-                enum_note = f" (matches cross-stratum enum member {preview})"
-            method_name = loc.symbol.rpartition(".")[2]
-            relocation_hint = reader_index.relocation_hint_for_members(
-                (attr_name, method_name),
-                mod_name,
-                local_fix_label="collapsing `None` into a hardcoded sentinel literal",
-            )
-            reloc_suffix = f" {relocation_hint}" if relocation_hint else ""
-            summary = (
-                f"`{loc.symbol}` coerces `self.{attr_name}` from "
-                f"`None` to hardcoded literal `{lit_val!r}`{enum_note}. "
-                "Do not collapse `None` into a hardcoded domain sentinel; relocate the field to "
-                "its owning layer or model the absent state nominally."
-                f"{reloc_suffix}"
-            )
-            findings.append(self.build_finding(summary, (loc,)))
+                preview = ', '.join(cross_enum_matches[:3])
+                enum_note = f' (matches cross-stratum enum member {preview})'
+            method_name = loc.symbol.rpartition('.')[2]
+            relocation_hint = reader_index.relocation_hint_for_members((attr_name, method_name), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
+            reloc_suffix = f' {relocation_hint}' if relocation_hint else ''
+            findings.append(self.build_finding(f'`{loc.symbol}` coerces `self.{attr_name}` from `None` to hardcoded literal `{lit_val!r}`{enum_note}. Do not collapse `None` into a hardcoded domain sentinel; relocate the field to its owning layer or model the absent state nominally.{reloc_suffix}', (loc,)))
         return findings
 
 

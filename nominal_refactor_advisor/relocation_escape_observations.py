@@ -12,6 +12,7 @@ each family's module record carries.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -24,17 +25,10 @@ from functools import cached_property
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    ModuleSyntaxIndex,
-    ParsedModule,
-    PresenceSiteModuleFamilyMixin,
-)
+from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex, ParsedModule, PresenceSiteModuleFamilyMixin
 from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteModule,
-    SiteModuleFamily,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule, SiteModuleFamily
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from collections.abc import Iterable
 
@@ -80,12 +74,7 @@ ScanSiteT = TypeVar("ScanSiteT", bound=RestatingSite)
 ScanFactsT = TypeVar("ScanFactsT")
 
 
-@dataclass(frozen=True)
-class ScanModule(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]):
-    """One module's sites, and the facts it adds to a join across the scan."""
-
-    sites: tuple[ScanSiteT, ...]
-    facts: ScanFactsT
+ScanModule = declare_record('ScanModule', [('sites', 'tuple[ScanSiteT, ...]'), ('facts', 'ScanFactsT')], _bases=(RestatingSiteModule, Generic[ScanSiteT, ScanFactsT]))
 
 
 class ScanSiteFamily(
@@ -123,12 +112,7 @@ class ScanSiteFamily(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class DefinitionNames:
-    """Every class the scan declares by simple name, and each module's functions."""
-
-    class_names: frozenset[str]
-    function_names_by_module: dict[str, frozenset[str]]
+DefinitionNames = declare_record('DefinitionNames', [('class_names', 'frozenset[str]'), ('function_names_by_module', 'dict[str, frozenset[str]]')])
 
 
 @dataclass(frozen=True)
@@ -166,25 +150,10 @@ class NumberedClassSite(NumberedDefinitionSite):
         return self.group in names.class_names and self.group not in bases
 
 
-@dataclass(frozen=True)
-class NumberedFunctionSite(NumberedDefinitionSite):
-    """`stem_2`: a function or method, the counter set off by an underscore (a name
-    like `read_format2` numbers its subject, not itself). The unnumbered stem must
-    be declared in the same module, where one author numbered both."""
-
-    def restater(self) -> tuple[str, str, str]:
-        return (self.file_path, "", self.group)
-
-    def numbers_existing(self, names: DefinitionNames) -> bool:
-        return self.group in names.function_names_by_module.get(self.module_name, frozenset())
+NumberedFunctionSite = declare_record('NumberedFunctionSite', _bases=(NumberedDefinitionSite,), namespace={'restater': lambda self: (self.file_path, '', self.group), 'numbers_existing': lambda self, names: self.group in names.function_names_by_module.get(self.module_name, frozenset())})
 
 
-@dataclass(frozen=True)
-class ModuleDefinitionNames:
-    """The classes and the functions one module declares, by simple name."""
-
-    class_names: tuple[str, ...]
-    function_names: tuple[str, ...]
+ModuleDefinitionNames = declare_record('ModuleDefinitionNames', [('class_names', 'tuple[str, ...]'), ('function_names', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -221,9 +190,7 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
     @classmethod
     def stem_of(cls, name: str) -> str | None:
         match = cls.NUMBERED.match(name)
-        if match is None or int(match.group("number")) < cls.FIRST_GENERATED_NUMBER:
-            return None
-        return match.group("stem")
+        return None if match is None or int(match.group('number')) < cls.FIRST_GENERATED_NUMBER else match.group('stem')
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[NumberedDefinitionSite]:
@@ -259,32 +226,10 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class FamilyMethodRead:
-    """One attribute read and its lexical function and top-level class."""
-
-    name: str
-    consumer: str
-    owner: str
+FamilyMethodRead = declare_record('FamilyMethodRead', [('name', 'str'), ('consumer', 'str'), ('owner', 'str')])
 
 
-@dataclass(frozen=True)
-class FamilyMethodReads:
-    """Reads grouped once by owning class, so excluding a family needs no rescan."""
-
-    consumers_by_owner: dict[str, tuple[str, ...]]
-    count: int
-
-    def outside_count(self, owners: frozenset[str]) -> int:
-        return self.count - sum(len(self.consumers_by_owner.get(owner, ())) for owner in owners)
-
-    def outside_consumers(self, owners: frozenset[str]) -> tuple[str, ...]:
-        return tuple(
-            consumer
-            for owner, consumers in self.consumers_by_owner.items()
-            if owner not in owners
-            for consumer in consumers
-        )
+FamilyMethodReads = declare_record('FamilyMethodReads', [('consumers_by_owner', 'dict[str, tuple[str, ...]]'), ('count', 'int')], namespace={'outside_count': lambda self, owners: self.count - sum((len(self.consumers_by_owner.get(owner, ())) for owner in owners)), 'outside_consumers': lambda self, owners: tuple((consumer for owner, consumers in self.consumers_by_owner.items() if owner not in owners for consumer in consumers))})
 
 
 @dataclass(frozen=True)
@@ -342,26 +287,12 @@ class SingleSiteFamilySite(RestatingSite):
 
         return (self.group, *self.detail, *self.asked)
 
-    def record_focused_needs(
-        self,
-        needed_confined: set[str],
-        needed_attr_counts: set[str],
-    ) -> None:
+    def record_focused_needs(self, needed_confined: set[str], needed_attr_counts: set[str]) -> None:
         """Record which cross-module name/attribute facts this site needs for admission."""
-
-        del needed_attr_counts
         needed_confined.update(self.confined_names)
 
-    def admitted_by(
-        self,
-        modules_by_name: dict[str, frozenset[str]],
-        attr_reads_by_name: dict[str, int],
-    ) -> bool:
-        del attr_reads_by_name
-        return all(
-            modules_by_name.get(name, frozenset()) <= {self.module_name}
-            for name in self.confined_names
-        )
+    def admitted_by(self, modules_by_name: dict[str, frozenset[str]], attr_reads_by_name: dict[str, int]) -> bool:
+        return all((modules_by_name.get(name, frozenset()) <= {self.module_name} for name in self.confined_names))
 
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
         return (
@@ -381,13 +312,8 @@ class RegistrySingleSiteFamilySite(SingleSiteFamilySite):
     query_count: int = 0
     empty_key_siblings: tuple[str, ...] = ()
 
-    def projected(
-        self, interface: frozenset[str], uses: SingleSiteModuleUses
-    ) -> SingleSiteFamilySite | None:
-        del uses
-        if not interface:
-            return None
-        return replace(self, asked=tuple(sorted(interface)))
+    def projected(self, interface: frozenset[str], uses: SingleSiteModuleUses) -> SingleSiteFamilySite | None:
+        return None if not interface else replace(self, asked=tuple(sorted(interface)))
 
     @property
     def confined_names(self) -> tuple[str, ...]:
@@ -433,24 +359,11 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
             self, asked=tuple(sorted(interface)), consumers=tuple(sorted(consumers)) or (MODULE_SYMBOL,)
         )
 
-    def record_focused_needs(
-        self,
-        needed_confined: set[str],
-        needed_attr_counts: set[str],
-    ) -> None:
-        del needed_confined
+    def record_focused_needs(self, needed_confined: set[str], needed_attr_counts: set[str]) -> None:
         needed_attr_counts.update(self.asked)
 
-    def admitted_by(
-        self,
-        modules_by_name: dict[str, frozenset[str]],
-        attr_reads_by_name: dict[str, int],
-    ) -> bool:
-        del modules_by_name
-        return bool(self.asked) and all(
-            0 < attr_reads_by_name.get(method, 0) <= self.MAX_REPO_INTERFACE_READS
-            for method in self.asked
-        )
+    def admitted_by(self, modules_by_name: dict[str, frozenset[str]], attr_reads_by_name: dict[str, int]) -> bool:
+        return bool(self.asked) and all((0 < attr_reads_by_name.get(method, 0) <= self.MAX_REPO_INTERFACE_READS for method in self.asked))
 
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
         return (
@@ -461,10 +374,7 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
         )
 
 
-@dataclass(frozen=True)
-class NamedElsewhereModule(ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]):
-    """`facts`: every name the module imports by `from ... import` or reads as an
-    attribute, plus per-attribute load counts across the module."""
+NamedElsewhereModule = declare_record('NamedElsewhereModule', _bases=(ScanModule[SingleSiteFamilySite, SingleSiteModuleUses],))
 
 
 @dataclass(frozen=True)
@@ -552,17 +462,7 @@ class _ModuleFamily:
     @property
     def is_two_member_optional_wrapper(self) -> bool:
         """Whether this is a 2-member `(0-field absent, 1-field held)` `from_optional` family."""
-
-        if len(self.members) != 2:
-            return False
-        has_from_optional = any(
-            stmt.name == "from_optional"
-            for stmt in FunctionDefinition.within(self.base.body)
-        )
-        if not has_from_optional:
-            return False
-        field_counts = sorted(_annotated_instance_field_count(member) for member in self.members)
-        return field_counts == [0, 1]
+        return False if len(self.members) != 2 or not any((stmt.name == 'from_optional' for stmt in FunctionDefinition.within(self.base.body))) else sorted((_annotated_instance_field_count(member) for member in self.members)) == [0, 1]
 
 
 class _RegistryDeclProbe(ast.NodeVisitor):
@@ -604,24 +504,15 @@ def _constant_key_assign_probe(node: ast.AST):
 
 def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
     """Return key name if class body (after docstring) is only `key = <constant>`."""
-
     if any(FunctionDefinition.within(node.body)):
-        return ""
+        return ''
     stmts = statements_after_docstring(node.body)
-    if len(stmts) != 1:
-        return ""
-    return _constant_key_assign_probe(stmts[0])
+    return '' if len(stmts) != 1 else _constant_key_assign_probe(stmts[0])
 
 
 def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
     """Whether `node` declares at least one method and assigns `key_name = <constant>`."""
-
-    if not any(FunctionDefinition.within(node.body)):
-        return False
-    for stmt in statements_after_docstring(node.body):
-        if _constant_key_assign_probe(stmt) == key_name:
-            return True
-    return False
+    return False if not any(FunctionDefinition.within(node.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(node.body)))
 
 
 def _instance_field_count_probe(_roots: Iterable[ast.AST]):
@@ -631,15 +522,13 @@ def _instance_field_count_probe(_roots: Iterable[ast.AST]):
             case ast.AnnAssign():
                 if not ExpressionReference.decoded(_node.target).identifier:
                     continue
-                ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
-                if ann_head != 'ClassVar':
+                if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar':
                     count += 1
     return count
 
 
 def _annotated_instance_field_count(node: ast.ClassDef) -> int:
-    probe = _instance_field_count_probe(node.body)
-    return probe
+    return _instance_field_count_probe(node.body)
 
 
 def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:
@@ -823,15 +712,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class ClassMethods:
-    """One class by simple name: the bases it is written with, and the methods it
-    declares any other way than by returning one attribute of its receiver
-    (computing bodies and stubs alike: either makes the name an interface)."""
-
-    name: str
-    bases: tuple[str, ...]
-    declared_otherwise: tuple[str, ...]
+ClassMethods = declare_record('ClassMethods', [('name', 'str'), ('bases', 'tuple[str, ...]'), ('declared_otherwise', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -847,8 +728,7 @@ def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
                 attr_name = ExpressionReference.decoded(_node.target).identifier
                 if not attr_name:
                     continue
-                ann_text = ast.unparse(_node.annotation).strip()
-                if ann_text not in {'str', 'builtins.str', "'str'", '"str"'}:
+                if ast.unparse(_node.annotation).strip() not in {'str', 'builtins.str', "'str'", '"str"'}:
                     names.add(attr_name)
     return names
 
@@ -951,23 +831,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> tuple[ClassMethods, ...]:
-        if "class " not in parsed_module.source:
-            return ()
-        return tuple(
-            ClassMethods(
-                name=owner.name,
-                bases=base_names(owner),
-                declared_otherwise=tuple(
-                    sorted(
-                        statement.name
-                        for statement in owner.body
-                        if isinstance(statement, FunctionNode)
-                        and cls.aliased_attribute(statement, owner) is None
-                    )
-                ),
-            )
-            for owner in _iter_class_defs(parsed_module.module.body)
-        )
+        return () if 'class ' not in parsed_module.source else tuple((ClassMethods(name=owner.name, bases=base_names(owner), declared_otherwise=tuple(sorted((statement.name for statement in owner.body if isinstance(statement, FunctionNode) and cls.aliased_attribute(statement, owner) is None)))) for owner in _iter_class_defs(parsed_module.module.body)))
 
     @staticmethod
     def methods(parsed_module: ParsedModule) -> Iterator[tuple[ast.ClassDef, FunctionNode]]:
@@ -980,28 +844,19 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @staticmethod
     def _declared_non_str_attributes(owner: ast.ClassDef) -> frozenset[str]:
-        probe = _non_str_attribute_collector(owner.body)
-        return frozenset(probe)
+        return frozenset(_non_str_attribute_collector(owner.body))
 
     @classmethod
-    def aliased_attribute(
-        cls, method: FunctionNode, owner: ast.ClassDef
-    ) -> str | None:
-        match method.args.args, statements_after_docstring(method.body):
-            case [ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]:
+    def aliased_attribute(cls, method: FunctionNode, owner: ast.ClassDef) -> str | None:
+        match (method.args.args, statements_after_docstring(method.body)):
+            case [[ast.arg(arg=receiver), *_], [ast.Return(value=ast.expr() as value)]]:
                 cur: ast.expr = value
                 via_str = False
                 while True:
                     match cur:
-                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if (
-                            recv == receiver
-                        ):
+                        case ast.Attribute(value=ast.Name(id=recv), attr=attr_name) if recv == receiver:
                             break
-                        case ast.Call(
-                            func=ast.Name(id=fn),
-                            args=[inner],
-                            keywords=[],
-                        ) if fn == cls.TEXT_COERCION:
+                        case ast.Call(func=ast.Name(id=fn), args=[inner], keywords=[]) if fn == cls.TEXT_COERCION:
                             via_str = True
                             cur = inner
                         case _:
@@ -1009,9 +864,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
                 for decorator in method.decorator_list:
                     if _decorator_disallows_alias(decorator):
                         return None
-                if via_str and attr_name in cls._declared_non_str_attributes(owner):
-                    return None
-                return attr_name
+                return None if via_str and attr_name in cls._declared_non_str_attributes(owner) else attr_name
         return None
 
     @classmethod
@@ -1030,15 +883,10 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
         return not name.startswith(cls.PRIVATE_PREFIX)
 
     @classmethod
-    def renamed_attribute(
-        cls, method: FunctionNode, owner: ast.ClassDef
-    ) -> str | None:
+    def renamed_attribute(cls, method: FunctionNode, owner: ast.ClassDef) -> str | None:
         """The public attribute a public method returns under another name."""
-
         attribute = cls.aliased_attribute(method, owner)
-        if attribute is None or attribute == method.name:
-            return None
-        return attribute if cls.is_public(attribute) and cls.is_public(method.name) else None
+        return None if attribute is None or attribute == method.name else attribute if cls.is_public(attribute) and cls.is_public(method.name) else None
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:

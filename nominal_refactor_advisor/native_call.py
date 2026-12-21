@@ -1,6 +1,7 @@
 """Native call declarations own execution, returned values and installation separately."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -10,74 +11,21 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from types import CodeType, FunctionType
-from typing import (
-    ClassVar,
-    Self,
-    TYPE_CHECKING,
-    cast,
-)
+from typing import ClassVar, Self, TYPE_CHECKING, cast
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    TYPE_PARAMETERS,
-    declared_annotations,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import SourceModule
-from nominal_refactor_advisor.captured_reference import (
-    AdmittedExecutionPrefixABC,
-    CapturedReferenceKernel,
-    CapturedNativeObject,
-    CapturedReferenceResolution,
-    CapturedReferenceViolation,
-    CreatedNamespaceDictionary,
-    InitialNativeIsland,
-    NamespaceContentsABC,
-    NamespaceEvidenceABC,
-    NamespaceMemberInventory,
-    NativeTypeCapture,
-    OpaqueCapturedObjectOperations,
-    OpenCapturedReference,
-    CompletedSourceOperation,
-    SourceDefinitionApplicationAuthorityABC,
-)
-from nominal_refactor_advisor.call_binding import (
-    CompactCallArgument,
-    CompactCallBinding,
-    CompactFunctionParameter,
-    CompactFunctionSignature,
-)
+from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedReferenceKernel, CapturedNativeObject, CapturedReferenceResolution, CapturedReferenceViolation, CreatedNamespaceDictionary, InitialNativeIsland, NamespaceContentsABC, NamespaceEvidenceABC, NamespaceMemberInventory, NativeTypeCapture, OpaqueCapturedObjectOperations, OpenCapturedReference, CompletedSourceOperation, SourceDefinitionApplicationAuthorityABC
+from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactCallBinding, CompactFunctionParameter, CompactFunctionSignature
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.lexical_bindings import FunctionParameterSource
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
-from nominal_refactor_advisor.native_compilation import (
-    CPythonClassConstruction,
-    NativeCreationBackend,
-    NativePythonCompilation,
-)
+from nominal_refactor_advisor.native_compilation import CPythonClassConstruction, NativeCreationBackend, NativePythonCompilation
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
-from nominal_refactor_advisor.native_declarations import (
-    DataclassRuntimeDeclaration,
-    NativeConstantContentsABC,
-    NativeDeclaration,
-    NativeDeclarationFamily,
-    NativeParameterDefault,
-    NativeDictionaryKey,
-    OwnerIndependentMethodWrapper,
-)
+from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration, NativeConstantContentsABC, NativeDeclaration, NativeDeclarationFamily, NativeParameterDefault, NativeDictionaryKey, OwnerIndependentMethodWrapper
 from nominal_refactor_advisor.native_subscription import NativeArgumentInspection
-from nominal_refactor_advisor.product_flow import (
-    CompactBranchPredicateResolverABC,
-    CompactCallableReferenceUse,
-    CompactFlowContext,
-    CompactFlowPosition,
-    CompactFunctionFlow,
-    CompactFunctionCall,
-    CompactFunctionDeclaration,
-    compact_function_flow_projection,
-    CompactValueUse,
-    SourceFlowOperation,
-)
+from nominal_refactor_advisor.product_flow import CompactBranchPredicateResolverABC, CompactCallableReferenceUse, CompactFlowContext, CompactFlowPosition, CompactFunctionFlow, CompactFunctionCall, CompactFunctionDeclaration, compact_function_flow_projection, CompactValueUse, SourceFlowOperation
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.registry_identity import mro_registry_value
 
@@ -223,15 +171,9 @@ class NativeCallAuthority(SignatureCallAuthorityABC, NativeDeclarationFamily):
         return self.callee.require_native(self.native_declarations)
 
     @classmethod
-    def for_call(
-        cls,
-        environment: NativeReferenceEnvironment,
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-    ) -> NativeCallAuthority:
+    def for_call(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> NativeCallAuthority:
         operation = environment.source_operation(context, call)
-        callee = environment.kernel._read_use(call.target_use, context, frozenset())
-        return cls.select_from_capture(callee)(environment, operation)
+        return cls.select_from_capture(environment.kernel._read_use(call.target_use, context, frozenset()))(environment, operation)
 
 
 class DefaultObjectConstruction(CallAuthority):
@@ -354,10 +296,8 @@ class NativePythonFunctionSource:
     @classmethod
     def from_function(cls, function: FunctionType) -> NativePythonFunctionSource:
         if type(function) is not FunctionType:
-            raise ValueError("Native source flow requires an exact Python function")
-        compilation = NativePythonCompilation.from_function(function)
-        code_contents = NativeCreationBackend.current().code_contents(function.__code__)
-        return cls._from_current_function(function, compilation, code_contents)
+            raise ValueError('Native source flow requires an exact Python function')
+        return cls._from_current_function(function, NativePythonCompilation.from_function(function), NativeCreationBackend.current().code_contents(function.__code__))
 
     @staticmethod
     @ScanCache.cached
@@ -381,11 +321,7 @@ class NativePythonFunctionSource:
 
     @cached_property
     def _flow(self) -> CompactFunctionFlow:
-        parsed = SourceModule.from_source_path(
-            Path(self.compilation.file_path), self.compilation.source
-        ).parse()
-        source_span = self.compilation.function_source_span(self.function)
-        return compact_function_flow_projection(parsed, source_span)
+        return compact_function_flow_projection(SourceModule.from_source_path(Path(self.compilation.file_path), self.compilation.source).parse(), self.compilation.function_source_span(self.function))
 
     def require_builtin_at_call(
         self, authority: CallAuthority, name: str, expected: NativeDeclaration
@@ -704,13 +640,8 @@ class NativeDefinitionApplicationAuthorityABC(NativeDeclarationFamily, ABC):
     """Nominal native semantics for one original definition application."""
 
     @classmethod
-    def for_application(
-        cls,
-        application: SourceDefinitionApplicationAuthorityABC,
-        callee: CapturedReferenceResolution,
-    ) -> NativeDefinitionApplicationAuthorityABC:
-        authority = cls.select_from_capture(callee)
-        return authority(application)
+    def for_application(cls, application: SourceDefinitionApplicationAuthorityABC, callee: CapturedReferenceResolution) -> NativeDefinitionApplicationAuthorityABC:
+        return cls.select_from_capture(callee)(application)
 
     @abstractmethod
     def result(self) -> CapturedReferenceResolution:
@@ -926,14 +857,8 @@ class NativeDataclassDefinitionApplicationABC(
             for parameter in self.factory_parameters:
                 if parameter.name != self.selector_parameter.name:
                     self._require_boolean(self.parameter_value(parameter))
-            binding = self.processor_source.flow.require_returned_parameter_binding(
-                self.selector_parameter.name,
-                self,
-            )
-            if binding.parameter.name != self.selector_parameter.name:
-                raise ValueError(
-                    "Native dataclass processor returned another parameter"
-                )
+            if self.processor_source.flow.require_returned_parameter_binding(self.selector_parameter.name, self).parameter.name != self.selector_parameter.name:
+                raise ValueError('Native dataclass processor returned another parameter')
             return self.application.argument
 
     def require_plain_class_base(
@@ -951,17 +876,7 @@ class NativeDataclassDefinitionApplicationABC(
         )
 
 
-@dataclass(frozen=True, eq=False)
-class NativeDataclassDefinitionApplication(
-    NativeDataclassDefinitionApplicationABC,
-):
-    """Direct ``@dataclass`` application selected by captured function identity."""
-
-    native_declarations = (DataclassRuntimeDeclaration.DATACLASS.native_declaration,)
-
-    def explicit_parameter_value(self, parameter: CompactFunctionParameter) -> None:
-        del parameter
-        return None
+NativeDataclassDefinitionApplication = declare_record('NativeDataclassDefinitionApplication', _bases=(NativeDataclassDefinitionApplicationABC,), eq=False, namespace={'native_declarations': (DataclassRuntimeDeclaration.DATACLASS.native_declaration,), 'explicit_parameter_value': lambda self, parameter: None})
 
 
 class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
@@ -1158,11 +1073,7 @@ class NativeDictionaryResultCall(NativeCallAuthority, ABC):
         )
 
 
-class NativeBorrowedNamespaceCall(NativeDictionaryResultCall, ABC):
-    """A native call returning an already admitted namespace's dictionary."""
-
-    def result(self) -> CapturedReferenceResolution:
-        return self.namespace().captured_dictionary()
+NativeBorrowedNamespaceCall = declare_member('NativeBorrowedNamespaceCall', (NativeDictionaryResultCall, ABC), result=lambda self: self.namespace().captured_dictionary())
 
 
 class NativeVarsCall(NativeBorrowedNamespaceCall):

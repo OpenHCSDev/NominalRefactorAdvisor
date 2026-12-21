@@ -1,6 +1,7 @@
 """Reproducible cold/warm focused-scan benchmark runner."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import json
@@ -15,38 +16,13 @@ from time import monotonic, sleep
 from typing import Any
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_object,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object
 
 
-@dataclass(frozen=True)
-class FocusedScanBenchmarkRun(DataclassJsonReport):
-    """Observed process and payload metrics for one benchmark pass."""
-
-    label: str
-    wall_seconds: float
-    peak_rss_mb: float | None
-    return_code: int
-    timed_out: bool
-    finding_count: int | None
-    scan_mode: str | None
-    scan_complete: bool | None
-    parse_seconds: float | None
-    analysis_seconds: float | None
-    analysis_cache_status: str | None
-    payload_error: str | None = None
+FocusedScanBenchmarkRun = declare_record('FocusedScanBenchmarkRun', [('label', 'str'), ('wall_seconds', 'float'), ('peak_rss_mb', 'float | None'), ('return_code', 'int'), ('timed_out', 'bool'), ('finding_count', 'int | None'), ('scan_mode', 'str | None'), ('scan_complete', 'bool | None'), ('parse_seconds', 'float | None'), ('analysis_seconds', 'float | None'), ('analysis_cache_status', 'str | None'), ('payload_error', 'str | None', None)], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True)
-class FocusedScanBenchmarkReport(DataclassJsonReport):
-    """Cold/warm measurements produced from one isolated cache directory."""
-
-    targets: tuple[str, ...]
-    cache_root: str
-    cold: FocusedScanBenchmarkRun
-    warm: FocusedScanBenchmarkRun
+FocusedScanBenchmarkReport = declare_record('FocusedScanBenchmarkReport', [('targets', 'tuple[str, ...]'), ('cache_root', 'str'), ('cold', 'FocusedScanBenchmarkRun'), ('warm', 'FocusedScanBenchmarkRun')], _bases=(DataclassJsonReport,))
 
 def rss_bytes(root_pid: int) -> int | None:
     if not Path("/proc").is_dir():
@@ -186,18 +162,12 @@ class FocusedScanBenchmark:
             pass
 
     @staticmethod
-    def _payload(
-        stdout_text: str,
-        stderr_text: str,
-    ) -> tuple[dict[str, Any], str | None]:
+    def _payload(stdout_text: str, stderr_text: str) -> tuple[dict[str, Any], str | None]:
         try:
             payload = json.loads(stdout_text)
         except json.JSONDecodeError as error:
-            diagnostic = stderr_text.strip() or stdout_text.strip() or str(error)
-            return {}, diagnostic[-2000:]
-        if not isinstance(payload, dict):
-            return {}, "benchmark subprocess emitted a non-object JSON payload"
-        return payload, None
+            return ({}, (stderr_text.strip() or stdout_text.strip() or str(error))[-2000:])
+        return ({}, 'benchmark subprocess emitted a non-object JSON payload') if not isinstance(payload, dict) else (payload, None)
 
     @staticmethod
     def _optional_int(payload: object, key: str) -> int | None:
@@ -250,36 +220,12 @@ def _argument_parser() -> argparse.ArgumentParser:
 
 
 def _exceeds(value: float | None, maximum: float | None) -> bool:
-    if maximum is None:
-        return False
-    return value is None or value > maximum
+    return False if maximum is None else value is None or value > maximum
 
 
-def _report_failed(
-    report: FocusedScanBenchmarkReport,
-    args: argparse.Namespace,
-) -> bool:
+def _report_failed(report: FocusedScanBenchmarkReport, args: argparse.Namespace) -> bool:
     runs = (report.cold, report.warm)
-    if any(
-        run.return_code != 0
-        or run.timed_out
-        or run.payload_error is not None
-        or run.scan_mode != "focused_local_partial"
-        or run.scan_complete is not False
-        or run.finding_count is None
-        for run in runs
-    ):
-        return True
-    if report.cold.finding_count != report.warm.finding_count:
-        return True
-    return any(
-        (
-            _exceeds(report.cold.wall_seconds, args.max_cold_seconds),
-            _exceeds(report.cold.peak_rss_mb, args.max_cold_rss_mb),
-            _exceeds(report.warm.wall_seconds, args.max_warm_seconds),
-            _exceeds(report.warm.peak_rss_mb, args.max_warm_rss_mb),
-        )
-    )
+    return True if any((run.return_code != 0 or run.timed_out or run.payload_error is not None or (run.scan_mode != 'focused_local_partial') or (run.scan_complete is not False) or (run.finding_count is None) for run in runs)) or report.cold.finding_count != report.warm.finding_count else any((_exceeds(report.cold.wall_seconds, args.max_cold_seconds), _exceeds(report.cold.peak_rss_mb, args.max_cold_rss_mb), _exceeds(report.warm.wall_seconds, args.max_warm_seconds), _exceeds(report.warm.peak_rss_mb, args.max_warm_rss_mb)))
 
 
 def main(argv: list[str] | None = None) -> int:

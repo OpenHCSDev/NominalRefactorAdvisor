@@ -75,15 +75,11 @@ class ClassNameAlgebra:
 
     def longest_common_prefix(self, values: tuple[str, ...]) -> str:
         token_prefix = self.longest_common_token_prefix(values)
-        if token_prefix:
-            return self.public_name_from_tokens(token_prefix)
-        return self.longest_common_character_prefix(values)
+        return self.public_name_from_tokens(token_prefix) if token_prefix else self.longest_common_character_prefix(values)
 
     def longest_common_suffix(self, values: tuple[str, ...]) -> str:
         token_suffix = self.longest_common_token_suffix(values)
-        if token_suffix:
-            return self.public_name_from_tokens(token_suffix)
-        return self.longest_common_character_suffix(values)
+        return self.public_name_from_tokens(token_suffix) if token_suffix else self.longest_common_character_suffix(values)
 
     def longest_common_token_prefix(self, values: tuple[str, ...]) -> tuple[str, ...]:
         if not values:
@@ -135,10 +131,7 @@ class ClassNameAlgebra:
         return prefix
 
     def longest_common_character_suffix(self, values: tuple[str, ...]) -> str:
-        if not values:
-            return ""
-        reversed_values = tuple(value[::-1] for value in values)
-        return self.longest_common_character_prefix(reversed_values)[::-1]
+        return '' if not values else self.longest_common_character_prefix(tuple((value[::-1] for value in values)))[::-1]
 
 
 CLASS_NAME_ALGEBRA = ClassNameAlgebra()

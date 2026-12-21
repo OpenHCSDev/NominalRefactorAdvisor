@@ -1,33 +1,15 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
-from dataclasses import (
-    dataclass,
-)
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from functools import cached_property
 from enum import StrEnum
-from typing import (
-    Generic,
-    Self,
-    TypeVar,
-)
+from typing import Generic, Self, TypeVar
 
-from nominal_refactor_advisor.lexical_bindings import (
-    CompactParameterKind as CompactParameterKind,
-    DefaultedParameterSource,
-    FunctionParameterSource,
-    ParameterDefaultQuestion,
-    UndefaultedParameterSource,
-)
-from nominal_refactor_advisor.value_expression import (
-    CompactValueExpression as CompactValueExpression,
-    LexicalValueReference as LexicalValueReference,
-    OpaqueValueExpression as OpaqueValueExpression,
-)
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind as CompactParameterKind, DefaultedParameterSource, FunctionParameterSource, ParameterDefaultQuestion, UndefaultedParameterSource
+from nominal_refactor_advisor.value_expression import CompactValueExpression as CompactValueExpression, LexicalValueReference as LexicalValueReference, OpaqueValueExpression as OpaqueValueExpression
 from nominal_refactor_advisor.value_graph import DataclassGraphValue
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
@@ -47,20 +29,10 @@ class CompactCallBindingViolation(StrEnum):
     INVALID_DESCRIPTOR_ACCESS = "invalid_descriptor_access"
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactCallArgument(Generic[CallValueT], DataclassGraphValue):
-    value: CallValueT
-    is_unpacked: bool = False
+CompactCallArgument = declare_record('CompactCallArgument', [('value', 'CallValueT'), ('is_unpacked', 'bool', False)], _bases=(Generic[CallValueT], DataclassGraphValue), slots=True, eq=False)
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class CompactKeywordArgument(Generic[CallValueT], DataclassGraphValue):
-    name: str | None
-    value: CallValueT
-
-    @property
-    def is_unpacked(self) -> bool:
-        return self.name is None
+CompactKeywordArgument = declare_record('CompactKeywordArgument', [('name', 'str | None'), ('value', 'CallValueT')], _bases=(Generic[CallValueT], DataclassGraphValue), slots=True, eq=False, namespace={'is_unpacked': property(lambda self: self.name is None)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +66,7 @@ class CompactFunctionParameter(ABC):
 
     def with_default_from(self, names: frozenset[str]) -> CompactFunctionParameter:
         """This parameter as declared with a default exactly when `names` holds it."""
-
-        if self.name in names:
-            return self.defaulted()
-        return self.undefaulted()
+        return self.defaulted() if self.name in names else self.undefaulted()
 
     @abstractmethod
     def defaulted(self) -> DefaultedFunctionParameter:
@@ -128,64 +97,16 @@ class CompactFunctionParameter(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class DefaultedFunctionParameter(CompactFunctionParameter, ABC):
-    """A parameter a call may omit: its declared default supplies it."""
-
-    @property
-    def undefaulted_names(self) -> frozenset[str]:
-        return frozenset()
+DefaultedFunctionParameter = declare_record('DefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset())})
 
 
-@dataclass(frozen=True, slots=True)
-class UndefaultedFunctionParameter(CompactFunctionParameter, ABC):
-    """A parameter without a default: a call supplies it unless it is variadic."""
-
-    @property
-    def undefaulted_names(self) -> frozenset[str]:
-        return frozenset({self.name})
+UndefaultedFunctionParameter = declare_record('UndefaultedFunctionParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'undefaulted_names': property(lambda self: frozenset({self.name}))})
 
 
-@dataclass(frozen=True, slots=True)
-class AnnotatedParameter(CompactFunctionParameter, ABC):
-    """A parameter that declares an annotation, kept as its unparsed source."""
-
-    annotation_expression: str
-
-    def defaulted(self) -> DefaultedFunctionParameter:
-        return DefaultedAnnotatedParameter(
-            self.name, self.kind, self.annotation_expression
-        )
-
-    def undefaulted(self) -> UndefaultedFunctionParameter:
-        return UndefaultedAnnotatedParameter(
-            self.name, self.kind, self.annotation_expression
-        )
-
-    @property
-    def plain_undefaulted_names(self) -> frozenset[str]:
-        return frozenset()
-
-    @property
-    def annotations_by_name(self) -> dict[str, str]:
-        return {self.name: self.annotation_expression}
+AnnotatedParameter = declare_record('AnnotatedParameter', [('annotation_expression', 'str')], _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'defaulted': lambda self: DefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression), 'undefaulted': lambda self: UndefaultedAnnotatedParameter(self.name, self.kind, self.annotation_expression), 'plain_undefaulted_names': property(lambda self: frozenset()), 'annotations_by_name': property(lambda self: {self.name: self.annotation_expression})})
 
 
-@dataclass(frozen=True, slots=True)
-class UnannotatedParameter(CompactFunctionParameter, ABC):
-    """A parameter that declares no annotation."""
-
-    def defaulted(self) -> DefaultedFunctionParameter:
-        return DefaultedUnannotatedParameter(self.name, self.kind)
-
-    def undefaulted(self) -> UndefaultedFunctionParameter:
-        return UndefaultedUnannotatedParameter(self.name, self.kind)
-
-    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
-
-    @property
-    def annotations_by_name(self) -> dict[str, str]:
-        return {}
+UnannotatedParameter = declare_record('UnannotatedParameter', _bases=(CompactFunctionParameter, ABC), slots=True, namespace={'defaulted': lambda self: DefaultedUnannotatedParameter(self.name, self.kind), 'undefaulted': lambda self: UndefaultedUnannotatedParameter(self.name, self.kind), 'plain_undefaulted_names': AliasProperty[frozenset[str]]('undefaulted_names'), 'annotations_by_name': property(lambda self: {})})
 
 
 @dataclass(frozen=True)
@@ -203,35 +124,16 @@ class UndefaultedAnnotatedParameter(UndefaultedFunctionParameter, AnnotatedParam
     pass
 
 
-@dataclass(frozen=True, slots=True)
-class UndefaultedUnannotatedParameter(
-    UndefaultedFunctionParameter, UnannotatedParameter
-):
-    pass
+UndefaultedUnannotatedParameter = declare_record('UndefaultedUnannotatedParameter', _bases=(UndefaultedFunctionParameter, UnannotatedParameter), slots=True)
 
 
-class ParameterRecord(ParameterDefaultQuestion[CompactFunctionParameter]):
-    """The binding record a declared parameter source projects to."""
-
-    def defaulted(self, source: DefaultedParameterSource) -> CompactFunctionParameter:
-        return CompactFunctionParameter.declared_by(
-            source.argument, source.kind
-        ).defaulted()
-
-    def undefaulted(
-        self, source: UndefaultedParameterSource
-    ) -> CompactFunctionParameter:
-        return CompactFunctionParameter.declared_by(source.argument, source.kind)
+ParameterRecord = declare_member('ParameterRecord', (ParameterDefaultQuestion[CompactFunctionParameter],), defaulted=lambda self, source: CompactFunctionParameter.declared_by(source.argument, source.kind).defaulted(), undefaulted=lambda self, source: CompactFunctionParameter.declared_by(source.argument, source.kind))
 
 
 PARAMETER_RECORD = ParameterRecord()
 
 
-@dataclass(frozen=True, slots=True)
-class CompactBoundCallArgument(Generic[CallValueT]):
-    parameter_name: str
-    values: tuple[CallValueT, ...]
-    keyword_names: tuple[str | None, ...]
+CompactBoundCallArgument = declare_record('CompactBoundCallArgument', [('parameter_name', 'str'), ('values', 'tuple[CallValueT, ...]'), ('keyword_names', 'tuple[str | None, ...]')], _bases=(Generic[CallValueT],), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,28 +163,7 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
-    arguments: tuple[CompactBoundCallArgument[CallValueT], ...]
-
-    is_exact = ConstantProperty[bool](True)
-
-    violation = ConstantProperty[None](None)
-
-    def argument_for(
-        self, parameter_name: str
-    ) -> CompactBoundCallArgument[CallValueT] | None:
-        return next(
-            (
-                argument
-                for argument in self.arguments
-                if argument.parameter_name == parameter_name
-            ),
-            None,
-        )
-
-    def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
-        return self
+ExactCompactCallBinding = declare_record('ExactCompactCallBinding', [('arguments', 'tuple[CompactBoundCallArgument[CallValueT], ...]')], _bases=(CompactCallBinding[CallValueT],), slots=True, namespace={'is_exact': ConstantProperty[bool](True), 'violation': ConstantProperty[None](None), 'argument_for': lambda self, parameter_name: next((argument for argument in self.arguments if argument.parameter_name == parameter_name), None), 'require_exact': lambda self: self})
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,7 +175,6 @@ class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
     violation = AliasProperty[CompactCallBindingViolation]('violation_kind')
 
     def argument_for(self, parameter_name: str) -> None:
-        del parameter_name
         return None
 
     def require_exact(self) -> ExactCompactCallBinding[CallValueT]:
@@ -374,90 +254,30 @@ class CompactFunctionSignature:
     def without_leading_parameters(self, count: int) -> Self:
         return type(self)(self.parameters[count:])
 
-    def bind(
-        self,
-        positional_arguments: tuple[CompactCallArgument[CallValueT], ...],
-        keyword_arguments: tuple[CompactKeywordArgument[CallValueT], ...],
-    ) -> CompactCallBinding[CallValueT]:
-        if any(argument.is_unpacked for argument in positional_arguments) or any(
-            argument.is_unpacked for argument in keyword_arguments
-        ):
-            return ViolatedCompactCallBinding(
-                CompactCallBindingViolation.VARIADIC_UNPACKING
-            )
-
+    def bind(self, positional_arguments: tuple[CompactCallArgument[CallValueT], ...], keyword_arguments: tuple[CompactKeywordArgument[CallValueT], ...]) -> CompactCallBinding[CallValueT]:
+        if any((argument.is_unpacked for argument in positional_arguments)) or any((argument.is_unpacked for argument in keyword_arguments)):
+            return ViolatedCompactCallBinding(CompactCallBindingViolation.VARIADIC_UNPACKING)
         values_by_parameter: dict[str, list[tuple[CallValueT, str | None]]] = {}
-        fixed_positional_parameters = tuple(
-            parameter
-            for parameter in self.parameters
-            if parameter.kind.accepts_positional and not parameter.kind.variadic
-        )
-        variadic_positional = next(
-            (
-                parameter
-                for parameter in self.parameters
-                if parameter.kind is CompactParameterKind.VAR_POSITIONAL
-            ),
-            None,
-        )
+        fixed_positional_parameters = tuple((parameter for parameter in self.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
+        variadic_positional = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_POSITIONAL), None)
         for index, argument in enumerate(positional_arguments):
             if index < len(fixed_positional_parameters):
                 parameter = fixed_positional_parameters[index]
             elif variadic_positional is not None:
                 parameter = variadic_positional
             else:
-                return ViolatedCompactCallBinding(
-                    CompactCallBindingViolation.TOO_MANY_POSITIONAL_ARGUMENTS
-                )
-            values_by_parameter.setdefault(parameter.name, []).append(
-                (argument.value, None)
-            )
-
-        keyword_parameters = {
-            parameter.name: parameter
-            for parameter in self.parameters
-            if parameter.kind.accepts_keyword and not parameter.kind.variadic
-        }
-        variadic_keyword = next(
-            (
-                parameter
-                for parameter in self.parameters
-                if parameter.kind is CompactParameterKind.VAR_KEYWORD
-            ),
-            None,
-        )
+                return ViolatedCompactCallBinding(CompactCallBindingViolation.TOO_MANY_POSITIONAL_ARGUMENTS)
+            values_by_parameter.setdefault(parameter.name, []).append((argument.value, None))
+        keyword_parameters = {parameter.name: parameter for parameter in self.parameters if parameter.kind.accepts_keyword and (not parameter.kind.variadic)}
+        variadic_keyword = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_KEYWORD), None)
         for argument in keyword_arguments:
             assert argument.name is not None
             parameter = keyword_parameters.get(argument.name)
             if parameter is None:
                 if variadic_keyword is None:
-                    return ViolatedCompactCallBinding(
-                        CompactCallBindingViolation.UNEXPECTED_KEYWORD_ARGUMENT
-                    )
+                    return ViolatedCompactCallBinding(CompactCallBindingViolation.UNEXPECTED_KEYWORD_ARGUMENT)
                 parameter = variadic_keyword
             elif parameter.name in values_by_parameter:
-                return ViolatedCompactCallBinding(
-                    CompactCallBindingViolation.DUPLICATE_ARGUMENT
-                )
-            values_by_parameter.setdefault(parameter.name, []).append(
-                (argument.value, argument.name)
-            )
-
-        if self.required_names - values_by_parameter.keys():
-            return ViolatedCompactCallBinding(
-                CompactCallBindingViolation.MISSING_REQUIRED_ARGUMENT
-            )
-
-        return ExactCompactCallBinding(
-            arguments=tuple(
-                CompactBoundCallArgument(
-                    parameter_name=parameter.name,
-                    values=tuple(value for value, _keyword_name in values),
-                    keyword_names=tuple(
-                        keyword_name for _value, keyword_name in values
-                    ),
-                )
-                for parameter in self.parameters
-                if (values := values_by_parameter.get(parameter.name)) is not None
-            )
-        )
+                return ViolatedCompactCallBinding(CompactCallBindingViolation.DUPLICATE_ARGUMENT)
+            values_by_parameter.setdefault(parameter.name, []).append((argument.value, argument.name))
+        return ViolatedCompactCallBinding(CompactCallBindingViolation.MISSING_REQUIRED_ARGUMENT) if self.required_names - values_by_parameter.keys() else ExactCompactCallBinding(arguments=tuple((CompactBoundCallArgument(parameter_name=parameter.name, values=tuple((value for value, _keyword_name in values)), keyword_names=tuple((keyword_name for _value, keyword_name in values))) for parameter in self.parameters if (values := values_by_parameter.get(parameter.name)) is not None)))

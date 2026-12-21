@@ -15,24 +15,14 @@ import ast
 from collections.abc import Iterator, Sequence
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-    _listed,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
@@ -120,15 +110,13 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
                 self._assigned_pretrained[target_id] = loaded
 
     def _record_from_pretrained(self, node: ast.Call, receiver_id: int) -> None:
-        del receiver_id
         chain = ExpressionReference.decoded(node.func).attribute_chain
         if not chain or len(chain) < 2:
             return
         loader_name = chain[-2]
         if not _is_hf_model_loader_name(loader_name):
             return
-        kw_names = frozenset(CallKeywords.of(node.keywords).names)
-        if not (kw_names & _DIRECT_DEVICE_LOAD_KWARGS):
+        if not frozenset(CallKeywords.of(node.keywords).names) & _DIRECT_DEVICE_LOAD_KWARGS:
             self._pretrained_by_id[id(node)] = (node, loader_name)
 
     def _record_device_transfer(self, node: ast.Call, receiver_id: int) -> None:
@@ -214,18 +202,8 @@ class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
-        symbol = sites[0].symbol
-        labels = _listed(detail for site in sites for detail in site.detail)
-        return (
-            f"`{symbol}` stages pretrained weights on host CPU ({labels}) without `device_map=` or `low_cpu_mem_usage=True` — "
-            "load straight onto the target device with `low_cpu_mem_usage=True, device_map={'': str(device)}`."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+        return f"`{sites[0].symbol}` stages pretrained weights on host CPU ({_listed((detail for site in sites for detail in site.detail))}) without `device_map=` or `low_cpu_mem_usage=True` — load straight onto the target device with `low_cpu_mem_usage=True, device_map={{'': str(device)}}`."
 
 
 def _loop_tensor_hash_probe(_roots: Iterable[ast.AST]):
@@ -250,8 +228,7 @@ def _state_dict_hash_visitor(_roots: Iterable[ast.AST]):
         for _node in iter_ast_preorder(_root):
             match _node:
                 case ast.Call():
-                    terminal = ExpressionReference.decoded(_node.func).terminal_name or ''
-                    if terminal in _HASH_BUILDER_NAMES:
+                    if (ExpressionReference.decoded(_node.func).terminal_name or '') in _HASH_BUILDER_NAMES:
                         has_hash_builder = True
                 case ast.For():
                     iter_source = ast.unparse(_node.iter)
@@ -311,18 +288,8 @@ class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
-        symbol = sites[0].symbol
-        iters = _listed(detail for site in sites for detail in site.detail)
-        return (
-            f"`{symbol}` iterates `{iters}` and feeds raw tensor bytes into a hasher on CPU — "
-            "replace with `FileDigestIndexCache` over the checkpoint files or an on-device scalar reduction."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+        return f'`{sites[0].symbol}` iterates `{_listed((detail for site in sites for detail in site.detail))}` and feeds raw tensor bytes into a hasher on CPU — replace with `FileDigestIndexCache` over the checkpoint files or an on-device scalar reduction.'
 
 
 __all__ = [

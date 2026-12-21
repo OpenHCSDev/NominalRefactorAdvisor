@@ -35,6 +35,7 @@ enum and never move.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import math
@@ -51,70 +52,23 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.class_body import (
-    ClassBodyDeclaration,
-    ClassBodyDeclarationIdentity,
-    ResolvedClassBodyDeclaration,
-    SharedClassBodyDeclaration,
-    ClassBodyIndex,
-    ClassBodyOverlap,
-)
+from nominal_refactor_advisor.class_body import ClassBodyDeclaration, ClassBodyDeclarationIdentity, ResolvedClassBodyDeclaration, SharedClassBodyDeclaration, ClassBodyIndex, ClassBodyOverlap
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.field_order_reads import FieldOrderReads
-from nominal_refactor_advisor.class_index import (
-    ClassBodyDeclarationKind,
-    ClassCreationOrderProof,
-    CompactClassFamilyIndex,
-    CompactDataclassDeclaration,
-    CompactClassReferenceResolver,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactRepositoryPublicExposureIndex,
-    DataclassFrozenness,
-    installed_class_declarations_declaration,
-)
+from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, ClassCreationOrderProof, CompactClassFamilyIndex, CompactDataclassDeclaration, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactRepositoryPublicExposureIndex, DataclassFrozenness, installed_class_declarations_declaration
 from nominal_refactor_advisor.class_symbols import followed_reexports
 from nominal_refactor_advisor.class_mro import NativeMroBase, namespace_read_native
 from nominal_refactor_advisor.declared_c3 import DeclaredC3
 from nominal_refactor_advisor.needed_input import NeedsInput
-from nominal_refactor_advisor.class_references import (
-    ClassReferenceRole,
-    CompactClassReference,
-)
+from nominal_refactor_advisor.class_references import ClassReferenceRole, CompactClassReference
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ScoredByReceipts
-from nominal_refactor_advisor.owner_candidates import (
-    COMPATIBLE_BASE_REGIME,
-    MINIMUM_SHARED_WEIGHT,
-    BaseRegimeCompatibility,
-    BlockOwnerQuestion,
-    IncompatibleBaseRegime,
-    ModuleImportGraph,
-    OwnerCandidate,
-    PickedOwner,
-)
-from nominal_refactor_advisor.models import (
-    FindingMetrics,
-    ImpactDelta,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.owner_candidates import COMPATIBLE_BASE_REGIME, MINIMUM_SHARED_WEIGHT, BaseRegimeCompatibility, BlockOwnerQuestion, IncompatibleBaseRegime, ModuleImportGraph, OwnerCandidate, PickedOwner
+from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.source_location import SourceLocation
 
 
-@dataclass(frozen=True)
-class ClassReceiverBound:
-    """Sound upper bound on which scanned classes a private helper's receiver can hold."""
-
-    dataclass_only: bool = False
-    explicit_classes: frozenset[str] = frozenset()
-    families: frozenset[str] = frozenset()
-
-    def union(self, other: ClassReceiverBound) -> ClassReceiverBound:
-        return ClassReceiverBound(
-            dataclass_only=self.dataclass_only or other.dataclass_only,
-            explicit_classes=self.explicit_classes | other.explicit_classes,
-            families=self.families | other.families,
-        )
+ClassReceiverBound = declare_record('ClassReceiverBound', [('dataclass_only', 'bool', False), ('explicit_classes', 'frozenset[str]', frozenset()), ('families', 'frozenset[str]', frozenset())], namespace={'union': lambda self, other: ClassReceiverBound(dataclass_only=self.dataclass_only or other.dataclass_only, explicit_classes=self.explicit_classes | other.explicit_classes, families=self.families | other.families)})
 
 
 class ClassOverlapShape(StrEnum):
@@ -142,11 +96,7 @@ class SubclassAnswers(ABC):
         raise NotImplementedError
 
 
-class EveryAnswer(SubclassAnswers):
-    """The move changes the class's identity itself: every read may answer otherwise."""
-
-    def changes(self, tested_subclass: str | None) -> bool:
-        return True
+EveryAnswer = declare_member('EveryAnswer', (SubclassAnswers,), changes=lambda self, tested_subclass: True)
 
 
 @dataclass(frozen=True)
@@ -225,17 +175,9 @@ class ClassOverlapMove(Case):
         return EveryAnswer()
 
     @classmethod
-    def inherited_checked_symbols(
-        cls,
-        overlap: ClassBodyOverlap,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        co_restating: CompactIndexedClass | None,
-    ) -> frozenset[str]:
+    def inherited_checked_symbols(cls, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]:
         """The classes whose own declarations this move deletes, so an inherited
-        copy on any of them cannot be deleted."""
-
-        del owner, restating, co_restating
+            copy on any of them cannot be deleted."""
         return frozenset((overlap.first.symbol, overlap.second.symbol))
 
     @classmethod
@@ -260,14 +202,8 @@ class ClassOverlapMove(Case):
         return tuple(receipts)
 
     @classmethod
-    def field_order_receipts(
-        cls,
-        owner: CompactIndexedClass,
-        restating: Sequence[CompactIndexedClass],
-        verdicts: ClassOverlapVerdicts,
-    ) -> tuple[Receipt, ...]:
+    def field_order_receipts(cls, owner: CompactIndexedClass, restating: Sequence[CompactIndexedClass], verdicts: ClassOverlapVerdicts) -> tuple[Receipt, ...]:
         """Field-order guards for composing an existing non-keyword-only dataclass owner."""
-        del owner, restating, verdicts
         return ()
 
     @classmethod
@@ -276,32 +212,12 @@ class ClassOverlapMove(Case):
         if not extractable:
             return judged
         extraction = caller._candidate(overlap, shape, PairRepair(ExtractMixin, first, second, None), extractable, members, shared_receipts, (*axis_receipts, *differing_receipts))
-        has_hoist_owner = any(
-            owner.tolerates_inherited_declarations and (owner.permitted or owner.keyword_cure)
-            for owner in extraction.owner_candidates
-        )
-        own = frozenset(
-            (receipt.kind, receipt.detail)
-            for receipt in extraction.refusals
-            if not (
-                has_hoist_owner
-                and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION
-            )
-        )
-        if not own.isdisjoint(((receipt.kind, receipt.detail) for receipt in judged.refusals)) or not any((owner.permitted or owner.keyword_cure for owner in extraction.owner_candidates)):
-            return judged
-        return replace(judged, offered=replace(extraction, receipts=(*extraction.receipts, Receipt(OverlapReceiptKind.STRONGER_MOVE_NEEDS, f'`{cls.value}` would need: ' + '; '.join((receipt.detail for receipt in judged.refusals)) + ', so the pair shares a mixin and keeps both identities', tuple((location for receipt in judged.refusals for location in receipt.evidence))))))
+        has_hoist_owner = any((owner.tolerates_inherited_declarations and (owner.permitted or owner.keyword_cure) for owner in extraction.owner_candidates))
+        return judged if not frozenset(((receipt.kind, receipt.detail) for receipt in extraction.refusals if not (has_hoist_owner and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION))).isdisjoint(((receipt.kind, receipt.detail) for receipt in judged.refusals)) or not any((owner.permitted or owner.keyword_cure for owner in extraction.owner_candidates)) else replace(judged, offered=replace(extraction, receipts=(*extraction.receipts, Receipt(OverlapReceiptKind.STRONGER_MOVE_NEEDS, f'`{cls.value}` would need: ' + '; '.join((receipt.detail for receipt in judged.refusals)) + ', so the pair shares a mixin and keeps both identities', tuple((location for receipt in judged.refusals for location in receipt.evidence))))))
 
     @classmethod
-    def checked_construction_classes(
-        cls,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-        owner: CompactIndexedClass,
-    ) -> tuple[CompactIndexedClass, ...]:
+    def checked_construction_classes(cls, first: CompactIndexedClass, second: CompactIndexedClass, owner: CompactIndexedClass) -> tuple[CompactIndexedClass, ...]:
         """Classes whose construction compatibility this move checks."""
-
-        del owner
         return tuple(dict.fromkeys((first, second)))
 
     @classmethod
@@ -310,39 +226,10 @@ class ClassOverlapMove(Case):
         return ()
 
 
-class ExistingClassOverlapMoveABC(ClassOverlapMove):
-    """Overlap move whose restating classes are rewritten against an existing owner."""
-
-    reorders_fields = False
-
-    @classmethod
-    def receiving_classes(
-        cls, restating: Sequence[CompactIndexedClass]
-    ) -> tuple[CompactIndexedClass, ...]:
-        """Every restating class receives the owner's implementation or identity."""
-
-        return tuple(restating)
-
-    @classmethod
-    def _positional_construction_receipts(cls, classes, self):
-        return ()
+ExistingClassOverlapMoveABC = declare_member('ExistingClassOverlapMoveABC', (ClassOverlapMove,), reorders_fields=False, receiving_classes=classmethod(lambda cls, restating: tuple(restating)), _positional_construction_receipts=classmethod(lambda cls, classes, self: ()))
 
 
-class DeleteAndRedirect(ExistingClassOverlapMoveABC):
-    """Delete the restating class and point its uses at the owner: its identity is gone."""
-
-    value = "delete_and_redirect"
-    merges_twins = True
-
-    @classmethod
-    def guarded_classes(
-        cls,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[CompactIndexedClass, ...]:
-        del class_index
-        return (restating, owner)
+DeleteAndRedirect = declare_member('DeleteAndRedirect', (ExistingClassOverlapMoveABC,), value='delete_and_redirect', merges_twins=True, guarded_classes=classmethod(lambda cls, owner, restating, class_index: (restating, owner)))
 
 
 class ComposeExisting(ExistingClassOverlapMoveABC):
@@ -393,34 +280,16 @@ class ComposeExisting(ExistingClassOverlapMoveABC):
         return AnswersFor.gaining(guarded_class.symbol, (restating.symbol,), class_index)
 
     @classmethod
-    def inherited_checked_symbols(
-        cls,
-        overlap: ClassBodyOverlap,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        co_restating: CompactIndexedClass | None,
-    ) -> frozenset[str]:
+    def inherited_checked_symbols(cls, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]:
         """Composing an existing owner deletes copies only from the restating
-        class(es); the owner keeps both its own and its inherited declarations.
+                class(es); the owner keeps both its own and its inherited declarations.
 
-        A composer that declares at least one shared declaration itself deletes
-        its own copies and inherits the rest identically through the owner; only
-        a composer that declares none of the shared names itself has nothing to
-        delete and stays blocked on `INHERITED_DECLARATION`.
-        """
-
-        del owner
-        checked: list[str] = []
-        for composer in (restating, co_restating):
-            if composer is None:
-                continue
-            has_own_shared = any(
-                (overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol)
-                or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol)
-                for shared in overlap.shared
-            )
-            if not has_own_shared:
-                checked.append(composer.symbol)
+                A composer that declares at least one shared declaration itself deletes
+                its own copies and inherits the rest identically through the owner; only
+                a composer that declares none of the shared names itself has nothing to
+                delete and stays blocked on `INHERITED_DECLARATION`.
+                """
+        checked: list[str] = [composer.symbol for composer in (restating, co_restating) if composer is not None if not any((overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol) for shared in overlap.shared))]
         return frozenset(checked)
 
     @classmethod
@@ -433,34 +302,10 @@ class ComposeExisting(ExistingClassOverlapMoveABC):
         return verdicts._compose_existing_field_order_receipts(owner, restating)
 
 
-class NewBaseClassOverlapMoveABC(ClassOverlapMove):
-    """Overlap move lifting shared declarations into a shared base or mixin with no identity change."""
-
-    reorders_fields = True
-
-    @classmethod
-    def obligation_classes(
-        cls, owner_symbol: str, restating_symbols: Sequence[str]
-    ) -> tuple[str, ...]:
-        """No class is kept as owner: the block moves out of all of them."""
-
-        return tuple(sorted((owner_symbol, *restating_symbols)))
-
-    @classmethod
-    def guarded_classes(
-        cls,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        class_index: CompactClassFamilyIndex,
-    ) -> tuple[CompactIndexedClass, ...]:
-        del owner, restating, class_index
-        return ()
+NewBaseClassOverlapMoveABC = declare_member('NewBaseClassOverlapMoveABC', (ClassOverlapMove,), reorders_fields=True, obligation_classes=classmethod(lambda cls, owner_symbol, restating_symbols: tuple(sorted((owner_symbol, *restating_symbols)))), guarded_classes=classmethod(lambda cls, owner, restating, class_index: ()))
 
 
-class PromoteToSharedBase(NewBaseClassOverlapMoveABC):
-    """The block moves into the base the two alone share: no identity changes."""
-
-    value = "promote_to_shared_base"
+PromoteToSharedBase = declare_member('PromoteToSharedBase', (NewBaseClassOverlapMoveABC,), value='promote_to_shared_base')
 
 
 class ExtractMixin(NewBaseClassOverlapMoveABC):
@@ -469,14 +314,7 @@ class ExtractMixin(NewBaseClassOverlapMoveABC):
     value = "extract_mixin"
 
     @classmethod
-    def inherited_checked_symbols(
-        cls,
-        overlap: ClassBodyOverlap,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        co_restating: CompactIndexedClass | None,
-    ) -> frozenset[str]:
-        del overlap, owner, restating, co_restating
+    def inherited_checked_symbols(cls, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]:
         return frozenset()
 
     @classmethod
@@ -485,41 +323,15 @@ class ExtractMixin(NewBaseClassOverlapMoveABC):
 
     @classmethod
     def overlap_owner_candidates(cls, first, second, caller: ClassOverlapVerdicts, extractable: tuple[SharedClassBodyDeclaration, ...]):
-        owned = tuple(
-            shared
-            for shared in extractable
-            if shared.first_owner.symbol == first.symbol
-            and shared.second_owner.symbol == second.symbol
-        )
-        if not owned:
-            return ()
-        return caller.owner_question(
-            first,
-            second,
-            tuple(shared.name for shared in owned),
-            {shared.name: shared.kind.shared_receipt.weight for shared in owned},
-        ).candidates()
+        owned = tuple((shared for shared in extractable if shared.first_owner.symbol == first.symbol and shared.second_owner.symbol == second.symbol))
+        return () if not owned else caller.owner_question(first, second, tuple((shared.name for shared in owned)), {shared.name: shared.kind.shared_receipt.weight for shared in owned}).candidates()
 
 
 FEW_SHARED_DECLARATIONS = 3
 """Below this many shared declarations the overlap is weak evidence of one concept."""
 
 
-@dataclass(frozen=True)
-class ReportingFloor:
-    """Which overlaps become verdicts: enough shared weight, and enough shared
-    declarations to read as a missing mixin. A scan reports above the declared
-    floor; a move asking about one pair judges it with none."""
-
-    weight: float = MINIMUM_SHARED_WEIGHT
-    declarations: int = FEW_SHARED_DECLARATIONS
-
-    def judged_repair(
-        self, reported: PairRepair, first: CompactIndexedClass, second: CompactIndexedClass
-    ) -> PairRepair:
-        """The repair the verdict judges: the one the overlap's shape reports."""
-
-        return reported
+ReportingFloor = declare_record('ReportingFloor', [('weight', 'float', MINIMUM_SHARED_WEIGHT), ('declarations', 'int', FEW_SHARED_DECLARATIONS)], namespace={'judged_repair': lambda self, reported, first, second: reported})
 
 
 class PairRepair(NamedTuple):
@@ -532,22 +344,7 @@ class PairRepair(NamedTuple):
     co_restating: CompactIndexedClass | None
 
 
-@dataclass(frozen=True, kw_only=True)
-class MoveRequest(ReportingFloor):
-    """A step asks about the pair as the move it makes, whatever repair the
-    overlap's shape reports. A duplicate class, or a block a third class already
-    declares, can still be extracted, and a pair whose merge is refused can still
-    fold its block into the base the two alone share; the step proves the move it
-    makes, so the verdict judges that and not the other repair."""
-
-    move: type[ClassOverlapMove] = ExtractMixin
-    weight: float = 0.0
-    declarations: int = 1
-
-    def judged_repair(
-        self, reported: PairRepair, first: CompactIndexedClass, second: CompactIndexedClass
-    ) -> PairRepair:
-        return PairRepair(self.move, first, second, None)
+MoveRequest = declare_record('MoveRequest', [('move', 'type[ClassOverlapMove]', ExtractMixin), ('weight', 'float', 0.0), ('declarations', 'int', 1)], _bases=(ReportingFloor,), kw_only=True, namespace={'judged_repair': lambda self, reported, first, second: PairRepair(self.move, first, second, None)})
 
 
 REPORTED = ReportingFloor()
@@ -560,23 +357,7 @@ EXTRACTION = MoveRequest(move=ExtractMixin)
 
 
 
-@dataclass(frozen=True)
-class ClassUse:
-    """One module's reference resolved to a scanned class, with the role it plays there."""
-
-    file_path: str
-    reference: CompactClassReference
-    role: ClassReferenceRole
-    tested_subclass: str | None
-    """For an `issubclass` test, the scanned class it asks about."""
-
-    consumer = AliasProperty[str]('reference.consumer')
-
-    @property
-    def location(self) -> SourceLocation:
-        return SourceLocation(
-            self.file_path, self.reference.line, self.consumer or "<module>"
-        )
+ClassUse = declare_record('ClassUse', [('file_path', 'str'), ('reference', 'CompactClassReference'), ('role', 'ClassReferenceRole'), ('tested_subclass', 'str | None')], namespace={'consumer': AliasProperty[str]('reference.consumer'), 'location': property(lambda self: SourceLocation(self.file_path, self.reference.line, self.consumer or '<module>'))})
 
 
 @ScanCache.cached
@@ -614,11 +395,7 @@ class ClassUseIndex:
     ] = field(default_factory=lambda: [None], repr=False, compare=False)
 
     @classmethod
-    def from_projections(
-        cls,
-        projections: Sequence[CompactModuleClassProjection],
-        class_index: CompactClassFamilyIndex,
-    ) -> ClassUseIndex:
+    def from_projections(cls, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> ClassUseIndex:
         proj_tuple = projections if isinstance(projections, tuple) else tuple(projections)
         if ScanCache.active() is not None:
             slot = _base_class_use_index_slot()
@@ -627,64 +404,30 @@ class ClassUseIndex:
                 base_projs, base_index, base_reexport_modules = base_entry
                 base_by_path = {p.file_path: p for p in base_projs}
                 cur_by_path = {p.file_path: p for p in proj_tuple}
-                changed = tuple(
-                    p for p in proj_tuple if base_by_path.get(p.file_path) is not p
-                )
-                removed = tuple(
-                    p for path, p in base_by_path.items() if path not in cur_by_path
-                )
+                changed = tuple((p for p in proj_tuple if base_by_path.get(p.file_path) is not p))
+                removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
                 if len(changed) + len(removed) <= 64:
-                    old_changed = tuple(
-                        base_by_path[p.file_path]
-                        for p in changed
-                        if p.file_path in base_by_path
-                    )
-                    aliases_identical = all(
-                        (old_p := base_by_path.get(p.file_path)) is not None
-                        and old_p.import_aliases == p.import_aliases
-                        and old_p.script_scopes == p.script_scopes
-                        for p in changed
-                    ) and not removed
+                    old_changed = tuple((base_by_path[p.file_path] for p in changed if p.file_path in base_by_path))
+                    aliases_identical = all(((old_p := base_by_path.get(p.file_path)) is not None and old_p.import_aliases == p.import_aliases and (old_p.script_scopes == p.script_scopes) for p in changed)) and (not removed)
                     if aliases_identical:
-                        resolver = replace(
-                            base_index.resolver,
-                            known_symbols=class_index.classes_by_symbol,
-                            unique_symbols_by_name=class_index.unique_symbols_by_name,
-                            unique_symbols_by_suffix=class_index.unique_symbols_by_suffix,
-                        )
-                        built_inc = cls(
-                            resolver,
-                            proj_tuple,
-                            base_index.extra_part_names_by_tail,
-                        )
-                        projected_parts = cls._project_part_index(
-                            base_index, proj_tuple, changed, old_changed, removed
-                        )
+                        resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix)
+                        built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
+                        projected_parts = cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)
                         if projected_parts is not None:
                             built_inc._projections_by_part_slot[0] = projected_parts
                         return built_inc
-                    # Check if any changed/removed module changes a renamed alias or
-                    # touches a module referenced as a re-export chain source.
+
                     def _has_renamed_alias(p: CompactModuleClassProjection) -> bool:
                         for local_name, target in p.import_aliases:
-                            if local_name != target.rpartition(".")[2]:
+                            if local_name != target.rpartition('.')[2]:
                                 return True
                         for script in p.script_scopes:
                             for local_name, target in script.import_aliases:
-                                if local_name != target.rpartition(".")[2]:
+                                if local_name != target.rpartition('.')[2]:
                                     return True
                         return False
-
-                    touched_modules = {
-                        p.module_name for p in (*changed, *old_changed, *removed)
-                    }
-                    if (
-                        touched_modules.isdisjoint(base_reexport_modules)
-                        and not any(_has_renamed_alias(p) for p in (*changed, *old_changed, *removed))
-                    ):
-                        updated_aliases = dict(
-                            base_index.resolver.import_aliases_by_module_name
-                        )
+                    if {p.module_name for p in (*changed, *old_changed, *removed)}.isdisjoint(base_reexport_modules) and (not any((_has_renamed_alias(p) for p in (*changed, *old_changed, *removed)))):
+                        updated_aliases = dict(base_index.resolver.import_aliases_by_module_name)
                         for p in (*old_changed, *removed):
                             updated_aliases.pop(p.module_name, None)
                             for script in p.script_scopes:
@@ -692,45 +435,16 @@ class ClassUseIndex:
                         for p in changed:
                             updated_aliases[p.module_name] = dict(p.import_aliases)
                             for script in p.script_scopes:
-                                updated_aliases[script.module_name] = dict(
-                                    script.import_aliases
-                                )
-                        resolver = replace(
-                            base_index.resolver,
-                            known_symbols=class_index.classes_by_symbol,
-                            unique_symbols_by_name=class_index.unique_symbols_by_name,
-                            unique_symbols_by_suffix=class_index.unique_symbols_by_suffix,
-                            import_aliases_by_module_name=updated_aliases,
-                        )
-                        built_inc = cls(
-                            resolver,
-                            proj_tuple,
-                            base_index.extra_part_names_by_tail,
-                        )
-                        projected_parts = cls._project_part_index(
-                            base_index, proj_tuple, changed, old_changed, removed
-                        )
+                                updated_aliases[script.module_name] = dict(script.import_aliases)
+                        resolver = replace(base_index.resolver, known_symbols=class_index.classes_by_symbol, unique_symbols_by_name=class_index.unique_symbols_by_name, unique_symbols_by_suffix=class_index.unique_symbols_by_suffix, import_aliases_by_module_name=updated_aliases)
+                        built_inc = cls(resolver, proj_tuple, base_index.extra_part_names_by_tail)
+                        projected_parts = cls._project_part_index(base_index, proj_tuple, changed, old_changed, removed)
                         if projected_parts is not None:
                             built_inc._projections_by_part_slot[0] = projected_parts
                         return built_inc
-
         scoped = CompactClassReferenceResolver.from_index(proj_tuple, class_index)
-        script_aliases = {
-            script.module_name: dict(script.import_aliases)
-            for projection in proj_tuple
-            for script in projection.script_scopes
-        }
-        resolver = (
-            replace(
-                scoped,
-                import_aliases_by_module_name={
-                    **scoped.import_aliases_by_module_name,
-                    **script_aliases,
-                },
-            )
-            if script_aliases
-            else scoped
-        )
+        script_aliases = {script.module_name: dict(script.import_aliases) for projection in proj_tuple for script in projection.script_scopes}
+        resolver = replace(scoped, import_aliases_by_module_name={**scoped.import_aliases_by_module_name, **script_aliases}) if script_aliases else scoped
         import_aliases_by_module = resolver.import_aliases_by_module_name
         reexport_tail: dict[str, str] = {}
         extra_by_tail: dict[str, list[str]] = defaultdict(list)
@@ -739,26 +453,16 @@ class ClassUseIndex:
             for local_name, alias_target in aliases.items():
                 tail = reexport_tail.get(alias_target)
                 if tail is None:
-                    resolved = followed_reexports(
-                        alias_target,
-                        import_aliases_by_module,
-                    )
+                    resolved = followed_reexports(alias_target, import_aliases_by_module)
                     if resolved != alias_target:
-                        reexport_modules.add(alias_target.rpartition(".")[0])
+                        reexport_modules.add(alias_target.rpartition('.')[0])
                         reexport_modules.add(module_name)
-                    tail = resolved.rpartition(".")[2]
+                    tail = resolved.rpartition('.')[2]
                     reexport_tail[alias_target] = tail
                 if tail != local_name:
                     extra_by_tail[tail].append(local_name)
                     reexport_modules.add(module_name)
-        built = cls(
-            resolver,
-            proj_tuple,
-            {
-                tail: tuple(dict.fromkeys(names))
-                for tail, names in extra_by_tail.items()
-            },
-        )
+        built = cls(resolver, proj_tuple, {tail: tuple(dict.fromkeys(names)) for tail, names in extra_by_tail.items()})
         if ScanCache.active() is not None:
             slot = _base_class_use_index_slot()
             if slot[0] is None:
@@ -980,9 +684,8 @@ class ClassUseIndex:
         return frozenset(self.consumer_locations(indexed_class))
 
 
-def _location(indexed_class: CompactIndexedClass, line: int | None = None, member: str | None = None) -> SourceLocation:
-    symbol = indexed_class.qualname if member is None else f"{indexed_class.qualname}.{member}"
-    return SourceLocation(indexed_class.file_path, indexed_class.line if line is None else line, symbol)
+def _location(indexed_class: CompactIndexedClass, line: int | None=None, member: str | None=None) -> SourceLocation:
+    return SourceLocation(indexed_class.file_path, indexed_class.line if line is None else line, indexed_class.qualname if member is None else f'{indexed_class.qualname}.{member}')
 
 
 def _shared_locations(shared: SharedClassBodyDeclaration) -> tuple[SourceLocation, SourceLocation]:
@@ -1009,27 +712,19 @@ _TYPED_DICT_BASES = frozenset(("typing.TypedDict", "typing_extensions.TypedDict"
 _NAMED_TUPLE_BASES = frozenset(("typing.NamedTuple",))
 
 
-def _literal_tags(
-    indexed_class: CompactIndexedClass, import_aliases: Mapping[str, str]
-) -> tuple[tuple[str, int, str], ...]:
+def _literal_tags(indexed_class: CompactIndexedClass, import_aliases: Mapping[str, str]) -> tuple[tuple[str, int, str], ...]:
     """Fields typed as one literal and defaulting to it: a tag that names the class."""
-
     tags = []
     for member in indexed_class.direct_member_declarations:
         if member.annotation_expression is None or member.value.constant_string is None:
             continue
-        annotation = ast.parse(member.annotation_expression, mode="eval").body
-        if not (
-            isinstance(annotation, ast.Subscript)
-            and isinstance(annotation.slice, ast.Constant)
-            and annotation.slice.value == member.value.constant_string
-        ):
+        annotation = ast.parse(member.annotation_expression, mode='eval').body
+        if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.slice, ast.Constant) and (annotation.slice.value == member.value.constant_string)):
             continue
         parts = ExpressionReference.decoded(annotation.value).attribute_chain
         if parts is None:
             continue
-        qualified = ".".join((import_aliases.get(parts[0], parts[0]), *parts[1:]))
-        if qualified in LITERAL_FORMS:
+        if '.'.join((import_aliases.get(parts[0], parts[0]), *parts[1:])) in LITERAL_FORMS:
             tags.append((member.name, member.line, member.value.constant_string))
     return tuple(tags)
 
@@ -1037,11 +732,8 @@ def _literal_tags(
 def top_subpackage(module_name: str) -> str:
     """Return the two-segment subpackage (`pkg.sub`) for nested modules, or the
     root package for top-level modules (`pkg.mod` -> `pkg`)."""
-
-    parts = module_name.split(".")
-    if len(parts) >= 3:
-        return f"{parts[0]}.{parts[1]}"
-    return parts[0]
+    parts = module_name.split('.')
+    return f'{parts[0]}.{parts[1]}' if len(parts) >= 3 else parts[0]
 
 
 @dataclass(frozen=True)
@@ -1067,23 +759,9 @@ class ClassOverlapCandidate(ScoredByReceipts):
     @property
     def python_forbids_inheritance(self) -> bool:
         """Whether Python's own class-creation rules forbid every inheritance repair
-        on this rung (opposite dataclass frozenness on a field-bearing block, or
-        mixing TypedDict/NamedTuple with a regular/dataclass class)."""
-
-        if self.repairs:
-            return False
-        if not any(
-            receipt.kind is OverlapReceiptKind.DIFFERENT_CONSTRUCTION
-            for receipt in self.refusals
-        ):
-            return False
-        if self.has_incompatible_base_regime:
-            return True
-        frozennesses = {
-            indexed.dataclass_declaration.frozenness
-            for indexed in (self.owner, *self.restating_classes)
-        }
-        return {DataclassFrozenness.FROZEN, DataclassFrozenness.MUTABLE} <= frozennesses
+                    on this rung (opposite dataclass frozenness on a field-bearing block, or
+                    mixing TypedDict/NamedTuple with a regular/dataclass class)."""
+        return False if self.repairs or not any((receipt.kind is OverlapReceiptKind.DIFFERENT_CONSTRUCTION for receipt in self.refusals)) else True if self.has_incompatible_base_regime else {DataclassFrozenness.FROZEN, DataclassFrozenness.MUTABLE} <= {indexed.dataclass_declaration.frozenness for indexed in (self.owner, *self.restating_classes)}
 
     @property
     def rungs(self) -> tuple[ClassOverlapCandidate, ...]:
@@ -1094,19 +772,10 @@ class ClassOverlapCandidate(ScoredByReceipts):
     @property
     def is_disconnected_package_coincidence(self) -> bool:
         """Whether this overlap pair sits in disconnected subpackages with no
-        shared family, no shared consumer, and zero shared concrete methods
-        (a coincidental attribute spelling that must not incentivize cross-package
-        imports)."""
-
-        if not any(
-            receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES
-            for receipt in self.refusals
-        ):
-            return False
-        return not any(
-            shared.kind.is_concrete_method
-            for shared in self.overlap.shared
-        )
+            shared family, no shared consumer, and zero shared concrete methods
+            (a coincidental attribute spelling that must not incentivize cross-package
+            imports)."""
+        return False if not any((receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES for receipt in self.refusals)) else not any((shared.kind.is_concrete_method for shared in self.overlap.shared))
 
     @property
     def is_uncertified_concept_score(self) -> bool:
@@ -1118,18 +787,9 @@ class ClassOverlapCandidate(ScoredByReceipts):
     @property
     def is_inherited_spelling_coincidence(self) -> bool:
         """Whether an overlap across separate families with no shared consumer
-        and no shared concrete method rests on at most one directly declared
-        name plus inherited base/framework attributes."""
-
-        if len(self.owned_shared_names) > 1:
-            return False
-        if any(shared.kind.is_concrete_method for shared in self.overlap.shared):
-            return False
-        return not any(
-            receipt.kind
-            in (OverlapReceiptKind.SAME_FAMILY, OverlapReceiptKind.SHARED_CONSUMER)
-            for receipt in self.receipts
-        )
+            and no shared concrete method rests on at most one directly declared
+            name plus inherited base/framework attributes."""
+        return False if len(self.owned_shared_names) > 1 or any((shared.kind.is_concrete_method for shared in self.overlap.shared)) else not any((receipt.kind in (OverlapReceiptKind.SAME_FAMILY, OverlapReceiptKind.SHARED_CONSUMER) for receipt in self.receipts))
 
     def append_if_reportable(
         self, out: list[ClassOverlapCandidate]
@@ -1148,23 +808,11 @@ class ClassOverlapCandidate(ScoredByReceipts):
     @property
     def repairs(self) -> bool:
         """Whether this rung is a repair. No owner moves a block one of whose
-        names the classes declare differently or across unrelated packages without
-        an explicit owner pick; otherwise a move with owners to choose from repairs
-        when one of them is permitted, possibly once built by keyword, and any
-        other move when the verdict is."""
-
-        if any(
-            receipt.kind
-            in (
-                OverlapReceiptKind.DECLARATION_DIFFERS,
-                OverlapReceiptKind.UNRELATED_PACKAGES,
-            )
-            for receipt in self.refusals
-        ):
-            return False
-        if self.owner_candidates:
-            return any(owner.permitted or owner.keyword_cure for owner in self.owner_candidates)
-        return self.permitted
+            names the classes declare differently or across unrelated packages without
+            an explicit owner pick; otherwise a move with owners to choose from repairs
+            when one of them is permitted, possibly once built by keyword, and any
+            other move when the verdict is."""
+        return False if any((receipt.kind in (OverlapReceiptKind.DECLARATION_DIFFERS, OverlapReceiptKind.UNRELATED_PACKAGES) for receipt in self.refusals)) else any((owner.permitted or owner.keyword_cure for owner in self.owner_candidates)) if self.owner_candidates else self.permitted
 
     def ending_with(self, rung: ClassOverlapCandidate) -> ClassOverlapCandidate:
         """This ladder with `rung` below its lowest rung."""
@@ -1268,37 +916,16 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
     def plan_class_names(self) -> tuple[str, ...]:
         return (self.owner_symbol, *self.restating_symbols)
 
-    def owner_pick_template_defaults(
-        self,
-        authority_evidence: SourceLocation | None,
-    ) -> tuple[str, str, list[dict[str, object]]]:
-        del authority_evidence
-        permitted = [
-            cand
-            for cand in self.owner_candidates
-            if cand.permitted or cand.keyword_cure
-        ]
-        ranked_candidates = sorted(
-            permitted or list(self.owner_candidates),
-            key=lambda cand: cand.confidence,
-            reverse=True,
-        )
-        owner = ""
-        because = ""
+    def owner_pick_template_defaults(self, authority_evidence: SourceLocation | None) -> tuple[str, str, list[dict[str, object]]]:
+        permitted = [cand for cand in self.owner_candidates if cand.permitted or cand.keyword_cure]
+        ranked_candidates = sorted(permitted or list(self.owner_candidates), key=lambda cand: cand.confidence, reverse=True)
+        owner = ''
+        because = ''
         if ranked_candidates:
             top = ranked_candidates[0]
             owner = top.candidate_id
-            because = top.receipts[0].kind if top.receipts else ""
-        candidates: list[dict[str, object]] = [
-            {
-                "candidate_id": cand.candidate_id,
-                "confidence": cand.confidence,
-                "permitted": cand.permitted,
-                "receipt_kinds": [r.kind for r in cand.receipts],
-            }
-            for cand in ranked_candidates
-        ]
-        return (owner, because, candidates)
+            because = top.receipts[0].kind if top.receipts else ''
+        return (owner, because, [{'candidate_id': cand.candidate_id, 'confidence': cand.confidence, 'permitted': cand.permitted, 'receipt_kinds': [r.kind for r in cand.receipts]} for cand in ranked_candidates])
 
     def finding_identity(
         self, summary: str, evidence: tuple[SourceLocation, ...]
@@ -1318,21 +945,10 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         """Stable diff key across shrinking shared blocks and move shifts."""
-
-        pair = (
-            tuple(sorted(self.restating_symbols))
-            if self.shape is ClassOverlapShape.MISSING_MIXIN and len(self.restating_symbols) >= 2
-            else tuple(sorted((self.owner_symbol, *self.restating_symbols)))
-        )
-        return (finding.detector_id, ",".join(pair))
+        return (finding.detector_id, ','.join(tuple(sorted(self.restating_symbols)) if self.shape is ClassOverlapShape.MISSING_MIXIN and len(self.restating_symbols) >= 2 else tuple(sorted((self.owner_symbol, *self.restating_symbols)))))
 
     def regressed_against(self, base: FindingMetrics) -> bool:
-        if not isinstance(base, ClassOverlapMetrics):
-            return False
-        return not (
-            frozenset(self.shared_declaration_names)
-            <= frozenset(base.shared_declaration_names)
-        )
+        return False if not isinstance(base, ClassOverlapMetrics) else not frozenset(self.shared_declaration_names) <= frozenset(base.shared_declaration_names)
 
     plan_field_names = AliasProperty[tuple[str, ...]]("shared_declaration_names")
 
@@ -1420,70 +1036,36 @@ class ClassOverlapVerdicts(DeclaredC3):
                     self._try_project_holders(index, base_verdicts)
         return index
 
-    def _try_project_holders(
-        self,
-        index: ClassBodyIndex,
-        base_verdicts: ClassOverlapVerdicts,
-    ) -> tuple[
-        tuple[CompactModuleClassProjection, ...],
-        tuple[CompactModuleClassProjection, ...],
-        tuple[CompactModuleClassProjection, ...],
-        set[ClassBodyDeclarationIdentity],
-        bool,
-    ] | None:
+    def _try_project_holders(self, index: ClassBodyIndex, base_verdicts: ClassOverlapVerdicts) -> tuple[tuple[CompactModuleClassProjection, ...], tuple[CompactModuleClassProjection, ...], tuple[CompactModuleClassProjection, ...], set[ClassBodyDeclarationIdentity], bool] | None:
         """Project ``holders`` incrementally from ``base_verdicts`` when only a
-        small set of modules changed without star imports or wrapper edits."""
-
-        cached_delta = self.__dict__.get("_projected_holders_delta")
+            small set of modules changed without star imports or wrapper edits."""
+        cached_delta = self.__dict__.get('_projected_holders_delta')
         if cached_delta is not None:
             return cached_delta
-        if any(p.star_import_origins for p in self.projections) or any(
-            p.star_import_origins for p in base_verdicts.projections
-        ):
+        if any((p.star_import_origins for p in self.projections)) or any((p.star_import_origins for p in base_verdicts.projections)):
             return None
         base_by_path = {p.file_path: p for p in base_verdicts.projections}
         cur_by_path = {p.file_path: p for p in self.projections}
-        changed_projs = tuple(
-            p for p in self.projections if base_by_path.get(p.file_path) is not p
-        )
-        removed_projs = tuple(
-            p for path, p in base_by_path.items() if path not in cur_by_path
-        )
+        changed_projs = tuple((p for p in self.projections if base_by_path.get(p.file_path) is not p))
+        removed_projs = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
         if len(changed_projs) + len(removed_projs) > 64:
             return None
-        old_changed = tuple(
-            base_by_path[p.file_path]
-            for p in changed_projs
-            if p.file_path in base_by_path
-        )
-        old_wrappers = tuple(
-            w for p in (*old_changed, *removed_projs) for w in p.field_declaration_wrappers
-        )
-        new_wrappers = tuple(
-            w for p in changed_projs for w in p.field_declaration_wrappers
-        )
-        old_constants = tuple(
-            c for p in (*old_changed, *removed_projs) for c in p.field_declaration_constants
-        )
-        new_constants = tuple(
-            c for p in changed_projs for c in p.field_declaration_constants
-        )
+        old_changed = tuple((base_by_path[p.file_path] for p in changed_projs if p.file_path in base_by_path))
+        old_wrappers = tuple((w for p in (*old_changed, *removed_projs) for w in p.field_declaration_wrappers))
+        new_wrappers = tuple((w for p in changed_projs for w in p.field_declaration_wrappers))
+        old_constants = tuple((c for p in (*old_changed, *removed_projs) for c in p.field_declaration_constants))
+        new_constants = tuple((c for p in changed_projs for c in p.field_declaration_constants))
         if old_wrappers != new_wrappers or old_constants != new_constants:
             return None
-        if not changed_projs and not removed_projs:
-            index.__dict__["holders"] = base_verdicts.bodies.holders
+        if not changed_projs and (not removed_projs):
+            index.__dict__['holders'] = base_verdicts.bodies.holders
             delta = (changed_projs, old_changed, removed_projs, set(), False)
-            self.__dict__["_projected_holders_delta"] = delta
+            self.__dict__['_projected_holders_delta'] = delta
             return delta
-
-        old_symbols = {
-            c.symbol for p in (*old_changed, *removed_projs) for c in p.classes
-        }
+        old_symbols = {c.symbol for p in (*old_changed, *removed_projs) for c in p.classes}
         new_symbols = {c.symbol for p in changed_projs for c in p.classes}
         base_holders = base_verdicts.bodies.holders
-        holders_dict: dict[ClassBodyDeclarationIdentity, tuple[str, ...]] = dict(
-            base_holders
-        )
+        holders_dict: dict[ClassBodyDeclarationIdentity, tuple[str, ...]] = dict(base_holders)
         touched_idents: dict[ClassBodyDeclarationIdentity, list[str]] = {}
         for sym in old_symbols | new_symbols:
             old_idents: set[ClassBodyDeclarationIdentity] = set()
@@ -1513,23 +1095,15 @@ class ClassOverlapVerdicts(DeclaredC3):
         limit = index.holder_limit
         any_crossed_limit = False
         for ident, bucket in touched_idents.items():
-            old_len = len(base_holders.get(ident, ()))
-            new_len = len(bucket)
-            if (old_len <= limit) != (new_len <= limit):
+            if (len(base_holders.get(ident, ())) <= limit) != (len(bucket) <= limit):
                 any_crossed_limit = True
             if bucket:
                 holders_dict[ident] = tuple(sorted(bucket))
             else:
                 holders_dict.pop(ident, None)
-        index.__dict__["holders"] = holders_dict
-        delta = (
-            changed_projs,
-            old_changed,
-            removed_projs,
-            set(touched_idents),
-            any_crossed_limit,
-        )
-        self.__dict__["_projected_holders_delta"] = delta
+        index.__dict__['holders'] = holders_dict
+        delta = (changed_projs, old_changed, removed_projs, set(touched_idents), any_crossed_limit)
+        self.__dict__['_projected_holders_delta'] = delta
         return delta
 
     @cached_property
@@ -2687,184 +2261,78 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         return self.class_index.class_for(indexed_class.symbol) or indexed_class
 
-    def verdict(
-        self, overlap: ClassBodyOverlap, floor: ReportingFloor = REPORTED
-    ) -> ClassOverlapCandidate | None:
+    def verdict(self, overlap: ClassBodyOverlap, floor: ReportingFloor=REPORTED) -> ClassOverlapCandidate | None:
         """The ladder over the whole block; when none of its rungs is a repair,
-        that ladder ends with the one over the largest part of the block that is:
-        first the names both classes declare the same way, where an owner can
-        hoist one a class inherits; then those each class declares itself; then
-        those of them that are not fields, which a plain mixin takes with no
-        dataclass to agree on. The rest stays declared in each class (paper1
-        Thm 4.8 on the part)."""
-
+            that ladder ends with the one over the largest part of the block that is:
+            first the names both classes declare the same way, where an owner can
+            hoist one a class inherits; then those each class declares itself; then
+            those of them that are not fields, which a plain mixin takes with no
+            dataclass to agree on. The rest stays declared in each class (paper1
+            Thm 4.8 on the part)."""
         ladder = self.ladder(overlap, floor)
         if ladder is None or ladder.rungs[-1].repairs:
             return ladder
         agreeing = overlap.agreeing_names
-        parts = (
-            overlap.matching_names,
-            agreeing,
-            frozenset(shared.name for shared in overlap.shared if shared.name in agreeing and not shared.kind.is_field),
-        )
-        tried: set[frozenset[str]] = {frozenset(shared.name for shared in overlap.shared)}
+        parts = (overlap.matching_names, agreeing, frozenset((shared.name for shared in overlap.shared if shared.name in agreeing and (not shared.kind.is_field))))
+        tried: set[frozenset[str]] = {frozenset((shared.name for shared in overlap.shared))}
         for part in parts:
             if not part or part in tried:
                 continue
             tried.add(part)
-            # The whole block already passed the floor as one concept; the part
-            # needs no weight of its own, but one name alone is no shared block.
-            below = self.ladder(
-                self.declaring(overlap, part).restricted(part),
-                replace(
-                    floor,
-                    weight=NO_FLOOR.weight,
-                    declarations=min(floor.declarations, PART_DECLARATIONS),
-                ),
-            )
+            below = self.ladder(self.declaring(overlap, part).restricted(part), replace(floor, weight=NO_FLOOR.weight, declarations=min(floor.declarations, PART_DECLARATIONS)))
             if below is None or not below.rungs[-1].repairs:
                 continue
             lowest = ladder.rungs[-1]
-            refusals = tuple(
-                {
-                    receipt.detail: receipt
-                    for receipt in (
-                        *lowest.refusals,
-                        *(receipt for owner in lowest.owner_candidates for receipt in owner.refusals),
-                    )
-                }.values()
-            )
-            withheld = sorted(frozenset(shared.name for shared in overlap.shared) - part)
-            note = Receipt(
-                OverlapReceiptKind.STRONGER_MOVE_NEEDS,
-                "the whole block would need: "
-                + "; ".join(receipt.detail for receipt in refusals)
-                + f", so the repair moves {', '.join(f'`{name}`' for name in sorted(part))} "
-                + f"and each class keeps {', '.join(f'`{name}`' for name in withheld)}",
-                tuple(location for receipt in refusals for location in receipt.evidence),
-            )
-            return ladder.ending_with(replace(below, receipts=(*below.receipts, note)))
+            refusals = tuple({receipt.detail: receipt for receipt in (*lowest.refusals, *(receipt for owner in lowest.owner_candidates for receipt in owner.refusals))}.values())
+            withheld = sorted(frozenset((shared.name for shared in overlap.shared)) - part)
+            return ladder.ending_with(replace(below, receipts=(*below.receipts, Receipt(OverlapReceiptKind.STRONGER_MOVE_NEEDS, 'the whole block would need: ' + '; '.join((receipt.detail for receipt in refusals)) + f", so the repair moves {', '.join((f'`{name}`' for name in sorted(part)))} " + f"and each class keeps {', '.join((f'`{name}`' for name in withheld))}", tuple((location for receipt in refusals for location in receipt.evidence))))))
         return ladder
 
     def declaring(self, overlap: ClassBodyOverlap, names: frozenset[str]) -> ClassBodyOverlap:
         """The overlap of the two classes that declare `names` themselves: this
-        one, or, when one class inherits every one of them from one ancestor,
-        the other class beside that ancestor, whose repair its heir inherits."""
-
-        owners = frozenset(
-            (shared.first_owner.symbol, shared.second_owner.symbol)
-            for shared in overlap.shared
-            if shared.name in names
-        )
+            one, or, when one class inherits every one of them from one ancestor,
+            the other class beside that ancestor, whose repair its heir inherits."""
+        owners = frozenset(((shared.first_owner.symbol, shared.second_owner.symbol) for shared in overlap.shared if shared.name in names))
         if len(owners) != 1:
             return overlap
-        ((first, second),) = owners
-        if (first, second) == (overlap.first.symbol, overlap.second.symbol):
-            return overlap
-        return self.bodies.overlap(first, second)
+        (first, second), = owners
+        return overlap if (first, second) == (overlap.first.symbol, overlap.second.symbol) else self.bodies.overlap(first, second)
 
-    def ladder(
-        self, overlap: ClassBodyOverlap, floor: ReportingFloor = REPORTED
-    ) -> ClassOverlapCandidate | None:
+    def ladder(self, overlap: ClassBodyOverlap, floor: ReportingFloor=REPORTED) -> ClassOverlapCandidate | None:
         """The verdict on this block, with the extraction below a move only its
-        own guards refuse."""
-
-        if (
-            not overlap.first_is_contained
-            and not overlap.second_is_contained
-            and len(overlap.shared) < floor.declarations
-        ):
+            own guards refuse."""
+        if not overlap.first_is_contained and (not overlap.second_is_contained) and (len(overlap.shared) < floor.declarations):
             return None
-        first, second = self.resolved(overlap.first), self.resolved(overlap.second)
-        if second.symbol in self.class_index.ancestor_symbols(
-            first.symbol
-        ) or first.symbol in self.class_index.ancestor_symbols(second.symbol):
+        first, second = (self.resolved(overlap.first), self.resolved(overlap.second))
+        if second.symbol in self.class_index.ancestor_symbols(first.symbol) or first.symbol in self.class_index.ancestor_symbols(second.symbol):
             return None
-        members = frozenset(
-            (*first.direct_enum_member_names, *second.direct_enum_member_names)
-        )
+        members = frozenset((*first.direct_enum_member_names, *second.direct_enum_member_names))
         axis = self.family_axis_names(first, second, overlap)
-        extractable = tuple(
-            shared
-            for shared in overlap.shared
-            if shared.name not in members and shared.name not in axis
-        )
-        shared_receipts = tuple(
-            Receipt(
-                shared.kind.shared_receipt,
-                shared.receipt_text,
-                _shared_locations(shared),
-            )
-            for shared in extractable
-        )
-        differing_receipts = tuple(
-            Receipt(
-                OverlapReceiptKind.DECLARATION_DIFFERS,
-                f"`{shared.name}` is declared differently in each class: one "
-                "declaration cannot serve both, so the repair keeps each declaration",
-                _shared_locations(shared),
-            )
-            for shared in extractable
-            if shared.declaration_differs
-        )
-        axis_receipts = tuple(
-            Receipt(
-                OverlapReceiptKind.FAMILY_AXIS_VALUE,
-                f"`{shared.name}` is equal here but `{axis[shared.name]}` answers "
-                "it differently: a row of the family's value table, not a shared block",
-                _shared_locations(shared),
-            )
-            for shared in overlap.shared
-            if shared.name in axis
-        )
-        if sum(receipt.weight for receipt in shared_receipts) < floor.weight:
+        extractable = tuple((shared for shared in overlap.shared if shared.name not in members and shared.name not in axis))
+        shared_receipts = tuple((Receipt(shared.kind.shared_receipt, shared.receipt_text, _shared_locations(shared)) for shared in extractable))
+        differing_receipts = tuple((Receipt(OverlapReceiptKind.DECLARATION_DIFFERS, f'`{shared.name}` is declared differently in each class: one declaration cannot serve both, so the repair keeps each declaration', _shared_locations(shared)) for shared in extractable if shared.declaration_differs))
+        axis_receipts = tuple((Receipt(OverlapReceiptKind.FAMILY_AXIS_VALUE, f"`{shared.name}` is equal here but `{axis[shared.name]}` answers it differently: a row of the family's value table, not a shared block", _shared_locations(shared)) for shared in overlap.shared if shared.name in axis))
+        if sum((receipt.weight for receipt in shared_receipts)) < floor.weight:
             return None
         if not members and (overlap.first_is_contained or overlap.second_is_contained):
             shape = ClassOverlapShape.DUPLICATE_CLASS
             owner, restating = self._owner_and_restating(overlap)
-            move = (
-                DeleteAndRedirect
-                if overlap.first_is_contained
-                and overlap.second_is_contained
-                and owner.base_resolution_is_complete
-                and restating.base_resolution_is_complete
-                and set(restating.resolved_base_symbols)
-                <= set(owner.resolved_base_symbols)
-                and _construction(owner) == _construction(restating)
-                else ComposeExisting
-            )
+            move = DeleteAndRedirect if overlap.first_is_contained and overlap.second_is_contained and owner.base_resolution_is_complete and restating.base_resolution_is_complete and (set(restating.resolved_base_symbols) <= set(owner.resolved_base_symbols)) and (_construction(owner) == _construction(restating)) else ComposeExisting
             co_restating = None
         elif len(extractable) >= floor.declarations:
             shape = ClassOverlapShape.MISSING_MIXIN
             existing = self.existing_owner(first, second, extractable)
             if existing is not None:
-                owner, restating, co_restating = existing, first, second
+                owner, restating, co_restating = (existing, first, second)
                 move = ComposeExisting
             else:
                 owner, restating = self._ordered_by_dependency(first, second)
                 co_restating = None
-                move = (
-                    PromoteToSharedBase
-                    if self.sole_shared_base(
-                        first, second, tuple(shared.name for shared in extractable)
-                    )
-                    is not None
-                    else ExtractMixin
-                )
+                move = PromoteToSharedBase if self.sole_shared_base(first, second, tuple((shared.name for shared in extractable))) is not None else ExtractMixin
         else:
             return None
-        judged = self._candidate(
-            overlap,
-            shape,
-            floor.judged_repair(PairRepair(move, owner, restating, co_restating), first, second),
-            extractable,
-            members,
-            shared_receipts,
-            (*axis_receipts, *differing_receipts),
-        )
-        if judged.permitted or judged.keyword_cure:
-            return judged
-        return judged.move.finish_ladder_candidate(judged, overlap, shape, extractable, members, shared_receipts, self, first, second, axis_receipts, differing_receipts)
+        judged = self._candidate(overlap, shape, floor.judged_repair(PairRepair(move, owner, restating, co_restating), first, second), extractable, members, shared_receipts, (*axis_receipts, *differing_receipts))
+        return judged if judged.permitted or judged.keyword_cure else judged.move.finish_ladder_candidate(judged, overlap, shape, extractable, members, shared_receipts, self, first, second, axis_receipts, differing_receipts)
 
     def _candidate(
         self,
@@ -3032,36 +2500,18 @@ class ClassOverlapVerdicts(DeclaredC3):
             }
         )
 
-    def owner_question(
-        self,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-        block: tuple[str, ...],
-        weights: Mapping[str, float],
-    ) -> BlockOwnerQuestion:
+    def owner_question(self, first: CompactIndexedClass, second: CompactIndexedClass, block: tuple[str, ...], weights: Mapping[str, float]) -> BlockOwnerQuestion:
         """Where the block `first` and `second` share could live; `first`'s
-        declarations are the block's identities."""
-
-        block_declarations = {
-            name: self.declaration(first.symbol, name).require_proved(
-                f"`{first.qualname}.{name}`"
-            )
-            for name in block
-        }
-        identities = {
-            name: declaration.identity for name, declaration in block_declarations.items()
-        }
+            declarations are the block's identities."""
+        block_declarations = {name: self.declaration(first.symbol, name).require_proved(f'`{first.qualname}.{name}`') for name in block}
+        identities = {name: declaration.identity for name, declaration in block_declarations.items()}
 
         def own_holders_of(name: str) -> frozenset[str]:
             return frozenset(self.bodies.holders.get(identities[name], ()))
 
         def holders_of(name: str) -> frozenset[str]:
             holders = self.bodies.holders.get(identities[name], ())
-            return frozenset(
-                symbol
-                for holder in holders
-                for symbol in (holder, *self.class_index.descendant_symbols(holder))
-            )
+            return frozenset((symbol for holder in holders for symbol in (holder, *self.class_index.descendant_symbols(holder))))
 
         def declares_differently(symbol: str, name: str) -> bool:
             for declaring in (symbol, *self.class_index.ancestor_symbols(symbol)):
@@ -3073,70 +2523,16 @@ class ClassOverlapVerdicts(DeclaredC3):
             return False
 
         def declared_names(symbol: str) -> frozenset[str]:
-            return frozenset(
-                name
-                for declaring in (symbol, *self.class_index.ancestor_symbols(symbol))
-                if declaring in self.bodies.classes_by_symbol
-                for name in self.bodies.declarations_of(declaring)
-            )
+            return frozenset((name for declaring in (symbol, *self.class_index.ancestor_symbols(symbol)) if declaring in self.bodies.classes_by_symbol for name in self.bodies.declarations_of(declaring)))
 
-        def constructions_of(symbol: str, positional: bool = False) -> tuple[SourceLocation, ...]:
+        def constructions_of(symbol: str, positional: bool=False) -> tuple[SourceLocation, ...]:
             indexed_class = self.class_index.class_for(symbol)
-            if indexed_class is None:
-                return ()
-            return tuple(
-                use.location
-                for use in self.uses.constructions_of(indexed_class, positional=positional)
-            )
+            return () if indexed_class is None else tuple((use.location for use in self.uses.constructions_of(indexed_class, positional=positional)))
 
         def copies_of(symbol: str) -> tuple[tuple[SourceLocation, tuple[str, ...]], ...]:
             indexed_class = self.class_index.class_for(symbol)
-            if indexed_class is None:
-                return ()
-            return tuple(
-                (use.location, use.reference.copied_fields)
-                for use in self.uses.uses_for(indexed_class.symbol)
-                if use.role is ClassReferenceRole.CONSTRUCTION
-                and use.reference.copied_fields
-            )
-
-        return BlockOwnerQuestion(
-            first=first,
-            second=second,
-            block=block,
-            weights=weights,
-            copies_of=copies_of,
-            holders_of=holders_of,
-            own_holders_of=own_holders_of,
-            declared_names=declared_names,
-            required_fields=frozenset(
-                name
-                for name in block
-                if block_declarations[name].kind is ClassBodyDeclarationKind.FIELD
-            ),
-            block_fields=(
-                self.block_fields(first.symbol, block)
-                | self.block_fields(second.symbol, block)
-            ),
-            copyable_block_fields=(
-                self.copyable_block_fields(first.symbol, block)
-                | self.copyable_block_fields(second.symbol, block)
-            ),
-            constructions_of=constructions_of,
-            positional_constructions_of=lambda symbol: constructions_of(
-                symbol, positional=True
-            ),
-            same_construction=lambda one, other: self.construction_kept(one, other, block),
-            declares_differently=declares_differently,
-            class_for=self.class_index.class_for,
-            ancestors_of=self.class_index.ancestor_symbols,
-            descendants_of=self.class_index.descendant_symbols,
-            consumers_of=self.uses.consumers_of,
-            use_locations=self.uses.consumer_locations,
-            imports=self.module_imports,
-            field_order_read=self.field_order_reads.read_of,
-            base_regime=self._base_regime_compatibility(first, second),
-        )
+            return () if indexed_class is None else tuple(((use.location, use.reference.copied_fields) for use in self.uses.uses_for(indexed_class.symbol) if use.role is ClassReferenceRole.CONSTRUCTION and use.reference.copied_fields))
+        return BlockOwnerQuestion(first=first, second=second, block=block, weights=weights, copies_of=copies_of, holders_of=holders_of, own_holders_of=own_holders_of, declared_names=declared_names, required_fields=frozenset((name for name in block if block_declarations[name].kind is ClassBodyDeclarationKind.FIELD)), block_fields=self.block_fields(first.symbol, block) | self.block_fields(second.symbol, block), copyable_block_fields=self.copyable_block_fields(first.symbol, block) | self.copyable_block_fields(second.symbol, block), constructions_of=constructions_of, positional_constructions_of=lambda symbol: constructions_of(symbol, positional=True), same_construction=lambda one, other: self.construction_kept(one, other, block), declares_differently=declares_differently, class_for=self.class_index.class_for, ancestors_of=self.class_index.ancestor_symbols, descendants_of=self.class_index.descendant_symbols, consumers_of=self.uses.consumers_of, use_locations=self.uses.consumer_locations, imports=self.module_imports, field_order_read=self.field_order_reads.read_of, base_regime=self._base_regime_compatibility(first, second))
 
     def existing_owner(
         self,
@@ -3288,28 +2684,21 @@ class ClassOverlapVerdicts(DeclaredC3):
                     break
         return axis
 
-    def sole_shared_base(
-        self,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-        block: Sequence[str] = (),
-    ) -> CompactIndexedClass | None:
+    def sole_shared_base(self, first: CompactIndexedClass, second: CompactIndexedClass, block: Sequence[str]=()) -> CompactIndexedClass | None:
         """A scanned direct base of both whose only direct children are these two.
 
-        When both classes share more than one sole direct base (for example a
-        plain method mixin alongside a shared `@dataclass` base), prefer a base
-        that does not already bind a name in `block` and matches whether `block`
-        carries dataclass fields.
-        """
-
+            When both classes share more than one sole direct base (for example a
+            plain method mixin alongside a shared `@dataclass` base), prefer a base
+            that does not already bind a name in `block` and matches whether `block`
+            carries dataclass fields.
+            """
         common = set(first.resolved_base_symbols) & set(second.resolved_base_symbols)
         candidates: list[CompactIndexedClass] = []
         for symbol in sorted(common):
             base = self.class_index.class_for(symbol)
             if base is None:
                 continue
-            children = set(self.class_index.children_by_symbol.get(symbol, ()))
-            if children == {first.symbol, second.symbol}:
+            if set(self.class_index.children_by_symbol.get(symbol, ())) == {first.symbol, second.symbol}:
                 candidates.append(base)
         if not candidates:
             return None
@@ -3320,114 +2709,35 @@ class ClassOverlapVerdicts(DeclaredC3):
         target_runtime = first.dataclass_declaration.runtime_declaration
 
         def rank(base: CompactIndexedClass) -> tuple[int, int, int, str]:
-            already_binds = int(
-                not block_names.isdisjoint(self.bodies.declarations_of(base.symbol))
-            )
+            already_binds = int(not block_names.isdisjoint(self.bodies.declarations_of(base.symbol)))
             if needs_dataclass_fields:
-                dataclass_mismatch = int(
-                    not base.dataclass_declaration.generates_construction
-                    or base.dataclass_declaration.runtime_declaration != target_runtime
-                )
-                frozen_mismatch = int(
-                    not DataclassFrozenness.agree(
-                        (
-                            base.dataclass_declaration.frozenness,
-                            first.dataclass_declaration.frozenness,
-                            second.dataclass_declaration.frozenness,
-                        )
-                    )
-                )
+                dataclass_mismatch = int(not base.dataclass_declaration.generates_construction or base.dataclass_declaration.runtime_declaration != target_runtime)
+                frozen_mismatch = int(not DataclassFrozenness.agree((base.dataclass_declaration.frozenness, first.dataclass_declaration.frozenness, second.dataclass_declaration.frozenness)))
             else:
                 dataclass_mismatch = int(base.dataclass_declaration.generates_construction)
                 frozen_mismatch = 0
             return (already_binds, dataclass_mismatch, frozen_mismatch, base.symbol)
-
         return min(candidates, key=rank)
 
-    def _owner_and_restating(
-        self, overlap: ClassBodyOverlap
-    ) -> tuple[CompactIndexedClass, CompactIndexedClass]:
+    def _owner_and_restating(self, overlap: ClassBodyOverlap) -> tuple[CompactIndexedClass, CompactIndexedClass]:
         """The contained body owns the block; between equal bodies, the one with fewer bases."""
-
-        first, second = self.resolved(overlap.first), self.resolved(overlap.second)
-        if overlap.first_is_contained and not overlap.second_is_contained:
-            return first, second
-        if overlap.second_is_contained and not overlap.first_is_contained:
-            return second, first
-        return tuple(
-            sorted(
-                (first, second),
-                key=lambda item: (
-                    len(item.resolved_base_symbols),
-                    -len(self.uses.consumers_of(item)),
-                    item.symbol,
-                ),
-            )
-        )
+        first, second = (self.resolved(overlap.first), self.resolved(overlap.second))
+        return (first, second) if overlap.first_is_contained and (not overlap.second_is_contained) else (second, first) if overlap.second_is_contained and (not overlap.first_is_contained) else tuple(sorted((first, second), key=lambda item: (len(item.resolved_base_symbols), -len(self.uses.consumers_of(item)), item.symbol)))
 
     @staticmethod
-    def _inherited_receipts(
-        overlap: ClassBodyOverlap,
-        checked_symbols: frozenset[str],
-    ) -> tuple[Receipt, ...]:
+    def _inherited_receipts(overlap: ClassBodyOverlap, checked_symbols: frozenset[str]) -> tuple[Receipt, ...]:
         """A move deletes a class's own copies; an inherited copy is its
-        ancestor's, which the move does not touch."""
-
-        if not checked_symbols:
-            return ()
-        return tuple(
-            Receipt(
-                OverlapReceiptKind.INHERITED_DECLARATION,
-                f"`{indexed_class.qualname}` inherits `{shared.name}` from "
-                f"`{owner.qualname}`: the move deletes only declarations a class makes itself",
-                _shared_locations(shared),
-            )
-            for shared in overlap.inherited
-            for indexed_class, owner in (
-                (overlap.first, shared.first_owner),
-                (overlap.second, shared.second_owner),
-            )
-            if indexed_class.symbol in checked_symbols
-            and owner.symbol != indexed_class.symbol
-        )
+            ancestor's, which the move does not touch."""
+        return () if not checked_symbols else tuple((Receipt(OverlapReceiptKind.INHERITED_DECLARATION, f'`{indexed_class.qualname}` inherits `{shared.name}` from `{owner.qualname}`: the move deletes only declarations a class makes itself', _shared_locations(shared)) for shared in overlap.inherited for indexed_class, owner in ((overlap.first, shared.first_owner), (overlap.second, shared.second_owner)) if indexed_class.symbol in checked_symbols and owner.symbol != indexed_class.symbol))
 
     @staticmethod
-    def _size_receipts(
-        extractable: Sequence[object],
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-    ) -> tuple[Receipt, ...]:
-        if len(extractable) >= FEW_SHARED_DECLARATIONS:
-            return ()
-        return (
-            Receipt(
-                OverlapReceiptKind.FEW_DECLARATIONS,
-                f"only {len(extractable)} shared declaration(s)",
-                (_location(first), _location(second)),
-            ),
-        )
+    def _size_receipts(extractable: Sequence[object], first: CompactIndexedClass, second: CompactIndexedClass) -> tuple[Receipt, ...]:
+        return () if len(extractable) >= FEW_SHARED_DECLARATIONS else (Receipt(OverlapReceiptKind.FEW_DECLARATIONS, f'only {len(extractable)} shared declaration(s)', (_location(first), _location(second))),)
 
     @staticmethod
-    def _member_receipts(
-        overlap: ClassBodyOverlap, members: frozenset[str]
-    ) -> tuple[Receipt, ...]:
-        shared_members = tuple(
-            shared for shared in overlap.shared if shared.name in members
-        )
-        if not shared_members:
-            return ()
-        return (
-            Receipt(
-                OverlapReceiptKind.IDENTITY_DECLARED,
-                f"{len(shared_members)} shared enum member(s) "
-                f"({', '.join(shared.name for shared in shared_members[:4])}) are "
-                "identities of each enum and stay where they are",
-                tuple(
-                    _location(shared.first_owner, shared.first_line, shared.name)
-                    for shared in shared_members[:4]
-                ),
-            ),
-        )
+    def _member_receipts(overlap: ClassBodyOverlap, members: frozenset[str]) -> tuple[Receipt, ...]:
+        shared_members = tuple((shared for shared in overlap.shared if shared.name in members))
+        return () if not shared_members else (Receipt(OverlapReceiptKind.IDENTITY_DECLARED, f"{len(shared_members)} shared enum member(s) ({', '.join((shared.name for shared in shared_members[:4]))}) are identities of each enum and stay where they are", tuple((_location(shared.first_owner, shared.first_line, shared.name) for shared in shared_members[:4]))),)
 
     @staticmethod
     def _kept_difference_receipts(
@@ -3528,37 +2838,21 @@ class ClassOverlapVerdicts(DeclaredC3):
                     edges.add((source_package, target_package))
         return frozenset(edges)
 
-    def _ordered_by_dependency(
-        self,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-    ) -> tuple[CompactIndexedClass, CompactIndexedClass]:
+    def _ordered_by_dependency(self, first: CompactIndexedClass, second: CompactIndexedClass) -> tuple[CompactIndexedClass, CompactIndexedClass]:
         """Orient `(owner, restating)` upstream-first when two subpackages have a
-        one-way dependency edge (`downstream -> upstream`), instead of arbitrary
-        alphabetical order."""
-
+            one-way dependency edge (`downstream -> upstream`), instead of arbitrary
+            alphabetical order."""
         first_pkg = top_subpackage(first.module_name)
         second_pkg = top_subpackage(second.module_name)
         if first_pkg == second_pkg:
-            return first, second
+            return (first, second)
         edges = self.subpackage_edges
-        if (first_pkg, second_pkg) in edges and (second_pkg, first_pkg) not in edges:
-            return second, first
-        return first, second
+        return (second, first) if (first_pkg, second_pkg) in edges and (second_pkg, first_pkg) not in edges else (first, second)
 
-    def _with_package_boundary_receipt(
-        self,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-        extractable: Sequence[SharedClassBodyDeclaration],
-        family_receipts: Sequence[Receipt],
-        consumer_receipts: Sequence[Receipt],
-        receipts: tuple[Receipt, ...],
-    ) -> tuple[Receipt, ...]:
+    def _with_package_boundary_receipt(self, first: CompactIndexedClass, second: CompactIndexedClass, extractable: Sequence[SharedClassBodyDeclaration], family_receipts: Sequence[Receipt], consumer_receipts: Sequence[Receipt], receipts: tuple[Receipt, ...]) -> tuple[Receipt, ...]:
         """Append `UNRELATED_PACKAGES` when coupling disconnected subpackages that
-        share no ancestor or consumer, or `DOWNSTREAM_PROJECTION` when a downstream
-        subpackage mirrors only fields of an upstream domain record."""
-
+            share no ancestor or consumer, or `DOWNSTREAM_PROJECTION` when a downstream
+            subpackage mirrors only fields of an upstream domain record."""
         first_package = top_subpackage(first.module_name)
         second_package = top_subpackage(second.module_name)
         if first_package == second_package:
@@ -3567,51 +2861,13 @@ class ClassOverlapVerdicts(DeclaredC3):
         first_imports_second = (first_package, second_package) in edges
         second_imports_first = (second_package, first_package) in edges
         if first_imports_second or second_imports_first:
-            if (
-                first_imports_second != second_imports_first
-                and not any(shared.kind.is_concrete_method for shared in extractable)
-            ):
-                downstream, upstream = (
-                    (first, second) if first_imports_second else (second, first)
-                )
+            if first_imports_second != second_imports_first and (not any((shared.kind.is_concrete_method for shared in extractable))):
+                downstream, upstream = (first, second) if first_imports_second else (second, first)
                 downstream_pkg = top_subpackage(downstream.module_name)
                 upstream_pkg = top_subpackage(upstream.module_name)
-                return (
-                    *receipts,
-                    Receipt(
-                        OverlapReceiptKind.DOWNSTREAM_PROJECTION,
-                        f"`{downstream.qualname}` (`{downstream_pkg}`) sits downstream "
-                        f"of `{upstream.qualname}` (`{upstream_pkg}`) across a one-way "
-                        f"dependency (`{downstream_pkg}` -> `{upstream_pkg}`) with "
-                        f"field-only overlap — prefer holding or deriving "
-                        f"`{downstream.qualname}` from `{upstream.qualname}` instead "
-                        "of extracting a horizontal field mixin",
-                        (_location(downstream), _location(upstream)),
-                    ),
-                )
+                return (*receipts, Receipt(OverlapReceiptKind.DOWNSTREAM_PROJECTION, f'`{downstream.qualname}` (`{downstream_pkg}`) sits downstream of `{upstream.qualname}` (`{upstream_pkg}`) across a one-way dependency (`{downstream_pkg}` -> `{upstream_pkg}`) with field-only overlap — prefer holding or deriving `{downstream.qualname}` from `{upstream.qualname}` instead of extracting a horizontal field mixin', (_location(downstream), _location(upstream))))
             return receipts
-        if any(
-            receipt.kind is OverlapReceiptKind.SAME_FAMILY
-            for receipt in family_receipts
-        ):
-            return receipts
-        if any(
-            receipt.kind is OverlapReceiptKind.SHARED_CONSUMER
-            for receipt in consumer_receipts
-        ):
-            return receipts
-        return (
-            *receipts,
-            Receipt(
-                OverlapReceiptKind.UNRELATED_PACKAGES,
-                f"`{first.qualname}` (`{first_package}`) and `{second.qualname}` "
-                f"(`{second_package}`) sit in disconnected subpackages with no import "
-                "edge, no shared scanned ancestor, and no shared consumer — confirm "
-                "whether this overlap is one concept and pick a lower shared owner "
-                f"instead of coupling `{first_package}` and `{second_package}`",
-                (_location(first), _location(second)),
-            ),
-        )
+        return receipts if any((receipt.kind is OverlapReceiptKind.SAME_FAMILY for receipt in family_receipts)) else receipts if any((receipt.kind is OverlapReceiptKind.SHARED_CONSUMER for receipt in consumer_receipts)) else (*receipts, Receipt(OverlapReceiptKind.UNRELATED_PACKAGES, f'`{first.qualname}` (`{first_package}`) and `{second.qualname}` (`{second_package}`) sit in disconnected subpackages with no import edge, no shared scanned ancestor, and no shared consumer — confirm whether this overlap is one concept and pick a lower shared owner instead of coupling `{first_package}` and `{second_package}`', (_location(first), _location(second))))
 
     def _closed_base_regime(self, indexed_class: CompactIndexedClass) -> str | None:
         """Return `'TypedDict'` or `'NamedTuple'` when Python forbids mixing this
@@ -3637,20 +2893,10 @@ class ClassOverlapVerdicts(DeclaredC3):
     ) -> bool:
         return len({self._closed_base_regime(indexed) for indexed in checked_classes}) > 1
 
-    def python_forbids_pair(
-        self, first: CompactIndexedClass, second: CompactIndexedClass
-    ) -> bool:
+    def python_forbids_pair(self, first: CompactIndexedClass, second: CompactIndexedClass) -> bool:
         """Whether Python forbids combining `first` and `second` through a shared
-        base or mixin (TypedDict/NamedTuple mismatch or frozen vs mutable dataclass)."""
-
-        if self._has_incompatible_base_regime((first, second)):
-            return True
-        return not DataclassFrozenness.agree(
-            (
-                first.dataclass_declaration.frozenness,
-                second.dataclass_declaration.frozenness,
-            )
-        )
+            base or mixin (TypedDict/NamedTuple mismatch or frozen vs mutable dataclass)."""
+        return True if self._has_incompatible_base_regime((first, second)) else not DataclassFrozenness.agree((first.dataclass_declaration.frozenness, second.dataclass_declaration.frozenness))
 
     def _incompatible_base_regime_detail(
         self, checked_classes: Sequence[CompactIndexedClass]
@@ -3660,159 +2906,41 @@ class ClassOverlapVerdicts(DeclaredC3):
             for indexed in checked_classes
         )
 
-    def _base_regime_compatibility(
-        self, first: CompactIndexedClass, second: CompactIndexedClass
-    ) -> BaseRegimeCompatibility:
-        if not self._has_incompatible_base_regime((first, second)):
-            return COMPATIBLE_BASE_REGIME
-        return IncompatibleBaseRegime(
-            detail=self._incompatible_base_regime_detail((first, second)),
-            locations=(_location(first), _location(second)),
-        )
+    def _base_regime_compatibility(self, first: CompactIndexedClass, second: CompactIndexedClass) -> BaseRegimeCompatibility:
+        return COMPATIBLE_BASE_REGIME if not self._has_incompatible_base_regime((first, second)) else IncompatibleBaseRegime(detail=self._incompatible_base_regime_detail((first, second)), locations=(_location(first), _location(second)))
 
-    def _construction_receipts(
-        self,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-        move: type[ClassOverlapMove] | None = None,
-        owner: CompactIndexedClass | None = None,
-        block: Sequence[str] = (),
-    ) -> tuple[Receipt, ...]:
-        checked_classes = tuple(
-            dict.fromkeys(
-                (first, second, owner)
-                if move is ComposeExisting and owner is not None
-                else (first, second)
-            )
-        )
+    def _construction_receipts(self, first: CompactIndexedClass, second: CompactIndexedClass, move: type[ClassOverlapMove] | None=None, owner: CompactIndexedClass | None=None, block: Sequence[str]=()) -> tuple[Receipt, ...]:
+        checked_classes = tuple(dict.fromkeys((first, second, owner) if move is ComposeExisting and owner is not None else (first, second)))
         incompatible_regime = self._has_incompatible_base_regime(checked_classes)
-        plain_base = not incompatible_regime and self._plain_base(
-            first, second, move, owner, block
-        )
-        frozenness_ok = plain_base or DataclassFrozenness.agree(
-            indexed.dataclass_declaration.frozenness for indexed in checked_classes
-        )
-        if (
-            not incompatible_regime
-            and _construction(first) == _construction(second)
-            and frozenness_ok
-        ):
-            return (
-                Receipt(
-                    OverlapReceiptKind.SAME_CONSTRUCTION,
-                    "same dataclass declaration, metaclass and class keywords",
-                    (_location(first), _location(second)),
-                ),
-            )
+        plain_base = not incompatible_regime and self._plain_base(first, second, move, owner, block)
+        frozenness_ok = plain_base or DataclassFrozenness.agree((indexed.dataclass_declaration.frozenness for indexed in checked_classes))
+        if not incompatible_regime and _construction(first) == _construction(second) and frozenness_ok:
+            return (Receipt(OverlapReceiptKind.SAME_CONSTRUCTION, 'same dataclass declaration, metaclass and class keywords', (_location(first), _location(second))),)
         differences: list[str] = []
         if incompatible_regime:
-            differences.append(
-                f"base-class regime ({self._incompatible_base_regime_detail(checked_classes)})"
-            )
-        if (
-            first.dataclass_declaration.runtime_declaration
-            != second.dataclass_declaration.runtime_declaration
-        ) and not plain_base:
-            differences.append(
-                f"dataclass declaration (`{first.qualname}` has "
-                f"{first.dataclass_declaration.declared_by}, `{second.qualname}` has "
-                f"{second.dataclass_declaration.declared_by})"
-            )
+            differences.append(f'base-class regime ({self._incompatible_base_regime_detail(checked_classes)})')
+        if first.dataclass_declaration.runtime_declaration != second.dataclass_declaration.runtime_declaration and (not plain_base):
+            differences.append(f'dataclass declaration (`{first.qualname}` has {first.dataclass_declaration.declared_by}, `{second.qualname}` has {second.dataclass_declaration.declared_by})')
         if not frozenness_ok:
-            differences.append(
-                "dataclass frozenness ("
-                + ", ".join(
-                    f"`{indexed.qualname}` is {indexed.dataclass_declaration.frozenness}"
-                    for indexed in checked_classes
-                )
-                + ")"
-            )
+            differences.append('dataclass frozenness (' + ', '.join((f'`{indexed.qualname}` is {indexed.dataclass_declaration.frozenness}' for indexed in checked_classes)) + ')')
         if first.metaclass_names != second.metaclass_names:
-            differences.append(
-                f"metaclass ({first.metaclass_names!r} vs {second.metaclass_names!r})"
-            )
+            differences.append(f'metaclass ({first.metaclass_names!r} vs {second.metaclass_names!r})')
         if first.class_keyword_names != second.class_keyword_names:
-            differences.append(
-                f"class keywords ({first.class_keyword_names!r} vs "
-                f"{second.class_keyword_names!r})"
-            )
-        if (
-            first.class_decorators_are_promotion_safe
-            != second.class_decorators_are_promotion_safe
-        ):
-            unproved = ", ".join(
-                f"`{indexed.qualname}`"
-                for indexed in (first, second)
-                if not indexed.class_decorators_are_promotion_safe
-            )
-            differences.append(
-                f"decorator safety ({unproved} carries an unproved custom class decorator; "
-                "only `@dataclass` and `@final` are statically proved promotion-safe)"
-            )
+            differences.append(f'class keywords ({first.class_keyword_names!r} vs {second.class_keyword_names!r})')
+        if first.class_decorators_are_promotion_safe != second.class_decorators_are_promotion_safe:
+            unproved = ', '.join((f'`{indexed.qualname}`' for indexed in (first, second) if not indexed.class_decorators_are_promotion_safe))
+            differences.append(f'decorator safety ({unproved} carries an unproved custom class decorator; only `@dataclass` and `@final` are statically proved promotion-safe)')
         if not differences and plain_base:
-            return (
-                Receipt(
-                    OverlapReceiptKind.SAME_CONSTRUCTION,
-                    "dataclass declarations differ, but the block declares no field and its "
-                    "owner generates no construction: each composer keeps its own",
-                    (_location(first), _location(second)),
-                ),
-            )
+            return (Receipt(OverlapReceiptKind.SAME_CONSTRUCTION, 'dataclass declarations differ, but the block declares no field and its owner generates no construction: each composer keeps its own', (_location(first), _location(second))),)
         if not differences:
-            differences.append("class creation")
-        if (
-            all(d.startswith(("class keywords", "metaclass")) for d in differences)
-            and (
-                move is ExtractMixin
-                or (
-                    move is ComposeExisting
-                    and (
-                        (
-                            owner is not None
-                            and not owner.metaclass_names
-                            and not owner.class_keyword_names
-                        )
-                        if any(d.startswith("metaclass") for d in differences)
-                        else not (first.class_keyword_names and second.class_keyword_names)
-                    )
-                )
-            )
-        ):
-            return (
-                Receipt(
-                    OverlapReceiptKind.SAME_CONSTRUCTION,
-                    "class creation keywords or metaclass differ, but the gained base "
-                    "has none: each composer keeps its own, and what its creation "
-                    "reads is proved at the move",
-                    (_location(first), _location(second)),
-                ),
-            )
-        detail = ", ".join(differences)
-        return (
-            Receipt(
-                OverlapReceiptKind.DIFFERENT_CONSTRUCTION,
-                f"`{first.qualname}` and `{second.qualname}` differ in {detail}",
-                (_location(first), _location(second)),
-            ),
-        )
+            differences.append('class creation')
+        return (Receipt(OverlapReceiptKind.SAME_CONSTRUCTION, 'class creation keywords or metaclass differ, but the gained base has none: each composer keeps its own, and what its creation reads is proved at the move', (_location(first), _location(second))),) if all((d.startswith(('class keywords', 'metaclass')) for d in differences)) and (move is ExtractMixin or (move is ComposeExisting and (owner is not None and (not owner.metaclass_names) and (not owner.class_keyword_names) if any((d.startswith('metaclass') for d in differences)) else not (first.class_keyword_names and second.class_keyword_names)))) else (Receipt(OverlapReceiptKind.DIFFERENT_CONSTRUCTION, f"`{first.qualname}` and `{second.qualname}` differ in {', '.join(differences)}", (_location(first), _location(second))),)
 
-    def _plain_base(
-        self,
-        first: CompactIndexedClass,
-        second: CompactIndexedClass,
-        move: type[ClassOverlapMove] | None,
-        owner: CompactIndexedClass | None,
-        block: Sequence[str],
-    ) -> bool:
+    def _plain_base(self, first: CompactIndexedClass, second: CompactIndexedClass, move: type[ClassOverlapMove] | None, owner: CompactIndexedClass | None, block: Sequence[str]) -> bool:
         """The base each composer gains is a plain class taking no field from the
-        block: a new mixin of a fieldless block, or an existing owner no dataclass
-        decorator declares."""
-
-        if move is ExtractMixin:
-            return self.takes_no_field(None, block, first, second)
-        return move is ComposeExisting and owner is not None and self.takes_no_field(
-            owner, block, first, second
-        )
+            block: a new mixin of a fieldless block, or an existing owner no dataclass
+            decorator declares."""
+        return self.takes_no_field(None, block, first, second) if move is ExtractMixin else move is ComposeExisting and owner is not None and self.takes_no_field(owner, block, first, second)
 
     def takes_no_field(
         self, base: CompactIndexedClass | None, block: Sequence[str], *composers: CompactIndexedClass

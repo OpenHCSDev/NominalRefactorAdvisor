@@ -6,6 +6,7 @@ authority placement, or locally optimal transformation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
@@ -15,11 +16,7 @@ from typing import Generic, Hashable, TypeAlias, TypeVar
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.semantic_algebra import (
-    FiniteAxisSystem,
-    ObjectFamilyShape,
-    structural_key,
-)
+from nominal_refactor_advisor.semantic_algebra import FiniteAxisSystem, ObjectFamilyShape, structural_key
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 
 AxisName: TypeAlias = str
@@ -111,19 +108,7 @@ class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
         return tuple(edges)
 
 
-@dataclass(frozen=True)
-class FormalConcept:
-    """One formal concept: extent of objects and intent of shared attributes."""
-
-    extent: frozenset[str]
-    intent: frozenset[ConceptAttribute]
-
-    def refines(self, other: FormalConcept) -> bool:
-        return self.extent <= other.extent and self.intent >= other.intent
-
-    @property
-    def axis_names(self) -> frozenset[AxisName]:
-        return frozenset((axis_name for axis_name, _ in self.intent))
+FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
 
 
 @dataclass(frozen=True)
@@ -137,56 +122,20 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
     def from_rows(cls, rows: Iterable[FactorizationRow]) -> FormalConceptLattice:
         row_tuple = tuple(rows)
         objects = frozenset((row.object_name for row in row_tuple))
-        attributes = frozenset(
-            (attribute for row in row_tuple for attribute in row.axis_values)
-        )
+        attributes = frozenset((attribute for row in row_tuple for attribute in row.axis_values))
         rows_by_object = {row.object_name: row for row in row_tuple}
 
         def shared_intent(extent: frozenset[str]) -> frozenset[ConceptAttribute]:
-            if not extent:
-                return attributes
-            return frozenset.intersection(
-                *(
-                    frozenset(rows_by_object[object_name].axis_values)
-                    for object_name in extent
-                )
-            )
+            return attributes if not extent else frozenset.intersection(*(frozenset(rows_by_object[object_name].axis_values) for object_name in extent))
 
         def matching_extent(intent: frozenset[ConceptAttribute]) -> frozenset[str]:
-            return frozenset(
-                (
-                    row.object_name
-                    for row in row_tuple
-                    if intent <= frozenset(row.axis_values)
-                )
-            )
-
-        concepts = {
-            FormalConcept(
-                extent=matching_extent(intent),
-                intent=shared_intent(matching_extent(intent)),
-            )
-            for intent in (
-                frozenset(attribute_subset)
-                for size in range(len(attributes) + 1)
-                for attribute_subset in combinations(attributes, size)
-            )
-        }
+            return frozenset((row.object_name for row in row_tuple if intent <= frozenset(row.axis_values)))
+        concepts = {FormalConcept(extent=matching_extent(intent), intent=shared_intent(matching_extent(intent))) for intent in (frozenset(attribute_subset) for size in range(len(attributes) + 1) for attribute_subset in combinations(attributes, size))}
         if not row_tuple:
             concepts.add(FormalConcept(frozenset(), frozenset()))
         elif objects:
             concepts.add(FormalConcept(objects, shared_intent(objects)))
-        return cls(
-            sorted_tuple(
-                concepts,
-                key=lambda concept: (
-                    -len(concept.extent),
-                    len(concept.intent),
-                    sorted_tuple(concept.extent),
-                    repr(sorted_tuple(concept.intent, key=repr)),
-                ),
-            )
-        )
+        return cls(sorted_tuple(concepts, key=lambda concept: (-len(concept.extent), len(concept.intent), sorted_tuple(concept.extent), repr(sorted_tuple(concept.intent, key=repr)))))
 
     def refines(self, child: FormalConcept, parent: FormalConcept) -> bool:
         return child.refines(parent)
@@ -218,8 +167,7 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
 
     def galois_closure(self, object_names: Iterable[str]) -> FormalConcept:
         intent = self.abstraction_of(object_names)
-        extent = self.concretization_of(intent)
-        return FormalConcept(extent=extent, intent=intent)
+        return FormalConcept(extent=self.concretization_of(intent), intent=intent)
 
     @property
     def compression_concepts(self) -> tuple[FormalConcept, ...]:
@@ -285,29 +233,13 @@ class AxisIndependenceModel:
         )
 
 
-@dataclass(frozen=True)
-class OwnershipProjection:
-    """One directed ownership projection edge."""
-
-    owner_name: str
-    projection_name: str
-    target_name: str
+OwnershipProjection = declare_record('OwnershipProjection', [('owner_name', 'str'), ('projection_name', 'str'), ('target_name', 'str')])
 
 
-@dataclass(frozen=True)
-class ProjectionDiagram:
-    """All projection paths connecting one source-target semantic pair."""
-
-    source_name: str
-    target_name: str
-    paths: tuple[ProjectionPath, ...]
+ProjectionDiagram = declare_record('ProjectionDiagram', [('source_name', 'str'), ('target_name', 'str'), ('paths', 'tuple[ProjectionPath, ...]')])
 
 
-@dataclass(frozen=True)
-class ResidueHookNamesCarrier:
-    classvar_names: tuple[str, ...]
-    property_hook_names: tuple[str, ...]
-    behavior_hook_names: tuple[str, ...]
+ResidueHookNamesCarrier = declare_record('ResidueHookNamesCarrier', [('classvar_names', 'tuple[str, ...]'), ('property_hook_names', 'tuple[str, ...]'), ('behavior_hook_names', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -429,17 +361,8 @@ class OwnershipClosure:
             )
         )
 
-    def projection_diagram(
-        self, source_name: str, target_name: str
-    ) -> ProjectionDiagram:
-        paths = frozenset(
-            (
-                path[: path.index(target_name) + 1]
-                for path in self.paths_from(source_name)
-                if target_name in path
-            )
-        )
-        return ProjectionDiagram(source_name, target_name, sorted_tuple(paths))
+    def projection_diagram(self, source_name: str, target_name: str) -> ProjectionDiagram:
+        return ProjectionDiagram(source_name, target_name, sorted_tuple(frozenset((path[:path.index(target_name) + 1] for path in self.paths_from(source_name) if target_name in path))))
 
     def commuting_projection_pairs(
         self,
@@ -464,77 +387,28 @@ class OwnershipClosure:
 
     def dominators(self, target_name: str) -> frozenset[str]:
         paths = self.paths_to(target_name)
-        if not paths:
-            return frozenset()
-        return frozenset.intersection(*(frozenset(path) for path in paths))
+        return frozenset() if not paths else frozenset.intersection(*(frozenset(path) for path in paths))
 
     def postdominators(self, source_name: str) -> frozenset[str]:
         paths = self.paths_from(source_name)
-        if not paths:
-            return frozenset()
-        return frozenset.intersection(*(frozenset(path) for path in paths))
+        return frozenset() if not paths else frozenset.intersection(*(frozenset(path) for path in paths))
 
-    def nearest_dominator(
-        self, target_name: str, *, include_target: bool = False
-    ) -> str | None:
+    def nearest_dominator(self, target_name: str, *, include_target: bool=False) -> str | None:
         dominators = self.dominators(target_name)
         if not include_target:
             dominators = dominators - {target_name}
-        if not dominators:
-            return None
-        return sorted_tuple(
-            dominators,
-            key=lambda node: (
-                -max(
-                    (
-                        path.index(node)
-                        for path in self.paths_to(target_name)
-                        if node in path
-                    ),
-                    default=0,
-                ),
-                node,
-            ),
-        )[0]
+        return None if not dominators else sorted_tuple(dominators, key=lambda node: (-max((path.index(node) for path in self.paths_to(target_name) if node in path), default=0), node))[0]
 
-    def nearest_postdominator(
-        self, source_name: str, *, include_source: bool = False
-    ) -> str | None:
+    def nearest_postdominator(self, source_name: str, *, include_source: bool=False) -> str | None:
         postdominators = self.postdominators(source_name)
         if not include_source:
             postdominators = postdominators - {source_name}
-        if not postdominators:
-            return None
-        return sorted_tuple(
-            postdominators,
-            key=lambda node: (
-                min(
-                    (
-                        path.index(node)
-                        for path in self.paths_from(source_name)
-                        if node in path
-                    ),
-                    default=0,
-                ),
-                node,
-            ),
-        )[0]
+        return None if not postdominators else sorted_tuple(postdominators, key=lambda node: (min((path.index(node) for path in self.paths_from(source_name) if node in path), default=0), node))[0]
 
-    def boundary_edges(
-        self, owner_name: str, target_names: Iterable[str]
-    ) -> tuple[OwnershipProjection, ...]:
+    def boundary_edges(self, owner_name: str, target_names: Iterable[str]) -> tuple[OwnershipProjection, ...]:
         targets = frozenset(target_names)
         reachable = self.transitive_targets(owner_name) | {owner_name}
-        boundary = tuple(
-            (
-                projection
-                for projection in self.projections
-                if projection.owner_name in reachable
-                and projection.owner_name in targets
-                and projection.target_name not in targets
-            )
-        )
-        return sorted_tuple(boundary, key=repr)
+        return sorted_tuple(tuple((projection for projection in self.projections if projection.owner_name in reachable and projection.owner_name in targets and (projection.target_name not in targets))), key=repr)
 
     def canonical_owner(self, target_name: str) -> str | None:
         dominator = self.nearest_dominator(target_name)

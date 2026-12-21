@@ -7,24 +7,11 @@ from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactModuleStarImportOrigin,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshotPolicy,
-    ModuleNominalBindingView,
-    ModuleNominalBindingWitness,
-    RepositoryPublicExposureAuthority,
-    module_star_import_origins,
-    nominal_reference_root_name,
-)
+from nominal_refactor_advisor.class_index import CompactModuleStarImportOrigin, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshotPolicy, ModuleNominalBindingView, ModuleNominalBindingWitness, RepositoryPublicExposureAuthority, module_star_import_origins, nominal_reference_root_name
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
-from nominal_refactor_advisor.public_exports import (
-    CompactModulePublicExportContract,
-    CompactPublicNameExposure,
-    module_public_export_contract,
-)
+from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, CompactPublicNameExposure, module_public_export_contract
 
 
 @dataclass(frozen=True)
@@ -115,27 +102,16 @@ class FunctionNominalParameterBindingAuthority:
             None,
         )
 
-    def comprehension_iterable_for_reference(
-        self, reference: ast.Name
-    ) -> ast.expr | None:
+    def comprehension_iterable_for_reference(self, reference: ast.Name) -> ast.expr | None:
         """The exact target's iterable; rebinding/unpacking/async remain open."""
         owner = self.comprehension_owner_for_reference(reference)
-        if owner is None or reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            (owner,)
-        ):
+        if owner is None or reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((owner,)):
             return None
-        generators = [
-            generator
-            for generator in owner.generators
-            if reference.id
-            in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((generator.target,))
-        ]
+        generators = [generator for generator in owner.generators if reference.id in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((generator.target,))]
         if len(generators) != 1:
             return None
         generator = generators[0]
-        if generator.is_async or not isinstance(generator.target, ast.Name):
-            return None
-        return generator.iter
+        return None if generator.is_async or not isinstance(generator.target, ast.Name) else generator.iter
 
     def runtime_bound_names_for_reference(self, reference: ast.Name) -> frozenset[str]:
         """Names which prevent a runtime reference proving a module/builtin binding."""
@@ -272,53 +248,16 @@ class RepositoryModuleBindingProof(
 
     def parse_excludes_star_imports(self, module: ParsedModule, name: str) -> bool:
         """Whether no star import in `module` may bind `name`. A parse the
-        repository does not list, a script a string literal holds, has only its
-        own imports: it excludes a name exactly when it star-imports nothing."""
+            repository does not list, a script a string literal holds, has only its
+            own imports: it excludes a name exactly when it star-imports nothing."""
+        return True if not module.has_star_import else self.star_imports_exclude(module.module_name, name) if self.contains_module(module.module_name) else False
 
-        if not module.has_star_import:
-            return True
-        if self.contains_module(module.module_name):
-            return self.star_imports_exclude(module.module_name, name)
-        return False
+    def unshadowed_builtin_witness(self, module: ParsedModule, name: str, *, line: int, preceding_class_bound_names: frozenset[str]) -> ModuleNominalBindingWitness | None:
+        return None if not (self.parse_excludes_star_imports(module, name) and ModuleNominalBindingAuthority(module).snapshot_before(line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).resolves_unshadowed_builtin(name, preceding_class_bound_names=preceding_class_bound_names)) else ModuleNominalBindingWitness(f'builtins.{name}', name)
 
-    def unshadowed_builtin_witness(
-        self,
-        module: ParsedModule,
-        name: str,
-        *,
-        line: int,
-        preceding_class_bound_names: frozenset[str],
-    ) -> ModuleNominalBindingWitness | None:
-        if not (
-            self.parse_excludes_star_imports(module, name)
-            and ModuleNominalBindingAuthority(module)
-            .snapshot_before(
-                line,
-                policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION,
-            )
-            .resolves_unshadowed_builtin(
-                name,
-                preceding_class_bound_names=preceding_class_bound_names,
-            )
-        ):
-            return None
-        return ModuleNominalBindingWitness(f"builtins.{name}", name)
-
-    def reference_witness_at(
-        self,
-        module: ParsedModule,
-        reference: ast.expr,
-        *,
-        line: int,
-    ) -> ModuleNominalBindingWitness | None:
+    def reference_witness_at(self, module: ParsedModule, reference: ast.expr, *, line: int) -> ModuleNominalBindingWitness | None:
         root_name = nominal_reference_root_name(reference)
         if root_name is None or not self.parse_excludes_star_imports(module, root_name):
             return None
-        qualified_name = ModuleNominalBindingAuthority(module).qualified_name_at(
-            reference,
-            line=line,
-            policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION,
-        )
-        if qualified_name is None:
-            return None
-        return ModuleNominalBindingWitness(qualified_name, root_name)
+        qualified_name = ModuleNominalBindingAuthority(module).qualified_name_at(reference, line=line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION)
+        return None if qualified_name is None else ModuleNominalBindingWitness(qualified_name, root_name)

@@ -8,10 +8,7 @@ from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
-from nominal_refactor_advisor.codemod_statement_source import (
-    AssignmentReplacementSource,
-    AssignmentSource,
-)
+from nominal_refactor_advisor.codemod_statement_source import AssignmentReplacementSource, AssignmentSource
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 

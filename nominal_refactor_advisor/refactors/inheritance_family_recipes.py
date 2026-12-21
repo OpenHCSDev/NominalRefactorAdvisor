@@ -1,62 +1,31 @@
 """Standalone finding-recipe synthesizers for inheritance, mixin, and sibling-duplication detectors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from collections.abc import Sequence
 from dataclasses import replace
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-    RefactorRecipeOperation,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe, RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
-from nominal_refactor_advisor.refactors.class_base import (
-    CollapseIntermediateClassAuthorityOperation,
-    DeleteUnusedBaseOperation,
-    HoistSharedBaseOperation,
-)
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    PromoteClassMembersToAncestorOperation,
-    PromoteExactLeafMethodsToAncestorOperation,
-)
-from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
-    CollapseShadowEnumStrategyOperation,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ParallelMirroredLeafFamilyFindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
-from nominal_refactor_advisor.refactors.frontier_cleanup import (
-    DeleteOrphanedNoOpHookOperation,
-    DeleteShadowedClassDeclarationOperation,
-    RemoveFirstPartyDefensiveGuardOperation,
-)
+from nominal_refactor_advisor.refactors.class_base import CollapseIntermediateClassAuthorityOperation, DeleteUnusedBaseOperation, HoistSharedBaseOperation
+from nominal_refactor_advisor.refactors.class_member_authority import PromoteClassMembersToAncestorOperation, PromoteExactLeafMethodsToAncestorOperation
+from nominal_refactor_advisor.refactors.collapse_shadow_enum import CollapseShadowEnumStrategyOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ParallelMirroredLeafFamilyFindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.frontier_cleanup import DeleteOrphanedNoOpHookOperation, DeleteShadowedClassDeclarationOperation, RemoveFirstPartyDefensiveGuardOperation
 from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation
 from nominal_refactor_advisor.refactors.rebase_class import ReorderShadowedBasesOperation
-from nominal_refactor_advisor.refactors.restated_fact_recipes import (
-    AttributeAliasMethodFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.semantic_overlap_method import (
-    SemanticOverlapMethodFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.sibling_overrides import (
-    LiftSiblingOverrideOperation,
-)
-from nominal_refactor_advisor.refactors.sibling_predicate import (
-    ExtractSiblingPredicateHelperOperation,
-    _ClassNodeLocator,
-)
+from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAliasMethodFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.semantic_overlap_method import SemanticOverlapMethodFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.sibling_overrides import LiftSiblingOverrideOperation
+from nominal_refactor_advisor.refactors.sibling_predicate import ExtractSiblingPredicateHelperOperation, _ClassNodeLocator
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _INERT_BASES: frozenset[str] = frozenset(
@@ -214,12 +183,7 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
             context=context,
         )
 
-    def _evaluate_mro_collapse(
-        self,
-        finding: RefactorFinding,
-        leaf_sym: str,
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
+    def _evaluate_mro_collapse(self, finding: RefactorFinding, leaf_sym: str, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
         operations: list[RefactorRecipeOperation] = []
@@ -227,32 +191,12 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
             if anc_sym == leaf_sym or anc_sym not in family_index.classes_by_symbol:
                 continue
             anc_cls = family_index.classes_by_symbol[anc_sym]
-            non_neutral = tuple(
-                base
-                for base in anc_cls.resolved_base_symbols
-                if base not in _INERT_BASES
-            )
+            non_neutral = tuple((base for base in anc_cls.resolved_base_symbols if base not in _INERT_BASES))
             if len(non_neutral) != 1 or non_neutral[0] not in family_index.classes_by_symbol:
                 continue
             parent_cls = family_index.classes_by_symbol[non_neutral[0]]
-            operations.append(
-                _collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), (
-                        f"Collapse intermediate base `{anc_cls.qualname}` into "
-                        f"`{parent_cls.qualname}` to reduce MRO depth."
-                    ))
-            )
-        if not operations:
-            return self.rejected_evaluation(
-                "no behavior-free single-parent intermediate base found in MRO",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-collapse-mro-intermediates",
-            reason="Collapse behavior-free intermediate bases to bring MRO depth under ceiling.",
-            operations=operations,
-            context=context,
-        )
+            operations.append(_collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), f'Collapse intermediate base `{anc_cls.qualname}` into `{parent_cls.qualname}` to reduce MRO depth.'))
+        return self.rejected_evaluation('no behavior-free single-parent intermediate base found in MRO', (NeededInput.SOURCE_CHANGE,)) if not operations else _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-collapse-mro-intermediates', reason='Collapse behavior-free intermediate bases to bring MRO depth under ceiling.', operations=operations, context=context)
 
 
 class SiblingHierarchyHoistFindingRecipeSynthesizer(
@@ -271,16 +215,9 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
             "repeated_base_bundle",
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "sibling hierarchy hoisting requires source context and at least 2 evidence sites",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('sibling hierarchy hoisting requires source context and at least 2 evidence sites', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
         index = snapshot.overlap_class_index
@@ -288,8 +225,8 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
         evidence_methods: set[str] = set()
         for loc in finding.evidence:
             owner_cand = _class_qualname(loc.symbol)
-            if "." in loc.symbol:
-                evidence_methods.add(loc.symbol.rpartition(".")[2])
+            if '.' in loc.symbol:
+                evidence_methods.add(loc.symbol.rpartition('.')[2])
             if owner_cand in family_index.classes_by_symbol:
                 sym: str | None = owner_cand
             else:
@@ -298,100 +235,28 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
                 if sym not in resolved_syms:
                     resolved_syms.append(sym)
         if len(resolved_syms) < 2:
-            return self.rejected_evaluation(
-                "fewer than 2 evidence classes resolved in current source snapshot",
-                (NeededInput.PROOF,),
-            )
-        if finding.detector_id == "under_hoisted_capability":
+            return self.rejected_evaluation('fewer than 2 evidence classes resolved in current source snapshot', (NeededInput.PROOF,))
+        if finding.detector_id == 'under_hoisted_capability':
             base_cls = family_index.classes_by_symbol[resolved_syms[0]]
             cap_cls = family_index.classes_by_symbol[resolved_syms[1]]
-            op: RefactorRecipeOperation = HoistSharedBaseOperation(
-                target=SourceRewriteTarget.for_symbol(cap_cls.file_path, cap_cls.qualname),
-                hoisted_base=SourceRewriteTarget.for_symbol(base_cls.file_path, base_cls.qualname),
-                rationale=(
-                    f"Hoist shared base `{base_cls.qualname}` onto `{cap_cls.qualname}`."
-                ),
-            )
-            return _prove_operations_recipe(
-                self,
-                recipe_id=f"{finding.stable_id}-hoist-under-hoisted-capability",
-                reason=f"Hoist `{base_cls.qualname}` onto `{cap_cls.qualname}` across the family.",
-                operations=(op,),
-                context=context,
-            )
-        ancestors_by_sym = {
-            sym: {
-                a
-                for a in (set(family_index.ancestor_symbols(sym)) | {sym})
-                if a in family_index.classes_by_symbol
-            }
-            for sym in resolved_syms
-        }
-        common_ancestors = (
-            set.intersection(*ancestors_by_sym.values()) if ancestors_by_sym else set()
-        )
-        common_ancestors = {
-            a
-            for a in common_ancestors
-            if sum(
-                1
-                for sym in resolved_syms
-                if sym != a and a in family_index.ancestor_symbols(sym)
-            )
-            >= 2
-        }
+            return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-hoist-under-hoisted-capability', reason=f'Hoist `{base_cls.qualname}` onto `{cap_cls.qualname}` across the family.', operations=(HoistSharedBaseOperation(target=SourceRewriteTarget.for_symbol(cap_cls.file_path, cap_cls.qualname), hoisted_base=SourceRewriteTarget.for_symbol(base_cls.file_path, base_cls.qualname), rationale=f'Hoist shared base `{base_cls.qualname}` onto `{cap_cls.qualname}`.'),), context=context)
+        ancestors_by_sym = {sym: {a for a in set(family_index.ancestor_symbols(sym)) | {sym} if a in family_index.classes_by_symbol} for sym in resolved_syms}
+        common_ancestors = set.intersection(*ancestors_by_sym.values()) if ancestors_by_sym else set()
+        common_ancestors = {a for a in common_ancestors if sum((1 for sym in resolved_syms if sym != a and a in family_index.ancestor_symbols(sym))) >= 2}
         if not common_ancestors:
-            return self.rejected_evaluation(
-                "sibling evidence classes share no repository-declared common ancestor",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        ancestor_sym = max(
-            common_ancestors,
-            key=lambda a: len(family_index.ancestor_symbols(a)),
-        )
+            return self.rejected_evaluation('sibling evidence classes share no repository-declared common ancestor', (NeededInput.SOURCE_CHANGE,))
+        ancestor_sym = max(common_ancestors, key=lambda a: len(family_index.ancestor_symbols(a)))
         ancestor_cls = family_index.classes_by_symbol[ancestor_sym]
-        ancestor_target = SourceRewriteTarget.for_symbol(
-            ancestor_cls.file_path, ancestor_cls.qualname
-        )
-        promote_op = PromoteExactLeafMethodsToAncestorOperation(
-            target=ancestor_target,
-            rationale=(
-                f"Promote duplicated sibling methods onto common ancestor "
-                f"`{ancestor_cls.qualname}`."
-            ),
-        )
-        promoted = _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-hoist-to-common-ancestor",
-            reason=f"Promote duplicated sibling members to `{ancestor_cls.qualname}`.",
-            operations=(promote_op,),
-            context=context,
-        )
+        ancestor_target = SourceRewriteTarget.for_symbol(ancestor_cls.file_path, ancestor_cls.qualname)
+        promote_op = PromoteExactLeafMethodsToAncestorOperation(target=ancestor_target, rationale=f'Promote duplicated sibling methods onto common ancestor `{ancestor_cls.qualname}`.')
+        promoted = _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-hoist-to-common-ancestor', reason=f'Promote duplicated sibling members to `{ancestor_cls.qualname}`.', operations=(promote_op,), context=context)
         if promoted.status.candidate or len(evidence_methods) != 1:
             return promoted
         shared_method = next(iter(evidence_methods))
-        lift_op = LiftSiblingOverrideOperation(
-            target=ancestor_target,
-            member_name=shared_method,
-            rationale=(
-                f"Lift duplicated sibling method `{shared_method}` onto `{ancestor_cls.qualname}`."
-            ),
-        )
-        lifted = _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-lift-sibling-method",
-            reason=f"Lift duplicated sibling method `{shared_method}` onto `{ancestor_cls.qualname}`.",
-            operations=(lift_op,),
-            context=context,
-        )
+        lift_op = LiftSiblingOverrideOperation(target=ancestor_target, member_name=shared_method, rationale=f'Lift duplicated sibling method `{shared_method}` onto `{ancestor_cls.qualname}`.')
+        lifted = _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-lift-sibling-method', reason=f'Lift duplicated sibling method `{shared_method}` onto `{ancestor_cls.qualname}`.', operations=(lift_op,), context=context)
         if lifted.status.candidate:
             return lifted
-
-        # Soundness check (Paper1 H <= R_req, Paper4 Thm 2.6): only hoist onto
-        # `ancestor_cls` when every evidence sibling defines an AST-identical
-        # `shared_method`, `ancestor_cls` does not already declare it, and every
-        # other descendant of `ancestor_cls` either inherits from a participating
-        # sibling or already declares its own `shared_method`.
         compact_index = snapshot.compact_class_index
         compact_ancestor = compact_index.class_for(ancestor_sym)
         if compact_ancestor is None or shared_method in compact_ancestor.direct_declared_member_names:
@@ -405,9 +270,8 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
                 return promoted
             if shared_method in desc_cls.direct_declared_member_names:
                 continue
-            if not any(anc in resolved_set for anc in compact_index.ancestor_symbols(desc_sym)):
+            if not any((anc in resolved_set for anc in compact_index.ancestor_symbols(desc_sym))):
                 return promoted
-
         method_dumps: set[str] = set()
         promote_ops: list[RefactorRecipeOperation] = []
         for sym in resolved_syms:
@@ -420,29 +284,10 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
             if method_node is None:
                 return promoted
             method_dumps.add(ast.dump(method_node, include_attributes=False))
-            promote_ops.append(
-                PromoteClassMembersToAncestorOperation(
-                    target=SourceRewriteTarget.for_symbol(sib_cls.file_path, sib_cls.qualname),
-                    destination=ancestor_target,
-                    member_names=(shared_method,),
-                    rationale=(
-                        f"Promote identical sibling method `{shared_method}` from "
-                        f"`{sib_cls.qualname}` onto `{ancestor_cls.qualname}`."
-                    ),
-                )
-            )
+            promote_ops.append(PromoteClassMembersToAncestorOperation(target=SourceRewriteTarget.for_symbol(sib_cls.file_path, sib_cls.qualname), destination=ancestor_target, member_names=(shared_method,), rationale=f'Promote identical sibling method `{shared_method}` from `{sib_cls.qualname}` onto `{ancestor_cls.qualname}`.'))
         if len(method_dumps) != 1:
             return promoted
-        coalesced = _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-promote-identical-sibling-method",
-            reason=(
-                f"Promote identical sibling method `{shared_method}` onto "
-                f"`{ancestor_cls.qualname}`."
-            ),
-            operations=tuple(promote_ops),
-            context=context,
-        )
+        coalesced = _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-promote-identical-sibling-method', reason=f'Promote identical sibling method `{shared_method}` onto `{ancestor_cls.qualname}`.', operations=tuple(promote_ops), context=context)
         return coalesced if coalesced.status.candidate else promoted
 
 
@@ -457,16 +302,9 @@ class RepeatedSiblingPredicateFindingRecipeSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("repeated_sibling_predicate")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "repeated sibling predicate extraction requires source context and evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('repeated sibling predicate extraction requires source context and evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
         index = snapshot.overlap_class_index
@@ -477,48 +315,15 @@ class RepeatedSiblingPredicateFindingRecipeSynthesizer(
         else:
             cls_sym = index.symbol_for(file_path=first_loc.file_path, qualname=owner_cand)
         if cls_sym is None or cls_sym not in family_index.classes_by_symbol:
-            return self.rejected_evaluation(
-                f"owning class for `{first_loc.symbol}` not resolved in current source snapshot",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation(f'owning class for `{first_loc.symbol}` not resolved in current source snapshot', (NeededInput.PROOF,))
         cls_rec = family_index.classes_by_symbol[cls_sym]
-        op = ExtractSiblingPredicateHelperOperation(
-            target=SourceRewriteTarget.for_symbol(cls_rec.file_path, cls_rec.qualname),
-            predicate_key="",
-            rationale=(
-                f"Extract repeated sibling predicate on `{cls_rec.qualname}` into one shared helper."
-            ),
-        )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-extract-sibling-predicate",
-            reason=f"Extract repeated sibling predicate onto `{cls_rec.qualname}`.",
-            operations=(op,),
-            context=context,
-        )
+        return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-extract-sibling-predicate', reason=f'Extract repeated sibling predicate onto `{cls_rec.qualname}`.', operations=(ExtractSiblingPredicateHelperOperation(target=SourceRewriteTarget.for_symbol(cls_rec.file_path, cls_rec.qualname), predicate_key='', rationale=f'Extract repeated sibling predicate on `{cls_rec.qualname}` into one shared helper.'),), context=context)
 
 
-class SemanticOverlapFamilyStandaloneSynthesizer(
-    SemanticOverlapMethodFindingRecipeSynthesizer
-):
-    """Standalone synthesizer binding semantic-overlap family detectors without MRO bloat."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
-        return _registered_detectors(
-            "semantic_overlap_method_family",
-            "overlapping_inheritance_families",
-        )
+SemanticOverlapFamilyStandaloneSynthesizer = declare_member('SemanticOverlapFamilyStandaloneSynthesizer', (SemanticOverlapMethodFindingRecipeSynthesizer,), target_detector_types=classmethod(lambda cls: _registered_detectors('semantic_overlap_method_family', 'overlapping_inheritance_families')))
 
 
-class RepeatedPropertyAliasStandaloneSynthesizer(
-    AttributeAliasMethodFindingRecipeSynthesizer
-):
-    """Standalone synthesizer binding repeated property alias hooks without MRO bloat."""
-
-    @classmethod
-    def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
-        return _registered_detectors("repeated_property_alias_hooks")
+RepeatedPropertyAliasStandaloneSynthesizer = declare_member('RepeatedPropertyAliasStandaloneSynthesizer', (AttributeAliasMethodFindingRecipeSynthesizer,), target_detector_types=classmethod(lambda cls: _registered_detectors('repeated_property_alias_hooks')))
 
 
 class ParallelUnrootedFamilyStandaloneSynthesizer(
@@ -597,29 +402,12 @@ class ShadowEnumStrategyStandaloneSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("shadow_enum_strategy")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "collapsing a shadow-enum strategy requires source context and class evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('collapsing a shadow-enum strategy requires source context and class evidence', (NeededInput.PROOF,))
         primary = finding.evidence[0]
         base_qualname = _class_qualname(primary.symbol)
-        operation = CollapseShadowEnumStrategyOperation(
-            target=SourceRewriteTarget(file_path=primary.file_path, qualname=base_qualname),
-            rationale=f"Fold shadow-enum strategy `{base_qualname}` onto its mirrored Enum.",
-        )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-collapse-shadow-enum-strategy",
-            reason=f"Fold shadow-enum strategy `{base_qualname}` onto its mirrored Enum.",
-            operations=(operation,),
-            context=context,
-        )
+        return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-collapse-shadow-enum-strategy', reason=f'Fold shadow-enum strategy `{base_qualname}` onto its mirrored Enum.', operations=(CollapseShadowEnumStrategyOperation(target=SourceRewriteTarget(file_path=primary.file_path, qualname=base_qualname), rationale=f'Fold shadow-enum strategy `{base_qualname}` onto its mirrored Enum.'),), context=context)
 
 
 class BaseMethodShadowsSiblingMixinStandaloneSynthesizer(
@@ -633,53 +421,16 @@ class BaseMethodShadowsSiblingMixinStandaloneSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("base_method_shadows_sibling_mixin")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 3:
-            return self.rejected_evaluation(
-                "reordering shadowed bases requires source context and subclass/base/mixin evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('reordering shadowed bases requires source context and subclass/base/mixin evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         index = snapshot.overlap_class_index
-        sub_ev, base_ev, mixin_ev = finding.evidence[0], finding.evidence[1], finding.evidence[2]
-        sub_qualname, _, method_name = sub_ev.symbol.rpartition(".")
-        base_sym = index.symbol_for(
-            file_path=base_ev.file_path, qualname=_class_qualname(base_ev.symbol)
-        )
-        mixin_sym = index.symbol_for(
-            file_path=mixin_ev.file_path, qualname=_class_qualname(mixin_ev.symbol)
-        )
-        if not sub_qualname or not method_name:
-            return self.rejected_evaluation(
-                f"evidence `{sub_ev.symbol}` does not name `Class.method`",
-                (NeededInput.PROOF,),
-            )
-        if base_sym is None or mixin_sym is None:
-            return self.rejected_evaluation(
-                f"could not resolve shadowed MRO family symbols for `{sub_ev.symbol}`",
-                (NeededInput.PROOF,),
-            )
-        operation = ReorderShadowedBasesOperation(
-            target=SourceRewriteTarget(file_path=sub_ev.file_path, qualname=sub_qualname),
-            shadowing_base=base_sym,
-            shadowed_mixin=mixin_sym,
-            method_name=method_name,
-            rationale=(
-                f"Place `{mixin_sym}` ahead of `{base_sym}` on `{sub_qualname}` so "
-                f"`{method_name}` resolves to the sibling mixin override."
-            ),
-        )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-reorder-shadowed-bases",
-            reason=f"Reorder `{sub_qualname}` bases so `{mixin_sym}.{method_name}` is not shadowed.",
-            operations=(operation,),
-            context=context,
-        )
+        sub_ev, base_ev, mixin_ev = (finding.evidence[0], finding.evidence[1], finding.evidence[2])
+        sub_qualname, _, method_name = sub_ev.symbol.rpartition('.')
+        base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=_class_qualname(base_ev.symbol))
+        mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=_class_qualname(mixin_ev.symbol))
+        return self.rejected_evaluation(f'evidence `{sub_ev.symbol}` does not name `Class.method`', (NeededInput.PROOF,)) if not sub_qualname or not method_name else self.rejected_evaluation(f'could not resolve shadowed MRO family symbols for `{sub_ev.symbol}`', (NeededInput.PROOF,)) if base_sym is None or mixin_sym is None else _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-reorder-shadowed-bases', reason=f'Reorder `{sub_qualname}` bases so `{mixin_sym}.{method_name}` is not shadowed.', operations=(ReorderShadowedBasesOperation(target=SourceRewriteTarget(file_path=sub_ev.file_path, qualname=sub_qualname), shadowing_base=base_sym, shadowed_mixin=mixin_sym, method_name=method_name, rationale=f'Place `{mixin_sym}` ahead of `{base_sym}` on `{sub_qualname}` so `{method_name}` resolves to the sibling mixin override.'),), context=context)
 
 
 class DuplicateClassDeclarationStandaloneSynthesizer(
@@ -693,37 +444,13 @@ class DuplicateClassDeclarationStandaloneSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("duplicate_class_declaration")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deleting a duplicate class requires source context and primary evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('deleting a duplicate class requires source context and primary evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         primary = finding.evidence[0]
         shadowed_line = _earlier_same_name_class_line(snapshot, primary.file_path, primary.line)
-        if shadowed_line is None:
-            return self.rejected_evaluation(
-                f"could not locate shadowed duplicate class before {primary.file_path}:{primary.line}",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        operation = DeleteShadowedClassDeclarationOperation(
-            target=SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol),
-            shadowed_line=shadowed_line,
-            live_line=primary.line,
-            rationale=f"Delete shadowed duplicate class `{primary.symbol}` at line {shadowed_line}.",
-        )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-delete-shadowed-class",
-            reason=f"Delete identical shadowed duplicate class `{primary.symbol}`.",
-            operations=(operation,),
-            context=context,
-        )
+        return self.rejected_evaluation(f'could not locate shadowed duplicate class before {primary.file_path}:{primary.line}', (NeededInput.SOURCE_CHANGE,)) if shadowed_line is None else _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-delete-shadowed-class', reason=f'Delete identical shadowed duplicate class `{primary.symbol}`.', operations=(DeleteShadowedClassDeclarationOperation(target=SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol), shadowed_line=shadowed_line, live_line=primary.line, rationale=f'Delete shadowed duplicate class `{primary.symbol}` at line {shadowed_line}.'),), context=context)
 
 
 class OrphanedNoOpHookStandaloneSynthesizer(
@@ -737,42 +464,17 @@ class OrphanedNoOpHookStandaloneSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("orphaned_noop_hook")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "deleting an orphaned no-op hook requires source context and call/hook evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('deleting an orphaned no-op hook requires source context and call/hook evidence', (NeededInput.PROOF,))
         hook_loc = finding.evidence[1]
-        owner_symbol, _, method_name = hook_loc.symbol.rpartition(".")
+        owner_symbol, _, method_name = hook_loc.symbol.rpartition('.')
         if not owner_symbol or not method_name:
-            return self.rejected_evaluation(
-                f"hook evidence `{hook_loc.symbol}` does not name `Class.method`",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation(f'hook evidence `{hook_loc.symbol}` does not name `Class.method`', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         owner_cls = snapshot.required_class_family_index.class_for(owner_symbol)
-        owner_qualname = (
-            owner_cls.qualname
-            if owner_cls is not None
-            else owner_symbol
-        )
-        operation = DeleteOrphanedNoOpHookOperation(
-            target=SourceRewriteTarget(file_path=hook_loc.file_path, qualname=owner_qualname),
-            method_name=method_name,
-            rationale=f"Delete unoverridden no-op hook `{hook_loc.symbol}` and its dead calls.",
-        )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-delete-orphaned-noop-hook",
-            reason=f"Delete unoverridden no-op hook `{hook_loc.symbol}` and its pure dead calls.",
-            operations=(operation,),
-            context=context,
-        )
+        owner_qualname = owner_cls.qualname if owner_cls is not None else owner_symbol
+        return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-delete-orphaned-noop-hook', reason=f'Delete unoverridden no-op hook `{hook_loc.symbol}` and its pure dead calls.', operations=(DeleteOrphanedNoOpHookOperation(target=SourceRewriteTarget(file_path=hook_loc.file_path, qualname=owner_qualname), method_name=method_name, rationale=f'Delete unoverridden no-op hook `{hook_loc.symbol}` and its dead calls.'),), context=context)
 
 
 class FirstPartyDefensiveShimStandaloneSynthesizer(

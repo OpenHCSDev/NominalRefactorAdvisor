@@ -4,6 +4,7 @@ Constructor agreement does not establish serialized layout or nominal identity.
 Project value observations once, then join their declared classes to each plan.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -15,19 +16,10 @@ from inspect import signature
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_identity_observations import NameBindings
 from nominal_refactor_advisor.class_index import module_import_aliases, native_identity
-from nominal_refactor_advisor.declared_receivers import (
-    DeclaredReceiverTyping,
-    ReceiverPath,
-    ReceiverPathBuilder,
-)
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPath, ReceiverPathBuilder
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -76,18 +68,10 @@ class RecordContractObservation(ABC):
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: ...
 
 
-@dataclass(frozen=True)
-class RecordCallable:
-    path: ReceiverPath
-
-    def qualified_native(self, typing: DeclaredReceiverTyping) -> str:
-        return ""
+RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
 
 
-@dataclass(frozen=True)
-class ImportedRecordCallable(RecordCallable):
-    def qualified_native(self, typing: DeclaredReceiverTyping) -> str:
-        return self.path.qualified_reference(typing)
+ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(RecordCallable,), namespace={'qualified_native': lambda self, typing: self.path.qualified_reference(typing)})
 
 
 @dataclass(frozen=True)
@@ -300,9 +284,7 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
 
     def observed_callable(self, expression: ast.expr) -> RecordCallable:
         path = self.path_of(expression)
-        if path.reference_visible_from(self.module_name, self.uncertain_globals):
-            return ImportedRecordCallable(path)
-        return RecordCallable(path)
+        return ImportedRecordCallable(path) if path.reference_visible_from(self.module_name, self.uncertain_globals) else RecordCallable(path)
 
 
 class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObservation]):

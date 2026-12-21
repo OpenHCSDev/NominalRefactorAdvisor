@@ -48,7 +48,6 @@ class CaseMeta(ABCMeta, JsonMappingKey):
             cases_by_value[cls] = cast("type[Case]", cls)
 
     def project_json_value(self, projection: object) -> str:
-        del projection
         return self.value
 
     def project_json_key(self) -> str:

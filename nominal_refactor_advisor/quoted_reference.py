@@ -9,6 +9,7 @@ the reference, and the codemods that emit annotations all ask here.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -22,10 +23,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportAlias,
-    ImportBoundNameProjection,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportAlias, ImportBoundNameProjection
 from nominal_refactor_advisor.lexical_scopes import ModuleNamespaceScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -86,28 +84,10 @@ class ReferenceRewrite(StrEnum):
         )
 
     def rewrite(self, class_rw, identities, detail, file_path):
-        if self is not ReferenceRewrite.NONE:
-            return class_rw
-        return ReferenceRewrite.ANY_INTERPRETER if identities.member_spelling_reference(detail, file_path) is not None else ReferenceRewrite.NONE
+        return class_rw if self is not ReferenceRewrite.NONE else ReferenceRewrite.ANY_INTERPRETER if identities.member_spelling_reference(detail, file_path) is not None else ReferenceRewrite.NONE
 
 
-@dataclass(frozen=True)
-class QuotedTypeName:
-    """One string in a type position, and the names it refers to.
-
-    `names` pairs each referred name with the module-level name it starts from
-    (`"a.B"` refers to `B` from `a`); `annotation` says whether the position is
-    an annotation, which a lazy interpreter or the future import never evaluates
-    eagerly.
-    """
-
-    node: ast.Constant
-    names: tuple[tuple[str, str], ...]
-    annotation: bool
-
-    @property
-    def expression(self) -> ast.expr:
-        return ast.parse(self.node.value, mode="eval").body
+QuotedTypeName = declare_record('QuotedTypeName', [('node', 'ast.Constant'), ('names', 'tuple[tuple[str, str], ...]'), ('annotation', 'bool')], namespace={'expression': property(lambda self: ast.parse(self.node.value, mode='eval').body)})
 
 
 class ModuleReferenceScope:
@@ -187,30 +167,18 @@ class ModuleReferenceScope:
     def resolves_eagerly(self, root: str, line: int, annotation: bool) -> bool:
         """Whether the name resolves unquoted at this position on any interpreter.
 
-        A future-import annotation is never evaluated eagerly, but still requires
-        the root name to be bound somewhere in the module or builtins; any other
-        position can name what the module has bound before it runs, or a builtin.
-        """
-
+            A future-import annotation is never evaluated eagerly, but still requires
+            the root name to be bound somewhere in the module or builtins; any other
+            position can name what the module has bound before it runs, or a builtin.
+            """
         if annotation and self.lazy_annotations:
             return self.is_bound_in_module(root)
         bound = self.bound_after.get(root)
-        if bound is not None:
-            return bound < line
-        return hasattr(builtins, root)
+        return bound < line if bound is not None else hasattr(builtins, root)
 
-    def resolves(
-        self, root: str, line: int, annotation: bool, interpreter: DeclaredInterpreter
-    ) -> bool:
+    def resolves(self, root: str, line: int, annotation: bool, interpreter: DeclaredInterpreter) -> bool:
         """Whether the name resolves unquoted at this position on the declared interpreter."""
-
-        if self.resolves_eagerly(root, line, annotation):
-            return True
-        return (
-            annotation
-            and self.is_bound_in_module(root)
-            and ReferenceRewrite.LAZY_INTERPRETER.rewritable(interpreter)
-        )
+        return True if self.resolves_eagerly(root, line, annotation) else annotation and self.is_bound_in_module(root) and ReferenceRewrite.LAZY_INTERPRETER.rewritable(interpreter)
 
     def quoted_type_names(self) -> Iterator[QuotedTypeName]:
         for expression, annotation in self.type_expressions():
@@ -245,22 +213,7 @@ class ModuleReferenceScope:
 
     def rewrite_of(self, quoted: QuotedTypeName) -> ReferenceRewrite:
         """Where the whole quoted string can be written as the expression it spells."""
-
-        if any(
-            isinstance(part, ast.Constant) and isinstance(part.value, str)
-            for part in ast.walk(quoted.expression)
-        ):
-            return ReferenceRewrite.NONE
-        if all(
-            self.resolves_eagerly(root, quoted.node.lineno, quoted.annotation)
-            for _name, root in quoted.names
-        ):
-            return ReferenceRewrite.ANY_INTERPRETER
-        if quoted.annotation and all(
-            self.is_bound_in_module(root) for _name, root in quoted.names
-        ):
-            return ReferenceRewrite.LAZY_INTERPRETER
-        return ReferenceRewrite.NONE
+        return ReferenceRewrite.NONE if any((isinstance(part, ast.Constant) and isinstance(part.value, str) for part in ast.walk(quoted.expression))) else ReferenceRewrite.ANY_INTERPRETER if all((self.resolves_eagerly(root, quoted.node.lineno, quoted.annotation) for _name, root in quoted.names)) else ReferenceRewrite.LAZY_INTERPRETER if quoted.annotation and all((self.is_bound_in_module(root) for _name, root in quoted.names)) else ReferenceRewrite.NONE
 
     def unquotable(self, interpreter: DeclaredInterpreter) -> Iterator[QuotedTypeName]:
         """The quoted type strings that can be written as the expressions they spell."""
@@ -271,10 +224,7 @@ class ModuleReferenceScope:
 
     def module_rewrite(self, spelled: SpelledModule) -> ReferenceRewrite:
         """Whether the spelled module can be written as a reference the file already has."""
-
-        if self.module_reference(spelled) is not None:
-            return ReferenceRewrite.ANY_INTERPRETER
-        return ReferenceRewrite.NONE
+        return ReferenceRewrite.ANY_INTERPRETER if self.module_reference(spelled) is not None else ReferenceRewrite.NONE
 
     def module_reference(self, spelled: SpelledModule) -> str | None:
         """The expression that stands where the spelled module is, or None.
@@ -464,39 +414,7 @@ class ModuleReferenceScope:
                 yield name
 
 
-@dataclass(frozen=True)
-class SpelledModule:
-    """A module's dotted name given where a string selects a module.
-
-    `replaced` is the expression the module reference would stand in for (the
-    `import_module(...)` call, the `sys.modules[...]` read, or the literal
-    itself), and `suffix` what follows the reference there (`.__name__` after
-    `-m`); `replaced` is None where no reference has the same meaning
-    (`find_spec`, `__import__`, a membership test, a `sys.modules` method).
-    """
-
-    literal: ast.Constant
-    replaced: ast.expr | None
-    suffix: str = ""
-
-    name = AliasProperty[str]('literal.value')
-
-    def module_reference(self, owner):
-        """The expression that stands where the spelled module is, or None.
-
-    A module the file imports eagerly is its import's reference. The file's
-    own package, where the string itself is the value, is `__package__`:
-    a module with a top-level relative import runs only as a submodule of
-    its package, and the import system sets `__package__` to that package's
-    name, so `__package__` is the string wherever the file does not
-    rebind it."""
-        if self.replaced is None:
-            return None
-        if self.name in owner.imported_modules:
-            return f'{owner.imported_modules[self.name]}{self.suffix}'
-        if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package:
-            return owner.OWN_PACKAGE
-        return None
+SpelledModule = declare_record('SpelledModule', [('literal', 'ast.Constant'), ('replaced', 'ast.expr | None'), ('suffix', 'str', '')], namespace={'name': AliasProperty[str]('literal.value'), 'module_reference': lambda self, owner: None if self.replaced is None else f'{owner.imported_modules[self.name]}{self.suffix}' if self.name in owner.imported_modules else owner.OWN_PACKAGE if self.replaced is self.literal and owner.package and (self.name == owner.package) and owner.runs_in_package else None})
 
 
 class SpelledModules:

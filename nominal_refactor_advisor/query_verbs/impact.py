@@ -1,80 +1,31 @@
 """Pre-flight override + typed-caller signature matrix for `nra impact <Class.method>`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 from dataclasses import asdict, dataclass
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    ClassMemberTuple,
-    QueryClassRecord,
-    ReadAccess,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import ClassMemberTuple, QueryClassRecord, ReadAccess, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 
-@dataclass(frozen=True)
-class _ImpactMethodRow:
-    role: str
-    class_fqn: str
-    class_short: str
-    file: str
-    line: int
-    signature: str
-    is_abstract: bool
-
-    def format_lines(self) -> tuple[str, str]:
-        abs_tag = " [abstract]" if self.is_abstract else ""
-        header = f"  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){abs_tag}"
-        sig = f"             {self.signature}"
-        return (header, sig)
+_ImpactMethodRow = declare_record('_ImpactMethodRow', [('role', 'str'), ('class_fqn', 'str'), ('class_short', 'str'), ('file', 'str'), ('line', 'int'), ('signature', 'str'), ('is_abstract', 'bool')], namespace={'format_lines': lambda self: (f"  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){(' [abstract]' if self.is_abstract else '')}", f'             {self.signature}')})
 
 
 
-@dataclass(frozen=True)
-class _ImpactCallerRow:
-    file: str
-    line: int
-    scope: str
-    receiver_type: str
-    receiver_short: str
-    expr: str
-
-    def format_line(self) -> str:
-        return (
-            f"  {self.file}:{self.line}  in {self.scope}  "
-            f"[{self.receiver_short}]  :: {self.expr}"
-        )
+_ImpactCallerRow = declare_record('_ImpactCallerRow', [('file', 'str'), ('line', 'int'), ('scope', 'str'), ('receiver_type', 'str'), ('receiver_short', 'str'), ('expr', 'str')], namespace={'format_line': lambda self: f'  {self.file}:{self.line}  in {self.scope}  [{self.receiver_short}]  :: {self.expr}'})
 
 
 
 def _find_declared_member(cls_rec: QueryClassRecord, member_name: str) -> ClassMemberTuple | None:
-    for member in cls_rec.members:
-        if member[0] == member_name:
-            return member
-    return None
+    return next((member for member in cls_rec.members if member[0] == member_name), None)
 
 
-def _member_row(
-    index: RepositoryQueryIndex,
-    cls_rec: QueryClassRecord,
-    member: ClassMemberTuple,
-    role: str,
-) -> _ImpactMethodRow:
-    rel_file = index.relpath(index.module_source_path(cls_rec.owner_module))
-    return _ImpactMethodRow(
-        role=role,
-        class_fqn=cls_rec.fqn,
-        class_short=cls_rec.short_name,
-        file=rel_file,
-        line=member[2],
-        signature=member[3],
-        is_abstract=bool(member[4]),
-    )
+def _member_row(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, member: ClassMemberTuple, role: str) -> _ImpactMethodRow:
+    return _ImpactMethodRow(role=role, class_fqn=cls_rec.fqn, class_short=cls_rec.short_name, file=index.relpath(index.module_source_path(cls_rec.owner_module)), line=member[2], signature=member[3], is_abstract=bool(member[4]))
 
 
 def _call_expr_lookup(

@@ -6,6 +6,7 @@ from a target to the scopes, and the entry points, that reach it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from collections import defaultdict
@@ -35,34 +36,7 @@ class ReportedKind(LabelledKind):
         return cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))
 
 
-@dataclass(frozen=True)
-class CallerEdge:
-    """`caller` reaches `callee` at `src_path:line`, by `kind`."""
-
-    callee: str
-    caller: str
-    src_path: str
-    line: int
-    expr: str
-    kind: type[CallerEdgeKind]
-
-    def location(self, index: RepositoryQueryIndex) -> str:
-        return f"{index.relpath(self.src_path)}:{self.line}"
-
-    def report_line(self, index: RepositoryQueryIndex) -> str:
-        return (
-            f"{self.location(index)}  {self.caller} -> {self.callee}  "
-            f"[{self.kind.label}] :: {self.expr}"
-        )
-
-    def report_payload(self, index: RepositoryQueryIndex) -> dict[str, object]:
-        return {
-            "caller": self.caller,
-            "callee": self.callee,
-            "location": self.location(index),
-            "edge": self.kind.label,
-            "expr": self.expr,
-        }
+CallerEdge = declare_record('CallerEdge', [('callee', 'str'), ('caller', 'str'), ('src_path', 'str'), ('line', 'int'), ('expr', 'str'), ('kind', 'type[CallerEdgeKind]')], namespace={'location': lambda self, index: f'{index.relpath(self.src_path)}:{self.line}', 'report_line': lambda self, index: f'{self.location(index)}  {self.caller} -> {self.callee}  [{self.kind.label}] :: {self.expr}', 'report_payload': lambda self, index: {'caller': self.caller, 'callee': self.callee, 'location': self.location(index), 'edge': self.kind.label, 'expr': self.expr}})
 
 
 class CallerEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):

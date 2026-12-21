@@ -1,6 +1,7 @@
 """Native raw-code execution evidence without executing analyzed modules."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import ctypes
@@ -9,93 +10,33 @@ import sys
 import sysconfig
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import (
-    Callable,
-    Hashable,
-    Iterable,
-    Iterator,
-    Mapping,
-    Sequence,
-)
-from dataclasses import (
-    dataclass,
-    field,
-)
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 import dis
-from enum import (
-    Enum,
-    IntEnum,
-    StrEnum,
-    auto,
-)
+from enum import Enum, IntEnum, StrEnum, auto
 from itertools import takewhile
-from functools import (
-    cached_property,
-    lru_cache,
-    partial,
-)
+from functools import cached_property, lru_cache, partial
 import inspect
 from operator import attrgetter
 from pathlib import Path
-from types import (
-    CellType,
-    CodeType,
-    FunctionType,
-)
-from typing import (
-    ClassVar,
-    Generic,
-    Self,
-    TYPE_CHECKING,
-    TypeVar,
-    cast,
-)
+from types import CellType, CodeType, FunctionType
+from typing import ClassVar, Generic, Self, TYPE_CHECKING, TypeVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.interpreter import (
-    CompilerIdentity,
-    InterpreterBuild,
-    PythonVersion,
-)
+from nominal_refactor_advisor.interpreter import CompilerIdentity, InterpreterBuild, PythonVersion
 from nominal_refactor_advisor.call_binding import CompactKeywordArgument
-from nominal_refactor_advisor.collection_algebra import (
-    IdentityHandleMultiplicityProjection,
-    UniqueIdentityIndexAuthority,
-)
+from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.lexical_bindings import (
-    CompactParameterKind,
-    FunctionAnnotationVisitor,
-    FunctionArgumentSource,
-    LexicalScopeBindingAuthority,
-)
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind, FunctionAnnotationVisitor, FunctionArgumentSource, LexicalScopeBindingAuthority
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
-from nominal_refactor_advisor.native_declarations import (
-    NativeDeclaration,
-    NativeDictionaryKey,
-    NativeScalar,
-    NativeConstantContentsABC,
-    NativeScalarValueABC,
-    NativeTypeDeclaration,
-    OwnerIndependentMethodWrapper,
-)
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDictionaryKey, NativeScalar, NativeConstantContentsABC, NativeScalarValueABC, NativeTypeDeclaration, OwnerIndependentMethodWrapper
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.source_geometry import (
-    SourceByteSpan,
-    SourceLineSegmentAuthority,
-)
-from nominal_refactor_advisor.source_identity import (
-    python_source_cache_signature,
-    source_path_text,
-)
+from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineSegmentAuthority
+from nominal_refactor_advisor.source_identity import python_source_cache_signature, source_path_text
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
-from nominal_refactor_advisor.value_graph import (
-    DataclassGraphNode,
-    DataclassGraphValue,
-    StoredDataclassState,
-)
+from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, StoredDataclassState
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 if TYPE_CHECKING:
@@ -139,13 +80,7 @@ class NativeExecutionUnavailable(StrEnum):
     UNSUPPORTED_PROLOGUE = "unsupported_prologue"
 
 
-@dataclass(frozen=True, slots=True)
-class NativeCompilationIdentity:
-    """Exact source and interpreter provenance of one native compilation."""
-
-    file_path: str
-    source_digest: str
-    interpreter: InterpreterBuild
+NativeCompilationIdentity = declare_record('NativeCompilationIdentity', [('file_path', 'str'), ('source_digest', 'str'), ('interpreter', 'InterpreterBuild')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,69 +116,19 @@ class NativeFunctionExecution(ABC):
     violation = ConstantProperty[NativeExecutionUnavailable | None](None)
 
 
-@dataclass(frozen=True, slots=True)
-class ExactNativeFunctionExecution(NativeFunctionExecution):
-    """One emitted raw code object at the exact requested source span."""
-
-    native_flags: int
-    native_freevars: tuple[str, ...]
-
-    def require_closure_names(self) -> tuple[str, ...]:
-        return self.native_freevars
-
-    @property
-    def mode(self) -> NativeFunctionExecutionMode:
-        return NativeFunctionExecutionMode.from_flags(self.native_flags)
+ExactNativeFunctionExecution = declare_record('ExactNativeFunctionExecution', [('native_flags', 'int'), ('native_freevars', 'tuple[str, ...]')], _bases=(NativeFunctionExecution,), slots=True, namespace={'require_closure_names': lambda self: self.native_freevars, 'mode': property(lambda self: NativeFunctionExecutionMode.from_flags(self.native_flags))})
 
 
-@dataclass(frozen=True, slots=True)
-class CreatedNativeFunctionExecution(ExactNativeFunctionExecution):
-    """Raw code with its original observed native creation site.
-
-    A source body can execute multiple times. This receipt establishes its
-    compiler creation relation, not one runtime function, installed binding,
-    creator activation, or captured builtin namespace.
-    """
-
-    creation: NativeCaptureSite
-
-    def require_creation(self) -> NativeCaptureSite:
-        return self.creation
+CreatedNativeFunctionExecution = declare_record('CreatedNativeFunctionExecution', [('creation', 'NativeCaptureSite')], _bases=(ExactNativeFunctionExecution,), slots=True, namespace={'require_creation': lambda self: self.creation})
 
 
-@dataclass(frozen=True, slots=True)
-class InstalledNativeFunctionExecution(CreatedNativeFunctionExecution):
-    """Original raw function followed immediately by its declared native store."""
-
-    installation: NativeBindingTransfer
-
-    def require_installation(self) -> NativeBindingTransfer:
-        return self.installation
+InstalledNativeFunctionExecution = declare_record('InstalledNativeFunctionExecution', [('installation', 'NativeBindingTransfer')], _bases=(CreatedNativeFunctionExecution,), slots=True, namespace={'require_installation': lambda self: self.installation})
 
 
-@dataclass(frozen=True, slots=True)
-class AppliedNativeFunctionExecution(CreatedNativeFunctionExecution):
-    """An observed application chain stores a result distinct from raw creation."""
-
-    applications: tuple[NativeDefinitionApplication, ...]
-    applied_installation: NativeBindingTransfer
-
-    def require_applied_installation(self) -> NativeBindingTransfer:
-        return self.applied_installation
-
-    def require_applications(self) -> tuple[NativeDefinitionApplication, ...]:
-        return self.applications
+AppliedNativeFunctionExecution = declare_record('AppliedNativeFunctionExecution', [('applications', 'tuple[NativeDefinitionApplication, ...]'), ('applied_installation', 'NativeBindingTransfer')], _bases=(CreatedNativeFunctionExecution,), slots=True, namespace={'require_applied_installation': lambda self: self.applied_installation, 'require_applications': lambda self: self.applications})
 
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeFunctionExecution(NativeFunctionExecution):
-    """The native compiler did not provide a unique positioned code object."""
-
-    reason: NativeExecutionUnavailable
-
-    mode = ConstantProperty[None](None)
-
-    violation = AliasProperty[NativeExecutionUnavailable]('reason')
+OpenNativeFunctionExecution = declare_record('OpenNativeFunctionExecution', [('reason', 'NativeExecutionUnavailable')], _bases=(NativeFunctionExecution,), slots=True, namespace={'mode': ConstantProperty[None](None), 'violation': AliasProperty[NativeExecutionUnavailable]('reason')})
 
 
 NativeResolutionT = TypeVar("NativeResolutionT")
@@ -310,29 +195,10 @@ class NativeFrameOrigin(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class ModuleNativeFrameOrigin(NativeFrameOrigin):
-    compilation: NativeCompilationIdentity
-
-    def resolve(
-        self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._module_frame_origin_resolution(self)
+ModuleNativeFrameOrigin = declare_record('ModuleNativeFrameOrigin', [('compilation', 'NativeCompilationIdentity')], _bases=(NativeFrameOrigin,), slots=True, namespace={'resolve': lambda self, resolver: resolver._module_frame_origin_resolution(self)})
 
 
-@dataclass(frozen=True, slots=True)
-class SourceNativeFrameOrigin(NativeFrameOrigin):
-    execution: ExactNativeFunctionExecution
-
-    def is_body_of(self, execution: NativeFunctionExecution) -> bool:
-        return self.execution is execution
-
-    compilation = AliasProperty[NativeCompilationIdentity]('execution.compilation')
-
-    def resolve(
-        self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._source_frame_origin_resolution(self)
+SourceNativeFrameOrigin = declare_record('SourceNativeFrameOrigin', [('execution', 'ExactNativeFunctionExecution')], _bases=(NativeFrameOrigin,), slots=True, namespace={'is_body_of': lambda self, execution: self.execution is execution, 'compilation': AliasProperty[NativeCompilationIdentity]('execution.compilation'), 'resolve': lambda self, resolver: resolver._source_frame_origin_resolution(self)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,21 +234,7 @@ class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
         return declarations[0]
 
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeFrameOrigin(NativeFrameOrigin):
-    """An actual container without a unique explicit source-body owner.
-
-    Generated wrappers remain here unless a separate activation proof exists.
-    Their code is not equated to a source parent by overlapping source ranges.
-    """
-
-    compilation: NativeCompilationIdentity
-    reason: NativeExecutionUnavailable
-
-    def resolve(
-        self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._open_frame_origin_resolution(self)
+OpenNativeFrameOrigin = declare_record('OpenNativeFrameOrigin', [('compilation', 'NativeCompilationIdentity'), ('reason', 'NativeExecutionUnavailable')], _bases=(NativeFrameOrigin,), slots=True, namespace={'resolve': lambda self, resolver: resolver._open_frame_origin_resolution(self)})
 
 
 class NativeBindingTransferResolverABC(ABC, Generic[NativeResolutionT]):
@@ -644,40 +496,10 @@ class NativeProducedValue(DataclassGraphNode, NativeCallSlotABC):
         return False
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTypedValue(NativeProducedValue, NativeScalarValueABC):
-    declaration: NativeTypeDeclaration
-
-    native_type = AliasProperty[type]("declaration.declaration")
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._typed_native_value_resolution(self)
+NativeTypedValue = declare_record('NativeTypedValue', [('declaration', 'NativeTypeDeclaration')], _bases=(NativeProducedValue, NativeScalarValueABC), slots=True, namespace={'native_type': AliasProperty[type]('declaration.declaration'), 'resolve': lambda self, resolver: resolver._typed_native_value_resolution(self)})
 
 
-@dataclass(frozen=True, eq=False, slots=True)
-class NativeFunctionValue(DataclassGraphValue, NativeTypedValue):
-    """Original raw creation operands; this is not source activation or identity."""
-
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(FunctionType)
-
-    def require_function_value(self) -> NativeFunctionValue:
-        return self
-
-    def function_attribute_attachments(
-        self, flag: int,
-    ) -> tuple[NativeFunctionAttributeValue, ...]:
-        return ()
-
-    @property
-    def creation(self) -> NativeFunctionValue:
-        return self
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._function_native_value_resolution(self)
+NativeFunctionValue = declare_record('NativeFunctionValue', [('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(FunctionType))], _bases=(DataclassGraphValue, NativeTypedValue), slots=True, eq=False, namespace={'require_function_value': lambda self: self, 'function_attribute_attachments': lambda self, flag: (), 'creation': property(lambda self: self), 'resolve': lambda self, resolver: resolver._function_native_value_resolution(self)})
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -686,13 +508,9 @@ class NativeFunctionAttributeValue(NativeFunctionValue):
 
     attribute_flag: int
 
-    def function_attribute_attachments(
-        self, flag: int,
-    ) -> tuple[NativeFunctionAttributeValue, ...]:
+    def function_attribute_attachments(self, flag: int) -> tuple[NativeFunctionAttributeValue, ...]:
         attachments = self.function.function_attribute_attachments(flag)
-        if self.attribute_flag == flag:
-            return (*attachments, self)
-        return attachments
+        return (*attachments, self) if self.attribute_flag == flag else attachments
 
     def require_distinct_function_argument(self) -> NativeFunctionValue:
         function = self.function
@@ -885,19 +703,7 @@ class NativeListExtensionValue(NativeListValue):
         iterable.require_constant_contents(tuple(expected[boundary:]))
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTupleValue(NativeSequenceValue):
-    """Original BUILD_TUPLE and its ordered operands, not a constant pool value."""
-
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(tuple)
-
-    def require_tuple_elements(self) -> tuple[NativeProducedValue, ...]:
-        return self.inputs
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._tuple_native_value_resolution(self)
+NativeTupleValue = declare_record('NativeTupleValue', [('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(tuple))], _bases=(NativeSequenceValue,), slots=True, namespace={'require_tuple_elements': lambda self: self.inputs, 'resolve': lambda self, resolver: resolver._tuple_native_value_resolution(self)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -925,35 +731,10 @@ class NativeConstantValue(NativeTypedValue):
         return self.value
 
 
-@dataclass(frozen=True, slots=True)
-class NativeEmptyDictionaryValue(NativeTypedValue):
-    """Fresh exact empty-map production; source activation remains separate."""
-
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(dict)
-
-    inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._empty_dictionary_native_value_resolution(self)
+NativeEmptyDictionaryValue = declare_record('NativeEmptyDictionaryValue', [('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(dict)), ('inputs', 'ClassVar[tuple[NativeProducedValue, ...]]', ())], _bases=(NativeTypedValue,), slots=True, namespace={'resolve': lambda self, resolver: resolver._empty_dictionary_native_value_resolution(self)})
 
 
-@dataclass(frozen=True, slots=True)
-class NativeAnnotationNamespaceValue(NativeTypedValue):
-    """SETUP_ANNOTATIONS observes existing storage or creates an exact dictionary.
-
-    Freshness requires independent absence at this original frame's entry.
-    """
-
-    namespace_name: ClassVar[str] = "__annotations__"
-    declaration: ClassVar[NativeTypeDeclaration] = NativeTypeDeclaration(dict)
-    inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._annotation_namespace_native_value_resolution(self)
+NativeAnnotationNamespaceValue = declare_record('NativeAnnotationNamespaceValue', [('namespace_name', 'ClassVar[str]', '__annotations__'), ('declaration', 'ClassVar[NativeTypeDeclaration]', NativeTypeDeclaration(dict)), ('inputs', 'ClassVar[tuple[NativeProducedValue, ...]]', ())], _bases=(NativeTypedValue,), slots=True, namespace={'resolve': lambda self, resolver: resolver._annotation_namespace_native_value_resolution(self)})
 
 
 class NativeStackEffectABC(NativeProducedValue, ABC):
@@ -982,10 +763,7 @@ class NativeStackEffectABC(NativeProducedValue, ABC):
 NativeEffectT = TypeVar("NativeEffectT", bound=NativeStackEffectABC)
 
 
-class NativeDiscardValue(NativeStackEffectABC):
-    """Original operand release; source lifetime/effects remain unproved."""
-
-    operand_count: ClassVar[int] = 1
+NativeDiscardValue = declare_member('NativeDiscardValue', (NativeStackEffectABC,), operand_count=1)
 
 
 class NativeItemStoreOperand(IntEnum):
@@ -1003,21 +781,10 @@ class NativeItemStoreOperand(IntEnum):
         return effect.inputs[self.value]
 
 
-class NativeItemStoreValue(NativeStackEffectABC):
-    """STORE_SUBSCR consumes value, receiver and key in original stack order.
-
-    Custom item protocols and release effects require independent source proof.
-    This transfer does not replace the receiver by an analyser-created mapping.
-    """
-
-    operand_count: ClassVar[int] = len(NativeItemStoreOperand)
+NativeItemStoreValue = declare_member('NativeItemStoreValue', (NativeStackEffectABC,), operand_count=len(NativeItemStoreOperand))
 
 
-@dataclass(frozen=True, slots=True)
-class NativeClassBuilderValue(NativeProducedValue):
-    """Original builtins-only builder load; its runtime identity remains unproved."""
-
-    inputs: ClassVar[tuple[NativeProducedValue, ...]] = ()
+NativeClassBuilderValue = declare_record('NativeClassBuilderValue', [('inputs', 'ClassVar[tuple[NativeProducedValue, ...]]', ())], _bases=(NativeProducedValue,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1057,20 +824,10 @@ class NativeReadValue(NativeProducedValue):
         cls.place_read(stack, stack.emit(value, instruction), instruction)
 
 
-class NativeClassClosureValue(NativeReadValue):
-    """A class-body closure read whose value requires its actual frame proof."""
-
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._class_closure_native_value_resolution(self)
+NativeClassClosureValue = declare_member('NativeClassClosureValue', (NativeReadValue,), resolve=lambda self, resolver: resolver._class_closure_native_value_resolution(self))
 
 
-class NativeNameValue(NativeReadValue):
-    def resolve(
-        self, resolver: NativeValueResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._name_native_value_resolution(self)
+NativeNameValue = declare_member('NativeNameValue', (NativeReadValue,), resolve=lambda self, resolver: resolver._name_native_value_resolution(self))
 
 
 class NativeImportValue(NativeReadValue):
@@ -1765,9 +1522,7 @@ class NativeOperandStack:
             raise ValueError('Native prepared protocol requires its next declared operation')
         self.expected_operation = None
         owner._capture(self, owner, instruction)
-        if owner.terminates_prefix:
-            return self.complete(instruction.offset)
-        return None
+        return self.complete(instruction.offset) if owner.terminates_prefix else None
 
 
 class NativePrimitiveOperation(Enum):
@@ -1994,9 +1749,7 @@ class NativeCodeObservation:
         """The ``count`` instructions observed right after the first one at ``offset``."""
         self._sync_walk_positions()
         position = self._walk_positions.get(offset)
-        if position is None:
-            return ()
-        return tuple(self._walk[position + 1 : position + 1 + count])
+        return () if position is None else tuple(self._walk[position + 1:position + 1 + count])
 
     @property
     def initial_instructions(self) -> tuple[dis.Instruction, ...]:
@@ -2070,29 +1823,16 @@ class NativeCodeObservation:
         if identity in walk_identities:
             return
         if self._boundary is None:
-            positions = instruction.positions
-            p0, p1, p2, p3 = positions
-            if (
-                p0 is not None
-                and p1 is not None
-                and p2 is not None
-                and p3 is not None
-            ):
+            p0, p1, p2, p3 = instruction.positions
+            if p0 is not None and p1 is not None and (p2 is not None) and (p3 is not None):
                 firstlineno = self.code.co_firstlineno
-                if p0 != firstlineno or p1 != firstlineno or p2 != 0 or p3 != 0:
+                if p0 != firstlineno or p1 != firstlineno or p2 != 0 or (p3 != 0):
                     self._boundary = instruction
         walk_identities.add(identity)
         self._walk.append(instruction)
 
-    def observe_values(
-        self,
-        instruction: dis.Instruction,
-        previous: NativeCodeEmission | None,
-        *,
-        requires_prefix: bool,
-    ) -> None:
+    def observe_values(self, instruction: dis.Instruction, previous: NativeCodeEmission | None, *, requires_prefix: bool) -> None:
         """Code-only observations retain prefixes and creations without value streams."""
-        del instruction, previous, requires_prefix
 
 
 @dataclass(frozen=True, slots=True)
@@ -2244,14 +1984,7 @@ class ExactNativeClassCapture(NativeClassCapture):
         return resolver._exact_class_capture_resolution(self)
 
 
-@dataclass(frozen=True, slots=True)
-class OpenNativeClassCapture(NativeClassCapture):
-    reason: NativeExecutionUnavailable
-
-    def resolve(
-        self, resolver: NativeClassCaptureResolverABC[NativeResolutionT]
-    ) -> NativeResolutionT:
-        return resolver._open_class_capture_resolution(self)
+OpenNativeClassCapture = declare_record('OpenNativeClassCapture', [('reason', 'NativeExecutionUnavailable')], _bases=(NativeClassCapture,), slots=True, namespace={'resolve': lambda self, resolver: resolver._open_class_capture_resolution(self)})
 
 
 @dataclass(eq=False, slots=True)
@@ -2268,9 +2001,7 @@ class NativeInstructionSite:
     @staticmethod
     def span_for(instruction: dis.Instruction) -> SourceByteSpan | None:
         line, end_line, column, end_column = instruction.positions
-        if line is None or end_line is None or column is None or end_column is None:
-            return None
-        return SourceByteSpan(line - 1, end_line - 1, column, end_column)
+        return None if line is None or end_line is None or column is None or (end_column is None) else SourceByteSpan(line - 1, end_line - 1, column, end_column)
 
     def require_source_span(self) -> None:
         """Raise when this instruction site lacks a source span."""
@@ -2450,15 +2181,7 @@ class NativeConstantStore(NativeValueStore):
         return value
 
 
-class NativeEntryReturn(NativeReturn):
-    """The original complete primitive walk reaches this return from frame entry.
-
-    Argument binding, invocation, lookup, effects and cleanup remain separate
-    obligations. No target code was executed to obtain this compiler receipt.
-    """
-
-    def require_from_entry(self) -> NativeReturn:
-        return self
+NativeEntryReturn = declare_member('NativeEntryReturn', (NativeReturn,), require_from_entry=lambda self: self)
 
 
 class NativeOperandObservation(ABC):
@@ -2617,23 +2340,10 @@ class NativeContinuationWindow(NativeOperandObservation):
         for binding in self.operands.bindings[before:]:
             self.record_store(binding)
 
-    def receipt(
-        self,
-        frame: NativeFrameOrigin,
-        receipt_type: type[NativeReturn] = NativeReturn,
-    ) -> NativeReturn | None:
+    def receipt(self, frame: NativeFrameOrigin, receipt_type: type[NativeReturn]=NativeReturn) -> NativeReturn | None:
         value = self.operands.returned
         offset = self.operands.return_offset
-        if value is None or offset is None:
-            return None
-        return receipt_type(
-            frame,
-            offset,
-            value,
-            tuple(self.operands.bindings),
-            tuple(self.stores.values()),
-            values=tuple(self.operands.values),
-        )
+        return None if value is None or offset is None else receipt_type(frame, offset, value, tuple(self.operands.bindings), tuple(self.stores.values()), values=tuple(self.operands.values))
 
 
 @dataclass
@@ -2741,14 +2451,7 @@ class NativeValueStoreStream(NativeStoreStream):
         )
 
 
-@dataclass(frozen=True, slots=True)
-class NativeScopeReceipts:
-    """One publication of an observed scope's original frame, stores and return."""
-
-    frame: NativeFrameOrigin
-    constant_stores: tuple[NativeConstantStore, ...]
-    value_stores: tuple[NativeValueStore, ...]
-    continuation: NativeReturn | None
+NativeScopeReceipts = declare_record('NativeScopeReceipts', [('frame', 'NativeFrameOrigin'), ('constant_stores', 'tuple[NativeConstantStore, ...]'), ('value_stores', 'tuple[NativeValueStore, ...]'), ('continuation', 'NativeReturn | None')], slots=True)
 
 
 @dataclass(eq=False)
@@ -2834,18 +2537,9 @@ class NativeDeclarationObservation(NativeCodeObservation):
         self._window_items.append((instruction, self.current))
         self._window_depth = next_depth
 
-    def observe_values(
-        self,
-        instruction: dis.Instruction,
-        previous: NativeCodeEmission | None,
-        *,
-        requires_prefix: bool,
-    ) -> None:
-        del requires_prefix
+    def observe_values(self, instruction: dis.Instruction, previous: NativeCodeEmission | None, *, requires_prefix: bool) -> None:
         if previous is not None and previous.installation is not None:
-            previous.installation = self._observe_installation_store(
-                instruction, previous.installation
-            )
+            previous.installation = self._observe_installation_store(instruction, previous.installation)
             return
         self._observe_non_store_instruction(instruction)
 
@@ -2956,7 +2650,6 @@ class FullScopeInventory(NativeInventoryPolicy):
 
     @classmethod
     def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool:
-        del has_children, requires_prefix
         return True
 
     @classmethod
@@ -2971,26 +2664,7 @@ class FullScopeInventory(NativeInventoryPolicy):
         return prefix
 
 
-class DeclarationInventory(NativeInventoryPolicy):
-    """Observe declaration-bearing and class-body scopes without entry-window publication."""
-
-    @classmethod
-    def has_tracked_children(cls, code: CodeType) -> bool:
-        return _code_has_declaration_child(code)
-
-    @classmethod
-    def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool:
-        return has_children or requires_prefix
-
-    @classmethod
-    def start_scope(
-        cls,
-        parent: CodeType,
-        primitive_operations: dict[int, NativePrimitiveOperation],
-        observations: list[NativeScopeObservation],
-    ) -> NativeCodeObservation:
-        del observations
-        return NativeDeclarationObservation(parent, primitive_operations)
+DeclarationInventory = declare_member('DeclarationInventory', (NativeInventoryPolicy,), has_tracked_children=classmethod(lambda cls, code: _code_has_declaration_child(code)), includes_scope=classmethod(lambda cls, has_children, requires_prefix: has_children or requires_prefix), start_scope=classmethod(lambda cls, parent, primitive_operations, observations: NativeDeclarationObservation(parent, primitive_operations)))
 
 
 @dataclass(eq=False, slots=True)
@@ -3090,12 +2764,7 @@ class NativeCreationInventory(NativeScopeInventoryABC):
             for observation in self.observations
         )
 
-    def class_captures(
-        self,
-        compilation: NativeCompilationIdentity,
-        selected: tuple[NativeCodeEmission, ...],
-        backend: NativeCreationBackend,
-    ) -> dict[SourceByteSpan, NativeClassCapture]:
+    def class_captures(self, compilation: NativeCompilationIdentity, selected: tuple[NativeCodeEmission, ...], backend: NativeCreationBackend) -> dict[SourceByteSpan, NativeClassCapture]:
         builders: dict[SourceByteSpan, list[NativeInstructionSite]] = {}
         emissions: dict[tuple[SourceByteSpan, int], list[NativeCodeEmission]] = {}
         for builder in self.builder_loads:
@@ -3105,71 +2774,37 @@ class NativeCreationInventory(NativeScopeInventoryABC):
             if emission.source_span is not None:
                 key = (emission.source_span, id(emission.containing_code))
                 emissions.setdefault(key, []).append(emission)
-        captures: dict[
-            SourceByteSpan,
-            tuple[NativeInstructionSite, NativeCodeEmission, NativeClassPrologue],
-        ] = {}
+        captures: dict[SourceByteSpan, tuple[NativeInstructionSite, NativeCodeEmission, NativeClassPrologue]] = {}
         generated_class_frames: list[NativeGeneratedClassFrame] = []
-        emitted_code = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(
-            self.emissions,
-            lambda emission: id(emission.code),
-        )
+        emitted_code = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(self.emissions, lambda emission: id(emission.code))
         results: dict[SourceByteSpan, NativeClassCapture] = {}
         for span, sites in builders.items():
             if len(sites) != 1:
-                results[span] = OpenNativeClassCapture(
-                    compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN
-                )
+                results[span] = OpenNativeClassCapture(compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN)
                 continue
             builder = sites[0]
             candidates = emissions.get((span, id(builder.containing_code)), ())
             if len(candidates) != 1:
-                results[span] = OpenNativeClassCapture(
-                    compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN
-                )
+                results[span] = OpenNativeClassCapture(compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN)
                 continue
             body = candidates[0]
             if not backend.proves_class_capture(builder, body):
-                results[span] = OpenNativeClassCapture(
-                    compilation, span, NativeExecutionUnavailable.NO_OBSERVED_CREATION
-                )
+                results[span] = OpenNativeClassCapture(compilation, span, NativeExecutionUnavailable.NO_OBSERVED_CREATION)
                 continue
             prologue = backend.class_prologue(self.prefixes[id(body.code)])
             captures[span] = (builder, body, prologue)
             containing_code_identity = id(body.containing_code)
-            if (
-                containing_code_identity
-                in emitted_code.unambiguous_declarations_by_handle
-            ):
-                owner = emitted_code.unambiguous_declarations_by_handle[
-                    containing_code_identity
-                ]
+            if containing_code_identity in emitted_code.unambiguous_declarations_by_handle:
+                owner = emitted_code.unambiguous_declarations_by_handle[containing_code_identity]
                 try:
-                    frame = backend.generated_class_frame(
-                        owner,
-                        body,
-                        span,
-                        prologue,
-                        self.prefixes[id(owner.containing_code)],
-                    )
+                    frame = backend.generated_class_frame(owner, body, span, prologue, self.prefixes[id(owner.containing_code)])
                 except ValueError:
                     pass
                 else:
                     generated_class_frames.append(frame)
-        self.bind_frame_origins(
-            compilation,
-            (*selected, *(body for _, body, _ in captures.values())),
-            tuple(generated_class_frames),
-        )
+        self.bind_frame_origins(compilation, (*selected, *(body for _, body, _ in captures.values())), tuple(generated_class_frames))
         for span, (builder, body, prologue) in captures.items():
-            origin = body.frame_origin
-            results[span] = ExactNativeClassCapture(
-                compilation,
-                span,
-                cast(ExactNativeFunctionExecution, body.receipt),
-                NativeCaptureSite(origin, builder.instruction.offset),
-                prologue,
-            )
+            results[span] = ExactNativeClassCapture(compilation, span, cast(ExactNativeFunctionExecution, body.receipt), NativeCaptureSite(body.frame_origin, builder.instruction.offset), prologue)
         return results
 
 
@@ -3243,21 +2878,7 @@ class NativeCompilationOutcome(ABC):
         raise NotImplementedError
 
 
-class _RejectedNativeCompilation(NativeCompilationOutcome):
-
-    def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture:
-        return OpenNativeClassCapture(
-            self.compilation,
-            source_span,
-            NativeExecutionUnavailable.COMPILATION_REJECTED,
-        )
-
-    def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution:
-        return OpenNativeFunctionExecution(
-            self.compilation,
-            source_span,
-            NativeExecutionUnavailable.COMPILATION_REJECTED,
-        )
+_RejectedNativeCompilation = declare_member('_RejectedNativeCompilation', (NativeCompilationOutcome,), class_capture_for=lambda self, source_span: OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED), execution_for=lambda self, source_span: OpenNativeFunctionExecution(self.compilation, source_span, NativeExecutionUnavailable.COMPILATION_REJECTED))
 
 
 @dataclass(frozen=True)
@@ -3386,34 +3007,14 @@ class _NativeExecutionIndex(NativeScopeInventoryABC, NativeCompilationOutcome):
         return self._constant_stores_by_key[key]
 
     def class_capture_for(self, source_span: SourceByteSpan) -> NativeClassCapture:
-        if self.has_incomplete_ranges:
-            return OpenNativeClassCapture(
-                self.compilation,
-                source_span,
-                NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES,
-            )
-        if source_span in self.class_captures:
-            return self.class_captures[source_span]
-        return OpenNativeClassCapture(
-            self.compilation, source_span, self.class_capture_fallback
-        )
+        return OpenNativeClassCapture(self.compilation, source_span, NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES) if self.has_incomplete_ranges else self.class_captures[source_span] if source_span in self.class_captures else OpenNativeClassCapture(self.compilation, source_span, self.class_capture_fallback)
 
     def execution_for(self, source_span: SourceByteSpan) -> NativeFunctionExecution:
         reason = self.unavailability_for(source_span)
-        if reason is not None:
-            return OpenNativeFunctionExecution(self.compilation, source_span, reason)
-        return self.declarations.unambiguous_declarations_by_handle[source_span]
+        return OpenNativeFunctionExecution(self.compilation, source_span, reason) if reason is not None else self.declarations.unambiguous_declarations_by_handle[source_span]
 
-    def unavailability_for(
-        self, source_span: SourceByteSpan
-    ) -> NativeExecutionUnavailable | None:
-        if self.has_incomplete_ranges:
-            return NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-        if source_span in self.declarations.ambiguous_handles:
-            return NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN
-        if source_span not in self.declarations.unambiguous_declarations_by_handle:
-            return NativeExecutionUnavailable.NO_EMITTED_CODE
-        return None
+    def unavailability_for(self, source_span: SourceByteSpan) -> NativeExecutionUnavailable | None:
+        return NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES if self.has_incomplete_ranges else NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN if source_span in self.declarations.ambiguous_handles else NativeExecutionUnavailable.NO_EMITTED_CODE if source_span not in self.declarations.unambiguous_declarations_by_handle else None
 
 
 @dataclass(eq=False)
@@ -3450,9 +3051,7 @@ class NativeCodeEmission:
         return NativeInstructionSite(self.containing_code, self.load).source_span
 
     def _advance_created(self, instruction, cls):
-        if self.source_span is None or self.application_prelude:
-            return None
-        if NativeInstructionSite(self.containing_code, instruction).source_span != self.source_span:
+        if self.source_span is None or self.application_prelude or NativeInstructionSite(self.containing_code, instruction).source_span != self.source_span:
             return None
         try:
             self.installation, = cls.operation.bindings(instruction)
@@ -3461,21 +3060,10 @@ class NativeCodeEmission:
         return None
 
 
-@dataclass(frozen=True, slots=True)
-class NativeGeneratedClassFrame:
-    """Transient proof inputs for one compiler-generated class wrapper frame."""
-
-    owner: NativeCodeEmission
-    activation: dis.Instruction
-    bindings: tuple[NativeGeneratedFrameBinding, ...]
+NativeGeneratedClassFrame = declare_record('NativeGeneratedClassFrame', [('owner', 'NativeCodeEmission'), ('activation', 'dis.Instruction'), ('bindings', 'tuple[NativeGeneratedFrameBinding, ...]')], slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class NativeGeneratedFrameBinding:
-    """One exact generated-frame value with its compiler-owned declaration."""
-
-    value: NativeClassClosureValue
-    declaration: NativeTypeDeclaration
+NativeGeneratedFrameBinding = declare_record('NativeGeneratedFrameBinding', [('value', 'NativeClassClosureValue'), ('declaration', 'NativeTypeDeclaration')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3602,16 +3190,8 @@ class CreatedNativeFunctionOperation(NativeCreationOperation):
     __slots__ = ()
 
     @classmethod
-    def advance(
-        cls,
-        backend: ContiguousNativeCreationBackend,
-        current: NativeCodeEmission | None,
-        instruction: dis.Instruction,
-        emission: NativeCodeEmission | None,
-    ) -> NativeCodeEmission | None:
-        if current is None or current.creation is None:
-            return None
-        return cls._advance_created(backend, current, instruction)
+    def advance(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
+        return None if current is None or current.creation is None else cls._advance_created(backend, current, instruction)
 
     @classmethod
     @abstractmethod
@@ -3624,18 +3204,7 @@ class CreatedNativeFunctionOperation(NativeCreationOperation):
         raise NotImplementedError
 
 
-class LoadNativeCode(NativeCreationOperation):
-    native_name = "LOAD_CONST"
-
-    @classmethod
-    def advance(
-        cls,
-        backend: ContiguousNativeCreationBackend,
-        current: NativeCodeEmission | None,
-        instruction: dis.Instruction,
-        emission: NativeCodeEmission | None,
-    ) -> NativeCodeEmission | None:
-        return emission
+LoadNativeCode = declare_member('LoadNativeCode', (NativeCreationOperation,), native_name='LOAD_CONST', advance=classmethod(lambda cls, backend, current, instruction, emission: emission))
 
 
 class NativeFunctionCreationOperation(NativeCreationOperation):
@@ -3796,19 +3365,9 @@ class InstallNativeFunction(CreatedNativeFunctionOperation):
         return current._advance_created(instruction, cls)
 
 
-class InstallGlobalNativeFunction(InstallNativeFunction):
-    operation = NativePrimitiveOperation.STORE_GLOBAL
-    native_name = operation.name
-
-
-class InstallFastNativeFunction(InstallNativeFunction):
-    operation = NativePrimitiveOperation.STORE_FAST
-    native_name = operation.name
-
-
-class InstallCellNativeFunction(InstallNativeFunction):
-    operation = NativePrimitiveOperation.STORE_DEREF
-    native_name = operation.name
+InstallGlobalNativeFunction = declare_member('InstallGlobalNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_GLOBAL, native_name=NativePrimitiveOperation.STORE_GLOBAL.name)
+InstallFastNativeFunction = declare_member('InstallFastNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_FAST, native_name=NativePrimitiveOperation.STORE_FAST.name)
+InstallCellNativeFunction = declare_member('InstallCellNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_DEREF, native_name=NativePrimitiveOperation.STORE_DEREF.name)
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -3824,9 +3383,8 @@ class NativeTypeConstructorSlot:
     address: int
 
     def require_current(self) -> None:
-        current = self.backend.type_constructor_slot(self.declaration)
-        if current.address != self.address:
-            raise ValueError("Native constructor slot changed after capture")
+        if self.backend.type_constructor_slot(self.declaration).address != self.address:
+            raise ValueError('Native constructor slot changed after capture')
 
 
 class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
@@ -4328,13 +3886,9 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
             compilation,
         )
 
-    def _project_inventory(
-        self,
-        inventory: NativeCreationInventory,
-        compilation: NativeCompilationIdentity,
-    ) -> _NativeExecutionIndex:
+    def _project_inventory(self, inventory: NativeCreationInventory, compilation: NativeCompilationIdentity) -> _NativeExecutionIndex:
         buckets: dict[SourceByteSpan, list[NativeCodeEmission]] = {}
-        incomplete = any(site.source_span is None for site in inventory.builder_loads)
+        incomplete = any((site.source_span is None for site in inventory.builder_loads))
         for emission in inventory.emissions:
             span = emission.source_span
             if span is None:
@@ -4349,25 +3903,8 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
                 ambiguous.add(span)
             else:
                 selected_emissions.append(selected)
-        class_captures = inventory.class_captures(
-            compilation,
-            tuple(selected_emissions),
-            self,
-        )
-        exact = {
-            cast(SourceByteSpan, emission.source_span): cast(
-                ExactNativeFunctionExecution, emission.receipt
-            )
-            for emission in selected_emissions
-        }
-        return _NativeExecutionIndex(
-            compilation,
-            IdentityHandleMultiplicityProjection(exact, frozenset(ambiguous)),
-            incomplete,
-            class_captures,
-            self.class_capture_fallback,
-            inventory.scopes,
-        )
+        class_captures = inventory.class_captures(compilation, tuple(selected_emissions), self)
+        return _NativeExecutionIndex(compilation, IdentityHandleMultiplicityProjection({cast(SourceByteSpan, emission.source_span): cast(ExactNativeFunctionExecution, emission.receipt) for emission in selected_emissions}, frozenset(ambiguous)), incomplete, class_captures, self.class_capture_fallback, inventory.scopes)
 
 
 class SpanOnlyCreationBackend(NativeCreationBackend):
@@ -4547,46 +4084,30 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
     def class_prologue(self, prefix: NativeCodeObservation) -> NativeClassPrologue:
         initial = prefix.initial_instructions
         if not initial:
-            return OpenNativeClassPrologue(
-                NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-            )
+            return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES)
         stack = NativeOperandStack(code=prefix.code)
         for instruction in initial:
             operation = self.primitive_operations.get(instruction.opcode)
             if instruction.is_jump_target:
-                return OpenNativeClassPrologue(
-                    NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                )
+                return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
             if operation is None:
                 creation = self.operations.get(instruction.opcode)
                 if creation is None:
-                    return OpenNativeClassPrologue(
-                        NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                    )
+                    return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
                 try:
                     creation.capture_prologue(stack, prefix, instruction)
                 except ValueError:
-                    return OpenNativeClassPrologue(
-                        NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                    )
+                    return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
                 continue
-            if None in instruction.positions and not operation.unpositioned_setup:
-                return OpenNativeClassPrologue(
-                    NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-                )
+            if None in instruction.positions and (not operation.unpositioned_setup):
+                return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES)
             try:
                 completion = operation.capture(stack, instruction)
             except ValueError:
-                return OpenNativeClassPrologue(
-                    NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE
-                )
+                return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_PROLOGUE)
             if completion is not None:
                 return completion
-        if prefix.boundary is None:
-            return OpenNativeClassPrologue(
-                NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES
-            )
-        return stack.complete(prefix.boundary.offset)
+        return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES) if prefix.boundary is None else stack.complete(prefix.boundary.offset)
 
     @cached_property
     def operations(self) -> dict[int, type[NativeCreationOperation]]:
@@ -4600,12 +4121,8 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
     def builder_opcode(self) -> int:
         return dis.opmap[NativePrimitiveOperation.LOAD_BUILD_CLASS.name]
 
-    def builder_load(
-        self, parent: CodeType, instruction: dis.Instruction
-    ) -> NativeInstructionSite | None:
-        if instruction.opcode != self.builder_opcode:
-            return None
-        return NativeInstructionSite(parent, instruction)
+    def builder_load(self, parent: CodeType, instruction: dis.Instruction) -> NativeInstructionSite | None:
+        return None if instruction.opcode != self.builder_opcode else NativeInstructionSite(parent, instruction)
 
     def proves_class_capture(
         self, builder: NativeInstructionSite, body: NativeCodeEmission
@@ -4631,18 +4148,11 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
             and builder.instruction.offset < body.load.offset < body.creation.offset
         )
 
-    def observe(
-        self,
-        current: NativeCodeEmission | None,
-        instruction: dis.Instruction,
-        emission: NativeCodeEmission | None,
-    ) -> NativeCodeEmission | None:
+    def observe(self, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
         if instruction.is_jump_target:
             current = None
         operation = self.operations.get(instruction.opcode)
-        if operation is None:
-            return None
-        return operation.advance(self, current, instruction, emission)
+        return None if operation is None else operation.advance(self, current, instruction, emission)
 
 
 _DIS_ALL_OPNAME: Sequence[str] = getattr(dis, "_all_opname", dis.opname)
@@ -4904,18 +4414,7 @@ def _fast_cpython_instructions(parent: CodeType) -> list[dis.Instruction]:
     return out
 
 
-@dataclass(frozen=True, slots=True)
-class NativeTypeDictionaryNormalization:
-    """Simultaneous native changes to an admitted copy, not tagged value states.
-
-    Unmentioned copied fields retain their original value identities. The three
-    name sets describe independent changes and may all be nonempty. They neither
-    identify a runtime dictionary nor manufacture a generated descriptor value.
-    """
-
-    removed_names: frozenset[NativeDictionaryKey]
-    none_names: frozenset[NativeDictionaryKey]
-    unproved_names: frozenset[NativeDictionaryKey]
+NativeTypeDictionaryNormalization = declare_record('NativeTypeDictionaryNormalization', [('removed_names', 'frozenset[NativeDictionaryKey]'), ('none_names', 'frozenset[NativeDictionaryKey]'), ('unproved_names', 'frozenset[NativeDictionaryKey]')], slots=True)
 
 
 class CPythonClassConstructionField(StrEnum):
@@ -5495,68 +4994,24 @@ class EagerAnnotationOrderBackend(
         try:
             code = compilation.compile()
         except SyntaxError:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
-        function = LexicalScopeBindingAuthority.single_synchronous_function(
-            ast.parse(compilation.source).body
-        )
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.COMPILATION_REJECTED)
+        function = LexicalScopeBindingAuthority.single_synchronous_function(ast.parse(compilation.source).body)
         if function is None:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.COMPILATION_REJECTED,
-            )
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.COMPILATION_REJECTED)
         parameters = FunctionArgumentSource.from_arguments(function.args)
         roots = FunctionArgumentSource.annotation_roots(parameters, function)
         if len(roots) != len(parameters) + 1:
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            (
-                instruction
-                for instruction in cls().instructions(code)
-                if None not in instruction.positions
-            ),
-            lambda instruction: SourceByteSpan(
-                instruction.positions.lineno - 1,
-                instruction.positions.end_lineno - 1,
-                instruction.positions.col_offset,
-                instruction.positions.end_col_offset,
-            ),
-        )
-        spans = tuple(SourceByteSpan.require_node(root) for root in roots)
-        if any(span not in offsets for span in spans):
-            return OpenNativeAnnotationOrder(
-                compilation.identity,
-                NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION,
-            )
-        order = tuple(
-            sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset)
-        )
-        groups = tuple(
-            dict.fromkeys(
-                parameters[index].kind for index in order if index < len(parameters)
-            )
-        )
-        expected = tuple(
-            index
-            for kind in groups
-            for index, parameter in enumerate(parameters)
-            if parameter.kind is kind
-        ) + (len(parameters),)
-        if order != expected or set(groups) != set(CompactParameterKind):
-            return OpenNativeAnnotationOrder(
-                compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS
-            )
-        return ExactNativeAnnotationOrder(compilation.identity, groups)
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION)
+        offsets = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle((instruction for instruction in cls().instructions(code) if None not in instruction.positions), lambda instruction: SourceByteSpan(instruction.positions.lineno - 1, instruction.positions.end_lineno - 1, instruction.positions.col_offset, instruction.positions.end_col_offset))
+        spans = tuple((SourceByteSpan.require_node(root) for root in roots))
+        if any((span not in offsets for span in spans)):
+            return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION)
+        order = tuple(sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset))
+        groups = tuple(dict.fromkeys((parameters[index].kind for index in order if index < len(parameters))))
+        return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS) if order != tuple((index for kind in groups for index, parameter in enumerate(parameters) if parameter.kind is kind)) + (len(parameters),) or set(groups) != set(CompactParameterKind) else ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
-class CPython311CreationBackend(EagerAnnotationOrderBackend):
-    compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 11))
-    application_prelude = (PrepareNativeDefinitionApplication,)
+CPython311CreationBackend = declare_member('CPython311CreationBackend', (EagerAnnotationOrderBackend,), compiler_identity=CompilerIdentity('cpython', PythonVersion(3, 11)), application_prelude=(PrepareNativeDefinitionApplication,))
 
 
 class CPython312CreationBackend(EagerAnnotationOrderBackend):

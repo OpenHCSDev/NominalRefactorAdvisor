@@ -1,6 +1,7 @@
 """Pure nominal projections over Python AST expressions."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import ABC, abstractmethod
@@ -9,10 +10,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Final, Generic, Self, TypeVar, cast
 
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.value_expression import (
-    CompactValueExpression,
-    UnassignedValueExpression,
-)
+from nominal_refactor_advisor.value_expression import CompactValueExpression, UnassignedValueExpression
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
@@ -26,6 +24,12 @@ def iter_ast_preorder(root: ast.AST) -> Iterator[ast.AST]:
         children = list(ast.iter_child_nodes(node))
         if children:
             stack.extend(reversed(children))
+
+
+def visit_children(node: ast.AST, visitor: Callable[[ast.AST], object]) -> None:
+    """Invoke `visitor` on each direct child AST node of `node`."""
+    for child in ast.iter_child_nodes(node):
+        visitor(child)
 
 
 def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
@@ -221,7 +225,6 @@ class LoadContextProbe(ShallowAstNodeProbe):
         self.is_load = False
 
     def visit_Load(self, node: ast.Load) -> None:
-        del node
         self.is_load = True
 
     @classmethod
@@ -372,12 +375,7 @@ class AssignedValueReference(ExpressionReference):
         return (self.node.value,)
 
 
-class SpelledReference(ExpressionReference):
-    """A reference whose whole spelling is its source text."""
-
-    @property
-    def qualified_name(self) -> str | None:
-        return ast.unparse(self.node)
+SpelledReference = declare_member('SpelledReference', (ExpressionReference,), qualified_name=property(lambda self: ast.unparse(self.node)))
 
 
 class NameReference(SpelledReference):
@@ -424,20 +422,7 @@ class AttributeReference(SpelledReference):
         return ast.unparse(self.node.value), self.node.attr
 
 
-class SubscriptReference(ExpressionReference):
-    """A subscription, read as the reference it subscripts."""
-
-    adapts = ast.Subscript
-
-    @property
-    def subscripted(self) -> ExpressionReference:
-        return ExpressionReference.decoded(self.node.value)
-
-    referenced = AliasProperty[ast.expr]('subscripted.referenced')
-
-    terminal_name = AliasProperty[str | None]('subscripted.terminal_name')
-
-    attribute_chain = AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain')
+SubscriptReference = declare_member('SubscriptReference', (ExpressionReference,), adapts=ast.Subscript, subscripted=property(lambda self: ExpressionReference.decoded(self.node.value)), referenced=AliasProperty[ast.expr]('subscripted.referenced'), terminal_name=AliasProperty[str | None]('subscripted.terminal_name'), attribute_chain=AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain'))
 
 
 class CallReference(ExpressionReference):
@@ -471,10 +456,7 @@ class CallReference(ExpressionReference):
         return tuple(self.node.args)
 
 
-class OpaqueReference(ExpressionReference):
-    """Anything else, including no expression: it answers no question."""
-
-    adapts = object
+OpaqueReference = declare_member('OpaqueReference', (ExpressionReference,), adapts=object)
 
 
 def explicit_metaclass(node: ast.ClassDef) -> ast.expr | None:
@@ -531,10 +513,7 @@ class CallKeyword(ABC):
     @staticmethod
     def decoded(keyword: ast.keyword) -> CallKeyword:
         """The ast boundary: `arg` absent means a `**` mapping splat."""
-
-        if keyword.arg is None:
-            return KeywordSplat(keyword)
-        return NamedKeyword(keyword, keyword.arg)
+        return KeywordSplat(keyword) if keyword.arg is None else NamedKeyword(keyword, keyword.arg)
 
     value = AliasProperty[ast.expr]('node.value')
 
@@ -672,10 +651,7 @@ class StatementValue(ABC):
     @staticmethod
     def of(statement: ValuedStatement) -> StatementValue:
         """The ast boundary: a bare annotation or bare `return` has no value."""
-
-        if statement.value is None:
-            return NoStatementValue(statement)
-        return SuppliedValue(statement, statement.value)
+        return NoStatementValue(statement) if statement.value is None else SuppliedValue(statement, statement.value)
 
     @abstractmethod
     def answer(self, question: StatementValueQuestion[AnswerT]) -> AnswerT:

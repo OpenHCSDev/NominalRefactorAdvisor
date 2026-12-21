@@ -1,6 +1,7 @@
 """Durable heavy-operation outcomes. Reading a receipt never submits its request again."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import fcntl
 import hashlib
@@ -21,23 +22,10 @@ from zmqruntime.execution import ExecutionWaitResult
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ProcessIdentity
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.heavy_run_envelope import (
-    ActivatedCorpus,
-    HeavyAnswer,
-    HeavyRequest,
-    SubmittedInputReceipt,
-    code_identity,
-)
+from nominal_refactor_advisor.heavy_run_envelope import ActivatedCorpus, HeavyAnswer, HeavyRequest, SubmittedInputReceipt, code_identity
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
-from nominal_refactor_advisor.heavy_run_memory_cost import (
-    HeavyJobMemoryCost,
-    repository_of,
-)
-from nominal_refactor_advisor.heavy_run_reservations import (
-    HostMemory,
-    HostMemoryReservations,
-    MemoryReservation,
-)
+from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, MemoryReservation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
@@ -84,12 +72,10 @@ class RunReceipt:
     def submitted(self) -> RunReceipt:
         raise RuntimeError(f'Operation {self.request.operation.hex} was already submitted; not replaying it')
 
-    def local_waiting(self, owner: ProcessIdentity | None = None) -> RunReceipt:
-        del owner
+    def local_waiting(self, owner: ProcessIdentity | None=None) -> RunReceipt:
         raise RuntimeError('Only a prepared operation may start waiting for local admission')
 
-    def local_started(self, owner: ProcessIdentity | None = None) -> RunReceipt:
-        del owner
+    def local_started(self, owner: ProcessIdentity | None=None) -> RunReceipt:
         raise RuntimeError('Only an operation waiting for local admission may start locally')
 
     def local_interrupted(self, interruption: str) -> RunReceipt:
@@ -136,12 +122,7 @@ class RunReceipt:
             f'its retained state is {type(self).__name__}. Nothing will be submitted'
         )
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel, cancel_local
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
     def after_local_cancellation(self, acknowledged: bool) -> RunReceipt:
@@ -177,33 +158,10 @@ class RunReceipt:
         )
 
 
-class NoRemoteWork(RunReceipt):
-    """No server work remains to cancel: a local result or a confirmed reaping."""
-
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel, cancel_local
-        return self
-
-    def after_local_cancellation(self, acknowledged: bool) -> RunReceipt:
-        del acknowledged
-        return self
-
-    def local_cancelled(self) -> RunReceipt:
-        return self
+NoRemoteWork = declare_member('NoRemoteWork', (RunReceipt,), cancel=lambda self, cancel, cancel_local=None: self, after_local_cancellation=lambda self, acknowledged: self, local_cancelled=lambda self: self)
 
 
-class LocalAdmissionPending(RunReceipt):
-    """Local execution has not started; interruption here needs no worker reaping."""
-
-    def local_interrupted(self, interruption: str) -> RunReceipt:
-        return self.local_cancelled()
-
-    def local_cancelled(self) -> RunReceipt:
-        return CancelledBeforeAdmission(self.request, self.inputs)
+LocalAdmissionPending = declare_member('LocalAdmissionPending', (RunReceipt,), local_interrupted=lambda self, interruption: self.local_cancelled(), local_cancelled=lambda self: CancelledBeforeAdmission(self.request, self.inputs))
 
 
 @dataclass(frozen=True)
@@ -212,56 +170,23 @@ class LocalProcessRun(RunReceipt):
 
     owner: ProcessIdentity | None = None
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         if cancel_local is None:
-            raise RuntimeError(
-                f'Operation {self.request.operation.hex} requires operation-scoped '
-                'local cancellation; its caller process must not be signalled'
-            )
+            raise RuntimeError(f'Operation {self.request.operation.hex} requires operation-scoped local cancellation; its caller process must not be signalled')
         return cancel_local()
 
     def summary(self) -> dict[str, object]:
         base = super().summary()
-        if self.owner is None:
-            return base
-        return {**base, 'local_pid': self.owner.pid}
+        return base if self.owner is None else {**base, 'local_pid': self.owner.pid}
 
 
-@dataclass(frozen=True)
-class PreparedRun(LocalAdmissionPending):
-    def submitted(self) -> RunReceipt:
-        return SubmittedRun(self.request, self.inputs)
-
-    def local_waiting(self, owner: ProcessIdentity | None = None) -> RunReceipt:
-        return LocalWaitingRun(self.request, self.inputs, owner=owner)
+PreparedRun = declare_record('PreparedRun', _bases=(LocalAdmissionPending,), namespace={'submitted': lambda self: SubmittedRun(self.request, self.inputs), 'local_waiting': lambda self, owner=None: LocalWaitingRun(self.request, self.inputs, owner=owner)})
 
 
-@dataclass(frozen=True)
-class LocalWaitingRun(LocalProcessRun, LocalAdmissionPending):
-    def local_started(self, owner: ProcessIdentity | None = None) -> RunReceipt:
-        return LocalRunningRun(
-            self.request,
-            self.inputs,
-            owner=owner if owner is not None else self.owner,
-        )
+LocalWaitingRun = declare_record('LocalWaitingRun', _bases=(LocalProcessRun, LocalAdmissionPending), namespace={'local_started': lambda self, owner=None: LocalRunningRun(self.request, self.inputs, owner=owner if owner is not None else self.owner)})
 
 
-@dataclass(frozen=True)
-class LocalRunningRun(LocalProcessRun):
-    """Local execution began; absent a captured answer its result remains UNKNOWN."""
-
-    def local_interrupted(self, interruption: str) -> RunReceipt:
-        return LocalInterruptedRun(
-            self.request, self.inputs, owner=self.owner, interruption=interruption,
-        )
-
-    def local_cancelled(self) -> RunReceipt:
-        return LocalCancelledRun(self.request, self.inputs)
+LocalRunningRun = declare_record('LocalRunningRun', _bases=(LocalProcessRun,), namespace={'local_interrupted': lambda self, interruption: LocalInterruptedRun(self.request, self.inputs, owner=self.owner, interruption=interruption), 'local_cancelled': lambda self: LocalCancelledRun(self.request, self.inputs)})
 
 
 @dataclass(frozen=True)
@@ -313,12 +238,7 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity:
         return read(self.execution_id)
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel_local
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         return cancel(self.execution_id)
 
     def summary(self) -> dict[str, object]:
@@ -329,24 +249,14 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
         }
 
 
-class AnsweredRun(RunReceipt):
-    """A retained answer needs no server connection or further observation."""
-
-    def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord | None:
-        """An available answer needs no remote wait; local answers have no record."""
-        return None
+AnsweredRun = declare_member('AnsweredRun', (RunReceipt,), wait_for_terminal=lambda self, wait: None)
 
 
 @dataclass(frozen=True)
 class TerminalRun(AnsweredRun, AdmittedExecution):
     record: ExecutionRecord
 
-    def cancel(
-        self,
-        cancel: Callable[[str], RunReceipt],
-        cancel_local: Callable[[], RunReceipt] | None = None,
-    ) -> RunReceipt:
-        del cancel_local
+    def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
         return cancel(self.record.execution_id)
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord:
@@ -375,16 +285,7 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
         return HeavyAnswer.of(self.record)
 
 
-class ReapedRun(NoRemoteWork, TerminalRun):
-    """The zygote removed the queued job or reaped its active worker."""
-
-    execution_reaped = ConstantProperty[bool](True)
-
-    def reaping_description(self) -> str:
-        return 'reaped'
-
-    def require_reaped(self) -> None:
-        return None
+ReapedRun = declare_member('ReapedRun', (NoRemoteWork, TerminalRun), execution_reaped=ConstantProperty[bool](True), reaping_description=lambda self: 'reaped', require_reaped=lambda self: None)
 
 
 @dataclass(frozen=True)
@@ -582,10 +483,7 @@ class MissingRecordedRuntime(RecordedRuntime):
     def needs_reexec(self) -> bool:
         return False
 
-    def run_recovery_subprocess(
-        self, module_name: str, entry_name: str, arguments: Sequence[str]
-    ) -> int:
-        del module_name, entry_name, arguments
+    def run_recovery_subprocess(self, module_name: str, entry_name: str, arguments: Sequence[str]) -> int:
         raise FileNotFoundError(self.recorded_runtime)
 
     def render_summary(
@@ -808,9 +706,7 @@ class HeavyOutcome(ABC):
     def from_record(receipt: RunReceipt, record: ExecutionRecord) -> HeavyOutcome:
         """Only an original terminal record establishes the execution's outcome."""
         receipt.require_terminal(record)
-        if record.status == ExecutionStatus.CANCELLED.value:
-            return ServerCancelled(receipt.completed(record))
-        return ServerAnswered(HeavyAnswer.of(record))
+        return ServerCancelled(receipt.completed(record)) if record.status == ExecutionStatus.CANCELLED.value else ServerAnswered(HeavyAnswer.of(record))
 
     @abstractmethod
     def result(self, own: Callable[[], int]) -> int:
@@ -830,35 +726,13 @@ class InterruptedOutcome(HeavyOutcome):
         return self.exit_code
 
 
-@dataclass(frozen=True)
-class ServerCancelled(InterruptedOutcome):
-    receipt: RunReceipt
-
-    def message(self) -> str:
-        return (
-            f"operation {self.receipt.request.operation.hex} cancelled; "
-            f"{self.receipt.reaping_description()}"
-        )
+ServerCancelled = declare_record('ServerCancelled', [('receipt', 'RunReceipt')], _bases=(InterruptedOutcome,), namespace={'message': lambda self: f'operation {self.receipt.request.operation.hex} cancelled; {self.receipt.reaping_description()}'})
 
 
-@dataclass(frozen=True)
-class WaitInterrupted(InterruptedOutcome):
-    request: HeavyRequest
-
-    def message(self) -> str:
-        return (
-            f"wait interrupted; original operation {self.request.operation.hex} "
-            "has no retained terminal result; keep inputs unchanged and recover with "
-            f"nra operation {self.request.operation.hex}"
-        )
+WaitInterrupted = declare_record('WaitInterrupted', [('request', 'HeavyRequest')], _bases=(InterruptedOutcome,), namespace={'message': lambda self: f'wait interrupted; original operation {self.request.operation.hex} has no retained terminal result; keep inputs unchanged and recover with nra operation {self.request.operation.hex}'})
 
 
-@dataclass(frozen=True)
-class ServerAnswered(HeavyOutcome):
-    answer: HeavyAnswer
-
-    def result(self, own: Callable[[], int]) -> int:
-        return self.answer.replay()
+ServerAnswered = declare_record('ServerAnswered', [('answer', 'HeavyAnswer')], _bases=(HeavyOutcome,), namespace={'result': lambda self, own: self.answer.replay()})
 
 
 def _sha256_text(text: str) -> str:
@@ -876,37 +750,11 @@ class RetainedPreviewPatch:
     deleted: tuple[tuple[str, str], ...]
 
     @classmethod
-    def from_sources(
-        cls,
-        *,
-        operation_label: str,
-        unified_diff: str,
-        before_sources: Mapping[str, str],
-        after_sources: Mapping[str, str],
-        created_paths: tuple[str, ...],
-        modified_paths: tuple[str, ...],
-        deleted_paths: tuple[str, ...],
-    ) -> RetainedPreviewPatch:
-        created = tuple((path, after_sources[path]) for path in created_paths)
-        modified = tuple(
-            (path, _sha256_text(before_sources[path]), after_sources[path])
-            for path in modified_paths
-        )
-        deleted = tuple(
-            (path, _sha256_text(before_sources[path]))
-            for path in deleted_paths
-        )
-        return cls(
-            operation_label=operation_label,
-            unified_diff=unified_diff,
-            created=created,
-            modified=modified,
-            deleted=deleted,
-        )
+    def from_sources(cls, *, operation_label: str, unified_diff: str, before_sources: Mapping[str, str], after_sources: Mapping[str, str], created_paths: tuple[str, ...], modified_paths: tuple[str, ...], deleted_paths: tuple[str, ...]) -> RetainedPreviewPatch:
+        return cls(operation_label=operation_label, unified_diff=unified_diff, created=tuple(((path, after_sources[path]) for path in created_paths)), modified=tuple(((path, _sha256_text(before_sources[path]), after_sources[path]) for path in modified_paths)), deleted=tuple(((path, _sha256_text(before_sources[path])) for path in deleted_paths)))
 
     def content_digest(self) -> str:
-        encoded = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
+        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode('utf-8')).hexdigest()
 
     def save(self, target: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)

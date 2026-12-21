@@ -14,6 +14,7 @@ joins them across the scan.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import ABC, abstractmethod
@@ -23,11 +24,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta, RegistryConfig
 
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import is_ast
@@ -55,12 +52,7 @@ def _unordered_builtin_name_probe(node: ast.AST, allowed: frozenset[str]):
 
 def _unordered_factory_call_probe(node: ast.AST, expected_arg: ast.AST, allowed: frozenset[str]):
     node = as_ast(node, ast.Call)
-    if node is None:
-        return False
-    _result = False
-    if len(node.args) == 1 and (not node.keywords) and (node.args[0] is expected_arg):
-        _result = _unordered_builtin_name_probe(node.func, allowed)
-    return _result
+    return False if node is None else _unordered_builtin_name_probe(node.func, allowed) if len(node.args) == 1 and (not node.keywords) and (node.args[0] is expected_arg) else False
 
 
 def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AST]):
@@ -72,12 +64,8 @@ def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AS
             if len(node.generators) != 1:
                 return _result
             parent = parents.get(node)
-            if parent is None:
-                return _result
-            _result = _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
-            return _result
+            return _result if parent is None else _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
         case _:
-            del node, parents
             return False
 
 
@@ -130,33 +118,10 @@ class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
     ) -> bool: ...
 
 
-class GetTableMethodRule(_TableMethodRule):
-    """`__dataclass_fields__.get(...)` looks up a field by name, independent of order."""
-
-    @classmethod
-    def allows_call(
-        cls,
-        node: ast.Call,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> bool:
-        del node, parents
-        return True
+GetTableMethodRule = declare_member('GetTableMethodRule', (_TableMethodRule,), allows_call=classmethod(lambda cls, node, parents: True))
 
 
-class ValuesTableMethodRule(_TableMethodRule):
-    """`__dataclass_fields__.values()` is order-independent when consumed as a set or name map."""
-
-    @classmethod
-    def allows_call(
-        cls,
-        node: ast.Call,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> bool:
-        return (
-            not node.args
-            and not node.keywords
-            and _is_order_independent_fields_call(node, parents)
-        )
+ValuesTableMethodRule = declare_member('ValuesTableMethodRule', (_TableMethodRule,), allows_call=classmethod(lambda cls, node, parents: not node.args and (not node.keywords) and _is_order_independent_fields_call(node, parents)))
 
 
 class KeysTableMethodRule(_TableMethodRule):
@@ -490,108 +455,52 @@ class FunctionOrderSummary:
         )
 
     @classmethod
-    def _from_nodes(
-        cls,
-        module_name: str,
-        class_symbol: str | None,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        nodes: Iterable[ast.AST],
-        aliases: Mapping[str, str],
-        local: frozenset[str] | set[str],
-    ) -> FunctionOrderSummary | None:
-        positional = tuple(item.arg for item in (*function.args.posonlyargs, *function.args.args))
-        keyword_only = tuple(item.arg for item in function.args.kwonlyargs)
+    def _from_nodes(cls, module_name: str, class_symbol: str | None, function: ast.FunctionDef | ast.AsyncFunctionDef, nodes: Iterable[ast.AST], aliases: Mapping[str, str], local: frozenset[str] | set[str]) -> FunctionOrderSummary | None:
+        positional = tuple((item.arg for item in (*function.args.posonlyargs, *function.args.args)))
+        keyword_only = tuple((item.arg for item in function.args.kwonlyargs))
         parameters = frozenset((*positional, *keyword_only))
         if not parameters:
             return None
-        has_static = any(
-            isinstance(item, ast.Name) and item.id == staticmethod.__name__
-            for item in function.decorator_list
-        )
+        has_static = any((isinstance(item, ast.Name) and item.id == staticmethod.__name__ for item in function.decorator_list))
         bare_static = has_static and len(function.decorator_list) == 1
         receiver = None if bare_static or not positional else positional[0]
         reads: list[tuple[str, str]] = []
         handed: list[HandedParameter] = []
         parents: dict[ast.AST, ast.AST] | None = None
         for node in nodes:
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr == TABLE
-                and isinstance(node.value, ast.Name)
-                and node.value.id in parameters
-            ):
+            if isinstance(node, ast.Attribute) and node.attr == TABLE and isinstance(node.value, ast.Name) and (node.value.id in parameters):
                 if parents is None:
-                    parents = {
-                        child: parent
-                        for parent in ast.walk(function)
-                        for child in ast.iter_child_nodes(parent)
-                    }
+                    parents = {child: parent for parent in ast.walk(function) for child in ast.iter_child_nodes(parent)}
                 if _is_order_independent_table_read(node, parents):
                     continue
-                reads.append((node.value.id, f"{node.value.id}.{TABLE}"))
+                reads.append((node.value.id, f'{node.value.id}.{TABLE}'))
                 continue
             if not isinstance(node, ast.Call):
                 continue
-            arguments = [
-                (index, None, argument.id)
-                for index, argument in enumerate(node.args)
-                if isinstance(argument, ast.Name) and argument.id in parameters
-            ] + [
-                (None, keyword.name, keyword.value.id)
-                for keyword in CallKeywords.of(node.keywords).named
-                if isinstance(keyword.value, ast.Name)
-                and keyword.value.id in parameters
-            ]
+            arguments = [(index, None, argument.id) for index, argument in enumerate(node.args) if isinstance(argument, ast.Name) and argument.id in parameters] + [(None, keyword.name, keyword.value.id) for keyword in CallKeywords.of(node.keywords).named if isinstance(keyword.value, ast.Name) and keyword.value.id in parameters]
             if not arguments:
                 continue
             target = cls.resolved(node.func, module_name, aliases, local)
             if target in READERS:
                 if target == FIELDS_READER:
                     if parents is None:
-                        parents = {
-                            child: parent
-                            for parent in ast.walk(function)
-                            for child in ast.iter_child_nodes(parent)
-                        }
+                        parents = {child: parent for parent in ast.walk(function) for child in ast.iter_child_nodes(parent)}
                     if _is_order_independent_fields_call(node, parents):
                         continue
                 for index, _keyword, parameter in arguments:
                     if index == 0:
                         reads.append((parameter, target))
                 continue
-            receiver_method = (
-                node.func.attr
-                if class_symbol is not None
-                and receiver is not None
-                and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == receiver
-                else None
-            )
+            receiver_method = node.func.attr if class_symbol is not None and receiver is not None and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and (node.func.value.id == receiver) else None
             if target is None and receiver_method is None:
                 continue
-            handed.extend(
-                HandedParameter(parameter, None if receiver_method else target, receiver_method, index, keyword)
-                for index, keyword, parameter in arguments
-            )
-        if not reads and not handed:
-            return None
-        symbol = f"{class_symbol or module_name}.{function.name}"
-        return cls(
-            symbol, class_symbol, function.name, function.lineno, positional, keyword_only,
-            bare_static, not has_static, tuple(reads), tuple(handed),
-        )
+            handed.extend((HandedParameter(parameter, None if receiver_method else target, receiver_method, index, keyword) for index, keyword, parameter in arguments))
+        return None if not reads and (not handed) else cls(f'{class_symbol or module_name}.{function.name}', class_symbol, function.name, function.lineno, positional, keyword_only, bare_static, not has_static, tuple(reads), tuple(handed))
 
     @staticmethod
-    def resolved(
-        expression: ast.expr,
-        module_name: str,
-        aliases: Mapping[str, str],
-        local: frozenset[str] | set[str],
-    ) -> str | None:
+    def resolved(expression: ast.expr, module_name: str, aliases: Mapping[str, str], local: frozenset[str] | set[str]) -> str | None:
         """The dotted name a call target binds: through the module's imports, or
-        one of its own top-level declarations."""
-
+            one of its own top-level declarations."""
         parts: list[str] = []
         while isinstance(expression, ast.Attribute):
             parts.append(expression.attr)
@@ -600,11 +509,7 @@ class FunctionOrderSummary:
             return None
         head = expression.id
         rest = list(reversed(parts))
-        if head in aliases:
-            return ".".join((aliases[head], *rest))
-        if head in local:
-            return ".".join((module_name, head, *rest))
-        return None
+        return '.'.join((aliases[head], *rest)) if head in aliases else '.'.join((module_name, head, *rest)) if head in local else None
 
 
 __all__ = ("FunctionOrderSummary", "HandedParameter", "READERS", "TABLE")

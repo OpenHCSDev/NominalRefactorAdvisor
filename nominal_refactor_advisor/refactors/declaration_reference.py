@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -8,45 +9,18 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.class_identity_observations import (
-    ClassNameSpelling,
-    DeclaredIdentities,
-    EnumValueSpelling,
-    IdentityPositions,
-    LookupSpelling,
-    IdentitySpelling,
-    MemberSpelling,
-    ModuleSpelling,
-    NameImport,
-    TypeSpelling,
-)
+from nominal_refactor_advisor.class_identity_observations import ClassNameSpelling, DeclaredIdentities, EnumValueSpelling, IdentityPositions, LookupSpelling, IdentitySpelling, MemberSpelling, ModuleSpelling, NameImport, TypeSpelling
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.models import (
-    DeclarationReferenceMetrics,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.quoted_reference import (
-    DeclaredInterpreter,
-    ModuleReferenceScope,
-    QuotedTypeName,
-    SpelledModules,
-)
+from nominal_refactor_advisor.models import DeclarationReferenceMetrics, RefactorFinding
+from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope, QuotedTypeName, SpelledModules
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
@@ -88,12 +62,7 @@ class SpanRewrite:
         return self.reference
 
 
-@dataclass(frozen=True)
-class ImportSpanRewrite(SpanRewrite):
-    """Import-statement span rewrite that leaves the anchored node identity unchanged."""
-
-    def expected(self, node: ast.AST) -> ast.AST:
-        return node
+ImportSpanRewrite = declare_record('ImportSpanRewrite', _bases=(SpanRewrite,), namespace={'expected': lambda self, node: node})
 
 
 @dataclass(frozen=True)
@@ -312,22 +281,16 @@ class UnquoteResolvedTypeNamesOperation(DeclarationReferenceOperation):
     def reference_source(cls, quoted: QuotedTypeName, parent: ast.AST | None) -> str:
         """The string's own text, parenthesized only where it lands as an operand.
 
-        An annotation, base, cast or TypeVar argument, or a subscript slice or
-        collection element, holds any expression bare, so `"A | None"` becomes
-        `A | None`. As the operand of an operator, attribute or call
-        (`None | "A | B"`), a compound expression needs its parentheses; the
-        replay proof rejects any rewrite whose parse differs.
-        """
-
+                An annotation, base, cast or TypeVar argument, or a subscript slice or
+                collection element, holds any expression bare, so `"A | None"` becomes
+                `A | None`. As the operand of an operator, attribute or call
+                (`None | "A | B"`), a compound expression needs its parentheses; the
+                replay proof rejects any rewrite whose parse differs.
+                """
         text = quoted.node.value.strip()
-        if "\n" in text:
+        if '\n' in text:
             text = ast.unparse(quoted.expression)
-        if isinstance(quoted.expression, ATOM_EXPRESSION_NODES):
-            return text
-        operand = isinstance(parent, cls.OPERAND_PARENTS) and not (
-            isinstance(parent, ast.Subscript) and parent.slice is quoted.node
-        )
-        return f"({text})" if operand else text
+        return text if isinstance(quoted.expression, ATOM_EXPRESSION_NODES) else f'({text})' if isinstance(parent, cls.OPERAND_PARENTS) and (not (isinstance(parent, ast.Subscript) and parent.slice is quoted.node)) else text
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -454,17 +417,15 @@ class ReferenceClassNameOperation(ReferenceNamedClassOperation):
 
     def named(self, detail, identities, path):
         binding, holding, literal = detail[-3:]
-        reference = f"{literal}.{self.NAME_OF_CLASS}"
+        reference = f'{literal}.{self.NAME_OF_CLASS}'
         if binding:
-            return reference, NameImport(literal)
+            return (reference, NameImport(literal))
         owners = identities.class_names
         statement = owners.importable(path, int(holding), literal)
         if statement is not None:
-            return reference, NameImport(literal, statement=statement.index)
+            return (reference, NameImport(literal, statement=statement.index))
         owner = owners.new_import(path, int(holding), literal)
-        if owner is not None:
-            return reference, NameImport(literal, created=owner)
-        return None
+        return (reference, NameImport(literal, created=owner)) if owner is not None else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -489,9 +450,7 @@ class ReferenceEnumMemberOperation(ReferenceNamedClassOperation):
     def named(self, detail, identities, path):
         _tag, _holding, name, literal = detail
         member = identities.typed_member(path, name, literal)
-        if member is None:
-            return None
-        return f"{name}.{member.member}", NameImport(name)
+        return None if member is None else (f'{name}.{member.member}', NameImport(name))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -525,24 +484,7 @@ class ReferenceLookedUpMemberOperation(ReferenceNamedClassOperation):
         return parsed.syntax_index.parent_by_node[node]
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReferenceMemberSpellingOperation(ReferenceNamedClassOperation):
-    """Write a family member's spelling literal compared or matched in code as `MemberClass.attribute`.
-
-    The literal matches one scanned class whose attribute is proved to equal the
-    literal at runtime (explicit class constant, stored `__init_subclass__`
-    keyword, or declared `DerivedSpelling` rule), and the comparison is not the
-    class's own attribute tested against its literal. The class is bound via
-    `DeclaredIdentities.class_import` without shadowing or closing an import cycle.
-    """
-
-    position_tags: ClassVar[frozenset[str]] = frozenset((MemberSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Reference the declaring class's spelling attribute instead of restating the string literal."
-    )
-
-    def named(self, detail, identities, path):
-        return identities.member_spelling_reference(detail, path)
+ReferenceMemberSpellingOperation = declare_record('ReferenceMemberSpellingOperation', [('position_tags', 'ClassVar[frozenset[str]]', frozenset((MemberSpelling.tag,))), ('default_rationale', 'ClassVar[str]', "Reference the declaring class's spelling attribute instead of restating the string literal.")], _bases=(ReferenceNamedClassOperation,), kw_only=True, namespace={'named': lambda self, detail, identities, path: identities.member_spelling_reference(detail, path)})
 
 
 class DeclarationReferenceFindingRecipeSynthesizer(
@@ -587,11 +529,8 @@ class DeclarationReferenceFindingRecipeSynthesizer(
     @staticmethod
     def reference_metrics(finding: RefactorFinding) -> DeclarationReferenceMetrics:
         """How the finding stands toward the scan's reference rewrites; a finding the detector gave no such record carries and is covered by none."""
-
         metrics = finding.metrics
-        if isinstance(metrics, DeclarationReferenceMetrics):
-            return metrics
-        return DeclarationReferenceMetrics()
+        return metrics if isinstance(metrics, DeclarationReferenceMetrics) else DeclarationReferenceMetrics()
 
     def carried(
         self, finding: RefactorFinding
@@ -603,19 +542,9 @@ class DeclarationReferenceFindingRecipeSynthesizer(
             if kind in operation.position_tags
         )
 
-    def action_keys_for_finding(
-        self, finding: RefactorFinding
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         evidence = finding.primary_evidence
-        if evidence is None:
-            return ()
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            tuple(
-                (evidence.file_path, f"<{operation.operation_key()}>")
-                for operation, _files in self.carried(finding)
-            ),
-        )
+        return () if evidence is None else FindingRecipeActionKey.from_finding_file_subjects(finding, tuple(((evidence.file_path, f'<{operation.operation_key()}>') for operation, _files in self.carried(finding))))
 
     def evaluate_recipe_for_finding(
         self,

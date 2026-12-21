@@ -19,6 +19,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`LegacyCompatModuleFa
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import re
@@ -26,25 +27,11 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    ParsedModule,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-)
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._dispatch_tables import (
-    _CaughtExceptionNamesProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
+from nominal_refactor_advisor.detectors._dispatch_tables import _CaughtExceptionNamesProbe
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -75,20 +62,12 @@ def _root_package(module_name: str) -> str:
 
 def _is_schema_key(text: str) -> bool:
     """True for wire/dict/variant schema identifiers (excluding routes, flags, dunders, ENV)."""
-    if len(text) < _MIN_KEY_LENGTH:
-        return False
-    if not _SCHEMA_KEY_RE.fullmatch(text):
-        return False
-    if text.startswith("__") and text.endswith("__"):
-        return False
-    return not text.isupper()
+    return False if len(text) < _MIN_KEY_LENGTH or not _SCHEMA_KEY_RE.fullmatch(text) else False if text.startswith('__') and text.endswith('__') else not text.isupper()
 
 
 def _extract_str_key(node: ast.AST) -> str:
     text = _string_constant(node)
-    if text is None or not _is_schema_key(text):
-        return ""
-    return text
+    return '' if text is None or not _is_schema_key(text) else text
 
 
 def _bare_identifier(node: ast.AST) -> str:
@@ -100,80 +79,25 @@ def _bare_identifier(node: ast.AST) -> str:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class DictKeyReadGroupRecord(FastSlottedState):
-    """A dict variable in one function reading `>= 2` string literal keys."""
-
-    location: SourceLocation
-    var_name: str
-    keys: tuple[tuple[str, int], ...]
+DictKeyReadGroupRecord = declare_record('DictKeyReadGroupRecord', [('location', 'SourceLocation'), ('var_name', 'str'), ('keys', 'tuple[tuple[str, int], ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class VariantBranchGroupRecord(FastSlottedState):
-    """One subject expression (or `Literal[...]`) testing `>= 2` string literals."""
-
-    location: SourceLocation
-    subject_text: str
-    literals: tuple[tuple[str, int], ...]
+VariantBranchGroupRecord = declare_record('VariantBranchGroupRecord', [('location', 'SourceLocation'), ('subject_text', 'str'), ('literals', 'tuple[tuple[str, int], ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ImportFallbackRecord(FastSlottedState):
-    """A `try: from a import ... except ImportError: from b import ...` site."""
-
-    location: SourceLocation
-    primary_module: str
-    fallback_module: str
-    imported_names: tuple[str, ...]
+ImportFallbackRecord = declare_record('ImportFallbackRecord', [('location', 'SourceLocation'), ('primary_module', 'str'), ('fallback_module', 'str'), ('imported_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ChainedFallbackLookupRecord(FastSlottedState):
-    """A chained `getattr` or `dict.get` fallback between two distinct keys on one receiver."""
-
-    location: SourceLocation
-    shim_kind: str
-    receiver_text: str
-    primary_key: str
-    fallback_key: str
+ChainedFallbackLookupRecord = declare_record('ChainedFallbackLookupRecord', [('location', 'SourceLocation'), ('shim_kind', 'str'), ('receiver_text', 'str'), ('primary_key', 'str'), ('fallback_key', 'str')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class UnionIsInstanceRecord(FastSlottedState):
-    """An `isinstance(x, A | B)` or `isinstance(x, (A, B))` test with `>= 2` class names."""
-
-    location: SourceLocation
-    class_names: tuple[str, ...]
+UnionIsInstanceRecord = declare_record('UnionIsInstanceRecord', [('location', 'SourceLocation'), ('class_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ReexportStubRecord(FastSlottedState):
-    """A non-`__init__` module whose body consists solely of imports, `__all__`, and aliases."""
-
-    location: SourceLocation
-    module_name: str
-    target_modules: tuple[str, ...]
-    exported_count: int
+ReexportStubRecord = declare_record('ReexportStubRecord', [('location', 'SourceLocation'), ('module_name', 'str'), ('target_modules', 'tuple[str, ...]'), ('exported_count', 'int')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class LegacyCompatModuleProjection(FastSlottedState):
-    """Single-pass AST-free per-module summary for P162 and P163."""
-
-    file_path: str
-    module_name: str
-    is_test: bool
-    written_dict_keys: frozenset[str]
-    written_variant_values: frozenset[str]
-    dict_read_groups: tuple[DictKeyReadGroupRecord, ...]
-    variant_branch_groups: tuple[VariantBranchGroupRecord, ...]
-    import_fallbacks: tuple[ImportFallbackRecord, ...]
-    chained_lookups: tuple[ChainedFallbackLookupRecord, ...]
-    union_isinstance_checks: tuple[UnionIsInstanceRecord, ...]
-    produced_type_names: frozenset[str]
-    imported_modules: frozenset[str]
-    reexport_stub: ReexportStubRecord | None
+LegacyCompatModuleProjection = declare_record('LegacyCompatModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('written_dict_keys', 'frozenset[str]'), ('written_variant_values', 'frozenset[str]'), ('dict_read_groups', 'tuple[DictKeyReadGroupRecord, ...]'), ('variant_branch_groups', 'tuple[VariantBranchGroupRecord, ...]'), ('import_fallbacks', 'tuple[ImportFallbackRecord, ...]'), ('chained_lookups', 'tuple[ChainedFallbackLookupRecord, ...]'), ('union_isinstance_checks', 'tuple[UnionIsInstanceRecord, ...]'), ('produced_type_names', 'frozenset[str]'), ('imported_modules', 'frozenset[str]'), ('reexport_stub', 'ReexportStubRecord | None')], _bases=(FastSlottedState,), slots=True)
 
 
 # ---------------------------------------------------------------------------
@@ -190,11 +114,7 @@ class _FallbackCallProbe(ShallowAstNodeProbe):
     default_expr: ast.expr | None = None
 
     def chains_to(self, other: _FallbackCallProbe) -> bool:
-        if not self.matched or not other.matched:
-            return False
-        if self.receiver_text != other.receiver_text:
-            return False
-        return self.key_name != other.key_name
+        return False if not self.matched or not other.matched or self.receiver_text != other.receiver_text else self.key_name != other.key_name
 
     @classmethod
     def decode(cls, node: ast.AST) -> _FallbackCallProbe:
@@ -274,29 +194,22 @@ class _OrOpProbe(ShallowAstNodeProbe):
     matched: bool = False
 
     def visit_Or(self, node: ast.Or) -> None:
-        del node
         self.matched = True
 
 
-class _CompareOpKindProbe(ShallowAstNodeProbe):
-    is_eq: bool = False
-    is_in: bool = False
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        del node
-        self.is_eq = True
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        del node
-        self.is_eq = True
-
-    def visit_In(self, node: ast.In) -> None:
-        del node
-        self.is_in = True
-
-    def visit_NotIn(self, node: ast.NotIn) -> None:
-        del node
-        self.is_in = True
+def _compare_op_kind_probe(_root):
+    is_eq = False
+    is_in = False
+    match _root:
+        case ast.Eq():
+            is_eq = True
+        case ast.NotEq():
+            is_eq = True
+        case ast.In():
+            is_in = True
+        case ast.NotIn():
+            is_in = True
+    return (is_in, is_eq)
 
 
 class _StringCollectionProbe(ShallowAstNodeProbe):
@@ -336,15 +249,13 @@ class _ImportStmtCollector(ShallowAstNodeProbe):
         self.names: list[str] = []
 
     def _resolve_from_module(self, node: ast.ImportFrom) -> str:
-        base = node.module or ""
+        base = node.module or ''
         if node.level == 0:
             return base
-        parts = self._current_module.split(".")
+        parts = self._current_module.split('.')
         keep = max(0, len(parts) - node.level)
-        prefix = ".".join(parts[:keep])
-        if prefix and base:
-            return f"{prefix}.{base}"
-        return prefix or base
+        prefix = '.'.join(parts[:keep])
+        return f'{prefix}.{base}' if prefix and base else prefix or base
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         mod = self._resolve_from_module(node)
@@ -404,7 +315,6 @@ class _StubModuleClassifier(ShallowAstNodeProbe):
         self.has_non_stub_stmt = True
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self.has_non_stub_stmt = True
 
 
@@ -422,24 +332,23 @@ def _subscript_key_probe(node: ast.AST):
     return (_r_var_name, _r_key)
 
 
-class _MatchCaseStringCollector(ShallowAstNodeProbe):
-    """Extract string literal patterns from `match_case.pattern`."""
+def _match_case_string_collector(_root):
+    (literals): list[str] = []
 
-    def __init__(self) -> None:
-        self.literals: list[str] = []
-
-    def visit_MatchValue(self, node: ast.MatchValue) -> None:
-        text = _extract_str_key(node.value)
-        if text:
-            self.literals.append(text)
-
-    def visit_MatchOr(self, node: ast.MatchOr) -> None:
-        for pat in node.patterns:
-            self.visit(pat)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.pattern:
-            self.visit(node.pattern)
+    def _visit(_node):
+        match _node:
+            case ast.MatchValue() as node:
+                text = _extract_str_key(node.value)
+                if text:
+                    literals.append(text)
+            case ast.MatchOr() as node:
+                for pat in node.patterns:
+                    _visit(pat)
+            case ast.MatchAs() as node:
+                if node.pattern:
+                    _visit(node.pattern)
+    _visit(_root)
+    return literals
 
 
 def _class_field_probe(node: ast.AST) -> str:
@@ -452,7 +361,6 @@ def _class_field_probe(node: ast.AST) -> str:
                 _result = _bare_identifier(node.targets[0])
             return _result
         case _:
-            del node
             return ''
 
 
@@ -498,15 +406,10 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         return not self._is_test and bool(self._func_stack)
 
     def _current_symbol(self) -> str:
-        if self._func_stack:
-            return self._func_stack[-1].symbol
-        if self._class_stack:
-            return f"{self._module.module_name}.{'.'.join(self._class_stack)}"
-        return self._module.module_name
+        return self._func_stack[-1].symbol if self._func_stack else f"{self._module.module_name}.{'.'.join(self._class_stack)}" if self._class_stack else self._module.module_name
 
     def _qualname(self, name: str) -> str:
-        prefix = ".".join((*self._class_stack, name)) if self._class_stack else name
-        return f"{self._module.module_name}.{prefix}"
+        return f"{self._module.module_name}.{('.'.join((*self._class_stack, name)) if self._class_stack else name)}"
 
     def _record_chained(
         self,
@@ -655,20 +558,19 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Compare(self, node: ast.Compare) -> None:
         if self._in_prod_function() and len(node.ops) == 1:
             scope = self._func_stack[-1]
-            op_probe = _CompareOpKindProbe()
-            op_probe.visit(node.ops[0])
+            _op_probe_is_in, _op_probe_is_eq = _compare_op_kind_probe(node.ops[0])
             left_lit = _extract_str_key(node.left)
             right_lit = _extract_str_key(node.comparators[0])
-            if op_probe.is_in and left_lit:
+            if _op_probe_is_in and left_lit:
                 var_name = _bare_identifier(node.comparators[0])
                 if var_name:
                     scope.record_dict_read(var_name, left_lit, node.lineno)
-            elif op_probe.is_eq:
+            elif _op_probe_is_eq:
                 if right_lit and not left_lit:
                     scope.record_variant(ast.unparse(node.left), right_lit, node.lineno)
                 elif left_lit and not right_lit:
                     scope.record_variant(ast.unparse(node.comparators[0]), left_lit, node.lineno)
-            elif op_probe.is_in and not left_lit:
+            elif _op_probe_is_in and not left_lit:
                 coll = _StringCollectionProbe()
                 coll.visit(node.comparators[0])
                 if coll.values:
@@ -684,10 +586,9 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
             scope = self._func_stack[-1]
             subj = ast.unparse(node.subject)
             for case in node.cases:
-                pat_probe = _MatchCaseStringCollector()
-                pat_probe.visit(case.pattern)
+                _pat_probe_literals = _match_case_string_collector(case.pattern)
                 case_line = case.body[0].lineno if case.body else node.lineno
-                for lit in pat_probe.literals:
+                for lit in _pat_probe_literals:
                     scope.record_variant(subj, lit, case_line)
         self.generic_visit(node)
 
@@ -731,27 +632,22 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         func_name = _bare_identifier(node.func)
         ref = ExpressionReference.decoded(node.func)
-
         if not self._is_test and self._func_stack:
             self._scan_function_call_shims(node, ref)
-
-        # Constructor calls `ClassName(...)` or factory calls `ClassName.from_*(...)`
         if func_name and func_name[0].isupper():
             self.produced_type_names.add(func_name)
         elif ref.attribute_chain:
             first_seg = ref.attribute_chain[0]
             if first_seg and first_seg[0].isupper():
                 self.produced_type_names.add(first_seg)
-            last_seg = ref.terminal_name or ""
+            last_seg = ref.terminal_name or ''
             if last_seg and last_seg[0].isupper():
                 self.produced_type_names.add(last_seg)
             if last_seg in _DICT_WRITE_METHODS and node.args:
                 key_text = _extract_str_key(node.args[0])
                 if key_text:
                     self.written_dict_keys.add(key_text)
-
-        # Type arguments passed to decoders/factories like `FieldCodec.decode(Cls, data)`
-        if func_name != "isinstance" and func_name != "issubclass":
+        if func_name != 'isinstance' and func_name != 'issubclass':
             for arg in node.args:
                 arg_name = _bare_identifier(arg)
                 if arg_name and arg_name[0].isupper():
@@ -760,8 +656,6 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
                     arg_ref = ExpressionReference.decoded(arg)
                     if arg_ref.terminal_name and arg_ref.terminal_name[0].isupper():
                         self.produced_type_names.add(arg_ref.terminal_name)
-
-        # Record string values passed as call kwargs/args outside comparisons (writers/builders)
         if self._in_compare_depth == 0:
             for kw in node.keywords:
                 if kw.arg:
@@ -769,11 +663,7 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
                 val_text = _extract_str_key(kw.value)
                 if val_text:
                     self.written_variant_values.add(val_text)
-            is_reader_call = (
-                func_name in _NON_WRITER_BUILTINS
-                or (ref.terminal_name or "") in _DICT_READ_METHODS
-            )
-            if not is_reader_call:
+            if not (func_name in _NON_WRITER_BUILTINS or (ref.terminal_name or '') in _DICT_READ_METHODS):
                 for arg in node.args:
                     val_text = _extract_str_key(arg)
                     if val_text:
@@ -817,21 +707,12 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 
 def _detect_reexport_stub(parsed_module: ParsedModule) -> ReexportStubRecord | None:
-    if is_test_module_path(parsed_module.file_path):
-        return None
-    if parsed_module.path.name in _STUB_SKIP_FILENAMES or not parsed_module.module.body:
+    if is_test_module_path(parsed_module.file_path) or parsed_module.path.name in _STUB_SKIP_FILENAMES or (not parsed_module.module.body):
         return None
     classifier = _StubModuleClassifier(parsed_module.module_name)
     for stmt in parsed_module.module.body:
         classifier.visit(stmt)
-    if classifier.has_non_stub_stmt or not classifier.target_modules:
-        return None
-    return ReexportStubRecord(
-        location=SourceLocation(parsed_module.file_path, 1, parsed_module.module_name),
-        module_name=parsed_module.module_name,
-        target_modules=tuple(dict.fromkeys(classifier.target_modules)),
-        exported_count=classifier.exported_count,
-    )
+    return None if classifier.has_non_stub_stmt or not classifier.target_modules else ReexportStubRecord(location=SourceLocation(parsed_module.file_path, 1, parsed_module.module_name), module_name=parsed_module.module_name, target_modules=tuple(dict.fromkeys(classifier.target_modules)), exported_count=classifier.exported_count)
 
 
 class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjection]):
@@ -867,12 +748,7 @@ class LegacyCompatModuleFamily(AstFreeCollectedFamily[LegacyCompatModuleProjecti
 # ---------------------------------------------------------------------------
 
 
-class _LegacyCompatDetector(
-    SingleProjectionSpecDetector[LegacyCompatModuleProjection],
-):
-    """Shared projection & focused-scope substrate for P162 and P163."""
-
-    primary_projection_family = LegacyCompatModuleFamily
+_LegacyCompatDetector = declare_member('_LegacyCompatDetector', (SingleProjectionSpecDetector[LegacyCompatModuleProjection],), primary_projection_family=LegacyCompatModuleFamily)
 
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:
@@ -881,9 +757,7 @@ def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:
 
 def _has_peer_proof(written_peers: Sequence[str], test_only: Sequence[str]) -> bool:
     """Require either >= 2 prod-written sibling peers or a test-only writer beside >= 1 prod peer."""
-    if len(written_peers) >= 2:
-        return True
-    return len(written_peers) >= 1 and bool(test_only)
+    return True if len(written_peers) >= 2 else len(written_peers) >= 1 and bool(test_only)
 
 
 def _derived_class_variant_names(class_index: CompactClassFamilyIndex) -> frozenset[str]:

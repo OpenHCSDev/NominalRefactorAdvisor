@@ -7,6 +7,7 @@ so detectors can use them as evidence instead of local line-count thresholds.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import deque
@@ -28,32 +29,14 @@ ObjectEdgePairs: TypeAlias = tuple[tuple[ObjectT, ObjectT], ...]
 
 def structural_key(value: object) -> Hashable:
     """Normalize common containers into hashable structural values."""
-
-    if isinstance(value, Mapping):
-        return sorted_tuple(
-            (
-                (structural_key(key), structural_key(item))
-                for key, item in value.items()
-            ),
-            key=repr,
-        )
-    if isinstance(value, tuple | list):
-        return tuple((structural_key(item) for item in value))
-    if isinstance(value, frozenset | set):
-        return frozenset((structural_key(item) for item in value))
-    if isinstance(value, Hashable):
-        return value
-    return repr(value)
+    return sorted_tuple(((structural_key(key), structural_key(item)) for key, item in value.items()), key=repr) if isinstance(value, Mapping) else tuple((structural_key(item) for item in value)) if isinstance(value, tuple | list) else frozenset((structural_key(item) for item in value)) if isinstance(value, frozenset | set) else value if isinstance(value, Hashable) else repr(value)
 
 
 def ceil_log2_cardinality(cardinality: int) -> int:
     """Exact integer bit budget for naming one item from a finite set."""
-
     if cardinality < 0:
-        raise ValueError("cardinality must be non-negative")
-    if cardinality <= 1:
-        return 0
-    return (cardinality - 1).bit_length()
+        raise ValueError('cardinality must be non-negative')
+    return 0 if cardinality <= 1 else (cardinality - 1).bit_length()
 
 
 class FiniteProjectionModel(ABC, Generic[ObjectT, ValueT]):
@@ -119,97 +102,19 @@ class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class CallableProjectionModel(FiniteProjectionModel[ObjectT, ValueT]):
-    """Finite projection model backed by a typed callable."""
-
-    objects: tuple[ObjectT, ...]
-    projector: Callable[[ObjectT], ValueT]
-
-    semantic_objects: ClassVar[AliasProperty[tuple[ObjectT, ...]]] = AliasProperty(
-        "objects"
-    )
-
-    def project(self, value: ObjectT) -> ValueT:
-        return self.projector(value)
+CallableProjectionModel = declare_record('CallableProjectionModel', [('objects', 'tuple[ObjectT, ...]'), ('projector', 'Callable[[ObjectT], ValueT]'), ('semantic_objects', 'ClassVar[AliasProperty[tuple[ObjectT, ...]]]', AliasProperty('objects'))], _bases=(FiniteProjectionModel[ObjectT, ValueT],), namespace={'project': lambda self, value: self.projector(value)})
 
 
-@dataclass(frozen=True)
-class RepresentationFiber(Generic[ObjectT, ValueT]):
-    """One inverse image of a representation value."""
-
-    representation_value: ValueT
-    members: tuple[ObjectT, ...]
-
-    @property
-    def size(self) -> int:
-        return len(self.members)
-
-    @property
-    def auxiliary_bits(self) -> int:
-        return ceil_log2_cardinality(self.size)
-
-    @property
-    def is_ambiguous(self) -> bool:
-        return self.size > 1
+RepresentationFiber = declare_record('RepresentationFiber', [('representation_value', 'ValueT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, ValueT],), namespace={'size': property(lambda self: len(self.members)), 'auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.size)), 'is_ambiguous': property(lambda self: self.size > 1)})
 
 
 RepresentationFibers: TypeAlias = tuple[RepresentationFiber[ObjectT, ValueT], ...]
 
 
-@dataclass(frozen=True)
-class FiberGeometry(
-    GroupedProjectionPartition[
-        ObjectT,
-        ValueT,
-        RepresentationFiber[ObjectT, ValueT],
-    ],
-):
-    """Collision-fiber geometry of a finite representation map."""
-
-    fibers: RepresentationFibers[ObjectT, ValueT]
-
-    @staticmethod
-    def projection_group_member(
-        value: ValueT, members: tuple[ObjectT, ...]
-    ) -> RepresentationFiber[ObjectT, ValueT]:
-        return RepresentationFiber(value, members)
-
-    @property
-    def ambiguous_fibers(self) -> RepresentationFibers[ObjectT, ValueT]:
-        return tuple((fiber for fiber in self.fibers if fiber.is_ambiguous))
-
-    @property
-    def max_fiber_size(self) -> int:
-        return max((fiber.size for fiber in self.fibers), default=0)
-
-    @property
-    def worst_case_auxiliary_bits(self) -> int:
-        return ceil_log2_cardinality(self.max_fiber_size)
-
-    @property
-    def adaptive_auxiliary_bits(self) -> tuple[tuple[ValueT, int], ...]:
-        return tuple(
-            (
-                (fiber.representation_value, fiber.auxiliary_bits)
-                for fiber in self.fibers
-            )
-        )
-
-    @property
-    def is_injective(self) -> bool:
-        return not self.ambiguous_fibers
-
-    @property
-    def collision_excess(self) -> int:
-        return sum((max(fiber.size - 1, 0) for fiber in self.fibers))
+FiberGeometry = declare_record('FiberGeometry', [('fibers', 'RepresentationFibers[ObjectT, ValueT]')], _bases=(GroupedProjectionPartition[ObjectT, ValueT, RepresentationFiber[ObjectT, ValueT]],), namespace={'projection_group_member': staticmethod(lambda value, members: RepresentationFiber(value, members)), 'ambiguous_fibers': property(lambda self: tuple((fiber for fiber in self.fibers if fiber.is_ambiguous))), 'max_fiber_size': property(lambda self: max((fiber.size for fiber in self.fibers), default=0)), 'worst_case_auxiliary_bits': property(lambda self: ceil_log2_cardinality(self.max_fiber_size)), 'adaptive_auxiliary_bits': property(lambda self: tuple(((fiber.representation_value, fiber.auxiliary_bits) for fiber in self.fibers))), 'is_injective': property(lambda self: not self.ambiguous_fibers), 'collision_excess': property(lambda self: sum((max(fiber.size - 1, 0) for fiber in self.fibers)))})
 
 
-@dataclass(frozen=True)
-class DispatchAxisExpression:
-    """Source expression that selects one semantic axis at a boundary."""
-
-    dispatch_axis_expression: str
+DispatchAxisExpression = declare_record('DispatchAxisExpression', [('dispatch_axis_expression', 'str')])
 
 
 @dataclass(frozen=True)
@@ -247,29 +152,7 @@ class AxisPoint(Generic[ObjectT, AxisT]):
         raise KeyError(axis)
 
 
-@dataclass(frozen=True)
-class VertexIndexEdge:
-    left: int
-    right: int
-
-    @classmethod
-    def from_indices(cls, first_index: int, second_index: int) -> VertexIndexEdge:
-        return (
-            cls(first_index, second_index)
-            if first_index < second_index
-            else cls(second_index, first_index)
-        )
-
-    @classmethod
-    def from_distinct_indices(
-        cls, first_index: int, second_index: int
-    ) -> VertexIndexEdge | None:
-        if first_index == second_index:
-            return None
-        return cls.from_indices(first_index, second_index)
-
-    def as_pair(self) -> tuple[int, int]:
-        return (self.left, self.right)
+VertexIndexEdge = declare_record('VertexIndexEdge', [('left', 'int'), ('right', 'int')], namespace={'from_indices': classmethod(lambda cls, first_index, second_index: cls(first_index, second_index) if first_index < second_index else cls(second_index, first_index)), 'from_distinct_indices': classmethod(lambda cls, first_index, second_index: None if first_index == second_index else cls.from_indices(first_index, second_index)), 'as_pair': lambda self: (self.left, self.right)})
 
 
 @dataclass(frozen=True)
@@ -432,15 +315,7 @@ class UndirectedGraph(Generic[ObjectT]):
         return len(self.clique_components) == len(self.connected_components)
 
 
-@dataclass(frozen=True)
-class ConfusabilityGraph(UndirectedGraph[ObjectT]):
-    """Undirected confusability graph over finite semantic objects."""
-
-    is_transitive = AliasProperty[bool]("components_are_cliques")
-
-    @property
-    def component_tag_bits(self) -> int:
-        return ceil_log2_cardinality(len(self.connected_components))
+ConfusabilityGraph = declare_record('ConfusabilityGraph', _bases=(UndirectedGraph[ObjectT],), namespace={'is_transitive': AliasProperty[bool]('components_are_cliques'), 'component_tag_bits': property(lambda self: ceil_log2_cardinality(len(self.connected_components)))})
 
 
 @dataclass(frozen=True)
@@ -467,9 +342,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
 
     @property
     def axes(self) -> tuple[AxisT, ...]:
-        if not self.points:
-            return ()
-        return sorted_tuple(self.points[0].axes, key=repr)
+        return () if not self.points else sorted_tuple(self.points[0].axes, key=repr)
 
     @property
     def semantic_objects(self) -> tuple[ObjectT, ...]:
@@ -657,61 +530,4 @@ class ObjectFamilyShape:
         )
 
 
-@dataclass(frozen=True)
-class AlgebraicRentProfile:
-    """Object-budget proof that an abstraction pays rent algebraically."""
-
-    manual_object_count: int
-    replacement_shape: ObjectFamilyShape
-    axis_count: int
-    independent_source_count: int = 1
-    max_collision_fiber_size: int = 1
-
-    @classmethod
-    def from_axes(
-        cls,
-        *,
-        manual_object_count: int,
-        replacement_shape: ObjectFamilyShape,
-        axes: Iterable[object],
-        independent_source_count: int = 1,
-        max_collision_fiber_size: int = 1,
-    ) -> AlgebraicRentProfile:
-        return cls(
-            manual_object_count=manual_object_count,
-            replacement_shape=replacement_shape,
-            axis_count=len(frozenset((structural_key(axis) for axis in axes))),
-            independent_source_count=independent_source_count,
-            max_collision_fiber_size=max_collision_fiber_size,
-        )
-
-    @property
-    def replacement_object_count(self) -> int:
-        return self.replacement_shape.replacement_object_count(
-            axis_count=self.axis_count,
-            independent_source_count=self.independent_source_count,
-        )
-
-    @property
-    def net_object_savings(self) -> int:
-        return self.manual_object_count - self.replacement_object_count
-
-    @property
-    def side_information_bits(self) -> int:
-        return ceil_log2_cardinality(self.max_collision_fiber_size)
-
-    @property
-    def independent_rate_debt(self) -> int:
-        return max(self.independent_source_count - 1, 0)
-
-    @property
-    def semantic_margin_floor(self) -> int:
-        return max(
-            self.axis_count,
-            self.side_information_bits,
-            self.independent_rate_debt,
-        )
-
-    @property
-    def pays_rent(self) -> bool:
-        return self.net_object_savings > self.semantic_margin_floor
+AlgebraicRentProfile = declare_record('AlgebraicRentProfile', [('manual_object_count', 'int'), ('replacement_shape', 'ObjectFamilyShape'), ('axis_count', 'int'), ('independent_source_count', 'int', 1), ('max_collision_fiber_size', 'int', 1)], namespace={'from_axes': classmethod(lambda cls, *, manual_object_count, replacement_shape, axes, independent_source_count=1, max_collision_fiber_size=1: cls(manual_object_count=manual_object_count, replacement_shape=replacement_shape, axis_count=len(frozenset((structural_key(axis) for axis in axes))), independent_source_count=independent_source_count, max_collision_fiber_size=max_collision_fiber_size)), 'replacement_object_count': property(lambda self: self.replacement_shape.replacement_object_count(axis_count=self.axis_count, independent_source_count=self.independent_source_count)), 'net_object_savings': property(lambda self: self.manual_object_count - self.replacement_object_count), 'side_information_bits': property(lambda self: ceil_log2_cardinality(self.max_collision_fiber_size)), 'independent_rate_debt': property(lambda self: max(self.independent_source_count - 1, 0)), 'semantic_margin_floor': property(lambda self: max(self.axis_count, self.side_information_bits, self.independent_rate_debt)), 'pays_rent': property(lambda self: self.net_object_savings > self.semantic_margin_floor)})

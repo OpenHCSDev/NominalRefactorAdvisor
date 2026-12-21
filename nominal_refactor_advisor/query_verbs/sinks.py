@@ -1,6 +1,7 @@
 """Inter-procedural `nra query sinks` verb: disk/cuda/proc/net side-effect sinks reached from an entrypoint."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 from abc import ABC, abstractmethod
@@ -13,11 +14,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    CallableDecl,
-    CallSiteTuple,
-    UseAccess,
-)
+from nominal_refactor_advisor.query_records import CallableDecl, CallSiteTuple, UseAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 
@@ -82,14 +79,8 @@ class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
         return cls._match_contextual(callee_leaf, callee_dotted, call_expr)
 
     @classmethod
-    def _match_contextual(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        del callee_leaf, callee_dotted, call_expr
-        return ""
+    def _match_contextual(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str:
+        return ''
 
 
 class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
@@ -104,20 +95,10 @@ class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
     def matches(cls, callee_dotted: str, call_expr: str) -> bool: ...
 
 
-class _OpenWriteDiskRule(_DiskContextualRule):
-    leaf_name = "open"
-
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del callee_dotted
-        return any(marker in call_expr for marker in _DISK_WRITE_MODE_MARKERS)
+_OpenWriteDiskRule = declare_member('_OpenWriteDiskRule', (_DiskContextualRule,), leaf_name='open', matches=classmethod(lambda cls, callee_dotted, call_expr: any((marker in call_expr for marker in _DISK_WRITE_MODE_MARKERS))))
 
 
-class _DottedMemberDiskRule(_DiskContextualRule):
-    @classmethod
-    def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del call_expr
-        return "." in callee_dotted
+_DottedMemberDiskRule = declare_member('_DottedMemberDiskRule', (_DiskContextualRule,), matches=classmethod(lambda cls, callee_dotted, call_expr: '.' in callee_dotted))
 
 
 class _DumpDiskRule(_DottedMemberDiskRule):
@@ -137,11 +118,10 @@ class _PathReplaceDiskRule(_DiskContextualRule):
 
     @classmethod
     def matches(cls, callee_dotted: str, call_expr: str) -> bool:
-        del call_expr
-        if not callee_dotted.endswith(".replace"):
+        if not callee_dotted.endswith('.replace'):
             return False
-        head = callee_dotted.rsplit(".", 1)[0].lower()
-        return head == "os" or any(tok in head for tok in _DISK_RECEIVER_TOKENS)
+        head = callee_dotted.rsplit('.', 1)[0].lower()
+        return head == 'os' or any((tok in head for tok in _DISK_RECEIVER_TOKENS))
 
 
 class _DiskSinkCategory(_SinkCategory):
@@ -207,16 +187,9 @@ class _DiskSinkCategory(_SinkCategory):
     )
 
     @classmethod
-    def _match_contextual(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
+    def _match_contextual(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str:
         rule = _DiskContextualRule.__registry__.get(callee_leaf)
-        if rule is not None and rule.matches(callee_dotted, call_expr):
-            return cls.category_name
-        return ""
+        return cls.category_name if rule is not None and rule.matches(callee_dotted, call_expr) else ''
 
 
 class _CudaSinkCategory(_SinkCategory):
@@ -264,63 +237,10 @@ class _CudaSinkCategory(_SinkCategory):
         return ""
 
 
-class _ProcSinkCategory(_SinkCategory):
-    category_name = "proc"
-    dotted_prefixes = ("subprocess.",)
-    exact_dotted = frozenset(
-        {
-            "asyncio.create_subprocess_exec",
-            "asyncio.create_subprocess_shell",
-            "os.execv",
-            "os.execve",
-            "os.execvp",
-            "os.fork",
-            "os.kill",
-            "os.killpg",
-            "os.spawnv",
-            "os.system",
-            "subprocess.Popen",
-            "subprocess.call",
-            "subprocess.check_call",
-            "subprocess.check_output",
-            "subprocess.run",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "Popen",
-            "check_call",
-            "check_output",
-            "create_subprocess_exec",
-            "create_subprocess_shell",
-            "killpg",
-        }
-    )
+_ProcSinkCategory = declare_member('_ProcSinkCategory', (_SinkCategory,), category_name='proc', dotted_prefixes=('subprocess.',), exact_dotted=frozenset({'asyncio.create_subprocess_exec', 'asyncio.create_subprocess_shell', 'os.execv', 'os.execve', 'os.execvp', 'os.fork', 'os.kill', 'os.killpg', 'os.spawnv', 'os.system', 'subprocess.Popen', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.run'}), leaf_names=frozenset({'Popen', 'check_call', 'check_output', 'create_subprocess_exec', 'create_subprocess_shell', 'killpg'}))
 
 
-class _NetSinkCategory(_SinkCategory):
-    category_name = "net"
-    dotted_prefixes = ("httpx.", "requests.", "urllib.request.")
-    exact_dotted = frozenset(
-        {
-            "socket.create_connection",
-            "socket.socket",
-            "urllib.request.urlopen",
-            "urllib.request.urlretrieve",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "create_repo",
-            "hf_hub_download",
-            "push_to_hub",
-            "snapshot_download",
-            "upload_file",
-            "upload_folder",
-            "urlopen",
-            "urlretrieve",
-        }
-    )
+_NetSinkCategory = declare_member('_NetSinkCategory', (_SinkCategory,), category_name='net', dotted_prefixes=('httpx.', 'requests.', 'urllib.request.'), exact_dotted=frozenset({'socket.create_connection', 'socket.socket', 'urllib.request.urlopen', 'urllib.request.urlretrieve'}), leaf_names=frozenset({'create_repo', 'hf_hub_download', 'push_to_hub', 'snapshot_download', 'upload_file', 'upload_folder', 'urlopen', 'urlretrieve'}))
 
 
 class _AllSinkCategory(_SinkCategory):
@@ -342,15 +262,7 @@ class _AllSinkCategory(_SinkCategory):
         return ""
 
 
-@dataclass(frozen=True)
-class _SinkHitRow(CallSiteRow):
-    """One inter-procedural side-effect sink reached from an entrypoint."""
-
-    category: str
-    in_loop: bool
-    callee: str
-    depth: int
-    chain: tuple[str, ...]
+_SinkHitRow = declare_record('_SinkHitRow', [('category', 'str'), ('in_loop', 'bool'), ('callee', 'str'), ('depth', 'int'), ('chain', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 
 class _InterproceduralCallResolver:
@@ -540,54 +452,36 @@ class SinkReach:
         return frozenset(row.category for row in hits.values())
 
 
-def _resolve_entrypoint_scopes(
-    index: RepositoryQueryIndex,
-    target: str,
-) -> tuple[tuple[tuple[str, str, int], ...], QueryResult | None]:
+def _resolve_entrypoint_scopes(index: RepositoryQueryIndex, target: str) -> tuple[tuple[tuple[str, str, int], ...], QueryResult | None]:
     """Resolve `Class.method`, bare method, or function target into `(entries, error_result)`."""
-
-    if "." in target:
-        cls_part, member_name = target.rsplit(".", 1)
+    if '.' in target:
+        cls_part, member_name = target.rsplit('.', 1)
         cls_hits = index.find_classes(cls_part)
         if cls_hits:
             if len(cls_hits) > 1:
-                return (), QueryResult.ambiguous_classes(index, cls_part, cls_hits)
+                return ((), QueryResult.ambiguous_classes(index, cls_part, cls_hits))
             cls_rec = cls_hits[0]
             found = index.method_owner(cls_rec.fqn, member_name)
             if found is not None:
                 owner_cls, member = found
                 rel = index.relpath(index.module_source_path(owner_cls.owner_module))
-                return ((f"{owner_cls.fqn}.{member[0]}", rel, member[2]),), None
-
-    sym_hits = [
-        sym
-        for sym in index.find_symbols(target)
-        if sym.declares(CallableDecl)
-    ]
+                return (((f'{owner_cls.fqn}.{member[0]}', rel, member[2]),), None)
+    sym_hits = [sym for sym in index.find_symbols(target) if sym.declares(CallableDecl)]
     if len(sym_hits) == 1:
         sym = sym_hits[0]
         rel = index.relpath(index.module_source_path(sym.owner_module))
-        return ((sym.fqn, rel, sym.start_line),), None
+        return (((sym.fqn, rel, sym.start_line),), None)
     if len(sym_hits) > 1:
-        return (), QueryResult.ambiguous_symbols(index, target, sym_hits)
-
+        return ((), QueryResult.ambiguous_symbols(index, target, sym_hits))
     method_hits: list[tuple[str, str, int]] = []
     for cls_rec in index.classes_by_fqn.values():
         for member in cls_rec.members:
             if member[0] == target and member[5]:
                 rel = index.relpath(index.module_source_path(cls_rec.owner_module))
-                method_hits.append((f"{cls_rec.fqn}.{member[0]}", rel, member[2]))
+                method_hits.append((f'{cls_rec.fqn}.{member[0]}', rel, member[2]))
                 break
     method_hits.sort()
-    if method_hits:
-        return tuple(method_hits[:8]), None
-
-    return (), QueryResult.not_found(
-        "callable",
-        target,
-        index.root,
-        suggestions=index.suggest_symbols(target),
-    )
+    return (tuple(method_hits[:8]), None) if method_hits else ((), QueryResult.not_found('callable', target, index.root, suggestions=index.suggest_symbols(target)))
 
 
 class SinksQueryVerb(UnscopedQueryVerb):

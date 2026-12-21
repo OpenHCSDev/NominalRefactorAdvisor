@@ -1,6 +1,7 @@
 """Owned factory and external producer lookup verb (`nra query producers`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import re
@@ -9,62 +10,29 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    CallableDecl,
-    _is_receiver_param_name,
-    is_public_concrete_callable,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import CallableDecl, _is_receiver_param_name, is_public_concrete_callable, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 
-@dataclass(frozen=True)
-class ProducerReportRow(QueryReportRow):
-    """Shared identity and source location for `nra query producers` report rows."""
-
-    name: str
+ProducerReportRow = declare_record('ProducerReportRow', [('name', 'str')], _bases=(QueryReportRow,))
 
 
-@dataclass(frozen=True)
-class OwnedFactoryRow(ProducerReportRow):
-    """One `@classmethod`/`@staticmethod` factory or direct constructor on a target type."""
-
-    kind: str
-    owner: str
-    signature: str
-    caller_count: int
-    consumer_modules: tuple[str, ...]
+OwnedFactoryRow = declare_record('OwnedFactoryRow', [('kind', 'str'), ('owner', 'str'), ('signature', 'str'), ('caller_count', 'int'), ('consumer_modules', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
 
-@dataclass(frozen=True)
-class ExternalProducerRow(ProducerReportRow):
-    """One external function or method returning the target type."""
-
-    signature: str
-    called_factories: tuple[str, ...]
+ExternalProducerRow = declare_record('ExternalProducerRow', [('signature', 'str'), ('called_factories', 'tuple[str, ...]')], _bases=(ProducerReportRow,))
 
 
-def _is_owned_factory_member(
-    member_name: str,
-    kind: str,
-    is_abs: bool,
-    is_callable: bool,
-) -> bool:
-    if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable):
-        return False
-    return kind in {"classmethod", "staticmethod"}
+def _is_owned_factory_member(member_name: str, kind: str, is_abs: bool, is_callable: bool) -> bool:
+    return False if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable) else kind in {'classmethod', 'staticmethod'}
 
 
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
-    if "->" not in signature:
+    if '->' not in signature:
         return False
-    ret_part = signature.rsplit("->", 1)[-1].strip()
-    if not ret_part:
-        return False
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", ret_part)
-    return type_short_name in tokens
+    ret_part = signature.rsplit('->', 1)[-1].strip()
+    return False if not ret_part else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
 
 
 class ProducersQueryVerb(SubtreeScoped):

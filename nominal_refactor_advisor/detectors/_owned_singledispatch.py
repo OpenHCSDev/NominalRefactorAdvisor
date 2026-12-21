@@ -1,6 +1,7 @@
 """Detect `@functools.singledispatch` / `@singledispatchmethod` switching on owned classes (IMPL-3 / IMPL-4)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -10,29 +11,13 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
-    CompactMultiProjectionCandidateDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.owned_single_dispatch import (
-    OwnedSingleDispatchFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.refactors.owned_single_dispatch import OwnedSingleDispatchFindingRecipeSynthesizer
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -40,187 +25,86 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 _DISPATCH_DECORATOR_NAMES = frozenset({"singledispatch", "singledispatchmethod"})
 
 
-@dataclass(frozen=True)
-class OwnedSingleDispatchSite(RestatingSite):
-    """Per-module compact projection of one `@singledispatch` dispatcher and its registrations."""
-
-    module_name: str
-    dispatcher_name: str
-    decorator_name: str
-    registered_targets: tuple[tuple[tuple[str, ...], int], ...]
+OwnedSingleDispatchSite = declare_record('OwnedSingleDispatchSite', [('module_name', 'str'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('registered_targets', 'tuple[tuple[tuple[str, ...], int], ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OwnedSingleDispatchModule(RestatingSiteModule):
-    """All `@singledispatch` dispatchers collected from one module."""
-
-    sites: tuple[OwnedSingleDispatchSite, ...]
+OwnedSingleDispatchModule = declare_record('OwnedSingleDispatchModule', [('sites', 'tuple[OwnedSingleDispatchSite, ...]')], _bases=(RestatingSiteModule,))
 
 
-@dataclass(frozen=True)
-class OwnedSingleDispatchCandidate:
-    """One `@singledispatch` / `@singledispatchmethod` dispatcher registering owned classes."""
-
-    file_path: str
-    line: int
-    dispatcher_name: str
-    decorator_name: str
-    owned_target_symbols: tuple[str, ...]
-    registration_lines: tuple[int, ...]
+OwnedSingleDispatchCandidate = declare_record('OwnedSingleDispatchCandidate', [('file_path', 'str'), ('line', 'int'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('owned_target_symbols', 'tuple[str, ...]'), ('registration_lines', 'tuple[int, ...]')])
 
 
 def _decorator_simple_name(decorator: ast.expr) -> str | None:
-    if isinstance(decorator, ast.Name):
-        return decorator.id
-    if isinstance(decorator, ast.Attribute):
-        return decorator.attr
-    return None
+    return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 
 
 def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ...]:
     """Unwrap `T`, `A | B`, `typing.Union[A, B]`, or `(A, B)` type targets to attribute chains."""
-
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
-        return (
-            *_extract_registered_type_chains(expr.left),
-            *_extract_registered_type_chains(expr.right),
-        )
+        return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right))
     if isinstance(expr, ast.Tuple):
         out: list[tuple[str, ...]] = []
         for elt in expr.elts:
             out.extend(_extract_registered_type_chains(elt))
         return tuple(out)
-    if (
-        isinstance(expr, ast.Subscript)
-        and _decorator_simple_name(expr.value) == "Union"
-    ):
+    if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union':
         return _extract_registered_type_chains(expr.slice)
     chain = ExpressionReference.decoded(expr).attribute_chain
-    if chain:
-        return (chain,)
-    return ()
+    return (chain,) if chain else ()
 
 
-def _first_dispatched_parameter_annotation(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    is_method: bool,
-) -> ast.expr | None:
+def _first_dispatched_parameter_annotation(node: ast.FunctionDef | ast.AsyncFunctionDef, *, is_method: bool) -> ast.expr | None:
     positional = (*node.args.posonlyargs, *node.args.args)
     index = 1 if is_method else 0
-    if len(positional) <= index:
-        return None
-    return positional[index].annotation
+    return None if len(positional) <= index else positional[index].annotation
 
 
-def _register_call_target_and_arg(
-    dec: ast.expr,
-) -> tuple[str, ast.expr] | None:
+def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None:
     if not isinstance(dec, ast.Call) or not dec.args:
         return None
     func = dec.func
-    if (
-        isinstance(func, ast.Attribute)
-        and func.attr == "register"
-        and isinstance(func.value, ast.Name)
-    ):
-        return (func.value.id, dec.args[0])
-    return None
+    return (func.value.id, dec.args[0]) if isinstance(func, ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name) else None
 
 
-def _collect_module_singledispatch_sites(
-    module: ParsedModule,
-) -> tuple[OwnedSingleDispatchSite, ...]:
-    if "singledispatch" not in module.source:
+def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSingleDispatchSite, ...]:
+    if 'singledispatch' not in module.source:
         return ()
     dispatchers: dict[str, tuple[int, str, bool]] = {}
-    registered_by_dispatcher: dict[str, list[tuple[tuple[str, ...], int]]] = defaultdict(
-        list
-    )
+    registered_by_dispatcher: dict[str, list[tuple[tuple[str, ...], int]]] = defaultdict(list)
 
-    def _visit_block(
-        statements: Sequence[ast.stmt],
-        *,
-        enclosing_class: str | None = None,
-    ) -> None:
+    def _visit_block(statements: Sequence[ast.stmt], *, enclosing_class: str | None=None) -> None:
         for stmt in statements:
             if isinstance(stmt, ast.ClassDef):
                 _visit_block(stmt.body, enclosing_class=stmt.name)
                 continue
             if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            qualname = (
-                f"{enclosing_class}.{stmt.name}"
-                if enclosing_class is not None
-                else stmt.name
-            )
+            qualname = f'{enclosing_class}.{stmt.name}' if enclosing_class is not None else stmt.name
             for dec in stmt.decorator_list:
                 dec_name = _decorator_simple_name(dec)
                 if dec_name in _DISPATCH_DECORATOR_NAMES:
-                    dispatchers[qualname] = (
-                        stmt.lineno,
-                        dec_name,
-                        dec_name == "singledispatchmethod"
-                        or enclosing_class is not None,
-                    )
+                    dispatchers[qualname] = (stmt.lineno, dec_name, dec_name == 'singledispatchmethod' or enclosing_class is not None)
                     continue
                 reg_call = _register_call_target_and_arg(dec)
                 if reg_call is not None:
                     base_name, first_arg = reg_call
-                    target_name = (
-                        f"{enclosing_class}.{base_name}"
-                        if enclosing_class is not None
-                        and f"{enclosing_class}.{base_name}" in dispatchers
-                        else base_name
-                    )
+                    target_name = f'{enclosing_class}.{base_name}' if enclosing_class is not None and f'{enclosing_class}.{base_name}' in dispatchers else base_name
                     for chain in _extract_registered_type_chains(first_arg):
-                        registered_by_dispatcher[target_name].append(
-                            (chain, stmt.lineno)
-                        )
-                elif (
-                    isinstance(dec, ast.Attribute)
-                    and dec.attr == "register"
-                    and isinstance(dec.value, ast.Name)
-                ):
-                    target_name = (
-                        f"{enclosing_class}.{dec.value.id}"
-                        if enclosing_class is not None
-                        and f"{enclosing_class}.{dec.value.id}" in dispatchers
-                        else dec.value.id
-                    )
-                    is_method = enclosing_class is not None
-                    if target_name in dispatchers:
-                        is_method = dispatchers[target_name][2]
-                    ann = _first_dispatched_parameter_annotation(
-                        stmt, is_method=is_method
-                    )
+                        registered_by_dispatcher[target_name].append((chain, stmt.lineno))
+                elif isinstance(dec, ast.Attribute) and dec.attr == 'register' and isinstance(dec.value, ast.Name):
+                    target_name = f'{enclosing_class}.{dec.value.id}' if enclosing_class is not None and f'{enclosing_class}.{dec.value.id}' in dispatchers else dec.value.id
+                    is_method = dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None
+                    ann = _first_dispatched_parameter_annotation(stmt, is_method=is_method)
                     if ann is not None:
                         for chain in _extract_registered_type_chains(ann):
-                            registered_by_dispatcher[target_name].append(
-                                (chain, stmt.lineno)
-                            )
-
+                            registered_by_dispatcher[target_name].append((chain, stmt.lineno))
     _visit_block(module.module.body)
     found: list[OwnedSingleDispatchSite] = []
-    for dispatcher_name, (line, decorator_name, _is_method) in sorted(
-        dispatchers.items(), key=lambda item: (item[1][0], item[0])
-    ):
+    for dispatcher_name, (line, decorator_name, _is_method) in sorted(dispatchers.items(), key=lambda item: (item[1][0], item[0])):
         regs = registered_by_dispatcher.get(dispatcher_name, ())
         if not regs:
             continue
-        found.append(
-            OwnedSingleDispatchSite(
-                file_path=module.file_path,
-                lineno=line,
-                symbol=dispatcher_name,
-                group=dispatcher_name,
-                detail=tuple(".".join(chain) for chain, _ln in regs),
-                module_name=module.module_name,
-                dispatcher_name=dispatcher_name,
-                decorator_name=decorator_name,
-                registered_targets=tuple(regs),
-            )
-        )
+        found.append(OwnedSingleDispatchSite(file_path=module.file_path, lineno=line, symbol=dispatcher_name, group=dispatcher_name, detail=tuple(('.'.join(chain) for chain, _ln in regs)), module_name=module.module_name, dispatcher_name=dispatcher_name, decorator_name=decorator_name, registered_targets=tuple(regs)))
     return tuple(found)
 
 
@@ -291,22 +175,11 @@ class OwnedSingleDispatchDetector(
         )
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> Sequence[OwnedSingleDispatchCandidate]:
-        del config
-        site_modules = OwnedSingleDispatchProjectionFamily.modules_in(
-            projections_by_family
-        )
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[OwnedSingleDispatchCandidate]:
+        site_modules = OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family)
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         index = CompactClassFamilyIndex.require(context)
-        resolver = CompactClassReferenceResolver.from_index(class_projections, index)
-        return self._candidates_from_sites(site_modules, index, resolver)
+        return self._candidates_from_sites(site_modules, index, CompactClassReferenceResolver.from_index(class_projections, index))
 
     @staticmethod
     def _candidates_from_sites(

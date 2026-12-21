@@ -12,6 +12,7 @@
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 
 import ast
 import textwrap
@@ -25,23 +26,10 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.import_pruning import (
-    prune_unused_imports_for_removed_nodes,
-)
-from nominal_refactor_advisor.refactors.severed_cooperative_super import (
-    _find_method_on_class,
-    _is_abstract_method,
-    _MethodBodyDefaultProbe,
-)
+from nominal_refactor_advisor.refactors.import_pruning import prune_unused_imports_for_removed_nodes
+from nominal_refactor_advisor.refactors.severed_cooperative_super import _find_method_on_class, _is_abstract_method, _MethodBodyDefaultProbe
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -85,10 +73,7 @@ class _DuplicateClassPairFinder(ast.NodeVisitor):
     def generic_visit(self, node: ast.AST) -> None:
         return
 
-    def find_in_body(
-        self,
-        body: Sequence[ast.stmt],
-    ) -> tuple[Sequence[ast.stmt], int, ast.ClassDef, int, ast.ClassDef] | None:
+    def find_in_body(self, body: Sequence[ast.stmt]) -> tuple[Sequence[ast.stmt], int, ast.ClassDef, int, ast.ClassDef] | None:
         first_idx: int | None = None
         second_idx: int | None = None
         first_node: ast.ClassDef | None = None
@@ -108,13 +93,7 @@ class _DuplicateClassPairFinder(ast.NodeVisitor):
             nested = self.find_in_body(cls_node.body)
             if nested is not None:
                 return nested
-        if first_node is None or second_node is None:
-            return None
-        if first_idx is None or second_idx is None:
-            return None
-        if first_idx >= second_idx or first_node.name != second_node.name:
-            return None
-        return (body, first_idx, first_node, second_idx, second_node)
+        return None if first_node is None or second_node is None or first_idx is None or (second_idx is None) else None if first_idx >= second_idx or first_node.name != second_node.name else (body, first_idx, first_node, second_idx, second_node)
 
 
 def _statement_deletion_edit(
@@ -146,79 +125,44 @@ class DeleteShadowedClassDeclarationOperation(RepositorySourceReprovedOperation)
     shadowed_line: int
     live_line: int
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        module_node = snapshot.module_nodes_by_file_path[source_path]
-        found = _DuplicateClassPairFinder(
-            self.shadowed_line, self.live_line
-        ).find_in_body(module_node.body)
+        found = _DuplicateClassPairFinder(self.shadowed_line, self.live_line).find_in_body(snapshot.module_nodes_by_file_path[source_path].body)
         if found is None:
-            raise NeedsInput(
-                f"Expected duplicate class declarations at lines {self.shadowed_line} and "
-                f"{self.live_line} of {source_path!r}",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'Expected duplicate class declarations at lines {self.shadowed_line} and {self.live_line} of {source_path!r}', NeededInput.SOURCE_CHANGE)
         enclosing_body, first_idx, first_node, second_idx, second_node = found
         if first_node.decorator_list:
-            raise NeedsInput(
-                f"Shadowed class `{first_node.name}` at line {self.shadowed_line} has decorators "
-                "that may have import-time side effects; remove manually after inspecting them.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'Shadowed class `{first_node.name}` at line {self.shadowed_line} has decorators that may have import-time side effects; remove manually after inspecting them.', NeededInput.PROOF)
         if ast.dump(first_node) != ast.dump(second_node):
-            raise NeedsInput(
-                f"Duplicate class `{first_node.name}` declarations at lines {self.shadowed_line} "
-                f"and {self.live_line} have different bodies; merge differences into one declaration.",
-                NeededInput.SOURCE_CHANGE,
-            )
-        intervening = enclosing_body[first_idx + 1 : second_idx]
+            raise NeedsInput(f'Duplicate class `{first_node.name}` declarations at lines {self.shadowed_line} and {self.live_line} have different bodies; merge differences into one declaration.', NeededInput.SOURCE_CHANGE)
+        intervening = enclosing_body[first_idx + 1:second_idx]
         if _NameRefScanner(first_node.name).scan(intervening):
-            raise NeedsInput(
-                f"Statements between lines {self.shadowed_line} and {self.live_line} reference "
-                f"`{first_node.name}` before it is rebound.",
-                NeededInput.PROOF,
-            )
-        source = snapshot.sources_by_file_path[source_path]
-        return (
-            _statement_deletion_edit(
-                source_path,
-                source,
-                first_node,
-                enclosing_body=enclosing_body,
-                rationale=self.rationale_text(
-                    f"Delete shadowed duplicate class `{first_node.name}` at line "
-                    f"{self.shadowed_line} (rebound identically at line {self.live_line})."
-                ),
-            ),
-        )
+            raise NeedsInput(f'Statements between lines {self.shadowed_line} and {self.live_line} reference `{first_node.name}` before it is rebound.', NeededInput.PROOF)
+        return (_statement_deletion_edit(source_path, snapshot.sources_by_file_path[source_path], first_node, enclosing_body=enclosing_body, rationale=self.rationale_text(f'Delete shadowed duplicate class `{first_node.name}` at line {self.shadowed_line} (rebound identically at line {self.live_line}).')),)
 
 
-class _PureArgumentProbe(ast.NodeVisitor):
-    """False when evaluating an expression performs calls, awaits, yields, or walrus writes."""
+def _pure_argument_probe(_root):
+    pure = True
 
-    def __init__(self) -> None:
-        self.pure = True
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.pure = False
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self.pure = False
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        self.pure = False
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self.pure = False
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self.pure = False
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.pure = False
+    def _visit(_node):
+        nonlocal pure
+        match _node:
+            case ast.Call():
+                pure = False
+            case ast.Await():
+                pure = False
+            case ast.Yield():
+                pure = False
+            case ast.YieldFrom():
+                pure = False
+            case ast.NamedExpr():
+                pure = False
+            case ast.Lambda():
+                pure = False
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return pure
 
 
 class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -353,8 +297,7 @@ class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.removed_attr_ids.add(id(node.func))
 
     def visit_Call(self, node: ast.Call) -> None:
-        callee_ident = ExpressionReference.decoded(node.func).identifier
-        if callee_ident in _REFLECTION_CALL_NAMES and len(node.args) >= 2:
+        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2:
             if _ConstantStringProbe(self._method_name).matches(node.args[1]):
                 self.has_reflection_ref = True
         self._maybe_record_hook_call(node)
@@ -391,9 +334,7 @@ class _ConstantStringProbe(ast.NodeVisitor):
 
 
 def _is_pure_expr(expr: ast.expr) -> bool:
-    probe = _PureArgumentProbe()
-    probe.visit(expr)
-    return probe.pure
+    return _pure_argument_probe(expr)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -402,80 +343,37 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
 
     method_name: str
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        if self.method_name.startswith("__"):
-            raise NeedsInput(
-                f"Refusing to delete dunder/mangled method `{self.method_name}`.",
-                NeededInput.PROOF,
-            )
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        if self.method_name.startswith('__'):
+            raise NeedsInput(f'Refusing to delete dunder/mangled method `{self.method_name}`.', NeededInput.PROOF)
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         target_symbol = target_class.required_symbol(snapshot)
         method_node = _find_method_on_class(target_class.node, self.method_name)
         if method_node is None:
-            raise NeedsInput(
-                f"`{target_class.qualname}` no longer declares `{self.method_name}`.",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{target_class.qualname}` no longer declares `{self.method_name}`.', NeededInput.SOURCE_CHANGE)
         if _is_abstract_method(method_node):
-            raise NeedsInput(
-                f"`{target_class.qualname}.{self.method_name}` is abstract, not an inert no-op hook.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{target_class.qualname}.{self.method_name}` is abstract, not an inert no-op hook.', NeededInput.PROOF)
         is_noop, _, _ = _MethodBodyDefaultProbe().classify(method_node)
         if not is_noop:
-            raise NeedsInput(
-                f"`{target_class.qualname}.{self.method_name}` has non-noop behavior.",
-                NeededInput.PROOF,
-            )
-
+            raise NeedsInput(f'`{target_class.qualname}.{self.method_name}` has non-noop behavior.', NeededInput.PROOF)
         family_index = snapshot.compact_class_index
         classes_by_symbol = family_index.classes_by_symbol
-        family_symbols = {
-            target_symbol,
-            *family_index.ancestor_symbols(target_symbol),
-            *family_index.descendant_symbols(target_symbol),
-        }
-        other_definers = [
-            sym
-            for sym, cls_facts in classes_by_symbol.items()
-            if sym != target_symbol and self.method_name in cls_facts.method_names
-        ]
+        family_symbols = {target_symbol, *family_index.ancestor_symbols(target_symbol), *family_index.descendant_symbols(target_symbol)}
+        other_definers = [sym for sym, cls_facts in classes_by_symbol.items() if sym != target_symbol and self.method_name in cls_facts.method_names]
         if other_definers:
-            raise NeedsInput(
-                f"`{self.method_name}` is also defined on {', '.join(other_definers[:3])}; "
-                "cannot prove the hook is unoverridden globally.",
-                NeededInput.PROOF,
-            )
-        allowed_class_names = frozenset(
-            classes_by_symbol[sym].simple_name
-            for sym in family_symbols
-            if sym in classes_by_symbol
-        )
-
+            raise NeedsInput(f"`{self.method_name}` is also defined on {', '.join(other_definers[:3])}; cannot prove the hook is unoverridden globally.", NeededInput.PROOF)
+        allowed_class_names = frozenset((classes_by_symbol[sym].simple_name for sym in family_symbols if sym in classes_by_symbol))
         edits: list[NominalSourceEdit] = []
         for parsed in snapshot.parsed_modules:
             if self.method_name not in parsed.source:
                 continue
             mod_node = snapshot.module_nodes_by_file_path[parsed.file_path]
-            scanner = _HookCallAndReflectionScanner(
-                allowed_class_names=allowed_class_names,
-                method_name=self.method_name,
-            )
+            scanner = _HookCallAndReflectionScanner(allowed_class_names=allowed_class_names, method_name=self.method_name)
             scanner.visit(mod_node)
             if scanner.has_reflection_ref:
-                raise NeedsInput(
-                    f"`{parsed.file_path}` references `{self.method_name}` via reflection.",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'`{parsed.file_path}` references `{self.method_name}` via reflection.', NeededInput.PROOF)
             if scanner.remaining_attr_reads > 0:
-                raise NeedsInput(
-                    f"`{parsed.file_path}` has {scanner.remaining_attr_reads} non-bare or side-effecting read(s) "
-                    f"of `.{self.method_name}`; inspect callers before deleting the hook.",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'`{parsed.file_path}` has {scanner.remaining_attr_reads} non-bare or side-effecting read(s) of `.{self.method_name}`; inspect callers before deleting the hook.', NeededInput.PROOF)
             if not scanner.removals:
                 continue
             file_source = snapshot.sources_by_file_path[parsed.file_path]
@@ -490,45 +388,11 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
                 if len(stmts) == len(block):
                     first_span = geometry.node_line_span(SourceNodeSpan(stmts[0], Include))
                     last_span = geometry.node_line_span(SourceNodeSpan(stmts[-1], Include))
-                    edits.append(
-                        SourceSpanEdit.from_replacement_lines(
-                            file_path=parsed.file_path,
-                            start_line=first_span.start_line,
-                            end_line=last_span.end_line,
-                            replacement_lines=(f"{' ' * stmts[0].col_offset}pass\n",),
-                            rationale=self.rationale_text(
-                                f"Remove dead call(s) to unoverridden no-op hook "
-                                f"`{target_class.qualname}.{self.method_name}`."
-                            ),
-                        )
-                    )
+                    edits.append(SourceSpanEdit.from_replacement_lines(file_path=parsed.file_path, start_line=first_span.start_line, end_line=last_span.end_line, replacement_lines=(f"{' ' * stmts[0].col_offset}pass\n",), rationale=self.rationale_text(f'Remove dead call(s) to unoverridden no-op hook `{target_class.qualname}.{self.method_name}`.')))
                 else:
                     for stmt in stmts:
-                        edits.append(
-                            _statement_deletion_edit(
-                                parsed.file_path,
-                                file_source,
-                                stmt,
-                                enclosing_body=block,
-                                rationale=self.rationale_text(
-                                    f"Remove dead call to unoverridden no-op hook "
-                                    f"`{target_class.qualname}.{self.method_name}`."
-                                ),
-                            )
-                        )
-
-        target_source = snapshot.sources_by_file_path[target_class.file_path]
-        edits.append(
-            _statement_deletion_edit(
-                target_class.file_path,
-                target_source,
-                method_node,
-                enclosing_body=target_class.node.body,
-                rationale=self.rationale_text(
-                    f"Delete unoverridden no-op hook `{target_class.qualname}.{self.method_name}`."
-                ),
-            )
-        )
+                        edits.append(_statement_deletion_edit(parsed.file_path, file_source, stmt, enclosing_body=block, rationale=self.rationale_text(f'Remove dead call to unoverridden no-op hook `{target_class.qualname}.{self.method_name}`.')))
+        edits.append(_statement_deletion_edit(target_class.file_path, snapshot.sources_by_file_path[target_class.file_path], method_node, enclosing_body=target_class.node.body, rationale=self.rationale_text(f'Delete unoverridden no-op hook `{target_class.qualname}.{self.method_name}`.')))
         return tuple(edits)
 
 
@@ -539,7 +403,6 @@ def _import_error_handler_probe(node: ast.AST):
         case ast.Tuple():
             return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
         case _:
-            del node
             return False
 
 
@@ -547,9 +410,7 @@ def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
     if len(handlers) != 1:
         return False
     exc_type = handlers[0].type
-    if exc_type is None:
-        return False
-    return _import_error_handler_probe(exc_type)
+    return False if exc_type is None else _import_error_handler_probe(exc_type)
 
 
 class _FirstPartyImportBodyProbe(ast.NodeVisitor):
@@ -661,8 +522,7 @@ def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str
     for parsed in snapshot.parsed_modules:
         if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
             continue
-        mod_node = snapshot.module_nodes_by_file_path[parsed.file_path]
-        collector = _call_callee_collector(mod_node)
+        collector = _call_callee_collector(snapshot.module_nodes_by_file_path[parsed.file_path])
         for callee in collector:
             if callee in by_simple_name:
                 produced.update(by_simple_name[callee])
@@ -691,51 +551,26 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
 
     line: int
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         source = snapshot.sources_by_file_path[source_path]
         module_node = snapshot.module_nodes_by_file_path[source_path]
         geometry = SourceTextGeometry(source)
-
         _locator_try_nodes, _locator_isinstance_calls = _guard_site_locator_fn(module_node, self.line)
-
-        # Form A: first-party `try: from pkg import X except ImportError: ...`
         for try_node in _locator_try_nodes:
             if not _catches_only_import_error(try_node.handlers):
                 continue
             if not _FirstPartyImportBodyProbe(snapshot).proves_all(try_node.body):
-                raise NeedsInput(
-                    f"ImportError guard at {source_path}:{self.line} imports a module or "
-                    "symbol not proved present in the current repository snapshot.",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'ImportError guard at {source_path}:{self.line} imports a module or symbol not proved present in the current repository snapshot.', NeededInput.PROOF)
             first_span = geometry.node_line_span(SourceNodeSpan(try_node.body[0], Include))
             last_span = geometry.node_line_span(SourceNodeSpan(try_node.body[-1], Include))
             source_lines = source.splitlines(keepends=True)
-            raw_body = "".join(source_lines[first_span.start_line - 1 : last_span.end_line])
+            raw_body = ''.join(source_lines[first_span.start_line - 1:last_span.end_line])
             dedented = textwrap.dedent(raw_body)
-            indent = " " * try_node.col_offset
-            reindented = tuple(
-                f"{indent}{line}" if line.strip() else line
-                for line in dedented.splitlines(keepends=True)
-            )
+            indent = ' ' * try_node.col_offset
+            reindented = tuple((f'{indent}{line}' if line.strip() else line for line in dedented.splitlines(keepends=True)))
             try_span = geometry.node_line_span(SourceNodeSpan(try_node, Include))
-            return (
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=source_path,
-                    start_line=try_span.start_line,
-                    end_line=try_span.end_line,
-                    replacement_lines=reindented,
-                    rationale=self.rationale_text(
-                        f"Remove first-party `ImportError` guard at line {self.line}."
-                    ),
-                ),
-            )
-
-        # Form B: `isinstance(x, Live | Dead)` or `isinstance(x, (Live, Dead))`
+            return (SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=try_span.start_line, end_line=try_span.end_line, replacement_lines=reindented, rationale=self.rationale_text(f'Remove first-party `ImportError` guard at line {self.line}.')),)
         if _locator_isinstance_calls:
             parsed = snapshot.parsed_module_for_source_path(source_path)
             proof = snapshot.module_binding_proof
@@ -749,11 +584,7 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
                 kept_nodes: list[ast.expr] = []
                 removed_nodes: list[ast.expr] = []
                 for member in members:
-                    witness = proof.reference_or_builtin_witness_at(
-                        parsed,
-                        ExpressionReference.decoded(member).referenced,
-                        line=member.lineno,
-                    )
+                    witness = proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(member).referenced, line=member.lineno)
                     if witness is None:
                         kept_nodes.append(member)
                         continue
@@ -761,65 +592,20 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
                     if cls_facts is None or cls_facts.is_abstract:
                         kept_nodes.append(member)
                         continue
-                    if (
-                        PythonSourcePathPolicy.is_test_path(Path(cls_facts.file_path))
-                        or witness.qualified_name in produced
-                    ):
+                    if PythonSourcePathPolicy.is_test_path(Path(cls_facts.file_path)) or witness.qualified_name in produced:
                         kept_nodes.append(member)
                         continue
                     removed_nodes.append(member)
                 if not removed_nodes or not kept_nodes:
                     continue
-                kept_texts = [
-                    source[start:end]
-                    for member in kept_nodes
-                    for start, end in (geometry.required_node_offsets(member),)
-                ]
-                if len(kept_texts) == 1:
-                    replacement_text = kept_texts[0]
-                elif is_union:
-                    replacement_text = " | ".join(kept_texts)
-                else:
-                    replacement_text = f"({', '.join(kept_texts)})"
+                kept_texts = [source[start:end] for member in kept_nodes for start, end in (geometry.required_node_offsets(member),)]
+                replacement_text = kept_texts[0] if len(kept_texts) == 1 else ' | '.join(kept_texts) if is_union else f"({', '.join(kept_texts)})"
                 start, end = geometry.required_node_offsets(types_arg)
-                main_edits = geometry.physical_edits(
-                    file_path=source_path,
-                    replacements=(
-                        SourceTextSpanReplacement.from_offsets(
-                            start_offset=start,
-                            end_offset=end,
-                            replacement_source=replacement_text,
-                        ),
-                    ),
-                    rationale=self.rationale_text(
-                        f"Remove unproduced dead type(s) from `isinstance` at line {self.line}."
-                    ),
-                )
-                removed_names = {
-                    ident
-                    for member in removed_nodes
-                    if (ident := ExpressionReference.decoded(member).identifier)
-                }
+                main_edits = geometry.physical_edits(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_text),), rationale=self.rationale_text(f'Remove unproduced dead type(s) from `isinstance` at line {self.line}.'))
+                removed_names = {ident for member in removed_nodes if (ident := ExpressionReference.decoded(member).identifier)}
                 removed_ids = {id(member) for member in removed_nodes}
-                cleanup = (
-                    prune_unused_imports_for_removed_nodes(
-                        snapshot,
-                        removed_root_names_by_file={source_path: removed_names},
-                        removed_node_ids_by_file={source_path: removed_ids},
-                        rationale_for_name=lambda name: self.rationale_text(
-                            f"Prune unused import `{name}` after removing dead `isinstance` arm."
-                        ),
-                    )
-                    if removed_names
-                    else ()
-                )
-                return (*main_edits, *cleanup)
-
-        raise NeedsInput(
-            f"No mechanically removable first-party ImportError guard or dead isinstance union "
-            f"found at {source_path}:{self.line}.",
-            NeededInput.OPERATION,
-        )
+                return (*main_edits, *(prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={source_path: removed_names}, removed_node_ids_by_file={source_path: removed_ids}, rationale_for_name=lambda name: self.rationale_text(f'Prune unused import `{name}` after removing dead `isinstance` arm.')) if removed_names else ()))
+        raise NeedsInput(f'No mechanically removable first-party ImportError guard or dead isinstance union found at {source_path}:{self.line}.', NeededInput.OPERATION)
 
 
 __all__ = (

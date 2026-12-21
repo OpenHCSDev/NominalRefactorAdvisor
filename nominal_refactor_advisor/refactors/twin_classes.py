@@ -34,25 +34,11 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion
-from nominal_refactor_advisor.declaration_authority_rename import (
-    DeclarationAuthorityRenameProof,
-    DeclarationRedirectProof,
-)
-from nominal_refactor_advisor.false_distinction_observations import (
-    MentioningSiblingTests,
-    SiblingTestModules,
-)
-from nominal_refactor_advisor.foreign_family import (
-    AttributeAccess,
-    ClassDefinition,
-    ImportFromStatement,
-    ImportStatement,
-)
+from nominal_refactor_advisor.declaration_authority_rename import DeclarationAuthorityRenameProof, DeclarationRedirectProof
+from nominal_refactor_advisor.false_distinction_observations import MentioningSiblingTests, SiblingTestModules
+from nominal_refactor_advisor.foreign_family import AttributeAccess, ClassDefinition, ImportFromStatement, ImportStatement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ClassReferenceSite,
-    ClassReferenceSites,
-)
+from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSite, ClassReferenceSites
 from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectOperationABC
 from nominal_refactor_advisor.stored_records import StoredRecords
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -127,17 +113,11 @@ class TwinClasses:
     @staticmethod
     def declarations(body: list[ast.stmt]) -> tuple[tuple[str, str], ...]:
         """The body's statements as (bound names, normal form): in order, or
-        sorted when each statement binds names no other one does, so that
-        declaring the same members in another order still matches."""
-
-        named = tuple(
-            (",".join(ModuleSymbolTable.bound_names_for_statement(statement)), ast.dump(statement))
-            for statement in body
-        )
+            sorted when each statement binds names no other one does, so that
+            declaring the same members in another order still matches."""
+        named = tuple(((','.join(ModuleSymbolTable.bound_names_for_statement(statement)), ast.dump(statement)) for statement in body))
         names = [name for name, _ in named]
-        if all(names) and len(set(names)) == len(names):
-            return tuple(sorted(named))
-        return named
+        return tuple(sorted(named)) if all(names) and len(set(names)) == len(names) else named
 
     def header_refusals(self) -> Iterator[str]:
         """A decorator that may register the class by its identity."""
@@ -302,57 +282,24 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
     kept: str
 
     @classmethod
-    def between(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        file_path: str,
-        first: str,
-        second: str,
-        *,
-        keep: str = "",
-        rationale: str = "",
-    ) -> MergeTwinClassesOperation:
+    def between(cls, snapshot: CodemodSourceSnapshot, file_path: str, first: str, second: str, *, keep: str='', rationale: str='') -> MergeTwinClassesOperation:
         """The merge of two classes of `file_path`, keeping `keep` when named, else
-        the one more reads name, else the one declared first."""
-
+            the one more reads name, else the one declared first."""
         if first == second:
-            raise NeedsInput("a merge needs two distinct classes", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('a merge needs two distinct classes', NeededInput.SOURCE_CHANGE)
         if keep and keep not in (first, second):
-            raise NeedsInput(
-                f"--keep `{keep}` is neither `{first}` nor `{second}`", NeededInput.OWNER_PICK
-            )
+            raise NeedsInput(f'--keep `{keep}` is neither `{first}` nor `{second}`', NeededInput.OWNER_PICK)
         index = snapshot.compact_class_index
-        found = {
-            name: index.symbol_for(file_path=file_path, qualname=name) for name in (first, second)
-        }
+        found = {name: index.symbol_for(file_path=file_path, qualname=name) for name in (first, second)}
         symbols = {name: symbol for name, symbol in found.items() if symbol is not None}
         missing = [name for name in (first, second) if name not in symbols]
         if missing:
-            raise NeedsInput(
-                f"{file_path} declares no top-level class "
-                + ", ".join(f"`{name}`" for name in missing),
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'{file_path} declares no top-level class ' + ', '.join((f'`{name}`' for name in missing)), NeededInput.SOURCE_CHANGE)
         if not keep:
-            reads = Counter(
-                site.symbol
-                for site in ClassReferenceSites(snapshot, frozenset(symbols.values())).sites
-            )
-            lines = {
-                name: indexed.line
-                for name, symbol in symbols.items()
-                if (indexed := index.class_for(symbol)) is not None
-            }
-            keep = min(
-                (first, second),
-                key=lambda name: (-reads[symbols[name]], lines.get(name, 0)),
-            )
-        dropped = second if keep == first else first
-        return cls(
-            target=SourceRewriteTarget.for_symbol(file_path, dropped),
-            kept=keep,
-            rationale=rationale,
-        )
+            reads = Counter((site.symbol for site in ClassReferenceSites(snapshot, frozenset(symbols.values())).sites))
+            lines = {name: indexed.line for name, symbol in symbols.items() if (indexed := index.class_for(symbol)) is not None}
+            keep = min((first, second), key=lambda name: (-reads[symbols[name]], lines.get(name, 0)))
+        return cls(target=SourceRewriteTarget.for_symbol(file_path, second if keep == first else first), kept=keep, rationale=rationale)
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

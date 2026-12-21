@@ -10,6 +10,7 @@ procedure (IMPL-12, Paper1 Theorem 4.6).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -19,30 +20,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    statement_start_line,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceTargetEditor,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceTargetEditor, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
@@ -51,72 +38,19 @@ _BUILTIN_NAMES = frozenset(dir(builtins))
 _MIN_BLOCK_DUMP_LEN = 200
 
 
-@dataclass(frozen=True)
-class SiblingBlockOccurrenceSpec(CodemodPayloadRecord):
-    """One sibling class method containing the repeated 2-statement chained block."""
-
-    file_path: str
-    class_qualname: str
-    method_name: str
-    first_stmt_line: int
+SiblingBlockOccurrenceSpec = declare_record('SiblingBlockOccurrenceSpec', [('file_path', 'str'), ('class_qualname', 'str'), ('method_name', 'str'), ('first_stmt_line', 'int')], _bases=(CodemodPayloadRecord,))
 
 
-@dataclass(frozen=True)
-class SiblingOverrideBlockSite:
-    """One repeated 2-statement chained computation shared by >=2 independent sibling overrides."""
-
-    ancestor_file_path: str
-    ancestor_qualname: str
-    ancestor_line: int
-    method_name: str
-    output_var: str
-    input_params: tuple[str, ...]
-    occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
+SiblingOverrideBlockSite = declare_record('SiblingOverrideBlockSite', [('ancestor_file_path', 'str'), ('ancestor_qualname', 'str'), ('ancestor_line', 'int'), ('method_name', 'str'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('occurrences', 'tuple[SiblingBlockOccurrenceSpec, ...]')])
 
 
-class MethodBindingKind:
-    """Nominal method binding style (instance, classmethod, staticmethod) for extracted helpers."""
-
-    decorator_name: ClassVar[str] = ""
-
-    def decorator_lines(self) -> tuple[str, ...]:
-        return ()
-
-    def receiver_from_params(self, params: tuple[str, ...]) -> str:
-        return params[0] if params else "self"
-
-    def signature_params(self, receiver_name: str, input_params: tuple[str, ...]) -> tuple[str, ...]:
-        return (receiver_name, *input_params)
-
-    def call_prefix(self, receiver_name: str, owner_name: str) -> str:
-        del owner_name
-        return receiver_name
+MethodBindingKind = declare_member('MethodBindingKind', decorator_name='', decorator_lines=lambda self: (), receiver_from_params=lambda self, params: params[0] if params else 'self', signature_params=lambda self, receiver_name, input_params: (receiver_name, *input_params), call_prefix=lambda self, receiver_name, owner_name: receiver_name)
 
 
-class _ClassMethodBinding(MethodBindingKind):
-    decorator_name = "classmethod"
-
-    def decorator_lines(self) -> tuple[str, ...]:
-        return ("@classmethod",)
+_ClassMethodBinding = declare_member('_ClassMethodBinding', (MethodBindingKind,), decorator_name='classmethod', decorator_lines=lambda self: ('@classmethod',))
 
 
-class _StaticMethodBinding(MethodBindingKind):
-    decorator_name = "staticmethod"
-
-    def decorator_lines(self) -> tuple[str, ...]:
-        return ("@staticmethod",)
-
-    def receiver_from_params(self, params: tuple[str, ...]) -> str:
-        del params
-        return ""
-
-    def signature_params(self, receiver_name: str, input_params: tuple[str, ...]) -> tuple[str, ...]:
-        del receiver_name
-        return input_params
-
-    def call_prefix(self, receiver_name: str, owner_name: str) -> str:
-        del receiver_name
-        return owner_name
+_StaticMethodBinding = declare_member('_StaticMethodBinding', (MethodBindingKind,), decorator_name='staticmethod', decorator_lines=lambda self: ('@staticmethod',), receiver_from_params=lambda self, params: '', signature_params=lambda self, receiver_name, input_params: input_params, call_prefix=lambda self, receiver_name, owner_name: owner_name)
 
 
 _DECORATOR_BINDINGS: dict[str, MethodBindingKind] = {
@@ -224,13 +158,7 @@ def _ordered_method_params(func: FunctionNode) -> tuple[str, ...]:
     )
 
 
-@dataclass(frozen=True)
-class _ExtractedBlockCandidate:
-    s1: ast.stmt
-    s2: ast.stmt
-    output_var: str
-    input_params: tuple[str, ...]
-    key_dump: tuple[str, str]
+_ExtractedBlockCandidate = declare_record('_ExtractedBlockCandidate', [('s1', 'ast.stmt'), ('s2', 'ast.stmt'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')])
 
 
 def _chained_blocks_in_method(
@@ -448,19 +376,11 @@ def _camel_case(snake: str) -> str:
 
 
 def _pick_helper_name(output_var: str, taken: frozenset[str]) -> str:
-    base = f"_{output_var.lstrip('_')}" if output_var.lstrip("_") else "_shared_value"
-    alt = f"_derive_{output_var.lstrip('_')}"
-    return require_fresh_declaration_name(
-        base, taken, kind="helper method", alternatives=(alt,)
-    )
+    return require_fresh_declaration_name(f"_{output_var.lstrip('_')}" if output_var.lstrip('_') else '_shared_value', taken, kind='helper method', alternatives=(f"_derive_{output_var.lstrip('_')}",))
 
 
 def _pick_mixin_name(output_var: str, method_name: str, taken: frozenset[str]) -> str:
-    base = f"_{_camel_case(output_var)}CapabilityMixin"
-    alt = f"_{_camel_case(output_var)}{_camel_case(method_name)}Mixin"
-    return require_fresh_declaration_name(
-        base, taken, kind="mixin class", alternatives=(alt,)
-    )
+    return require_fresh_declaration_name(f'_{_camel_case(output_var)}CapabilityMixin', taken, kind='mixin class', alternatives=(f'_{_camel_case(output_var)}{_camel_case(method_name)}Mixin',))
 
 
 def _prepend_base_edit(
@@ -494,29 +414,17 @@ def _prepend_base_edit(
     )
 
 
-def _render_helper_method_lines(
-    *,
-    binding: MethodBindingKind,
-    helper_name: str,
-    receiver_name: str,
-    non_receiver_params: tuple[str, ...],
-    s1_source: str,
-    s2_source: str,
-    output_var: str,
-    indent: str,
-) -> str:
+def _render_helper_method_lines(*, binding: MethodBindingKind, helper_name: str, receiver_name: str, non_receiver_params: tuple[str, ...], s1_source: str, s2_source: str, output_var: str, indent: str) -> str:
     sig_params = binding.signature_params(receiver_name, non_receiver_params)
-    lines: list[str] = []
-    for dec in binding.decorator_lines():
-        lines.append(f"{indent}{dec}")
+    lines: list[str] = [f'{indent}{dec}' for dec in binding.decorator_lines()]
     lines.append(f"{indent}def {helper_name}({', '.join(sig_params)}):")
-    body_indent = f"{indent}    "
+    body_indent = f'{indent}    '
     for stmt_src in (s1_source, s2_source):
-        dedented = textwrap.dedent(stmt_src).strip("\n")
+        dedented = textwrap.dedent(stmt_src).strip('\n')
         for raw_line in dedented.splitlines():
-            lines.append(f"{body_indent}{raw_line}" if raw_line else "")
-    lines.append(f"{body_indent}return {output_var}")
-    return "\n".join(lines) + "\n"
+            lines.append(f'{body_indent}{raw_line}' if raw_line else '')
+    lines.append(f'{body_indent}return {output_var}')
+    return '\n'.join(lines) + '\n'
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -527,182 +435,76 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
     target: SourceRewriteTarget
     occurrences: tuple[SiblingBlockOccurrenceSpec, ...]
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if len(self.occurrences) < 2:
-            raise NeedsInput(
-                "extract_sibling_override_block requires at least 2 sibling occurrences",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('extract_sibling_override_block requires at least 2 sibling occurrences', NeededInput.PROOF)
         ancestor = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         file_paths = {occ.file_path for occ in self.occurrences}
         if len(file_paths) != 1:
-            raise NeedsInput(
-                f"sibling overrides of `{ancestor.qualname}.{self.occurrences[0].method_name}` span multiple files; "
-                f"extract a shared capability mixin in source",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'sibling overrides of `{ancestor.qualname}.{self.occurrences[0].method_name}` span multiple files; extract a shared capability mixin in source', NeededInput.SOURCE_CHANGE)
         file_path = next(iter(file_paths))
         module_node = snapshot.module_nodes_by_file_path.get(file_path)
         source_text = snapshot.sources_by_file_path.get(file_path)
         if module_node is None or source_text is None:
-            raise NeedsInput(f"source `{file_path}` is unavailable", NeededInput.PROOF)
+            raise NeedsInput(f'source `{file_path}` is unavailable', NeededInput.PROOF)
         mod_globals = _module_global_names(module_node)
         geometry = SourceTextGeometry(source_text)
-
         resolved_siblings: list[tuple[ResolvedClassTarget, FunctionNode, _ExtractedBlockCandidate]] = []
         for occ in self.occurrences:
-            sib = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(file_path=occ.file_path, qualname=occ.class_qualname),
-            )
-            if "." in sib.qualname:
-                raise NeedsInput(
-                    f"sibling class `{sib.qualname}` is nested; extract in source",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            sib = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=occ.file_path, qualname=occ.class_qualname))
+            if '.' in sib.qualname:
+                raise NeedsInput(f'sibling class `{sib.qualname}` is nested; extract in source', NeededInput.SOURCE_CHANGE)
             func = _find_method_in_class(sib.node, occ.method_name)
             if func is None:
-                raise NeedsInput(
-                    f"method `{occ.method_name}` not found on `{sib.qualname}`",
-                    NeededInput.PROOF,
-                )
-            matching = [
-                blk
-                for blk in _chained_blocks_in_method(func, mod_globals)
-                if blk.s1.lineno == occ.first_stmt_line
-            ]
+                raise NeedsInput(f'method `{occ.method_name}` not found on `{sib.qualname}`', NeededInput.PROOF)
+            matching = [blk for blk in _chained_blocks_in_method(func, mod_globals) if blk.s1.lineno == occ.first_stmt_line]
             if len(matching) != 1:
-                raise NeedsInput(
-                    f"chained block at `{sib.qualname}.{occ.method_name}:{occ.first_stmt_line}` is no longer unique",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'chained block at `{sib.qualname}.{occ.method_name}:{occ.first_stmt_line}` is no longer unique', NeededInput.PROOF)
             resolved_siblings.append((sib, func, matching[0]))
-
         first_sib, first_func, first_blk = resolved_siblings[0]
         binding = _method_binding_kind(first_func)
         for sib, func, blk in resolved_siblings[1:]:
             if blk.key_dump != first_blk.key_dump or type(_method_binding_kind(func)) is not type(binding):
-                raise NeedsInput(
-                    f"sibling blocks in `{first_sib.qualname}` and `{sib.qualname}` do not share identical syntax and binding",
-                    NeededInput.PROOF,
-                )
-
+                raise NeedsInput(f'sibling blocks in `{first_sib.qualname}` and `{sib.qualname}` do not share identical syntax and binding', NeededInput.PROOF)
         first_params = _ordered_method_params(first_func)
         receiver_name = binding.receiver_from_params(first_params)
-        non_receiver_params = tuple(p for p in first_blk.input_params if p != receiver_name)
-
+        non_receiver_params = tuple((p for p in first_blk.input_params if p != receiver_name))
         class_index = snapshot.required_class_family_index
         anc_sym = class_index.symbol_for(file_path=ancestor.file_path, qualname=ancestor.qualname)
         if anc_sym is None:
-            raise NeedsInput(f"ancestor `{ancestor.qualname}` missing from class index", NeededInput.PROOF)
-        sib_syms = {
-            class_index.symbol_for(file_path=sib.file_path, qualname=sib.qualname)
-            for sib, _, _ in resolved_siblings
-        }
-        other_overriders = [
-            sym
-            for sym, cls in class_index.classes_by_symbol.items()
-            if sym not in sib_syms
-            and sym != anc_sym
-            and anc_sym in class_index.ancestor_symbols(sym)
-            and _find_method_in_class(cls.node, first_func.name) is not None
-        ]
-
+            raise NeedsInput(f'ancestor `{ancestor.qualname}` missing from class index', NeededInput.PROOF)
+        sib_syms = {class_index.symbol_for(file_path=sib.file_path, qualname=sib.qualname) for sib, _, _ in resolved_siblings}
+        other_overriders = [sym for sym, cls in class_index.classes_by_symbol.items() if sym not in sib_syms and sym != anc_sym and (anc_sym in class_index.ancestor_symbols(sym)) and (_find_method_in_class(cls.node, first_func.name) is not None)]
         taken_member_names: set[str] = set(_class_defined_names(ancestor.node))
         for sib, _, _ in resolved_siblings:
             taken_member_names.update(_class_defined_names(sib.node))
         helper_name = _pick_helper_name(first_blk.output_var, frozenset(taken_member_names))
-
         s1_start = geometry.line_anchor_offset(first_blk.s1.lineno)
         s1_end_line = first_blk.s1.end_lineno or first_blk.s1.lineno
-        s1_end = (
-            geometry.line_anchor_offset(s1_end_line + 1)
-            if s1_end_line < len(geometry.lines)
-            else len(geometry.source)
-        )
+        s1_end = geometry.line_anchor_offset(s1_end_line + 1) if s1_end_line < len(geometry.lines) else len(geometry.source)
         s2_start = geometry.line_anchor_offset(first_blk.s2.lineno)
         s2_end_line = first_blk.s2.end_lineno or first_blk.s2.lineno
-        s2_end = (
-            geometry.line_anchor_offset(s2_end_line + 1)
-            if s2_end_line < len(geometry.lines)
-            else len(geometry.source)
-        )
+        s2_end = geometry.line_anchor_offset(s2_end_line + 1) if s2_end_line < len(geometry.lines) else len(geometry.source)
         s1_source = geometry.source[s1_start:s1_end]
         s2_source = geometry.source[s2_start:s2_end]
-
-        rationale = self.rationale_text(
-            f"Extract repeated `{first_blk.output_var}` block from sibling overrides of "
-            f"`{ancestor.qualname}.{first_func.name}` into `{helper_name}`."
-        )
-
+        rationale = self.rationale_text(f'Extract repeated `{first_blk.output_var}` block from sibling overrides of `{ancestor.qualname}.{first_func.name}` into `{helper_name}`.')
         replacements: list[SourceTextSpanReplacement] = []
         insertions: list[SourceInsertion] = []
-
         if not other_overriders and ancestor.file_path == file_path:
-            # Every overriding sibling shares this block and ancestor lives in this file: hoist onto ancestor.
             owner_name = ancestor.name
-            anc_body_indent = geometry.line_indent(
-                geometry.line_anchor_offset(ancestor.node.body[0].lineno)
-            )
-            method_src = "\n" + _render_helper_method_lines(
-                binding=binding,
-                helper_name=helper_name,
-                receiver_name=receiver_name or "self",
-                non_receiver_params=non_receiver_params,
-                s1_source=s1_source,
-                s2_source=s2_source,
-                output_var=first_blk.output_var,
-                indent=anc_body_indent,
-            )
-            anc_end_line = ancestor.node.end_lineno or ancestor.node.lineno
-            insertions.append(
-                SourceInsertion(
-                    file_path=file_path,
-                    insertion_line=anc_end_line + 1,
-                    inserted_lines=SourceTargetEditor.source_lines(method_src),
-                    declared_member_names=(helper_name,),
-                    rationale=rationale,
-                )
-            )
+            anc_body_indent = geometry.line_indent(geometry.line_anchor_offset(ancestor.node.body[0].lineno))
+            method_src = '\n' + _render_helper_method_lines(binding=binding, helper_name=helper_name, receiver_name=receiver_name or 'self', non_receiver_params=non_receiver_params, s1_source=s1_source, s2_source=s2_source, output_var=first_blk.output_var, indent=anc_body_indent)
+            insertions.append(SourceInsertion(file_path=file_path, insertion_line=(ancestor.node.end_lineno or ancestor.node.lineno) + 1, inserted_lines=SourceTargetEditor.source_lines(method_src), declared_member_names=(helper_name,), rationale=rationale))
         else:
-            # Strict subset of siblings: declare a sound zero-base capability mixin (Paper1 Thm 4.6).
-            mixin_name = _pick_mixin_name(
-                first_blk.output_var,
-                first_func.name,
-                mod_globals,
-            )
+            mixin_name = _pick_mixin_name(first_blk.output_var, first_func.name, mod_globals)
             owner_name = mixin_name
-            method_src = _render_helper_method_lines(
-                binding=binding,
-                helper_name=helper_name,
-                receiver_name=receiver_name or "self",
-                non_receiver_params=non_receiver_params,
-                s1_source=s1_source,
-                s2_source=s2_source,
-                output_var=first_blk.output_var,
-                indent="    ",
-            )
-            mixin_src = f"class {mixin_name}:\n{method_src}\n\n"
-            earliest_sib_line = min(
-                statement_start_line(sib.node)
-                for sib, _, _ in resolved_siblings
-            )
-            insertions.append(
-                SourceInsertion(
-                    file_path=file_path,
-                    insertion_line=earliest_sib_line,
-                    inserted_lines=SourceTargetEditor.source_lines(mixin_src),
-                    declared_member_names=(mixin_name,),
-                    rationale=rationale,
-                )
-            )
+            method_src = _render_helper_method_lines(binding=binding, helper_name=helper_name, receiver_name=receiver_name or 'self', non_receiver_params=non_receiver_params, s1_source=s1_source, s2_source=s2_source, output_var=first_blk.output_var, indent='    ')
+            mixin_src = f'class {mixin_name}:\n{method_src}\n\n'
+            earliest_sib_line = min((statement_start_line(sib.node) for sib, _, _ in resolved_siblings))
+            insertions.append(SourceInsertion(file_path=file_path, insertion_line=earliest_sib_line, inserted_lines=SourceTargetEditor.source_lines(mixin_src), declared_member_names=(mixin_name,), rationale=rationale))
             for sib, _, _ in resolved_siblings:
                 replacements.append(_prepend_base_edit(geometry, sib.node, mixin_name))
-
-        call_args = ", ".join(non_receiver_params)
+        call_args = ', '.join(non_receiver_params)
         for sib, func, blk in resolved_siblings:
             sib_params = _ordered_method_params(func)
             sib_receiver = binding.receiver_from_params(sib_params)
@@ -710,27 +512,10 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             blk_start_line = blk.s1.lineno
             blk_end_line = blk.s2.end_lineno or blk.s2.lineno
             blk_start_off = geometry.line_anchor_offset(blk_start_line)
-            blk_end_off = (
-                geometry.line_anchor_offset(blk_end_line + 1)
-                if blk_end_line < len(geometry.lines)
-                else len(geometry.source)
-            )
+            blk_end_off = geometry.line_anchor_offset(blk_end_line + 1) if blk_end_line < len(geometry.lines) else len(geometry.source)
             indent = geometry.line_indent(blk_start_off)
-            call_line = f"{indent}{blk.output_var} = {prefix}.{helper_name}({call_args})\n"
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=blk_start_off,
-                    end_offset=blk_end_off,
-                    replacement_source=call_line,
-                )
-            )
-
-        body_edit = geometry.nominal_edit(
-            file_path=file_path,
-            replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))),
-            rationale=rationale,
-        )
-        return (body_edit, *insertions)
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=blk_start_off, end_offset=blk_end_off, replacement_source=f'{indent}{blk.output_var} = {prefix}.{helper_name}({call_args})\n'))
+        return (geometry.nominal_edit(file_path=file_path, replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale), *insertions)
 
 
 

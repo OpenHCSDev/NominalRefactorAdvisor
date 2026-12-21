@@ -5,6 +5,7 @@ field families, wrapper surfaces, exports, and structural record mechanics.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from collections.abc import Callable, Sequence
@@ -12,80 +13,22 @@ from pathlib import Path
 
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.refactors.semantic_overlap_method import (
-    SemanticOverlapMethodFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.exact_method_authority import (
-    ExactLeafMethodAncestorPromotionComponent,
-    ExactMethodRoleComponent,
-)
-from nominal_refactor_advisor.semantic_match import (
-    Maybe,
-    attribute_call_match,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjection, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.refactors.semantic_overlap_method import SemanticOverlapMethodFindingRecipeSynthesizer
+from nominal_refactor_advisor.exact_method_authority import ExactLeafMethodAncestorPromotionComponent, ExactMethodRoleComponent
+from nominal_refactor_advisor.semantic_match import Maybe, attribute_call_match
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from dataclasses import dataclass
 from typing import Generic, TypeVar
-from nominal_refactor_advisor.ast_tools import (
-    _walk_nodes,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-    collect_family_items,
-    statements_without_docstring,
-)
+from nominal_refactor_advisor.ast_tools import _walk_nodes, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items, statements_without_docstring
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-    RegistrationMetrics,
-    RepeatedMethodMetrics,
-    SentinelSimulationMetrics,
-)
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding, RegistrationMetrics, RepeatedMethodMetrics, SentinelSimulationMetrics
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_match import as_ast, ast_sequence, name_id
-from nominal_refactor_advisor.detectors._base import (
-    ClassLineNumbersGroup,
-    CompactClassRepositoryContext,
-    CompactContextCandidateDetector,
-    ConcreteTypeUnionContractCandidate,
-    ConfiguredModuleCollectorCandidateDetector,
-    declare_candidate_rule_detector,
-    DetectorConfig,
-    DynamicSelfFieldSelectionCandidate,
-    high_confidence_certified_spec,
-    high_confidence_spec,
-    ModuleCollectorCandidateDetector,
-    OverlappingInheritanceFamiliesCandidate,
-    PropertyAliasHookGroup,
-    ReflectiveSelfAttributeCandidate,
-    RegisteredUnionSurfaceCandidate,
-    RepeatedBaseBundleCandidate,
-    SemanticOverlapMethodCandidate,
-    SemanticOverlapMethodFamilyCandidate,
-    StringBackedReflectiveNominalLookupCandidate,
-)
-from nominal_refactor_advisor.detectors._helpers import (
-    _concrete_type_union_contract_candidates,
-    _dynamic_self_field_selection_candidates,
-    _reflective_self_attribute_candidates,
-    _registered_union_surface_candidates,
-    _repeated_base_bundle_candidates,
-    _string_backed_reflective_nominal_lookup_candidates,
-    CompactMethodFamilyContext,
-)
-from nominal_refactor_advisor.detectors._structural_step_regex_extractor import (
-    _accumulator_fold_family_candidates,
-    _regex_group_extractor_family_candidates,
-    AccumulatorFoldFamilyCandidate,
-    RegexGroupExtractorFamilyCandidate,
-)
+from nominal_refactor_advisor.detectors._base import ClassLineNumbersGroup, CompactClassRepositoryContext, CompactContextCandidateDetector, ConcreteTypeUnionContractCandidate, ConfiguredModuleCollectorCandidateDetector, declare_candidate_rule_detector, DetectorConfig, DynamicSelfFieldSelectionCandidate, high_confidence_certified_spec, high_confidence_spec, ModuleCollectorCandidateDetector, OverlappingInheritanceFamiliesCandidate, PropertyAliasHookGroup, ReflectiveSelfAttributeCandidate, RegisteredUnionSurfaceCandidate, RepeatedBaseBundleCandidate, SemanticOverlapMethodCandidate, SemanticOverlapMethodFamilyCandidate, StringBackedReflectiveNominalLookupCandidate
+from nominal_refactor_advisor.detectors._helpers import _concrete_type_union_contract_candidates, _dynamic_self_field_selection_candidates, _reflective_self_attribute_candidates, _registered_union_surface_candidates, _repeated_base_bundle_candidates, _string_backed_reflective_nominal_lookup_candidates, CompactMethodFamilyContext
+from nominal_refactor_advisor.detectors._structural_step_regex_extractor import _accumulator_fold_family_candidates, _regex_group_extractor_family_candidates, AccumulatorFoldFamilyCandidate, RegexGroupExtractorFamilyCandidate
 from nominal_refactor_advisor.detectors._helpers import _property_alias_hook_groups
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -163,21 +106,9 @@ MethodFamilyCandidateT = TypeVar("MethodFamilyCandidateT")
 
 
 @ScanCache.cached
-def _focused_method_family_context(
-    modules: ParsedModuleSet,
-    needed_paths: frozenset[str],
-) -> CompactMethodFamilyContext:
+def _focused_method_family_context(modules: ParsedModuleSet, needed_paths: frozenset[str]) -> CompactMethodFamilyContext:
     class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-    focused_projections = tuple(
-        item
-        for module in modules
-        if module.file_path in needed_paths
-        for item in collect_family_items(module, CompactModuleClassProjectionFamily)
-    )
-    return CompactMethodFamilyContext.from_projections(
-        focused_projections,
-        class_index=class_index,
-    )
+    return CompactMethodFamilyContext.from_projections(tuple((item for module in modules if module.file_path in needed_paths for item in collect_family_items(module, CompactModuleClassProjectionFamily))), class_index=class_index)
 
 
 class _CompactMethodFamilyDetectorBase(
@@ -233,12 +164,7 @@ class _CompactMethodFamilyDetectorBase(
         ]
 
     @classmethod
-    def _compact_context_from_projections(
-        cls,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> CompactMethodFamilyContext:
-        del config
+    def _compact_context_from_projections(cls, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> CompactMethodFamilyContext:
         return CompactMethodFamilyContext.from_projections(projections)
 
     @classmethod
@@ -255,34 +181,11 @@ class _CompactMethodFamilyDetectorBase(
             ),
         )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactMethodFamilyContext,
-        config: DetectorConfig,
-    ) -> Sequence[MethodFamilyCandidateT]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactMethodFamilyContext, config: DetectorConfig) -> Sequence[MethodFamilyCandidateT]:
         return context.candidates_for(type(self).required_candidate_type())
 
 
-class _CompactExactTinyMethodRoleDetectorBase(
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    ClassFamilyAuthorityConcept,
-    _CompactMethodFamilyDetectorBase[ExactMethodRoleComponent],
-):
-    """Compose compact exact-role detection with its executable refactor."""
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        del finding, context
-        return self.rejected_evaluation(
-            "Exact-method role factoring requires an explicit semantic authority "
-            "name; author factor_exact_method_role against any evidence method",
-            (NeededInput.OWNER_PICK,),
-        )
+_CompactExactTinyMethodRoleDetectorBase = declare_member('_CompactExactTinyMethodRoleDetectorBase', (FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept, _CompactMethodFamilyDetectorBase[ExactMethodRoleComponent]), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('Exact-method role factoring requires an explicit semantic authority name; author factor_exact_method_role against any evidence method', (NeededInput.OWNER_PICK,)))
 
 
 class _CompactExactLeafMethodAncestorPromotionDetectorBase(
@@ -293,51 +196,21 @@ class _CompactExactLeafMethodAncestorPromotionDetectorBase(
 ):
     """Compose closed-leaf detection with its executable promotion refactor."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation(
-                "closed-family method promotion requires source context",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('closed-family method promotion requires source context', (NeededInput.PROOF,))
         authority_location = finding.authority_evidence
         if authority_location is None:
-            return self.rejected_evaluation(
-                "closed-family method promotion lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('closed-family method promotion lacks authority evidence', (NeededInput.PROOF,))
         try:
-            authority_target = context.required_class_target_for_authority_evidence(
-                authority_location
-            )
+            authority_target = context.required_class_target_for_authority_evidence(authority_location)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        operation = PromoteExactLeafMethodsToAncestorOperation(
-            target=SourceRewriteTarget(target_id=authority_target.target_id),
-            rationale="",
-        )
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-promote-exact-leaf-methods",
-                reason=(
-                    "Move the complete exact method set to its proved existing "
-                    "nominal authority."
-                ),
-            )
-            .with_authority_claim(ast_target_authority_claim_from_target(authority_target))
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)
+        operation = PromoteExactLeafMethodsToAncestorOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale='')
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-promote-exact-leaf-methods', reason='Move the complete exact method set to its proved existing nominal authority.').with_authority_claim(ast_target_authority_claim_from_target(authority_target)).with_operation(operation))
 
 
-class _CompactSemanticOverlapMethodDetectorBase(
-    SemanticOverlapMethodFindingRecipeSynthesizer,
-    _CompactMethodFamilyDetectorBase[SemanticOverlapMethodCandidate],
-):
-    """Compose semantic-overlap method detection with its constant-residue ClassVar hoisting refactor."""
+_CompactSemanticOverlapMethodDetectorBase = declare_member('_CompactSemanticOverlapMethodDetectorBase', (SemanticOverlapMethodFindingRecipeSynthesizer, _CompactMethodFamilyDetectorBase[SemanticOverlapMethodCandidate]))
 
 
 declare_candidate_rule_detector(
@@ -545,45 +418,7 @@ declare_candidate_rule_detector(
 )
 
 
-class ReflectiveSelfAttributeEscapeDetector(
-    ModuleCollectorCandidateDetector[ReflectiveSelfAttributeCandidate]
-):
-    candidate_collector = _reflective_self_attribute_candidates
-    finding_spec = high_confidence_spec(
-        PatternId.CONFIG_CONTRACTS,
-        "Reflective self-attribute access hides a nominal contract",
-        "A class uses reflective self-attribute access with a hardcoded string instead of declaring the field or property on the nominal carrier. That keeps the contract partial, stringly, and fail-soft.",
-        "declared fail-loud nominal attribute contract on the carrier family",
-        "class template probes its own required state through reflective string access",
-        (
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.FAIL_LOUD_CONTRACTS,
-            CapabilityTag.PROVENANCE,
-        ),
-        (
-            ObservationTag.PARTIAL_VIEW,
-            ObservationTag.NORMALIZED_AST,
-        ),
-    )
-
-    def _finding_for_candidate(
-        self, reflective_candidate: ReflectiveSelfAttributeCandidate
-    ) -> RefactorFinding:
-        return self.build_finding(
-            (
-                f"`{reflective_candidate.class_name}.{reflective_candidate.method_name}` uses `{reflective_candidate.reflective_builtin}(self, '{reflective_candidate.attribute_name}')` instead of declaring `{reflective_candidate.attribute_name}` on the nominal carrier."
-            ),
-            (
-                SourceLocation(
-                    reflective_candidate.file_path,
-                    reflective_candidate.line,
-                    f"{reflective_candidate.class_name}.{reflective_candidate.method_name}",
-                ),
-            ),
-            compression_certificate=_reflective_self_attribute_compression_certificate(
-                reflective_candidate
-            ),
-        )
+ReflectiveSelfAttributeEscapeDetector = declare_member('ReflectiveSelfAttributeEscapeDetector', (ModuleCollectorCandidateDetector[ReflectiveSelfAttributeCandidate],), candidate_collector=_reflective_self_attribute_candidates, finding_spec=high_confidence_spec(PatternId.CONFIG_CONTRACTS, 'Reflective self-attribute access hides a nominal contract', 'A class uses reflective self-attribute access with a hardcoded string instead of declaring the field or property on the nominal carrier. That keeps the contract partial, stringly, and fail-soft.', 'declared fail-loud nominal attribute contract on the carrier family', 'class template probes its own required state through reflective string access', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.NORMALIZED_AST)), _finding_for_candidate=lambda self, reflective_candidate: self.build_finding(f"`{reflective_candidate.class_name}.{reflective_candidate.method_name}` uses `{reflective_candidate.reflective_builtin}(self, '{reflective_candidate.attribute_name}')` instead of declaring `{reflective_candidate.attribute_name}` on the nominal carrier.", (SourceLocation(reflective_candidate.file_path, reflective_candidate.line, f'{reflective_candidate.class_name}.{reflective_candidate.method_name}'),), compression_certificate=_reflective_self_attribute_compression_certificate(reflective_candidate)))
 
 
 declare_candidate_rule_detector(
@@ -739,14 +574,7 @@ class _CatalogInstallingMixinShape:
         return match is not None and name_id(match.owner.func) == "super"
 
     def catalog_attribute(self) -> str | None:
-        match = attribute_call_match(
-            self.second_call,
-            method_name="install",
-            owner_type=ast.Attribute,
-            owner_name="cls",
-            single_argument_name="cls",
-        )
-        return Maybe.of(match).map(lambda item: item.owner.attr).unwrap_or_none()
+        return Maybe.of(attribute_call_match(self.second_call, method_name='install', owner_type=ast.Attribute, owner_name='cls', single_argument_name='cls')).map(lambda item: item.owner.attr).unwrap_or_none()
 
 
 def _catalog_installing_mixin_family_candidates(

@@ -1,6 +1,7 @@
 """Adopt a shared mixin/capability base across target classes atomically."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -13,65 +14,25 @@ from pathlib import Path
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
-from nominal_refactor_advisor.codemod_payload import (
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_payload import StringArrayPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassHeaderSpanSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanDeletion,
-    SourceSpanEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanDeletion, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    CompactRepositoryPublicExposureIndex,
-    DataclassFrozenness,
-    NotStandardDataclass,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, DataclassFrozenness, NotStandardDataclass
 from nominal_refactor_advisor.class_mro import NativeMroBase
-from nominal_refactor_advisor.installed_ancestry import (
-    InstalledAncestry,
-    installed_external_ancestry,
-)
+from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.refactors.answered_method import MroResolvedMember
-from nominal_refactor_advisor.refactors.class_base import (
-    BASES_READ_AT_CREATION,
-    ClassAuthorityReferenceProof,
-)
+from nominal_refactor_advisor.refactors.class_base import BASES_READ_AT_CREATION, ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.member_rename import RenamedMember, declares
-from nominal_refactor_advisor.refactors.import_pruning import (
-    prune_imports_for_removed_statements,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.refactors.import_pruning import prune_imports_for_removed_statements
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from collections.abc import Iterable
 
 
@@ -89,7 +50,6 @@ def _class_body_member_name_probe(node: ast.AST) -> str | None:
                 _result = ExpressionReference.decoded(node.targets[0]).identifier
             return _result
         case _:
-            del node
             return None
 
 
@@ -121,22 +81,10 @@ _DATACLASS_DEFAULT_KEYWORDS = frozenset(_DATACLASS_FIELD_PARAMS[:2])
 _DATACLASS_KW_ONLY_KEYWORD = _DATACLASS_FIELD_PARAMS[-1]
 
 
-@dataclass(frozen=True)
-class _DeclaredFieldSpec:
-    """Source-level contract of one direct `AnnAssign` dataclass field."""
-
-    has_default: bool
-    annotation: str
-    value_expr: str | None
+_DeclaredFieldSpec = declare_record('_DeclaredFieldSpec', [('has_default', 'bool'), ('annotation', 'str'), ('value_expr', 'str | None')])
 
 
-@dataclass(frozen=True)
-class _EffectiveDataclassField(_DeclaredFieldSpec):
-    """Resolved dataclass field contract along a linearized MRO."""
-
-    name: str
-    role: str
-    binding: str
+_EffectiveDataclassField = declare_record('_EffectiveDataclassField', [('name', 'str'), ('role', 'str'), ('binding', 'str')], _bases=(_DeclaredFieldSpec,))
 
 
 def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
@@ -144,8 +92,7 @@ def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
     canonical_value: str | None = ast.unparse(value)
     match value:
         case ast.Call() as node:
-            ref_name = ExpressionReference.decoded(node.func).qualified_name or ''
-            if ref_name.rpartition('.')[2] == _DATACLASS_FIELD_FN_NAME:
+            if (ExpressionReference.decoded(node.func).qualified_name or '').rpartition('.')[2] == _DATACLASS_FIELD_FN_NAME:
                 has_default = any((kw.arg in _DATACLASS_DEFAULT_KEYWORDS for kw in node.keywords))
                 kw_pairs = [(kw.arg, ast.unparse(kw.value)) for kw in node.keywords if kw.arg]
                 if not node.args and len(kw_pairs) == len(node.keywords):
@@ -154,34 +101,19 @@ def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
     return (has_default, canonical_value)
 
 
-class _ClassFieldSpecsProbe(ShallowAstNodeProbe):
-    """Collect `field_name -> _DeclaredFieldSpec` from direct `AnnAssign` statements."""
+def _class_field_specs_probe(class_node: ast.ClassDef) -> dict[str, _DeclaredFieldSpec]:
+    (specs): dict[str, _DeclaredFieldSpec] = {}
 
-    def __init__(self) -> None:
-        self.specs: dict[str, _DeclaredFieldSpec] = {}
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if name is not None:
-            has_default, value_expr = next(
-                (
-                    _field_call_default_probe_fn(optional_value)
-                    for optional_value in optional_values(node)
-                ),
-                (False, None),
-            )
-            self.specs[name] = _DeclaredFieldSpec(
-                has_default=has_default,
-                annotation=ast.unparse(node.annotation),
-                value_expr=value_expr,
-            )
-
-    @classmethod
-    def collect(cls, class_node: ast.ClassDef) -> dict[str, _DeclaredFieldSpec]:
-        probe = cls()
-        for stmt in class_node.body:
-            probe.visit(stmt)
-        return probe.specs
+    def _visit(_node):
+        match _node:
+            case ast.AnnAssign() as node:
+                name = ExpressionReference.decoded(node.target).identifier
+                if name is not None:
+                    has_default, value_expr = next((_field_call_default_probe_fn(optional_value) for optional_value in optional_values(node)), (False, None))
+                    specs[name] = _DeclaredFieldSpec(has_default=has_default, annotation=ast.unparse(node.annotation), value_expr=value_expr)
+    for stmt in class_node.body:
+        _visit(stmt)
+    return specs
 
 
 class _QualnameClassFinder(ast.NodeVisitor):
@@ -202,7 +134,7 @@ class _QualnameClassFinder(ast.NodeVisitor):
 
     def collect_field_specs(self, tree: ast.AST) -> dict[str, _DeclaredFieldSpec]:
         self.visit(tree)
-        return {} if self._found is None else _ClassFieldSpecsProbe.collect(self._found)
+        return {} if self._found is None else _class_field_specs_probe(self._found)
 
 
 def _installed_class_field_specs(
@@ -246,7 +178,7 @@ def _effective_dataclass_field_contracts(
         except NotStandardDataclass:
             continue
         own_specs = (
-            _ClassFieldSpecsProbe.collect(family_classes[anc_sym].node)
+            _class_field_specs_probe(family_classes[anc_sym].node)
             if anc_sym in family_classes
             else _installed_class_field_specs(anc_decl)
         )
@@ -266,58 +198,42 @@ def _effective_dataclass_field_contracts(
     return tuple(contracts.values())
 
 
-def dataclass_field_contract_violation(
-    snapshot: CodemodSourceSnapshot,
-    old_order: tuple[str, ...],
-    new_order: tuple[str, ...],
-    *,
-    dropped_by_symbol: Mapping[str, frozenset[str]] | None = None,
-) -> str | None:
+def dataclass_field_contract_violation(snapshot: CodemodSourceSnapshot, old_order: tuple[str, ...], new_order: tuple[str, ...], *, dropped_by_symbol: Mapping[str, frozenset[str]] | None=None) -> str | None:
     """Verify adopting/rebasing preserves dataclass field order, annotations, defaults, metadata, and kw-only."""
     before = _effective_dataclass_field_contracts(snapshot, old_order)
     if before is None:
         return None
-    after = _effective_dataclass_field_contracts(
-        snapshot, new_order, dropped_by_symbol=dropped_by_symbol
-    )
+    after = _effective_dataclass_field_contracts(snapshot, new_order, dropped_by_symbol=dropped_by_symbol)
     if after is None or before == after:
         return None
     leaf_symbol = old_order[0]
-    before_names = tuple(f.name for f in before)
-    after_names = tuple(f.name for f in after)
+    before_names = tuple((f.name for f in before))
+    after_names = tuple((f.name for f in after))
     if before_names != after_names:
         missing = [n for n in before_names if n not in after_names]
         added = [n for n in after_names if n not in before_names]
         if missing or added:
             parts = []
             if missing:
-                parts.append(f"drops fields {missing}")
+                parts.append(f'drops fields {missing}')
             if added:
-                parts.append(f"adds fields {added}")
+                parts.append(f'adds fields {added}')
             return f"dataclass `{leaf_symbol}` field set changes ({', '.join(parts)})"
-        return (
-            f"dataclass `{leaf_symbol}` field order changes from "
-            f"{list(before_names)} to {list(after_names)}"
-        )
+        return f'dataclass `{leaf_symbol}` field order changes from {list(before_names)} to {list(after_names)}'
     mismatches: list[str] = []
     for old_f, new_f in zip(before, after):
         diffs: list[str] = []
         if old_f.annotation != new_f.annotation:
-            diffs.append(f"annotation `{old_f.annotation}` -> `{new_f.annotation}`")
+            diffs.append(f'annotation `{old_f.annotation}` -> `{new_f.annotation}`')
         if old_f.binding != new_f.binding:
-            diffs.append(f"kw_only/binding `{old_f.binding}` -> `{new_f.binding}`")
+            diffs.append(f'kw_only/binding `{old_f.binding}` -> `{new_f.binding}`')
         if old_f.role != new_f.role:
-            diffs.append(f"role `{old_f.role}` -> `{new_f.role}`")
+            diffs.append(f'role `{old_f.role}` -> `{new_f.role}`')
         if old_f.value_expr != new_f.value_expr or old_f.has_default != new_f.has_default:
-            diffs.append(f"default/metadata `{old_f.value_expr}` -> `{new_f.value_expr}`")
+            diffs.append(f'default/metadata `{old_f.value_expr}` -> `{new_f.value_expr}`')
         if diffs:
             mismatches.append(f"`{old_f.name}` ({', '.join(diffs)})")
-    if mismatches:
-        return (
-            f"dataclass `{leaf_symbol}` field contract changes on "
-            + "; ".join(mismatches)
-        )
-    return None
+    return f'dataclass `{leaf_symbol}` field contract changes on ' + '; '.join(mismatches) if mismatches else None
 
 
 def dataclass_mro_inheritance_violation(
@@ -360,7 +276,7 @@ def dataclass_mro_inheritance_violation(
             continue
         frozenness_seen.append(anc_dc.frozenness)
         own_specs = (
-            _ClassFieldSpecsProbe.collect(family_classes[anc_sym].node)
+            _class_field_specs_probe(family_classes[anc_sym].node)
             if anc_sym in family_classes
             else _installed_class_field_specs(anc_decl)
         )
@@ -438,27 +354,10 @@ class MixinPlacement(ABC):
         return tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))
 
 
-class LeadingPlacement(MixinPlacement):
-    """Before every kept base: the mixin answers where the class's own dropped
-    override answered, ahead of every parent."""
-
-    label = "leading"
-    rank = 0
-
-    @staticmethod
-    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]:
-        return (mixin, *kept)
+LeadingPlacement = declare_member('LeadingPlacement', (MixinPlacement,), label='leading', rank=0, placed=staticmethod(lambda mixin, kept: (mixin, *kept)))
 
 
-class TrailingPlacement(MixinPlacement):
-    """After every kept base: existing parents keep answering shared names."""
-
-    label = "trailing"
-    rank = 1
-
-    @staticmethod
-    def placed(mixin: T, kept: tuple[T, ...]) -> tuple[T, ...]:
-        return (*kept, mixin)
+TrailingPlacement = declare_member('TrailingPlacement', (MixinPlacement,), label='trailing', rank=1, placed=staticmethod(lambda mixin, kept: (*kept, mixin)))
 
 
 class MemberResolver:
@@ -501,28 +400,12 @@ class MemberResolver:
                 return symbol
         return None
 
-    def preserves(
-        self,
-        member: str,
-        *,
-        old_order: tuple[str, ...],
-        new_order: tuple[str, ...],
-        own_before: frozenset[str],
-        own_after: frozenset[str],
-        dropped: bool,
-        mixin_lineage: frozenset[str],
-    ) -> bool:
+    def preserves(self, member: str, *, old_order: tuple[str, ...], new_order: tuple[str, ...], own_before: frozenset[str], own_after: frozenset[str], dropped: bool, mixin_lineage: frozenset[str]) -> bool:
         new_answer = self.answer(member, new_order, own_after)
         if dropped:
-            return (
-                new_answer is not None
-                and new_answer in mixin_lineage
-                and self._members(new_answer) is not None
-            )
+            return new_answer is not None and new_answer in mixin_lineage and (self._members(new_answer) is not None)
         old_answer = self.answer(member, old_order, own_before)
-        if old_answer is None:
-            return new_answer is None or new_answer in mixin_lineage
-        return old_answer == new_answer
+        return new_answer is None or new_answer in mixin_lineage if old_answer is None else old_answer == new_answer
 
 
 def _winner_reads_declarations(_snapshot: CodemodSourceSnapshot, _lineage: tuple[str, ...], member: str) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign]:
@@ -572,32 +455,18 @@ _NARROW_RECEIVER_SUFFIX = "; it needs a narrowed or family-typed receiver"
 
 
 def _clean_mro_read_reason(reason: str) -> str:
-    if reason.endswith(_NARROW_RECEIVER_SUFFIX):
-        return reason[: -len(_NARROW_RECEIVER_SUFFIX)]
-    return reason
+    return reason[:-len(_NARROW_RECEIVER_SUFFIX)] if reason.endswith(_NARROW_RECEIVER_SUFFIX) else reason
 
 
 def _owner_transition(before_owner: str | None, after_owner: str | None) -> str:
     return f"{before_owner!r} -> {after_owner!r}" if before_owner != after_owner else ""
 
 
-def _winner_reads_described(
-    _snapshot: CodemodSourceSnapshot,
-    _adopter: ResolvedClassTarget,
-    _lineage: tuple[str, ...],
-    _proofs: dict[str, tuple[MroResolvedMember, ...]],
-    _resolving: dict[str, tuple[str, ...]],
-    member: str,
-    dropped: bool,
-    transition: str,
-) -> str:
+def _winner_reads_described(_snapshot: CodemodSourceSnapshot, _adopter: ResolvedClassTarget, _lineage: tuple[str, ...], _proofs: dict[str, tuple[MroResolvedMember, ...]], _resolving: dict[str, tuple[str, ...]], member: str, dropped: bool, transition: str) -> str:
     if dropped:
-        return f"{member!r} ({transition})" if transition else repr(member)
-    read_reason = _clean_mro_read_reason(
-        _winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0]
-    )
-    detail = f"{transition}; resolved through the MRO: {read_reason}" if transition else f"resolved through the MRO: {read_reason}"
-    return f"{member!r} ({detail})"
+        return f'{member!r} ({transition})' if transition else repr(member)
+    read_reason = _clean_mro_read_reason(_winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0])
+    return f"{member!r} ({(f'{transition}; resolved through the MRO: {read_reason}' if transition else f'resolved through the MRO: {read_reason}')})"
 
 
 def _parse_replace_members(
@@ -643,12 +512,7 @@ def _parse_replace_members(
 
 
 
-@dataclass(frozen=True)
-class _SelfAttributeRead:
-    """One `self.<attr>` load inside an adopted mixin method."""
-
-    attr: str
-    lineno: int
+_SelfAttributeRead = declare_record('_SelfAttributeRead', [('attr', 'str'), ('lineno', 'int')])
 
 
 _NON_INSTANCE_METHOD_DECORATORS = frozenset(
@@ -981,19 +845,10 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         StringArrayPayloadValueCodec(), default=()
     )
 
-    def current_source_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
-        mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        return (
-            ast_target_authority_claim_from_target(
-                mixin_class,
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-            ),
-        )
+        return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
     def _proved_placements(
         self,

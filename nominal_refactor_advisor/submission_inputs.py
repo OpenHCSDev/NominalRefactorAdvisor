@@ -6,6 +6,7 @@ must not accidentally admit a hidden directory selected by another root.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import hashlib
 import os
@@ -28,53 +29,21 @@ from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.heavy_run_envelope import ActivatedCorpus, SubmittedInputReceipt as SubmittedInputReceipt
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
-from nominal_refactor_advisor.ast_tools import (
-    FileStat,
-    ParsedModule,
-    ParsedModuleSet,
-    PythonModuleInputs,
-    SourceModule,
-    python_module_path_identities_for_roots,
-)
+from nominal_refactor_advisor.ast_tools import FileStat, ParsedModule, ParsedModuleSet, PythonModuleInputs, SourceModule, python_module_path_identities_for_roots
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.source_identity import (
-    PACKAGE_INIT_FILE_NAME,
-    PythonSourcePathPolicy,
-    SourceRoot,
-)
+from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, PythonSourcePathPolicy, SourceRoot
 
 
-@dataclass(frozen=True)
-class DiffInvocation(DataclassJsonReport):
-    """The public diff API's actual selectors and scope options, before scope expansion."""
-
-    requested_paths: tuple[str, ...]
-    working_directory: str
-    context_roots: tuple[str, ...]
-    auto_context_root: bool
-    class_complete: bool
-    target_class_tokens: tuple[str, ...]
-    use_parse_cache: bool
-    cache_dir: str | None
-    analysis_workers: int
+DiffInvocation = declare_record('DiffInvocation', [('requested_paths', 'tuple[str, ...]'), ('working_directory', 'str'), ('context_roots', 'tuple[str, ...]'), ('auto_context_root', 'bool'), ('class_complete', 'bool'), ('target_class_tokens', 'tuple[str, ...]'), ('use_parse_cache', 'bool'), ('cache_dir', 'str | None'), ('analysis_workers', 'int')], _bases=(DataclassJsonReport,))
 
 
-@dataclass(frozen=True, kw_only=True)
-class DiffInvocationFields:
-    """The submitted selector authority shared by execution, receipts and reuse."""
-
-    invocation: DiffInvocation
+DiffInvocationFields = declare_record('DiffInvocationFields', [('invocation', 'DiffInvocation')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SubmittedDiffSelectionFields(DiffInvocationFields):
-    """The source policy and untracked roster captured for one diff invocation."""
-
-    source_policy: PythonSourcePathPolicy
-    untracked_paths: tuple[str, ...]
+SubmittedDiffSelectionFields = declare_record('SubmittedDiffSelectionFields', [('source_policy', 'PythonSourcePathPolicy'), ('untracked_paths', 'tuple[str, ...]')], _bases=(DiffInvocationFields,), kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -111,19 +80,12 @@ def _run_git(repo_root: Path, args: Sequence[str]) -> str:
 
 def capture_diff_ref(requested_paths: Sequence[Path], base_ref: str) -> SubmittedGitRef:
     """Resolve distinct requested-tip, HEAD and fork-point identities."""
-    anchor = (
-        ExecutionWorkingDirectory.resolve(requested_paths[0])
-        if requested_paths
-        else ExecutionWorkingDirectory.current()
-    ).resolve()
+    anchor = (ExecutionWorkingDirectory.resolve(requested_paths[0]) if requested_paths else ExecutionWorkingDirectory.current()).resolve()
     anchor_dir = anchor if anchor.is_dir() else anchor.parent
     repo_root = Path(_run_git(anchor_dir, _GIT_TOPLEVEL_ARGS).strip()).resolve()
-    requested_tip = _run_git(
-        repo_root, ("rev-parse", "--verify", f"{base_ref}^{{commit}}")
-    ).strip()
-    head_commit = _run_git(repo_root, ("rev-parse", "--verify", "HEAD^{commit}")).strip()
-    merge_base = _run_git(repo_root, ("merge-base", requested_tip, head_commit)).strip()
-    return SubmittedGitRef(repo_root, base_ref, requested_tip, head_commit, merge_base)
+    requested_tip = _run_git(repo_root, ('rev-parse', '--verify', f'{base_ref}^{{commit}}')).strip()
+    head_commit = _run_git(repo_root, ('rev-parse', '--verify', 'HEAD^{commit}')).strip()
+    return SubmittedGitRef(repo_root, base_ref, requested_tip, head_commit, _run_git(repo_root, ('merge-base', requested_tip, head_commit)).strip())
 
 
 class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
@@ -134,14 +96,7 @@ class _GitDiffStatus(ABC, metaclass=AutoRegisterMeta):
     code: ClassVar[str]
 
     @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del added
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
         present.append(rel_path)
         restore.append(rel_path)
 
@@ -154,14 +109,7 @@ class _GitAddedStatus(_GitDiffStatus):
     code = "A"
 
     @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del restore
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
         present.append(rel_path)
         added.append(rel_path)
 
@@ -170,14 +118,7 @@ class _GitDeletedStatus(_GitDiffStatus):
     code = "D"
 
     @classmethod
-    def record(
-        cls,
-        rel_path: str,
-        present: list[str],
-        restore: list[str],
-        added: list[str],
-    ) -> None:
-        del present, added
+    def record(cls, rel_path: str, present: list[str], restore: list[str], added: list[str]) -> None:
         restore.append(rel_path)
 
 
@@ -244,24 +185,11 @@ class _GitPythonDiffChanges:
 
     @classmethod
     def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
-        output = _run_git(
-            repo_root,
-            ("diff", "--no-renames", "--name-status", base_commit, "--", "*.py"),
-        )
-        return cls._from_diff_output(output, cls.renames(repo_root, base_commit))
+        return cls._from_diff_output(_run_git(repo_root, ('diff', '--no-renames', '--name-status', base_commit, '--', '*.py')), cls.renames(repo_root, base_commit))
 
     @classmethod
-    def from_commit_range(
-        cls,
-        repo_root: Path,
-        base_commit: str,
-        head_commit: str,
-    ) -> _GitPythonDiffChanges:
-        output = _run_git(
-            repo_root,
-            ("diff", "--no-renames", "--name-status", base_commit, head_commit, "--", "*.py"),
-        )
-        return cls._from_diff_output(output, {})
+    def from_commit_range(cls, repo_root: Path, base_commit: str, head_commit: str) -> _GitPythonDiffChanges:
+        return cls._from_diff_output(_run_git(repo_root, ('diff', '--no-renames', '--name-status', base_commit, head_commit, '--', '*.py')), {})
 
 
 def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
@@ -272,17 +200,7 @@ def _git_untracked_python_paths(repo_root: Path) -> tuple[str, ...]:
     return tuple(sorted({line.strip() for line in output.splitlines() if line.strip()}))
 
 
-@dataclass(frozen=True)
-class _DiscoveredDiffScope:
-    """Changed Python files split into head and base report boundaries."""
-
-    head_files: tuple[str, ...]
-    base_files: tuple[str, ...]
-    omitted_changed_files: tuple[str, ...] = field(default=(), kw_only=True)
-
-    @property
-    def changed_files(self) -> tuple[str, ...]:
-        return tuple(sorted({*self.head_files, *self.base_files}))
+_DiscoveredDiffScope = declare_record('_DiscoveredDiffScope', [('head_files', 'tuple[str, ...]'), ('base_files', 'tuple[str, ...]'), ('omitted_changed_files', 'tuple[str, ...]', field(default=(), kw_only=True))], namespace={'changed_files': property(lambda self: tuple(sorted({*self.head_files, *self.base_files})))})
 
 
 def _filter_rel_paths_for_request(
@@ -313,82 +231,30 @@ def _filter_rel_paths_for_request(
     return tuple(selected)
 
 
-def _discover_diff_scope(
-    repo_root: Path,
-    base_commit: str,
-    requested_paths: Sequence[Path],
-    source_policy: PythonSourcePathPolicy,
-    *,
-    git_changes: _GitPythonDiffChanges,
-    untracked_paths: tuple[str, ...],
-) -> _DiscoveredDiffScope:
+def _discover_diff_scope(repo_root: Path, base_commit: str, requested_paths: Sequence[Path], source_policy: PythonSourcePathPolicy, *, git_changes: _GitPythonDiffChanges, untracked_paths: tuple[str, ...]) -> _DiscoveredDiffScope:
     resolved_root = repo_root.resolve()
     explicit_files: list[str] = []
     explicit_dirs: list[Path] = []
     for raw_path in requested_paths:
         resolved = raw_path.resolve()
         if resolved.is_file():
-            if resolved.suffix == ".py":
+            if resolved.suffix == '.py':
                 explicit_files.append(resolved.relative_to(resolved_root).as_posix())
         elif resolved.is_dir() and resolved != resolved_root:
             explicit_dirs.append(resolved)
-
-    all_repo_head = set(
-        _filter_rel_paths_for_request(
-            resolved_root,
-            {*git_changes.present_in_head, *untracked_paths},
-            (),
-            source_policy,
-            require_on_disk=True,
-        )
-    )
-    all_repo_base = set(
-        _filter_rel_paths_for_request(
-            resolved_root,
-            set(git_changes.restore_from_base),
-            (),
-            source_policy,
-            require_on_disk=False,
-        )
-    )
+    all_repo_head = set(_filter_rel_paths_for_request(resolved_root, {*git_changes.present_in_head, *untracked_paths}, (), source_policy, require_on_disk=True))
+    all_repo_base = set(_filter_rel_paths_for_request(resolved_root, set(git_changes.restore_from_base), (), source_policy, require_on_disk=False))
     all_repo_changed = all_repo_head | all_repo_base
-
-    if explicit_files and not explicit_dirs:
+    if explicit_files and (not explicit_dirs):
         head_files = tuple(sorted(set(explicit_files)))
         base_files = _existing_at_ref(resolved_root, base_commit, head_files)
     else:
         explicit_file_set = frozenset(explicit_files)
-        head_candidates = {
-            *git_changes.present_in_head,
-            *untracked_paths,
-            *explicit_files,
-        }
-        base_candidates = {
-            *git_changes.restore_from_base,
-            *_existing_at_ref(resolved_root, base_commit, explicit_files),
-        }
-        head_files = _filter_rel_paths_for_request(
-            resolved_root,
-            head_candidates,
-            explicit_dirs,
-            source_policy,
-            explicit_files=explicit_file_set,
-            require_on_disk=True,
-        )
-        base_files = _filter_rel_paths_for_request(
-            resolved_root,
-            base_candidates,
-            explicit_dirs,
-            source_policy,
-            explicit_files=explicit_file_set,
-            require_on_disk=False,
-        )
-    omitted = tuple(sorted(all_repo_changed - set(head_files) - set(base_files)))
-    return _DiscoveredDiffScope(
-        head_files=head_files,
-        base_files=base_files,
-        omitted_changed_files=omitted,
-    )
+        head_candidates = {*git_changes.present_in_head, *untracked_paths, *explicit_files}
+        base_candidates = {*git_changes.restore_from_base, *_existing_at_ref(resolved_root, base_commit, explicit_files)}
+        head_files = _filter_rel_paths_for_request(resolved_root, head_candidates, explicit_dirs, source_policy, explicit_files=explicit_file_set, require_on_disk=True)
+        base_files = _filter_rel_paths_for_request(resolved_root, base_candidates, explicit_dirs, source_policy, explicit_files=explicit_file_set, require_on_disk=False)
+    return _DiscoveredDiffScope(head_files=head_files, base_files=base_files, omitted_changed_files=tuple(sorted(all_repo_changed - set(head_files) - set(base_files))))
 
 
 def _git_show_batch(
@@ -504,11 +370,7 @@ class DiffInputSelection(ABC):
     ) -> SubmittedDiffInputs: ...
 
 
-class LiveDiffInputs(DiffInputSelection):
-    def resolve(
-        self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
-    ) -> SubmittedDiffInputs:
-        return SubmittedDiffInputs.capture(invocation, base_ref, policy)
+LiveDiffInputs = declare_member('LiveDiffInputs', (DiffInputSelection,), resolve=lambda self, invocation, base_ref, policy: SubmittedDiffInputs.capture(invocation, base_ref, policy))
 
 
 @dataclass(frozen=True)
@@ -526,40 +388,21 @@ class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
     whole_files: frozenset[str]
 
     @classmethod
-    def capture(
-        cls, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
-    ) -> SubmittedDiffInputs:
-        requested = tuple(Path(path) for path in invocation.requested_paths)
+    def capture(cls, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy) -> SubmittedDiffInputs:
+        requested = tuple((Path(path) for path in invocation.requested_paths))
         ref = capture_diff_ref(requested, base_ref)
-        root, base = ref.repo_root, ref.merge_base
+        root, base = (ref.repo_root, ref.merge_base)
         changes = _GitPythonDiffChanges.from_repo(root, base)
         untracked = _git_untracked_python_paths(root)
-        scope = _discover_diff_scope(
-            root, base, requested, policy, git_changes=changes, untracked_paths=untracked,
-        )
-        context = (
-            AnalysisPathScope.from_requested_roots(requested, auto_context=True).analysis_roots
-            if invocation.auto_context_root and requested else ()
-        ) + tuple(Path(path) for path in invocation.context_roots)
+        scope = _discover_diff_scope(root, base, requested, policy, git_changes=changes, untracked_paths=untracked)
+        context = (AnalysisPathScope.from_requested_roots(requested, auto_context=True).analysis_roots if invocation.auto_context_root and requested else ()) + tuple((Path(path) for path in invocation.context_roots))
 
         def capture_scope(files: tuple[str, ...]) -> SubmittedAnalysisPathScope | None:
-            if not files:
-                return None
-            return SubmittedAnalysisPathScope.capture(AnalysisPathScope.from_requested_roots(
-                tuple((root / path).resolve() for path in files),
-                context_roots=context, auto_context=invocation.auto_context_root,
-            ))
-
+            return None if not files else SubmittedAnalysisPathScope.capture(AnalysisPathScope.from_requested_roots(tuple(((root / path).resolve() for path in files)), context_roots=context, auto_context=invocation.auto_context_root))
         lines, whole = _git_changed_lines_by_file(root, base, scope.changed_files, untracked)
         base_paths = tuple(sorted({*changes.restore_from_base, *scope.base_files}))
         sources = _git_show_batch(root, base, base_paths)
-        return cls(
-            invocation=invocation, submitted_ref=ref, source_policy=policy,
-            changes=changes, untracked_paths=untracked, diff_scope=scope,
-            context_roots=context, head_scope=capture_scope(scope.head_files),
-            base_scope=capture_scope(scope.base_files), base_sources=sources,
-            changed_lines=lines, whole_files=whole,
-        )
+        return cls(invocation=invocation, submitted_ref=ref, source_policy=policy, changes=changes, untracked_paths=untracked, diff_scope=scope, context_roots=context, head_scope=capture_scope(scope.head_files), base_scope=capture_scope(scope.base_files), base_sources=sources, changed_lines=lines, whole_files=whole)
 
     @property
     def reader_roots(self) -> tuple[Path, ...]:
@@ -603,15 +446,10 @@ class SubmittedModule:
 
     @classmethod
     def capture(cls, identity: PythonModulePathIdentity) -> SubmittedModule:
-        with identity.path.open("rb") as stream:
+        with identity.path.open('rb') as stream:
             content = stream.read()
             status = os.fstat(stream.fileno())
-        file_stat = FileStat(
-            path=str(identity.path.absolute()),
-            mtime_ns=status.st_mtime_ns,
-            size=status.st_size,
-        )
-        return cls(identity, content, file_stat)
+        return cls(identity, content, FileStat(path=str(identity.path.absolute()), mtime_ns=status.st_mtime_ns, size=status.st_size))
 
     @cached_property
     def source_module(self) -> SourceModule:
@@ -891,8 +729,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     def _parsed_module(self, identity: PythonModulePathIdentity) -> ParsedModule:
         parsed = self._parsed_by_identity
         if identity not in parsed:
-            file = self._files_by_resolved_path[identity.resolved_path]
-            parsed[identity] = file.for_identity(identity).parse()
+            parsed[identity] = self._files_by_resolved_path[identity.resolved_path].for_identity(identity).parse()
         return parsed[identity]
 
     def _source_root(self, root: Path) -> SubmittedSourceRoot:
@@ -952,29 +789,18 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
         return self._files_by_resolved_path[self.normalized_path(path)].content
 
     def read_text(self, path: Path) -> str:
-        file = self._files_by_resolved_path[self.normalized_path(path)]
-        return file.source_module.source
+        return self._files_by_resolved_path[self.normalized_path(path)].source_module.source
 
     def file_stat(self, path: Path) -> FileStat:
         return self._files_by_resolved_path[self.normalized_path(path)].stat
 
     def normalized_path(self, path: Path) -> Path:
         path = lexical_absolute_path(path)
-        if path in self._identities_by_logical_path:
-            return self._identities_by_logical_path[path].resolved_path
-        # Diagnostic paths outside the reader domain remain absolute identities;
-        # this projects names, not source access. Reads still require a retained file.
-        return next(
-            (self._roots_by_path[root].resolved_root / path.relative_to(root)
-             for root in (path, *path.parents) if root in self._roots_by_path),
-            path,
-        )
+        return self._identities_by_logical_path[path].resolved_path if path in self._identities_by_logical_path else next((self._roots_by_path[root].resolved_root / path.relative_to(root) for root in (path, *path.parents) if root in self._roots_by_path), path)
 
     def is_file(self, path: Path) -> bool:
         path = lexical_absolute_path(path)
-        if path in self._roots_by_path:
-            return stat.S_ISREG(self._roots_by_path[path].mode)
-        return path in self._identities_by_logical_path
+        return stat.S_ISREG(self._roots_by_path[path].mode) if path in self._roots_by_path else path in self._identities_by_logical_path
 
     def exists(self, path: Path) -> bool:
         path = lexical_absolute_path(path)
@@ -991,9 +817,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     def analysis_root(self, root: Path) -> Path:
         root = lexical_absolute_path(root)
         source = self._source_root(root)
-        if root == source.root:
-            return source.analysis_root
-        return root.parent if self.is_file(root) else root
+        return source.analysis_root if root == source.root else root.parent if self.is_file(root) else root
 
     def _selected_identities(
         self, roots: Iterable[Path], policy: PythonSourcePathPolicy

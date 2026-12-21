@@ -16,29 +16,14 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    walk_function_body_nodes,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, collect_family_items, walk_function_body_nodes
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    FunctionNode,
-    is_load_context,
-    qualified,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.relocation_escape_observations import FunctionNode, is_load_context, qualified
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _DECODER_FUNCTION_NAMES = frozenset(
@@ -76,11 +61,9 @@ def _is_decoder_function(name: str) -> bool:
 def _callee_class_name(func: ast.expr) -> str:
     leaf = ExpressionReference.decoded(func).terminal_name
     if not leaf:
-        return ""
-    stripped = leaf.lstrip("_")
-    if stripped and stripped[0].isupper():
-        return leaf
-    return ""
+        return ''
+    stripped = leaf.lstrip('_')
+    return leaf if stripped and stripped[0].isupper() else ''
 
 
 def _is_string_literal(node: ast.AST) -> bool:
@@ -104,22 +87,15 @@ def _fast_expr_source(node: ast.expr) -> str:
 
 
 def _contains_sentinel(expr: ast.AST) -> bool:
-    for child in ast.walk(expr):
-        if isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES:
-            return True
-    return False
+    return any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(expr)))
 
 
 def _extract_require_mapping_key(node: ast.Call) -> tuple[str, bool]:
-    if len(node.args) >= 2 and _is_string_literal(node.args[1]):
-        return (_fast_expr_source(node.args[0]), True)
-    return ("", False)
+    return (_fast_expr_source(node.args[0]), True) if len(node.args) >= 2 and _is_string_literal(node.args[1]) else ('', False)
 
 
 def _extract_mapping_get(node: ast.Call) -> tuple[str, bool]:
-    if node.args and _is_string_literal(node.args[0]) and isinstance(node.func, ast.Attribute):
-        return (_fast_expr_source(node.func.value), False)
-    return ("", False)
+    return (_fast_expr_source(node.func.value), False) if node.args and _is_string_literal(node.args[0]) and isinstance(node.func, ast.Attribute) else ('', False)
 
 
 def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
@@ -280,13 +256,8 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        del context
-        site = sites[0]
-        callee_name, var_name, key_count, kind = site.detail
-        return (
-            f"`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) "
-            f"({kind}) outside a boundary decoder."
-        )
+        callee_name, var_name, key_count, kind = sites[0].detail
+        return f'`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) ({kind}) outside a boundary decoder.'
 
 
 __all__ = (

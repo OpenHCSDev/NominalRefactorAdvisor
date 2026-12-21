@@ -22,6 +22,7 @@ already expresses directly with zero per-call object allocation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -34,18 +35,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
-from nominal_refactor_advisor.semantic_match import (
-    as_ast,
-    attribute_name,
-    collect_ast_nodes,
-    constant_bool,
-    constant_str,
-    is_ast,
-    is_none_constant,
-    name_id,
-    self_attr_name,
-    statements_after_docstring,
-)
+from nominal_refactor_advisor.semantic_match import as_ast, attribute_name, collect_ast_nodes, constant_bool, constant_str, is_ast, is_none_constant, name_id, self_attr_name, statements_after_docstring
 
 _CAMEL_1 = re.compile(r"(.)([A-Z][a-z]+)")
 _CAMEL_2 = re.compile(r"([a-z0-9])([A-Z])")
@@ -66,10 +56,9 @@ _LEAF_AST_TYPES: frozenset[str] = frozenset(
 
 
 def _camel_to_snake(name: str) -> str:
-    stripped = name.lstrip("_")
-    s1 = _CAMEL_1.sub(r"\1_\2", stripped)
-    s2 = _CAMEL_2.sub(r"\1_\2", s1).lower()
-    return f"_{s2}"
+    stripped = name.lstrip('_')
+    s1 = _CAMEL_1.sub('\\1_\\2', stripped)
+    return f"_{_CAMEL_2.sub('\\1_\\2', s1).lower()}"
 
 
 def _base_spelling(expr: ast.expr) -> str:
@@ -105,35 +94,24 @@ def _is_self_generic_visit_call(stmt: ast.stmt, param_name: str) -> bool:
     if expr_stmt is None:
         return False
     call = as_ast(expr_stmt.value, ast.Call)
-    if call is None or call.keywords or len(call.args) != 1:
-        return False
-    return (
-        self_attr_name(call.func) == "generic_visit"
-        and name_id(call.args[0]) == param_name
-    )
+    return False if call is None or call.keywords or len(call.args) != 1 else self_attr_name(call.func) == 'generic_visit' and name_id(call.args[0]) == param_name
 
 
 def _has_self_visit_call(node: ast.AST) -> bool:
-    for call in collect_ast_nodes(node, ast.Call):
-        if self_attr_name(call.func) in {"visit", "generic_visit"}:
-            return True
-    return False
+    return any((self_attr_name(call.func) in {'visit', 'generic_visit'} for call in collect_ast_nodes(node, ast.Call)))
 
 
 def _has_super_or_cls_self_escape(node: ast.AST, allowed_attrs: frozenset[str]) -> bool:
     for name in collect_ast_nodes(node, ast.Name):
-        if name.id == "super":
+        if name.id == 'super':
             return True
     parent_attrs: set[int] = set()
     for attr in collect_ast_nodes(node, ast.Attribute):
-        if name_id(attr.value) == "self":
+        if name_id(attr.value) == 'self':
             if attr.attr not in allowed_attrs:
                 return True
             parent_attrs.add(id(attr.value))
-    for name in collect_ast_nodes(node, ast.Name):
-        if name.id == "self" and id(name) not in parent_attrs:
-            return True
-    return False
+    return any((name.id == 'self' and id(name) not in parent_attrs for name in collect_ast_nodes(node, ast.Name)))
 
 
 def _strip_param_del_stmts(stmts: Sequence[ast.stmt], param_name: str) -> list[ast.stmt]:
@@ -151,39 +129,13 @@ def _strip_param_del_stmts(stmts: Sequence[ast.stmt], param_name: str) -> list[a
 
 
 def _has_return_stmt(stmts: Sequence[ast.stmt]) -> bool:
-    for s in stmts:
-        if collect_ast_nodes(s, ast.Return):
-            return True
-    return False
+    return any((collect_ast_nodes(s, ast.Return) for s in stmts))
 
 
-@dataclass(frozen=True)
-class _ClassMethodWrapper:
-    name: str
-    node_arg_index: int
-    wrap_kind: str  # "raw" | "tuple" | "bool" | "list"
-    result_attr: str
-    init_arg_names: tuple[str, ...]
-    kwonly_arg_names: tuple[str, ...]
+_ClassMethodWrapper = declare_record('_ClassMethodWrapper', [('name', 'str'), ('node_arg_index', 'int'), ('wrap_kind', 'str'), ('result_attr', 'str'), ('init_arg_names', 'tuple[str, ...]'), ('kwonly_arg_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class _ProbePlan:
-    class_name: str
-    mode: str  # "inline_is_ast" | "inline_as_ast" | "inline_name_id" | "inline_attr_name" | "inline_collect" | "single_fn" | "singledispatch_fn" | "multi_attr_fn" | "dfs_fn"
-    ast_type_name: str
-    result_attr: str
-    result_attrs: tuple[str, ...]
-    getter_methods: frozenset[str]
-    default_expr_src: str
-    init_params: tuple[tuple[str, str | None, str | None], ...]  # (name, ann_src, attr_name)
-    mutates_param_attr: str | None
-    needed_semantic_imports: frozenset[str]
-    needs_singledispatch: bool
-    helper_name: str
-    helper_source: str
-    classmethods: tuple[_ClassMethodWrapper, ...]
-    list_mode: bool
+_ProbePlan = declare_record('_ProbePlan', [('class_name', 'str'), ('mode', 'str'), ('ast_type_name', 'str'), ('result_attr', 'str'), ('result_attrs', 'tuple[str, ...]'), ('getter_methods', 'frozenset[str]'), ('default_expr_src', 'str'), ('init_params', 'tuple[tuple[str, str | None, str | None], ...]'), ('mutates_param_attr', 'str | None'), ('needed_semantic_imports', 'frozenset[str]'), ('needs_singledispatch', 'bool'), ('helper_name', 'str'), ('helper_source', 'str'), ('classmethods', 'tuple[_ClassMethodWrapper, ...]'), ('list_mode', 'bool')])
 
 
 def _is_empty_list_expr(expr: ast.expr) -> bool:
@@ -209,11 +161,7 @@ def _parse_simple_getter(fn: ast.FunctionDef, result_attr: str) -> bool:
     return ret is not None and ret.value is not None and self_attr_name(ret.value) == result_attr
 
 
-def _parse_classmethod_wrapper(
-    fn: ast.FunctionDef,
-    result_attr: str,
-    init_param_count: int,
-) -> _ClassMethodWrapper | None:
+def _parse_classmethod_wrapper(fn: ast.FunctionDef, result_attr: str, init_param_count: int) -> _ClassMethodWrapper | None:
     if fn.args.vararg is not None or fn.args.kwarg is not None:
         return None
     pos_args = [*fn.args.posonlyargs, *fn.args.args]
@@ -227,18 +175,11 @@ def _parse_classmethod_wrapper(
         return None
     probe_var = name_id(assign.targets[0])
     init_call = as_ast(assign.value, ast.Call)
-    if probe_var is None or init_call is None or name_id(init_call.func) != pos_args[0].arg:
-        return None
-    if len(init_call.args) + len(init_call.keywords) != init_param_count:
+    if probe_var is None or init_call is None or name_id(init_call.func) != pos_args[0].arg or (len(init_call.args) + len(init_call.keywords) != init_param_count):
         return None
     visit_stmt = as_ast(body[1], ast.Expr)
     visit_call = None if visit_stmt is None else as_ast(visit_stmt.value, ast.Call)
-    if (
-        visit_call is None
-        or attribute_name(visit_call.func, owner_name=probe_var) != "visit"
-        or len(visit_call.args) != 1
-        or visit_call.keywords
-    ):
+    if visit_call is None or attribute_name(visit_call.func, owner_name=probe_var) != 'visit' or len(visit_call.args) != 1 or visit_call.keywords:
         return None
     visited_arg = name_id(visit_call.args[0])
     if visited_arg is None:
@@ -250,83 +191,52 @@ def _parse_classmethod_wrapper(
     ret = as_ast(body[2], ast.Return)
     if ret is None or ret.value is None:
         return None
-    wrap_kind = ""
+    wrap_kind = ''
     if attribute_name(ret.value, owner_name=probe_var) == result_attr:
-        wrap_kind = "raw"
+        wrap_kind = 'raw'
     else:
         wrap_call = as_ast(ret.value, ast.Call)
-        if wrap_call is not None and not wrap_call.keywords and len(wrap_call.args) == 1:
+        if wrap_call is not None and (not wrap_call.keywords) and (len(wrap_call.args) == 1):
             wrapper_fn = name_id(wrap_call.func)
-            if (
-                wrapper_fn in {"tuple", "bool", "list"}
-                and attribute_name(wrap_call.args[0], owner_name=probe_var) == result_attr
-            ):
+            if wrapper_fn in {'tuple', 'bool', 'list'} and attribute_name(wrap_call.args[0], owner_name=probe_var) == result_attr:
                 wrap_kind = wrapper_fn
     if not wrap_kind:
         return None
-    init_arg_names = tuple(name_id(arg) or "" for arg in init_call.args)
-    if any(not n for n in init_arg_names):
-        return None
-    kwonly_names = tuple(a.arg for a in fn.args.kwonlyargs)
-    return _ClassMethodWrapper(
-        name=fn.name,
-        node_arg_index=node_arg_index,
-        wrap_kind=wrap_kind,
-        result_attr=result_attr,
-        init_arg_names=init_arg_names,
-        kwonly_arg_names=kwonly_names,
-    )
+    init_arg_names = tuple((name_id(arg) or '' for arg in init_call.args))
+    return None if any((not n for n in init_arg_names)) else _ClassMethodWrapper(name=fn.name, node_arg_index=node_arg_index, wrap_kind=wrap_kind, result_attr=result_attr, init_arg_names=init_arg_names, kwonly_arg_names=tuple((a.arg for a in fn.args.kwonlyargs)))
 
 
-def _rewrite_self_attrs_in_stmt_src(
-    stmts: Sequence[ast.stmt],
-    attr_replacements: dict[str, str],
-    bare_return_replacement: str | None = None,
-) -> list[str]:
+def _rewrite_self_attrs_in_stmt_src(stmts: Sequence[ast.stmt], attr_replacements: dict[str, str], bare_return_replacement: str | None=None) -> list[str]:
     """Rewrite `self.<attr>` (and optionally bare `return`) inside AST statements."""
 
     class _SelfRewriter(ast.NodeTransformer):
+
         def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
             self.generic_visit(node)
-            if name_id(node.value) == "self" and node.attr in attr_replacements:
-                return ast.Name(id=attr_replacements[node.attr], ctx=node.ctx)
-            return node
+            return ast.Name(id=attr_replacements[node.attr], ctx=node.ctx) if name_id(node.value) == 'self' and node.attr in attr_replacements else node
 
         def visit_Return(self, node: ast.Return) -> ast.AST:
             self.generic_visit(node)
-            if bare_return_replacement is not None and node.value is None:
-                return ast.Return(value=ast.parse(bare_return_replacement, mode="eval").body)
-            return node
-
+            return ast.Return(value=ast.parse(bare_return_replacement, mode='eval').body) if bare_return_replacement is not None and node.value is None else node
     out: list[str] = []
     for stmt in stmts:
-        cloned = _SelfRewriter().visit(
-            ast.fix_missing_locations(ast.parse(ast.unparse(stmt)).body[0])
-        )
+        cloned = _SelfRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(stmt)).body[0]))
         out.append(ast.unparse(cloned))
     return out
 
 
-def _single_result_assign_rhs(
-    stmts: Sequence[ast.stmt],
-    res_attr: str,
-    attr_map: dict[str, str],
-) -> str | None:
+def _single_result_assign_rhs(stmts: Sequence[ast.stmt], res_attr: str, attr_map: dict[str, str]) -> str | None:
     """If `stmts` is a single `self.<res_attr> = <expr>` not reading `self.<res_attr>`, return `<expr>`."""
-
     if len(stmts) != 1:
         return None
     assign = as_ast(stmts[0], ast.Assign)
     if assign is None or len(assign.targets) != 1 or self_attr_name(assign.targets[0]) != res_attr:
         return None
-    # Make sure RHS doesn't read self.<res_attr>
     for attr in collect_ast_nodes(assign.value, ast.Attribute):
         if self_attr_name(attr) == res_attr:
             return None
     rewritten = _rewrite_self_attrs_in_stmt_src([ast.Return(value=assign.value)], attr_map)
-    if len(rewritten) == 1 and rewritten[0].startswith("return "):
-        return rewritten[0][len("return ") :]
-    return None
+    return rewritten[0][len('return '):] if len(rewritten) == 1 and rewritten[0].startswith('return ') else None
 
 
 def _render_handler_body(
@@ -368,42 +278,39 @@ def _render_handler_body(
 
 def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
     """Analyze a top-level `ShallowAstNodeProbe` or leaf `ast.NodeVisitor` class."""
-
     if cls_node.decorator_list or cls_node.keywords or len(cls_node.bases) != 1:
         return None
     base_name = _base_spelling(cls_node.bases[0])
     is_shallow_base = base_name in _SHALLOW_BASE_NAMES
     is_visitor_base = base_name in _VISITOR_BASE_NAMES
-    if not is_shallow_base and not is_visitor_base:
+    if not is_shallow_base and (not is_visitor_base):
         return None
-
     init_fn: ast.FunctionDef | None = None
     generic_visit_fn: ast.FunctionDef | None = None
     visit_fns: list[tuple[str, ast.FunctionDef]] = []
     classmethod_fns: list[ast.FunctionDef] = []
     other_methods: list[ast.FunctionDef] = []
     class_default_attrs: list[tuple[str, ast.expr, str | None]] = []
-
     for item in statements_after_docstring(cls_node.body):
         fn = as_ast(item, ast.FunctionDef)
         if fn is not None:
             decs = [name_id(d) for d in fn.decorator_list]
-            if fn.name == "__init__":
+            if fn.name == '__init__':
                 if decs:
                     return None
                 init_fn = fn
-            elif fn.name == "generic_visit":
+            elif fn.name == 'generic_visit':
                 if decs or not _is_noop_generic_visit(fn):
                     return None
                 generic_visit_fn = fn
-            elif fn.name.startswith("visit_"):
+            elif fn.name.startswith('visit_'):
                 if decs:
                     return None
-                ast_name = fn.name[len("visit_") :]
+                ast_name = fn.name[len('visit_'):]
                 if ast_name not in _AST_NODE_TYPES:
                     return None
                 visit_fns.append((ast_name, fn))
-            elif decs == ["classmethod"]:
+            elif decs == ['classmethod']:
                 classmethod_fns.append(fn)
             else:
                 other_methods.append(fn)
@@ -412,9 +319,7 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
         if ann_assign is not None and ann_assign.value is not None:
             cname = name_id(ann_assign.target)
             if cname is not None:
-                class_default_attrs.append(
-                    (cname, ann_assign.value, ast.unparse(ann_assign.annotation))
-                )
+                class_default_attrs.append((cname, ann_assign.value, ast.unparse(ann_assign.annotation)))
                 continue
         assign = as_ast(item, ast.Assign)
         if assign is not None and len(assign.targets) == 1:
@@ -423,44 +328,17 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
                 class_default_attrs.append((cname, assign.value, None))
                 continue
         return None
-
-    if not visit_fns:
-        return None
-    if any(
-        n.id == cls_node.name
-        for _, vfn in visit_fns
-        for n in collect_ast_nodes(vfn, ast.Name)
-    ):
+    if not visit_fns or any((n.id == cls_node.name for _, vfn in visit_fns for n in collect_ast_nodes(vfn, ast.Name))):
         return None
     if is_visitor_base and generic_visit_fn is None:
         if other_methods:
             return None
-        simple = (
-            _inspect_simple_collector(cls_node, init_fn, visit_fns[0], classmethod_fns)
-            if (len(visit_fns) == 1 and init_fn is not None and not class_default_attrs)
-            else None
-        )
-        if simple is not None:
-            return simple
-        return _inspect_dfs_visitor(
-            cls_node,
-            init_fn,
-            visit_fns,
-            class_default_attrs,
-            classmethod_fns,
-        )
-
+        simple = _inspect_simple_collector(cls_node, init_fn, visit_fns[0], classmethod_fns) if len(visit_fns) == 1 and init_fn is not None and (not class_default_attrs) else None
+        return simple if simple is not None else _inspect_dfs_visitor(cls_node, init_fn, visit_fns, class_default_attrs, classmethod_fns)
     stored_params: list[tuple[str, str | None, str]] = []
     default_attrs: list[tuple[str, ast.expr, str | None]] = list(class_default_attrs)
-
     if init_fn is not None:
-        if (
-            init_fn.args.vararg is not None
-            or init_fn.args.kwarg is not None
-            or init_fn.args.defaults
-            or init_fn.args.kw_defaults
-            or init_fn.args.kwonlyargs
-        ):
+        if init_fn.args.vararg is not None or init_fn.args.kwarg is not None or init_fn.args.defaults or init_fn.args.kw_defaults or init_fn.args.kwonlyargs:
             return None
         raw_init_params = [*init_fn.args.posonlyargs, *init_fn.args.args][1:]
         param_by_name = {p.arg: p for p in raw_init_params}
@@ -485,234 +363,86 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
                 p_ann = None if p.annotation is None else ast.unparse(p.annotation)
                 stored_params.append((rhs_name, p_ann, attr))
             else:
-                # Replace any class-level default of the same attr name
                 default_attrs = [d for d in default_attrs if d[0] != attr]
                 default_attrs.append((attr, val, ann_src))
         if len(stored_params) != len(raw_init_params):
             return None
-
     if len(default_attrs) > 6:
         return None
-
-    allowed_attrs = frozenset(
-        [*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs)]
-    )
+    allowed_attrs = frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs)])
     for _, vfn in visit_fns:
-        if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg:
+        if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg or _has_self_visit_call(vfn) or _has_super_or_cls_self_escape(vfn, allowed_attrs):
             return None
-        if _has_self_visit_call(vfn) or _has_super_or_cls_self_escape(vfn, allowed_attrs):
-            return None
-
     if len(default_attrs) > 1:
-        if classmethod_fns or other_methods:
-            return None
-        return _build_multi_attr_probe_plan(cls_node, visit_fns, stored_params, default_attrs)
-
+        return None if classmethod_fns or other_methods else _build_multi_attr_probe_plan(cls_node, visit_fns, stored_params, default_attrs)
     if not default_attrs:
         if len(stored_params) != 1 or classmethod_fns or other_methods:
             return None
         p_name, p_ann, p_attr = stored_params[0]
         return _build_mutating_probe_plan(cls_node, visit_fns, p_name, p_ann, p_attr)
-
     res_attr, default_expr, res_ann = default_attrs[0]
     default_src = ast.unparse(default_expr)
-
-    # Check if every extra method is a simple `return self.<res_attr>` getter
     getter_names: list[str] = []
     for om in other_methods:
         if not _parse_simple_getter(om, res_attr):
             return None
         getter_names.append(om.name)
-
     parsed_cms: list[_ClassMethodWrapper] = []
     for cm in classmethod_fns:
         parsed_cm = _parse_classmethod_wrapper(cm, res_attr, len(stored_params))
         if parsed_cm is None:
             return None
         parsed_cms.append(parsed_cm)
-
-    # Tier 1 direct inline cases (zero init params, 1 visit method)
     if not stored_params and len(visit_fns) == 1:
         ast_type_name, vfn = visit_fns[0]
         vparam = vfn.args.args[1].arg
         vbody = _strip_param_del_stmts(statements_after_docstring(vfn.body), vparam)
         if len(vbody) == 1:
-            stmt0 = vbody[0]
-            assign0 = as_ast(stmt0, ast.Assign)
-            if assign0 is not None and len(assign0.targets) == 1 and self_attr_name(assign0.targets[0]) == res_attr:
+            assign0 = as_ast(vbody[0], ast.Assign)
+            if assign0 is not None and len(assign0.targets) == 1 and (self_attr_name(assign0.targets[0]) == res_attr):
                 if constant_bool(default_expr) is False and constant_bool(assign0.value) is True:
-                    return _ProbePlan(
-                        class_name=cls_node.name,
-                        mode="inline_is_ast",
-                        ast_type_name=ast_type_name,
-                        result_attr=res_attr,
-                        result_attrs=(res_attr,),
-                        getter_methods=frozenset(getter_names),
-                        default_expr_src=default_src,
-                        init_params=(),
-                        mutates_param_attr=None,
-                        needed_semantic_imports=frozenset({"is_ast"}),
-                        needs_singledispatch=False,
-                        helper_name="",
-                        helper_source="",
-                        classmethods=tuple(parsed_cms),
-                        list_mode=False,
-                    )
+                    return _ProbePlan(class_name=cls_node.name, mode='inline_is_ast', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=(), mutates_param_attr=None, needed_semantic_imports=frozenset({'is_ast'}), needs_singledispatch=False, helper_name='', helper_source='', classmethods=tuple(parsed_cms), list_mode=False)
                 if is_none_constant(default_expr) and name_id(assign0.value) == vparam:
-                    return _ProbePlan(
-                        class_name=cls_node.name,
-                        mode="inline_as_ast",
-                        ast_type_name=ast_type_name,
-                        result_attr=res_attr,
-                        result_attrs=(res_attr,),
-                        getter_methods=frozenset(getter_names),
-                        default_expr_src=default_src,
-                        init_params=(),
-                        mutates_param_attr=None,
-                        needed_semantic_imports=frozenset({"as_ast"}),
-                        needs_singledispatch=False,
-                        helper_name="",
-                        helper_source="",
-                        classmethods=tuple(parsed_cms),
-                        list_mode=False,
-                    )
-                if (
-                    ast_type_name == "Name"
-                    and (is_none_constant(default_expr) or constant_str(default_expr) == "")
-                    and attribute_name(assign0.value, owner_name=vparam) == "id"
-                ):
-                    return _ProbePlan(
-                        class_name=cls_node.name,
-                        mode="inline_name_id",
-                        ast_type_name=ast_type_name,
-                        result_attr=res_attr,
-                        result_attrs=(res_attr,),
-                        getter_methods=frozenset(getter_names),
-                        default_expr_src=default_src,
-                        init_params=(),
-                        mutates_param_attr=None,
-                        needed_semantic_imports=frozenset({"name_id"}),
-                        needs_singledispatch=False,
-                        helper_name="",
-                        helper_source="",
-                        classmethods=tuple(parsed_cms),
-                        list_mode=False,
-                    )
-                if (
-                    ast_type_name == "Attribute"
-                    and (is_none_constant(default_expr) or constant_str(default_expr) == "")
-                    and attribute_name(assign0.value, owner_name=vparam) == "attr"
-                ):
-                    return _ProbePlan(
-                        class_name=cls_node.name,
-                        mode="inline_attr_name",
-                        ast_type_name=ast_type_name,
-                        result_attr=res_attr,
-                        result_attrs=(res_attr,),
-                        getter_methods=frozenset(getter_names),
-                        default_expr_src=default_src,
-                        init_params=(),
-                        mutates_param_attr=None,
-                        needed_semantic_imports=frozenset({"attribute_name"}),
-                        needs_singledispatch=False,
-                        helper_name="",
-                        helper_source="",
-                        classmethods=tuple(parsed_cms),
-                        list_mode=False,
-                    )
-
-    # Tier 2 (1-visit custom body -> compact helper using as_ast) or Tier 3 (multi-visit -> @singledispatch)
+                    return _ProbePlan(class_name=cls_node.name, mode='inline_as_ast', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=(), mutates_param_attr=None, needed_semantic_imports=frozenset({'as_ast'}), needs_singledispatch=False, helper_name='', helper_source='', classmethods=tuple(parsed_cms), list_mode=False)
+                if ast_type_name == 'Name' and (is_none_constant(default_expr) or constant_str(default_expr) == '') and (attribute_name(assign0.value, owner_name=vparam) == 'id'):
+                    return _ProbePlan(class_name=cls_node.name, mode='inline_name_id', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=(), mutates_param_attr=None, needed_semantic_imports=frozenset({'name_id'}), needs_singledispatch=False, helper_name='', helper_source='', classmethods=tuple(parsed_cms), list_mode=False)
+                if ast_type_name == 'Attribute' and (is_none_constant(default_expr) or constant_str(default_expr) == '') and (attribute_name(assign0.value, owner_name=vparam) == 'attr'):
+                    return _ProbePlan(class_name=cls_node.name, mode='inline_attr_name', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=(), mutates_param_attr=None, needed_semantic_imports=frozenset({'attribute_name'}), needs_singledispatch=False, helper_name='', helper_source='', classmethods=tuple(parsed_cms), list_mode=False)
     helper_name = _camel_to_snake(cls_node.name)
-    if helper_name.endswith("_probe"):
-        helper_name = helper_name[: -len("_probe")]
-    helper_name = f"{helper_name}_probe"
-    param_sig_parts = ["node: ast.AST"]
-    attr_map: dict[str, str] = {res_attr: "_result"}
+    if helper_name.endswith('_probe'):
+        helper_name = helper_name[:-len('_probe')]
+    helper_name = f'{helper_name}_probe'
+    param_sig_parts = ['node: ast.AST']
+    attr_map: dict[str, str] = {res_attr: '_result'}
     for p_name, p_ann, p_attr in stored_params:
         attr_map[p_attr] = p_name
-        param_sig_parts.append(f"{p_name}: {p_ann}" if p_ann else p_name)
-    ret_ann_part = f" -> {res_ann}" if res_ann else ""
-    sig_str = ", ".join(param_sig_parts)
-
+        param_sig_parts.append(f'{p_name}: {p_ann}' if p_ann else p_name)
+    ret_ann_part = f' -> {res_ann}' if res_ann else ''
+    sig_str = ', '.join(param_sig_parts)
     if len(visit_fns) == 1:
         ast_type_name, vfn = visit_fns[0]
         vparam = vfn.args.args[1].arg
-        body_lines = _render_handler_body(
-            statements_after_docstring(vfn.body),
-            vparam,
-            res_attr,
-            res_ann,
-            default_src,
-            attr_map,
-        )
-        if len(body_lines) == 1 and body_lines[0].startswith("return "):
-            rhs = body_lines[0][len("return ") :]
-            lines = [
-                f"def {helper_name}({sig_str}){ret_ann_part}:",
-                f"    {vparam} = as_ast(node, ast.{ast_type_name})",
-                f"    return {default_src} if {vparam} is None else ({rhs})",
-            ]
+        body_lines = _render_handler_body(statements_after_docstring(vfn.body), vparam, res_attr, res_ann, default_src, attr_map)
+        if len(body_lines) == 1 and body_lines[0].startswith('return '):
+            rhs = body_lines[0][len('return '):]
+            lines = [f'def {helper_name}({sig_str}){ret_ann_part}:', f'    {vparam} = as_ast(node, ast.{ast_type_name})', f'    return {default_src} if {vparam} is None else ({rhs})']
         else:
-            lines = [
-                f"def {helper_name}({sig_str}){ret_ann_part}:",
-                f"    {vparam} = as_ast(node, ast.{ast_type_name})",
-                f"    if {vparam} is None:",
-                f"        return {default_src}",
-                *(f"    {bl}" for bl in body_lines),
-            ]
-        return _ProbePlan(
-            class_name=cls_node.name,
-            mode="single_fn",
-            ast_type_name=ast_type_name,
-            result_attr=res_attr,
-            result_attrs=(res_attr,),
-            getter_methods=frozenset(getter_names),
-            default_expr_src=default_src,
-            init_params=tuple(stored_params),
-            mutates_param_attr=None,
-            needed_semantic_imports=frozenset({"as_ast"}),
-            needs_singledispatch=False,
-            helper_name=helper_name,
-            helper_source="\n".join(lines),
-            classmethods=tuple(parsed_cms),
-            list_mode=_is_empty_list_expr(default_expr),
-        )
-
-    # Multi-visit -> @singledispatch (group identical param-independent bodies onto stacked decorators!)
-    lines = [
-        "@singledispatch",
-        f"def {helper_name}({sig_str}){ret_ann_part}:",
-        f"    del {', '.join(['node', *(p for p, _, _ in stored_params)])}",
-        f"    return {default_src}",
-    ]
+            lines = [f'def {helper_name}({sig_str}){ret_ann_part}:', f'    {vparam} = as_ast(node, ast.{ast_type_name})', f'    if {vparam} is None:', f'        return {default_src}', *(f'    {bl}' for bl in body_lines)]
+        return _ProbePlan(class_name=cls_node.name, mode='single_fn', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset({'as_ast'}), needs_singledispatch=False, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=tuple(parsed_cms), list_mode=_is_empty_list_expr(default_expr))
+    lines = ['@singledispatch', f'def {helper_name}({sig_str}){ret_ann_part}:', f"    del {', '.join(['node', *(p for p, _, _ in stored_params)])}", f'    return {default_src}']
     rendered_handlers: list[tuple[str, str, list[str], bool]] = []
     for ast_type_name, vfn in visit_fns:
         vparam = vfn.args.args[1].arg
-        body_lines = _render_handler_body(
-            statements_after_docstring(vfn.body),
-            vparam,
-            res_attr,
-            res_ann,
-            default_src,
-            attr_map,
-        )
-        # Check if body uses vparam at all
+        body_lines = _render_handler_body(statements_after_docstring(vfn.body), vparam, res_attr, res_ann, default_src, attr_map)
         stripped = _strip_param_del_stmts(statements_after_docstring(vfn.body), vparam)
-        uses_vparam = any(
-            n.id == vparam
-            for s in stripped
-            for n in collect_ast_nodes(s, ast.Name)
-        )
+        uses_vparam = any((n.id == vparam for s in stripped for n in collect_ast_nodes(s, ast.Name)))
         rendered_handlers.append((ast_type_name, vparam, body_lines, uses_vparam))
-
-    # Group consecutive or identical param-independent handlers (like `return True`)
     grouped_const: dict[tuple[str, ...], list[str]] = {}
     emitted_const_keys: set[tuple[str, ...]] = set()
     for ast_type_name, _, body_lines, uses_vparam in rendered_handlers:
         if not uses_vparam:
             key = tuple(body_lines)
             grouped_const.setdefault(key, []).append(ast_type_name)
-
     for ast_type_name, vparam, body_lines, uses_vparam in rendered_handlers:
         if not uses_vparam:
             key = tuple(body_lines)
@@ -720,48 +450,27 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
                 continue
             emitted_const_keys.add(key)
             ast_names = grouped_const[key]
-            lines.append("")
+            lines.append('')
             for an in ast_names:
-                lines.append(f"@{helper_name}.register(ast.{an})")
-            union_ann = " | ".join(f"ast.{an}" for an in ast_names)
-            handler_params = [f"node: {union_ann}"]
+                lines.append(f'@{helper_name}.register(ast.{an})')
+            union_ann = ' | '.join((f'ast.{an}' for an in ast_names))
+            handler_params = [f'node: {union_ann}']
             for p_name, p_ann, _ in stored_params:
-                handler_params.append(f"{p_name}: {p_ann}" if p_ann else p_name)
-            lines.append(
-                f"def {helper_name}_{ast_names[0].lower()}({', '.join(handler_params)}){ret_ann_part}:"
-            )
-            lines.append("    del node")
+                handler_params.append(f'{p_name}: {p_ann}' if p_ann else p_name)
+            lines.append(f"def {helper_name}_{ast_names[0].lower()}({', '.join(handler_params)}){ret_ann_part}:")
+            lines.append('    del node')
             for bl in body_lines:
-                lines.append(f"    {bl}")
+                lines.append(f'    {bl}')
             continue
-        handler_params = [f"{vparam}: ast.{ast_type_name}"]
+        handler_params = [f'{vparam}: ast.{ast_type_name}']
         for p_name, p_ann, _ in stored_params:
-            handler_params.append(f"{p_name}: {p_ann}" if p_ann else p_name)
-        lines.append("")
-        lines.append(f"@{helper_name}.register(ast.{ast_type_name})")
-        lines.append(
-            f"def {helper_name}_{ast_type_name.lower()}({', '.join(handler_params)}){ret_ann_part}:"
-        )
+            handler_params.append(f'{p_name}: {p_ann}' if p_ann else p_name)
+        lines.append('')
+        lines.append(f'@{helper_name}.register(ast.{ast_type_name})')
+        lines.append(f"def {helper_name}_{ast_type_name.lower()}({', '.join(handler_params)}){ret_ann_part}:")
         for bl in body_lines:
-            lines.append(f"    {bl}")
-
-    return _ProbePlan(
-        class_name=cls_node.name,
-        mode="singledispatch_fn",
-        ast_type_name="",
-        result_attr=res_attr,
-        result_attrs=(res_attr,),
-        getter_methods=frozenset(getter_names),
-        default_expr_src=default_src,
-        init_params=tuple(stored_params),
-        mutates_param_attr=None,
-        needed_semantic_imports=frozenset(),
-        needs_singledispatch=True,
-        helper_name=helper_name,
-        helper_source="\n".join(lines),
-        classmethods=tuple(parsed_cms),
-        list_mode=_is_empty_list_expr(default_expr),
-    )
+            lines.append(f'    {bl}')
+    return _ProbePlan(class_name=cls_node.name, mode='singledispatch_fn', ast_type_name='', result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset(), needs_singledispatch=True, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=tuple(parsed_cms), list_mode=_is_empty_list_expr(default_expr))
 
 
 def _build_multi_attr_probe_plan(
@@ -868,32 +577,18 @@ def _build_multi_attr_probe_plan(
     )
 
 
-def _inspect_dfs_visitor(
-    cls_node: ast.ClassDef,
-    init_fn: ast.FunctionDef | None,
-    visit_fns: list[tuple[str, ast.FunctionDef]],
-    class_default_attrs: list[tuple[str, ast.expr, str | None]],
-    classmethod_fns: list[ast.FunctionDef],
-) -> _ProbePlan | None:
+def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None, visit_fns: list[tuple[str, ast.FunctionDef]], class_default_attrs: list[tuple[str, ast.expr, str | None]], classmethod_fns: list[ast.FunctionDef]) -> _ProbePlan | None:
     """Collapse a pure DFS 1-visit `ast.NodeVisitor` into an `iter_ast_nodes` loop helper."""
-
     if len(visit_fns) != 1 or classmethod_fns:
         return None
     ast_type_name, vfn = visit_fns[0]
     if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg:
         return None
     vparam = vfn.args.args[1].arg
-
     stored_params: list[tuple[str, str | None, str]] = []
     default_attrs: list[tuple[str, ast.expr, str | None]] = list(class_default_attrs)
     if init_fn is not None:
-        if (
-            init_fn.args.vararg is not None
-            or init_fn.args.kwarg is not None
-            or init_fn.args.defaults
-            or init_fn.args.kw_defaults
-            or init_fn.args.kwonlyargs
-        ):
+        if init_fn.args.vararg is not None or init_fn.args.kwarg is not None or init_fn.args.defaults or init_fn.args.kw_defaults or init_fn.args.kwonlyargs:
             return None
         raw_init_params = [*init_fn.args.posonlyargs, *init_fn.args.args][1:]
         param_by_name = {p.arg: p for p in raw_init_params}
@@ -922,18 +617,8 @@ def _inspect_dfs_visitor(
                 default_attrs.append((attr, val, ann_src))
         if len(stored_params) != len(raw_init_params):
             return None
-
-    if not default_attrs or len(default_attrs) > 4:
+    if not default_attrs or len(default_attrs) > 4 or _has_super_or_cls_self_escape(vfn, frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), 'generic_visit'])):
         return None
-    allowed_attrs = frozenset(
-        [*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), "generic_visit"]
-    )
-    if _has_super_or_cls_self_escape(vfn, allowed_attrs):
-        return None
-    # Verify exact pure-DFS semantics:
-    # Either (a) ast_type_name is a leaf node (cannot contain another ast_type_name descendant),
-    # OR (b) last statement is `self.generic_visit(vparam)`, no other `self.visit`/`self.generic_visit`,
-    # and no early `return` that would skip descending into children.
     vbody = list(statements_after_docstring(vfn.body))
     if not vbody:
         return None
@@ -945,92 +630,47 @@ def _inspect_dfs_visitor(
     else:
         return None
     for st in core_stmts:
-        if _has_self_visit_call(st):
-            return None
-        if not is_leaf and _has_return_stmt([st]):
+        if _has_self_visit_call(st) or (not is_leaf and _has_return_stmt([st])):
             return None
     if not core_stmts:
         return None
-    # Disallow nested `for`/`while` containing `return` (we'd rewrite `return` -> `continue` which would target wrong loop!)
     if is_leaf and _has_return_stmt(core_stmts):
         for st in core_stmts:
             for loop in (*collect_ast_nodes(st, ast.For), *collect_ast_nodes(st, ast.While)):
                 if collect_ast_nodes(loop, ast.Return):
                     return None
-
     helper_name = _camel_to_snake(cls_node.name)
-    res_attrs = tuple(a for a, _, _ in default_attrs)
+    res_attrs = tuple((a for a, _, _ in default_attrs))
     single_attr = len(res_attrs) == 1
-    attr_map: dict[str, str] = (
-        {res_attrs[0]: "_result"} if single_attr else {a: f"_r_{a}" for a in res_attrs}
-    )
-    param_sig_parts = ["root: ast.AST"]
+    attr_map: dict[str, str] = {res_attrs[0]: '_result'} if single_attr else {a: f'_r_{a}' for a in res_attrs}
+    param_sig_parts = ['root: ast.AST']
     for p_name, p_ann, p_attr in stored_params:
         attr_map[p_attr] = p_name
-        param_sig_parts.append(f"{p_name}: {p_ann}" if p_ann else p_name)
-    sig_str = ", ".join(param_sig_parts)
+        param_sig_parts.append(f'{p_name}: {p_ann}' if p_ann else p_name)
+    sig_str = ', '.join(param_sig_parts)
 
     class _DfsBodyRewriter(ast.NodeTransformer):
+
         def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
             self.generic_visit(node)
-            if name_id(node.value) == "self" and node.attr in attr_map:
-                return ast.Name(id=attr_map[node.attr], ctx=node.ctx)
-            return node
+            return ast.Name(id=attr_map[node.attr], ctx=node.ctx) if name_id(node.value) == 'self' and node.attr in attr_map else node
 
         def visit_Return(self, node: ast.Return) -> ast.AST:
             self.generic_visit(node)
-            if node.value is None:
-                return ast.Continue()
-            return node
-
+            return ast.Continue() if node.value is None else node
     rewritten_core: list[str] = []
     for st in core_stmts:
-        cloned = _DfsBodyRewriter().visit(
-            ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0])
-        )
+        cloned = _DfsBodyRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0]))
         rewritten_core.append(ast.unparse(cloned))
-
     if single_attr:
         res_a, res_val, res_ann = default_attrs[0]
-        ret_ann = f" -> {res_ann}" if res_ann else ""
-        lines = [
-            f"def {helper_name}({sig_str}){ret_ann}:",
-            f"    _result{f': {res_ann}' if res_ann else ''} = {ast.unparse(res_val)}",
-            f"    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):",
-            *(f"        {sub}" for rs in rewritten_core for sub in rs.splitlines()),
-            "    return _result",
-        ]
+        ret_ann = f' -> {res_ann}' if res_ann else ''
+        lines = [f'def {helper_name}({sig_str}){ret_ann}:', f"    _result{(f': {res_ann}' if res_ann else '')} = {ast.unparse(res_val)}", f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), '    return _result']
         default_src = ast.unparse(res_val)
     else:
-        lines = [
-            f"def {helper_name}({sig_str}):",
-            *(
-                f"    _r_{a}{f': {ann}' if ann else ''} = {ast.unparse(val)}"
-                for a, val, ann in default_attrs
-            ),
-            f"    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):",
-            *(f"        {sub}" for rs in rewritten_core for sub in rs.splitlines()),
-            f"    return ({', '.join(f'_r_{a}' for a in res_attrs)})",
-        ]
-        default_src = f"({', '.join(ast.unparse(val) for _, val, _ in default_attrs)})"
-
-    return _ProbePlan(
-        class_name=cls_node.name,
-        mode="dfs_fn",
-        ast_type_name=ast_type_name,
-        result_attr=res_attrs[0] if single_attr else "",
-        result_attrs=res_attrs,
-        getter_methods=frozenset(),
-        default_expr_src=default_src,
-        init_params=tuple(stored_params),
-        mutates_param_attr=None,
-        needed_semantic_imports=frozenset({"iter_ast_nodes"}),
-        needs_singledispatch=False,
-        helper_name=helper_name,
-        helper_source="\n".join(lines),
-        classmethods=(),
-        list_mode=single_attr and _is_empty_list_expr(default_attrs[0][1]),
-    )
+        lines = [f'def {helper_name}({sig_str}):', *(f"    _r_{a}{(f': {ann}' if ann else '')} = {ast.unparse(val)}" for a, val, ann in default_attrs), f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), f"    return ({', '.join((f'_r_{a}' for a in res_attrs))})"]
+        default_src = f"({', '.join((ast.unparse(val) for _, val, _ in default_attrs))})"
+    return _ProbePlan(class_name=cls_node.name, mode='dfs_fn', ast_type_name=ast_type_name, result_attr=res_attrs[0] if single_attr else '', result_attrs=res_attrs, getter_methods=frozenset(), default_expr_src=default_src, init_params=tuple(stored_params), mutates_param_attr=None, needed_semantic_imports=frozenset({'iter_ast_nodes'}), needs_singledispatch=False, helper_name=helper_name, helper_source='\n'.join(lines), classmethods=(), list_mode=single_attr and _is_empty_list_expr(default_attrs[0][1]))
 
 
 def _build_mutating_probe_plan(
@@ -1115,12 +755,7 @@ def _build_mutating_probe_plan(
     )
 
 
-def _inspect_simple_collector(
-    cls_node: ast.ClassDef,
-    init_fn: ast.FunctionDef,
-    visit_entry: tuple[str, ast.FunctionDef],
-    classmethod_fns: list[ast.FunctionDef],
-) -> _ProbePlan | None:
+def _inspect_simple_collector(cls_node: ast.ClassDef, init_fn: ast.FunctionDef, visit_entry: tuple[str, ast.FunctionDef], classmethod_fns: list[ast.FunctionDef]) -> _ProbePlan | None:
     ast_type_name, vfn = visit_entry
     if len(init_fn.args.args) != 1 or init_fn.args.kwonlyargs or init_fn.args.vararg or init_fn.args.kwarg:
         return None
@@ -1138,27 +773,18 @@ def _inspect_simple_collector(
         init_val = ann0.value
     else:
         return None
-    if res_attr is None or init_val is None or not _is_empty_list_expr(init_val):
-        return None
-    if len(vfn.args.args) != 2:
+    if res_attr is None or init_val is None or (not _is_empty_list_expr(init_val)) or (len(vfn.args.args) != 2):
         return None
     vparam = vfn.args.args[1].arg
     vbody = statements_after_docstring(vfn.body)
-    if len(vbody) != 2:
-        return None
-    if not _is_self_generic_visit_call(vbody[1], vparam):
+    if len(vbody) != 2 or not _is_self_generic_visit_call(vbody[1], vparam):
         return None
     append_stmt = as_ast(vbody[0], ast.Expr)
     append_call = None if append_stmt is None else as_ast(append_stmt.value, ast.Call)
     if append_call is None or append_call.keywords or len(append_call.args) != 1:
         return None
     append_attr = as_ast(append_call.func, ast.Attribute)
-    if (
-        append_attr is None
-        or append_attr.attr != "append"
-        or self_attr_name(append_attr.value) != res_attr
-        or name_id(append_call.args[0]) != vparam
-    ):
+    if append_attr is None or append_attr.attr != 'append' or self_attr_name(append_attr.value) != res_attr or (name_id(append_call.args[0]) != vparam):
         return None
     parsed_cms: list[_ClassMethodWrapper] = []
     for cm in classmethod_fns:
@@ -1166,60 +792,25 @@ def _inspect_simple_collector(
         if parsed_cm is None:
             return None
         parsed_cms.append(parsed_cm)
-    return _ProbePlan(
-        class_name=cls_node.name,
-        mode="inline_collect",
-        ast_type_name=ast_type_name,
-        result_attr=res_attr,
-        result_attrs=(res_attr,),
-        getter_methods=frozenset(),
-        default_expr_src="[]",
-        init_params=(),
-        mutates_param_attr=None,
-        needed_semantic_imports=frozenset({"collect_ast_nodes"}),
-        needs_singledispatch=False,
-        helper_name="",
-        helper_source="",
-        classmethods=tuple(parsed_cms),
-        list_mode=True,
-    )
+    return _ProbePlan(class_name=cls_node.name, mode='inline_collect', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(), default_expr_src='[]', init_params=(), mutates_param_attr=None, needed_semantic_imports=frozenset({'collect_ast_nodes'}), needs_singledispatch=False, helper_name='', helper_source='', classmethods=tuple(parsed_cms), list_mode=True)
 
 
-def _render_call_expr(
-    plan: _ProbePlan,
-    node_expr_src: str,
-    extra_args_src: Sequence[str],
-    wrap_kind: str = "raw",
-) -> str:
-    if plan.mode == "inline_is_ast":
-        expr = f"is_ast({node_expr_src}, ast.{plan.ast_type_name})"
-    elif plan.mode == "inline_as_ast":
-        expr = f"as_ast({node_expr_src}, ast.{plan.ast_type_name})"
-    elif plan.mode == "inline_name_id":
-        expr = (
-            f"(name_id({node_expr_src}) or '')"
-            if plan.default_expr_src in {"''", '""'}
-            else f"name_id({node_expr_src})"
-        )
-    elif plan.mode == "inline_attr_name":
-        expr = (
-            f"(attribute_name({node_expr_src}) or '')"
-            if plan.default_expr_src in {"''", '""'}
-            else f"attribute_name({node_expr_src})"
-        )
-    elif plan.mode == "inline_collect":
-        base = f"collect_ast_nodes({node_expr_src}, ast.{plan.ast_type_name})"
-        if wrap_kind == "tuple":
-            return base
-        if wrap_kind == "bool":
-            return f"bool({base})"
-        return f"list({base})"
+def _render_call_expr(plan: _ProbePlan, node_expr_src: str, extra_args_src: Sequence[str], wrap_kind: str='raw') -> str:
+    if plan.mode == 'inline_is_ast':
+        expr = f'is_ast({node_expr_src}, ast.{plan.ast_type_name})'
+    elif plan.mode == 'inline_as_ast':
+        expr = f'as_ast({node_expr_src}, ast.{plan.ast_type_name})'
+    elif plan.mode == 'inline_name_id':
+        expr = f"(name_id({node_expr_src}) or '')" if plan.default_expr_src in {"''", '""'} else f'name_id({node_expr_src})'
+    elif plan.mode == 'inline_attr_name':
+        expr = f"(attribute_name({node_expr_src}) or '')" if plan.default_expr_src in {"''", '""'} else f'attribute_name({node_expr_src})'
     else:
-        args = ", ".join([node_expr_src, *extra_args_src])
-        expr = f"{plan.helper_name}({args})"
-    if wrap_kind in {"tuple", "bool", "list"}:
-        return f"{wrap_kind}({expr})"
-    return expr
+        if plan.mode == 'inline_collect':
+            base = f'collect_ast_nodes({node_expr_src}, ast.{plan.ast_type_name})'
+            return base if wrap_kind == 'tuple' else f'bool({base})' if wrap_kind == 'bool' else f'list({base})'
+        args = ', '.join([node_expr_src, *extra_args_src])
+        expr = f'{plan.helper_name}({args})'
+    return f'{wrap_kind}({expr})' if wrap_kind in {'tuple', 'bool', 'list'} else expr
 
 
 def _stmt_suites_of(node: ast.AST) -> tuple[list[ast.stmt], ...]:
@@ -1239,15 +830,10 @@ def _stmt_suites_dispatch(node: ast.AST) -> tuple[list[ast.stmt], ...]:
         case ast.Match():
             return tuple((c.body for c in node.cases))
         case _:
-            del node
             return ()
 
 
-@dataclass(frozen=True)
-class _SpanReplacement:
-    start_offset: int
-    end_offset: int
-    replacement: str
+_SpanReplacement = declare_record('_SpanReplacement', [('start_offset', 'int'), ('end_offset', 'int'), ('replacement', 'str')])
 
 
 def _line_col_to_offset(line_starts: Sequence[int], lineno: int, col: int) -> int:
@@ -1263,35 +849,17 @@ def _compute_line_starts(source: str) -> tuple[int, ...]:
 
 def _node_span(line_starts: Sequence[int], node: ast.AST) -> tuple[int, int] | None:
     expr_or_stmt = as_ast(node, ast.expr) or as_ast(node, ast.stmt)
-    if expr_or_stmt is None or expr_or_stmt.end_lineno is None or expr_or_stmt.end_col_offset is None:
-        return None
-    return (
-        _line_col_to_offset(line_starts, expr_or_stmt.lineno, expr_or_stmt.col_offset),
-        _line_col_to_offset(line_starts, expr_or_stmt.end_lineno, expr_or_stmt.end_col_offset),
-    )
+    return None if expr_or_stmt is None or expr_or_stmt.end_lineno is None or expr_or_stmt.end_col_offset is None else (_line_col_to_offset(line_starts, expr_or_stmt.lineno, expr_or_stmt.col_offset), _line_col_to_offset(line_starts, expr_or_stmt.end_lineno, expr_or_stmt.end_col_offset))
 
 
-def _collect_caller_rewrites(
-    tree: ast.Module,
-    source: str,
-    cls_node: ast.ClassDef,
-    plan: _ProbePlan,
-) -> list[_SpanReplacement] | None:
+def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassDef, plan: _ProbePlan) -> list[_SpanReplacement] | None:
     """Prove every reference to `plan.class_name` outside `cls_node` and return exact span edits."""
-
     line_starts = _compute_line_starts(source)
     cls_start_line, cls_end_line = _class_line_bounds(cls_node)
     cm_by_name = {cm.name: cm for cm in plan.classmethods}
-
-    all_refs: dict[int, ast.Name] = {}
-    for name in collect_ast_nodes(tree, ast.Name):
-        if name.id == plan.class_name and not (cls_start_line <= name.lineno <= cls_end_line):
-            all_refs[id(name)] = name
-
+    all_refs: dict[int, ast.Name] = {id(name): name for name in collect_ast_nodes(tree, ast.Name) if name.id == plan.class_name and (not cls_start_line <= name.lineno <= cls_end_line)}
     handled_ref_ids: set[int] = set()
     replacements: list[_SpanReplacement] = []
-
-    # 1. Rewrite `Cls.cm(...)` calls
     for call in collect_ast_nodes(tree, ast.Call):
         if cls_start_line <= call.lineno <= cls_end_line:
             continue
@@ -1305,30 +873,18 @@ def _collect_caller_rewrites(
         if cm is None or call.keywords or len(call.args) != 1 + len(plan.init_params):
             return None
         node_arg = call.args[cm.node_arg_index]
-        extra_args = [
-            ast.get_source_segment(source, a) or ast.unparse(a)
-            for idx, a in enumerate(call.args)
-            if idx != cm.node_arg_index
-        ]
+        extra_args = [ast.get_source_segment(source, a) or ast.unparse(a) for idx, a in enumerate(call.args) if idx != cm.node_arg_index]
         node_src = ast.get_source_segment(source, node_arg) or ast.unparse(node_arg)
         span = _node_span(line_starts, call)
         if span is None:
             return None
-        replacements.append(
-            _SpanReplacement(
-                span[0],
-                span[1],
-                _render_call_expr(plan, node_src, extra_args, cm.wrap_kind),
-            )
-        )
+        replacements.append(_SpanReplacement(span[0], span[1], _render_call_expr(plan, node_src, extra_args, cm.wrap_kind)))
         handled_ref_ids.add(id(owner_name))
-
-    # 2. Rewrite `Cls(...).visit(x)` (mutating collector idiom)
     for call in collect_ast_nodes(tree, ast.Call):
         if cls_start_line <= call.lineno <= cls_end_line:
             continue
         visit_attr = as_ast(call.func, ast.Attribute)
-        if visit_attr is None or visit_attr.attr != "visit" or call.keywords or len(call.args) != 1:
+        if visit_attr is None or visit_attr.attr != 'visit' or call.keywords or (len(call.args) != 1):
             continue
         init_call = as_ast(visit_attr.value, ast.Call)
         if init_call is None or init_call.keywords:
@@ -1343,12 +899,8 @@ def _collect_caller_rewrites(
         span = _node_span(line_starts, call)
         if span is None:
             return None
-        replacements.append(
-            _SpanReplacement(span[0], span[1], _render_call_expr(plan, node_src, extra_args))
-        )
+        replacements.append(_SpanReplacement(span[0], span[1], _render_call_expr(plan, node_src, extra_args)))
         handled_ref_ids.add(id(cls_ref))
-
-    # 3. Walk statement suites for `p = Cls(...); p.visit(x); ... p.<res_attr>` / `p.<getter>()`
     pending: list[ast.AST] = [tree]
     while pending:
         cur = pending.pop()
@@ -1356,54 +908,23 @@ def _collect_caller_rewrites(
             idx = 0
             while idx < len(suite):
                 stmt = suite[idx]
-                if not (cls_start_line <= stmt.lineno <= cls_end_line):
+                if not cls_start_line <= stmt.lineno <= cls_end_line:
                     assign = as_ast(stmt, ast.Assign)
-                    if (
-                        assign is not None
-                        and idx + 1 < len(suite)
-                        and len(assign.targets) == 1
-                        and (probe_var := name_id(assign.targets[0])) is not None
-                        and (init_call := as_ast(assign.value, ast.Call)) is not None
-                        and not init_call.keywords
-                        and (cls_ref := as_ast(init_call.func, ast.Name)) is not None
-                        and cls_ref.id == plan.class_name
-                        and len(init_call.args) == len(plan.init_params)
-                    ):
+                    if assign is not None and idx + 1 < len(suite) and (len(assign.targets) == 1) and ((probe_var := name_id(assign.targets[0])) is not None) and ((init_call := as_ast(assign.value, ast.Call)) is not None) and (not init_call.keywords) and ((cls_ref := as_ast(init_call.func, ast.Name)) is not None) and (cls_ref.id == plan.class_name) and (len(init_call.args) == len(plan.init_params)):
                         next_expr = as_ast(suite[idx + 1], ast.Expr)
                         visit_call = None if next_expr is None else as_ast(next_expr.value, ast.Call)
-                        if (
-                            visit_call is not None
-                            and not visit_call.keywords
-                            and len(visit_call.args) == 1
-                            and attribute_name(visit_call.func, owner_name=probe_var) == "visit"
-                        ):
+                        if visit_call is not None and (not visit_call.keywords) and (len(visit_call.args) == 1) and (attribute_name(visit_call.func, owner_name=probe_var) == 'visit'):
                             node_src = ast.get_source_segment(source, visit_call.args[0]) or ast.unparse(visit_call.args[0])
                             extra_args = [ast.get_source_segment(source, a) or ast.unparse(a) for a in init_call.args]
                             call_expr = _render_call_expr(plan, node_src, extra_args)
                             s0_start = _line_col_to_offset(line_starts, stmt.lineno, 0)
                             s1_end_line = suite[idx + 1].end_lineno or suite[idx + 1].lineno
-                            s1_end = _line_col_to_offset(
-                                line_starts,
-                                s1_end_line,
-                                suite[idx + 1].end_col_offset or 0,
-                            )
-                            s1_line_end = (
-                                line_starts[s1_end_line]
-                                if s1_end_line < len(line_starts)
-                                else len(source)
-                            )
-                            indent = " " * stmt.col_offset
+                            s1_end = _line_col_to_offset(line_starts, s1_end_line, suite[idx + 1].end_col_offset or 0)
+                            s1_line_end = line_starts[s1_end_line] if s1_end_line < len(line_starts) else len(source)
+                            indent = ' ' * stmt.col_offset
                             if plan.mutates_param_attr is not None:
-                                rest_names = [
-                                    n
-                                    for s in suite[idx + 2 :]
-                                    for n in collect_ast_nodes(s, ast.Name)
-                                    if n.id == probe_var
-                                ]
-                                if not rest_names:
-                                    replacements.append(
-                                        _SpanReplacement(s0_start, s1_end, f"{indent}{call_expr}")
-                                    )
+                                if not [n for s in suite[idx + 2:] for n in collect_ast_nodes(s, ast.Name) if n.id == probe_var]:
+                                    replacements.append(_SpanReplacement(s0_start, s1_end, f'{indent}{call_expr}'))
                                     handled_ref_ids.add(id(cls_ref))
                                     idx += 2
                                     continue
@@ -1412,34 +933,20 @@ def _collect_caller_rewrites(
                                 probe_read_nodes: list[tuple[ast.expr, str]] = []
                                 valid_uses = True
                                 read_in_first_tail_only = False
-                                for tail_offset, tail_stmt in enumerate(suite[idx + 2 :]):
+                                for tail_offset, tail_stmt in enumerate(suite[idx + 2:]):
                                     tail_assign = as_ast(tail_stmt, ast.Assign)
-                                    reassigned = (
-                                        tail_assign is not None
-                                        and len(tail_assign.targets) == 1
-                                        and name_id(tail_assign.targets[0]) == probe_var
-                                    )
-                                    scan_root: ast.AST = (
-                                        tail_assign.value
-                                        if (reassigned and tail_assign is not None)
-                                        else tail_stmt
-                                    )
+                                    reassigned = tail_assign is not None and len(tail_assign.targets) == 1 and (name_id(tail_assign.targets[0]) == probe_var)
+                                    scan_root: ast.AST = tail_assign.value if reassigned and tail_assign is not None else tail_stmt
                                     consumed_name_ids: set[int] = set()
                                     consumed_attr_ids: set[int] = set()
-                                    # Match zero-arg getter calls `probe.<getter>()`
                                     for call_node in collect_ast_nodes(scan_root, ast.Call):
                                         if call_node.args or call_node.keywords:
                                             continue
                                         func_attr = as_ast(call_node.func, ast.Attribute)
-                                        if (
-                                            func_attr is not None
-                                            and name_id(func_attr.value) == probe_var
-                                            and func_attr.attr in plan.getter_methods
-                                        ):
+                                        if func_attr is not None and name_id(func_attr.value) == probe_var and (func_attr.attr in plan.getter_methods):
                                             consumed_name_ids.add(id(func_attr.value))
                                             consumed_attr_ids.add(id(func_attr))
                                             probe_read_nodes.append((call_node, plan.result_attr))
-                                    # Match direct attribute reads `probe.<result_attr>`
                                     for attr in collect_ast_nodes(scan_root, ast.Attribute):
                                         if id(attr) in consumed_attr_ids:
                                             continue
@@ -1463,66 +970,34 @@ def _collect_caller_rewrites(
                                         break
                                 if valid_uses and probe_read_nodes:
                                     if len(plan.result_attrs) == 1:
-                                        # Direct single-use inline when `probe` is read exactly once in the
-                                        # immediately following statement (and no trailing comment on the deleted line)
-                                        can_inline_direct = (
-                                            len(probe_read_nodes) == 1
-                                            and read_in_first_tail_only
-                                            and "#" not in source[s0_start:s1_line_end]
-                                            and not is_ast(suite[idx + 2], ast.For)
-                                            and not is_ast(suite[idx + 2], ast.While)
-                                        )
-                                        if can_inline_direct:
+                                        if len(probe_read_nodes) == 1 and read_in_first_tail_only and ('#' not in source[s0_start:s1_line_end]) and (not is_ast(suite[idx + 2], ast.For)) and (not is_ast(suite[idx + 2], ast.While)):
                                             rspan = _node_span(line_starts, probe_read_nodes[0][0])
                                             if rspan is None:
                                                 return None
-                                            replacements.append(_SpanReplacement(s0_start, s1_line_end, ""))
+                                            replacements.append(_SpanReplacement(s0_start, s1_line_end, ''))
                                             replacements.append(_SpanReplacement(rspan[0], rspan[1], call_expr))
                                         else:
-                                            replacements.append(
-                                                _SpanReplacement(s0_start, s1_end, f"{indent}{probe_var} = {call_expr}")
-                                            )
+                                            replacements.append(_SpanReplacement(s0_start, s1_end, f'{indent}{probe_var} = {call_expr}'))
                                             for read_node, _ in probe_read_nodes:
                                                 rspan = _node_span(line_starts, read_node)
                                                 if rspan is None:
                                                     return None
-                                                replacements.append(
-                                                    _SpanReplacement(rspan[0], rspan[1], probe_var)
-                                                )
+                                                replacements.append(_SpanReplacement(rspan[0], rspan[1], probe_var))
                                     else:
-                                        # Multi-attr tuple unpack: `_p_a, _p_b = _helper(x, ...)`
                                         read_attrs = {a for _, a in probe_read_nodes}
-                                        lhs_parts = [
-                                            f"_{probe_var}_{a}" if a in read_attrs else "_"
-                                            for a in plan.result_attrs
-                                        ]
-                                        replacements.append(
-                                            _SpanReplacement(
-                                                s0_start,
-                                                s1_end,
-                                                f"{indent}{', '.join(lhs_parts)} = {call_expr}",
-                                            )
-                                        )
+                                        lhs_parts = [f'_{probe_var}_{a}' if a in read_attrs else '_' for a in plan.result_attrs]
+                                        replacements.append(_SpanReplacement(s0_start, s1_end, f"{indent}{', '.join(lhs_parts)} = {call_expr}"))
                                         for read_node, attr_name in probe_read_nodes:
                                             rspan = _node_span(line_starts, read_node)
                                             if rspan is None:
                                                 return None
-                                            replacements.append(
-                                                _SpanReplacement(
-                                                    rspan[0],
-                                                    rspan[1],
-                                                    f"_{probe_var}_{attr_name}",
-                                                )
-                                            )
+                                            replacements.append(_SpanReplacement(rspan[0], rspan[1], f'_{probe_var}_{attr_name}'))
                                     handled_ref_ids.add(id(cls_ref))
                                     idx += 2
                                     continue
                 pending.append(stmt)
                 idx += 1
-
-    if set(all_refs) != handled_ref_ids:
-        return None
-    return replacements
+    return None if set(all_refs) != handled_ref_ids else replacements
 
 
 def _prune_unused_shallow_probe_import(source: str) -> str:
@@ -1611,22 +1086,16 @@ def _insert_imports_text(
     return "".join(lines[:insert_idx]) + addition + "".join(lines[insert_idx:])
 
 
-def collapse_probes_in_source(
-    source: str,
-    target_names: frozenset[str] | None = None,
-    externally_referenced: frozenset[str] = frozenset(),
-) -> tuple[str, tuple[str, ...]]:
+def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=None, externally_referenced: frozenset[str]=frozenset()) -> tuple[str, tuple[str, ...]]:
     """Collapse all qualifying module-local AST probe classes in `source`.
 
     Returns `(new_source, collapsed_class_names)`. Re-parses after each collapse
     to guarantee zero overlapping spans and exact syntax validity.
     """
-
     current = source
     collapsed: list[str] = []
     needed_semantic: set[str] = set()
     needs_sd = False
-
     while True:
         tree = ast.parse(current)
         found_one = False
@@ -1647,23 +1116,15 @@ def collapse_probes_in_source(
             line_starts = _compute_line_starts(current)
             cls_start_line, cls_end_line = _class_line_bounds(cls_node)
             cls_start_off = _line_col_to_offset(line_starts, cls_start_line, 0)
-            cls_end_off = (
-                line_starts[cls_end_line]
-                if cls_end_line < len(line_starts)
-                else len(current)
-            )
-            cls_repl = f"{plan.helper_source}\n" if plan.helper_source else ""
+            cls_end_off = line_starts[cls_end_line] if cls_end_line < len(line_starts) else len(current)
+            cls_repl = f'{plan.helper_source}\n' if plan.helper_source else ''
             all_edits = [*rewrites, _SpanReplacement(cls_start_off, cls_end_off, cls_repl)]
             all_edits.sort(key=lambda e: (e.start_offset, e.end_offset), reverse=True)
-            overlaps = any(
-                all_edits[i].start_offset < all_edits[i + 1].end_offset
-                for i in range(len(all_edits) - 1)
-            )
-            if overlaps:
+            if any((all_edits[i].start_offset < all_edits[i + 1].end_offset for i in range(len(all_edits) - 1))):
                 continue
             updated = current
             for edit in all_edits:
-                updated = updated[: edit.start_offset] + edit.replacement + updated[edit.end_offset :]
+                updated = updated[:edit.start_offset] + edit.replacement + updated[edit.end_offset:]
             ast.parse(updated)
             current = updated
             collapsed.append(cls_node.name)
@@ -1673,74 +1134,38 @@ def collapse_probes_in_source(
             break
         if not found_one:
             break
-
     if not collapsed:
-        return source, ()
-
+        return (source, ())
     final_tree = ast.parse(current)
-    current = _insert_imports_text(
-        final_tree,
-        current,
-        frozenset(needed_semantic),
-        needs_sd,
-    )
+    current = _insert_imports_text(final_tree, current, frozenset(needed_semantic), needs_sd)
     current = _prune_unused_shallow_probe_import(current)
     ast.parse(current)
-    return current, tuple(collapsed)
+    return (current, tuple(collapsed))
 
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseShallowAstProbeOperation(RepositorySourceReprovedOperation):
     """Collapse a module-local `ShallowAstNodeProbe` or leaf `ast.NodeVisitor` class."""
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         qualname = self.target.qualname
-        if not qualname or "." in qualname:
-            raise NeedsInput(
-                "collapse-ast-probe requires a top-level class name",
-                NeededInput.OPERATION,
-            )
+        if not qualname or '.' in qualname:
+            raise NeedsInput('collapse-ast-probe requires a top-level class name', NeededInput.OPERATION)
         cls_obj = OverlapClass.require(snapshot, self.target)
         parsed_source = snapshot.parsed_module_for_source_path(source_path)
         descendants = snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)
         if descendants:
-            raise NeedsInput(
-                f"`{qualname}` has {len(descendants)} subclass(es); not a leaf probe.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{qualname}` has {len(descendants)} subclass(es); not a leaf probe.', NeededInput.PROOF)
         for mod in snapshot.parsed_modules:
             if mod.file_path == source_path:
                 continue
             if qualname in mod.source:
-                raise NeedsInput(
-                    f"`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).",
-                    NeededInput.PROOF,
-                )
-        updated, collapsed = collapse_probes_in_source(
-            parsed_source.source,
-            target_names=frozenset({qualname}),
-        )
+                raise NeedsInput(f'`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).', NeededInput.PROOF)
+        updated, collapsed = collapse_probes_in_source(parsed_source.source, target_names=frozenset({qualname}))
         if qualname not in collapsed or updated == parsed_source.source:
-            raise NeedsInput(
-                f"`{qualname}` does not match a provable collapsible AST probe pattern.",
-                NeededInput.PROOF,
-            )
-        line_count = len(parsed_source.source.splitlines())
-        return (
-            SourceSpanEdit(
-                file_path=source_path,
-                start_line=1,
-                end_line=line_count,
-                replacement=updated,
-                rationale=self.rationale_text(
-                    f"Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`."
-                ),
-            ),
-        )
+            raise NeedsInput(f'`{qualname}` does not match a provable collapsible AST probe pattern.', NeededInput.PROOF)
+        return (SourceSpanEdit(file_path=source_path, start_line=1, end_line=len(parsed_source.source.splitlines()), replacement=updated, rationale=self.rationale_text(f'Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`.')),)
 
 
 __all__ = [

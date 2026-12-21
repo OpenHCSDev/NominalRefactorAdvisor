@@ -1,39 +1,21 @@
 """Detector for type-erased `object`/`Any` parameters immediately narrowed by `assert isinstance`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    IssueDetector,
-    ShallowMethodVisitor,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjection, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.type_erased_parameter import _function_erased_parameters, _is_dunder_name, _leading_narrowing_asserts
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -50,22 +32,10 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
 
 
-@dataclass(frozen=True)
-class CompactTypeErasedParamSite(RestatingSite):
-    """Per-module compact projection of one erased param narrowed at entry by `assert isinstance`."""
-
-    module_name: str
-    param_name: str
-    annotation_name: str
-    assert_line: int
-    asserted_type_source: str
+CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class CompactTypeErasedParamModule(RestatingSiteModule):
-    """All erased-parameter narrowing sites collected from one module."""
-
-    sites: tuple[CompactTypeErasedParamSite, ...]
+CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _annotation_name_probe(node: ast.AST):
@@ -207,98 +177,35 @@ class TypeErasedParameterDetector(
                 )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        param_modules = TypeErasedParameterProjectionFamily.modules_in(
-            projections_by_family
-        )
-        if not any(mod.sites for mod in param_modules):
-            return []
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
-        class_index = CompactClassFamilyIndex.require(context)
-        return self._findings_from_param_modules(
-            param_modules, class_projections, class_index
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        param_modules = TypeErasedParameterProjectionFamily.modules_in(projections_by_family)
+        return [] if not any((mod.sites for mod in param_modules)) else self._findings_from_param_modules(param_modules, CompactModuleClassProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         target_modules = [module for module in modules if includes_path(module.path)]
         if not target_modules:
             return []
-        param_modules = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(
-                module, TypeErasedParameterProjectionFamily
-            )
-        )
-        if not any(mod.sites for mod in param_modules):
+        param_modules = tuple((projection for module in target_modules for projection in collect_family_items(module, TypeErasedParameterProjectionFamily)))
+        if not any((mod.sites for mod in param_modules)):
             return []
-        class_projections = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(
-                module, CompactModuleClassProjectionFamily
-            )
-        )
+        class_projections = tuple((projection for module in target_modules for projection in collect_family_items(module, CompactModuleClassProjectionFamily)))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        findings = self._findings_from_param_modules(
-            param_modules, class_projections, class_index
-        )
-        return self._normalize_findings(findings, config)
+        return self._normalize_findings(self._findings_from_param_modules(param_modules, class_projections, class_index), config)
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "type-erased parameter synthesis needs source context and signature/assert locations",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('type-erased parameter synthesis needs source context and signature/assert locations', (NeededInput.PROOF,))
         param_loc = finding.evidence[0]
         assert_loc = finding.evidence[1]
         file_path = param_loc.file_path
-        param_name = param_loc.symbol.rsplit(".", 1)[-1]
+        param_name = param_loc.symbol.rsplit('.', 1)[-1]
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            param_loc.line,
-            assert_loc.line,
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, param_loc.line, assert_loc.line)
+        target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         try:
-            proof = TightenTypeErasedParameterProof.proved(
-                snapshot,
-                target,
-                param_name,
-                assert_loc.line,
-            )
-            operation = TightenTypeErasedParameterOperation(
-                target=target,
-                param_name=param_name,
-                assert_line=assert_loc.line,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
-            return self.executable_evaluation(recipe)
+            proof = TightenTypeErasedParameterProof.proved(snapshot, target, param_name, assert_loc.line)
+            operation = TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line)
+            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
         except ValueError as error:
             return self.stopped_evaluation(error)
 

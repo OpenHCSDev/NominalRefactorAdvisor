@@ -8,6 +8,7 @@ orthogonal mixins composed via multiple inheritance at the owner.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -16,26 +17,11 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.class_body import ClassBodyDeclarationIdentity
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.compound_classitis import find_cartesian_seed_clusters
-from nominal_refactor_advisor.class_overlap import (
-    ClassOverlapCandidate,
-    ClassOverlapVerdicts,
-    top_subpackage,
-)
+from nominal_refactor_advisor.class_overlap import ClassOverlapCandidate, ClassOverlapVerdicts, top_subpackage
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.models import (
-    DeclaredBasePickMetrics,
-    DefaultBasePickSpec,
-    FindingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import DeclaredBasePickMetrics, DefaultBasePickSpec, FindingMetrics, RefactorFinding
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
-from nominal_refactor_advisor.relation_factorization import (
-    ExactSearchLimitExceeded,
-    ExactSearchLimits,
-    RequiredRelation,
-    RequiredRelationPair,
-    factor_laminar_relation,
-)
+from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExceeded, ExactSearchLimits, RequiredRelation, RequiredRelationPair, factor_laminar_relation
 from nominal_refactor_advisor.source_location import SourceLocation
 
 _EXACT_GAP_MAX_BUNDLES = 8
@@ -45,100 +31,13 @@ _MAX_METHOD_HOLDERS = 32
 _FRAMEWORK_ROOT_SUBPACKAGE_SPAN = 4
 
 
-@dataclass(frozen=True, kw_only=True)
-class CrossingGapCertificate:
-    """Certified single-parent ancestry gap for a crossing set of capability axes."""
-
-    crossing_pair_count: int
-    single_parent_gap: int
-    gap_is_exact: bool
+CrossingGapCertificate = declare_record('CrossingGapCertificate', [('crossing_pair_count', 'int'), ('single_parent_gap', 'int'), ('gap_is_exact', 'bool')], kw_only=True)
 
 
-@dataclass(frozen=True)
-class ProductCapabilityBundle(DataclassJsonReport):
-    """One cohesive capability bundle: declarations sharing the exact same declaring classes."""
-
-    classes: tuple[str, ...]
-    members: tuple[str, ...]
-    has_method: bool
-
-    @property
-    def restated_pairs(self) -> int:
-        return len(self.classes) * len(self.members)
+ProductCapabilityBundle = declare_record('ProductCapabilityBundle', [('classes', 'tuple[str, ...]'), ('members', 'tuple[str, ...]'), ('has_method', 'bool')], _bases=(DataclassJsonReport,), namespace={'restated_pairs': property(lambda self: len(self.classes) * len(self.members))})
 
 
-@dataclass(frozen=True)
-class ProductFactorizationMetrics(DeclaredBasePickMetrics, CrossingGapCertificate):
-    """Structured graph-optimization certificate for a crossing capability component."""
-
-    classes: tuple[str, ...]
-    bundles: tuple[ProductCapabilityBundle, ...]
-    product_rows: int
-    product_cols: int
-    restated_declaration_pairs: int
-    shared_base_symbols: tuple[str, ...] = ()
-
-    @property
-    def has_cartesian_grid(self) -> bool:
-        return self.product_rows >= 2 and self.product_cols >= 2
-
-    def base_pick_owner_name(
-        self, evidence: tuple[SourceLocation, ...]
-    ) -> str | None:
-        if self.shared_base_symbols:
-            return self.shared_base_symbols[0].rpartition(".")[-1]
-        if self.classes:
-            return self.classes[0].rpartition(".")[-1]
-        return evidence[0].subject_symbol if evidence else None
-
-    def base_pick_owner_label(self) -> str:
-        return "crossing product family"
-
-    def default_base_pick_spec(
-        self,
-        evidence: tuple[SourceLocation, ...],
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del evidence, used_names
-        # Naming orthogonal domain mixins is always an explicit picker decision;
-        # never auto-synthesize attribute-concatenated or numbered mixin names.
-        return None
-
-    def finding_identity(
-        self,
-        summary: str,
-        evidence: tuple[SourceLocation, ...],
-    ) -> tuple[str, ...]:
-        del summary, evidence
-        return (
-            "manual_product_enumeration",
-            *sorted(self.classes),
-        )
-
-    def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
-        return (finding.detector_id, *sorted(self.classes))
-
-    def regressed_against(self, base: FindingMetrics) -> bool:
-        return base.has_fewer_sites_than(self.restated_declaration_pairs)
-
-    def has_fewer_sites_than(self, head_site_count: int) -> bool:
-        return self.restated_declaration_pairs < head_site_count
-
-    def product_factorization_bundles(
-        self,
-    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...]:
-        return tuple(
-            (bundle.classes, bundle.members, bundle.has_method)
-            for bundle in self.bundles
-        )
-
-    def product_factorization_family_base(self) -> str:
-        if self.shared_base_symbols:
-            return self.shared_base_symbols[0]
-        return self.classes[0] if self.classes else ""
-
-    def plan_class_names(self) -> tuple[str, ...]:
-        return tuple(sorted({sym.rpartition(".")[-1] for sym in self.classes}))
+ProductFactorizationMetrics = declare_record('ProductFactorizationMetrics', [('classes', 'tuple[str, ...]'), ('bundles', 'tuple[ProductCapabilityBundle, ...]'), ('product_rows', 'int'), ('product_cols', 'int'), ('restated_declaration_pairs', 'int'), ('shared_base_symbols', 'tuple[str, ...]', ())], _bases=(DeclaredBasePickMetrics, CrossingGapCertificate), namespace={'has_cartesian_grid': property(lambda self: self.product_rows >= 2 and self.product_cols >= 2), 'base_pick_owner_name': lambda self, evidence: self.shared_base_symbols[0].rpartition('.')[-1] if self.shared_base_symbols else self.classes[0].rpartition('.')[-1] if self.classes else evidence[0].subject_symbol if evidence else None, 'base_pick_owner_label': lambda self: 'crossing product family', 'default_base_pick_spec': lambda self, evidence, used_names: None, 'finding_identity': lambda self, summary, evidence: ('manual_product_enumeration', *sorted(self.classes)), 'diff_delta_key': lambda self, finding: (finding.detector_id, *sorted(self.classes)), 'regressed_against': lambda self, base: base.has_fewer_sites_than(self.restated_declaration_pairs), 'has_fewer_sites_than': lambda self, head_site_count: self.restated_declaration_pairs < head_site_count, 'product_factorization_bundles': lambda self: tuple(((bundle.classes, bundle.members, bundle.has_method) for bundle in self.bundles)), 'product_factorization_family_base': lambda self: self.shared_base_symbols[0] if self.shared_base_symbols else self.classes[0] if self.classes else '', 'plan_class_names': lambda self: tuple(sorted({sym.rpartition('.')[-1] for sym in self.classes}))})
 
 
 @dataclass(frozen=True)
@@ -360,37 +259,16 @@ def _find_cartesian_grid(
     return best_dims
 
 
-def _single_parent_gap(
-    bundles: Sequence[ProductCapabilityBundle],
-    crossing_extents: Sequence[tuple[frozenset[str], frozenset[str]]],
-) -> tuple[int, bool]:
+def _single_parent_gap(bundles: Sequence[ProductCapabilityBundle], crossing_extents: Sequence[tuple[frozenset[str], frozenset[str]]]) -> tuple[int, bool]:
     classes = sorted({cls for bundle in bundles for cls in bundle.classes})
-    if (
-        len(bundles) <= _EXACT_GAP_MAX_BUNDLES
-        and len(classes) <= _EXACT_GAP_MAX_CLASSES
-    ):
-        bundle_keys = tuple(f"bundle_{idx}" for idx in range(len(bundles)))
-        pairs = tuple(
-            RequiredRelationPair(
-                implementation_key=bundle_keys[idx],
-                consumer=cls,
-            )
-            for idx, bundle in enumerate(bundles)
-            for cls in bundle.classes
-        )
+    if len(bundles) <= _EXACT_GAP_MAX_BUNDLES and len(classes) <= _EXACT_GAP_MAX_CLASSES:
+        bundle_keys = tuple((f'bundle_{idx}' for idx in range(len(bundles))))
+        pairs = tuple((RequiredRelationPair(implementation_key=bundle_keys[idx], consumer=cls) for idx, bundle in enumerate(bundles) for cls in bundle.classes))
         try:
-            repair = factor_laminar_relation(
-                RequiredRelation.from_pairs(bundle_keys, classes, pairs),
-                limits=_EXACT_GAP_LIMITS,
-            )
-            return len(repair.residual.pairs), True
+            return (len(factor_laminar_relation(RequiredRelation.from_pairs(bundle_keys, classes, pairs), limits=_EXACT_GAP_LIMITS).residual.pairs), True)
         except ExactSearchLimitExceeded:
             pass
-    lower_bound = max(
-        min(len(left - right), len(right - left), len(left & right))
-        for left, right in crossing_extents
-    )
-    return lower_bound, False
+    return (max((min(len(left - right), len(right - left), len(left & right)) for left, right in crossing_extents)), False)
 
 
 def certify_crossing_gap(

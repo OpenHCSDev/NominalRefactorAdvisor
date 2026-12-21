@@ -16,6 +16,7 @@ first leaves the upper flat module and the new one importing each other.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -24,21 +25,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
-from nominal_refactor_advisor.ast_tools import (
-    CompactModuleIdentity,
-    DomainSourcePathPolicy,
-    ParsedModule,
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, DomainSourcePathPolicy, ParsedModule, PythonSourcePathDiscovery, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -46,12 +38,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import PackageDestinationMetrics
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.refactors.module_move import (
-    BatchModuleMove,
-    DissolveModuleOperation,
-    RelocateSymbolsToModuleOperation,
-    RelocateSymbolsToNewModuleOperation,
-)
+from nominal_refactor_advisor.refactors.module_move import BatchModuleMove, DissolveModuleOperation, RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
 
 _ROW = re.compile(r"^\s*\|\s*`(?P<package>[A-Za-z_][\w./]*)`\s*\|(?P<owners>[^|]*)\|")
 _MODULE_FILE = re.compile(r"`(?P<name>[A-Za-z_]\w*)\.py`")
@@ -124,21 +111,10 @@ class DestinationTable:
 
         return any(row.owner_words() for row in self.rows)
 
-    def module_headers(
-        self,
-        modules: Sequence[ParsedModule],
-        class_headers: Callable[
-            [Sequence[ParsedModule]], Sequence[CompactModuleClassHeader]
-        ],
-    ) -> Sequence[CompactModuleIdentity]:
+    def module_headers(self, modules: Sequence[ParsedModule], class_headers: Callable[[Sequence[ParsedModule]], Sequence[CompactModuleClassHeader]]) -> Sequence[CompactModuleIdentity]:
         """What resolving the table reads of each module: its class headers when a
-        row names classes, else its name and path, which no cached payload holds."""
-
-        if self.reads_classes:
-            return class_headers(modules)
-        return tuple(
-            CompactModuleIdentity(module.module_name, module.file_path) for module in modules
-        )
+            row names classes, else its name and path, which no cached payload holds."""
+        return class_headers(modules) if self.reads_classes else tuple((CompactModuleIdentity(module.module_name, module.file_path) for module in modules))
 
     @staticmethod
     def class_declarations(
@@ -154,16 +130,11 @@ class DestinationTable:
                     declaring.setdefault(declared.qualname, []).append((package, module))
         return declaring
 
-    def scan_domain(
-        self, policy: PythonSourcePathPolicy, roots: tuple[Path, ...]
-    ) -> PythonSourcePathPolicy:
+    def scan_domain(self, policy: PythonSourcePathPolicy, roots: tuple[Path, ...]) -> PythonSourcePathPolicy:
         """The files a move by this table can read, found from raw text before
-        anything parses: `TableDomain`. A table with no rows moves nothing, and its
-        scan keeps every file."""
-
-        if not self.rows:
-            return policy
-        return TableDomain(self, policy, roots).policy()
+            anything parses: `TableDomain`. A table with no rows moves nothing, and its
+            scan keeps every file."""
+        return policy if not self.rows else TableDomain(self, policy, roots).policy()
 
     def destinations(
         self, modules: Iterable[CompactModuleIdentity]
@@ -239,43 +210,20 @@ class DestinationTable:
 
         return "/".join(module.module_name.split(".")[1:-1])
 
-    def root_destinations(
-        self,
-        flat_modules: tuple[CompactModuleClassHeader, ...],
-        root_modules: tuple[CompactModuleClassHeader, ...],
-    ) -> tuple[FlatModuleDestination, ...]:
+    def root_destinations(self, flat_modules: tuple[CompactModuleClassHeader, ...], root_modules: tuple[CompactModuleClassHeader, ...]) -> tuple[FlatModuleDestination, ...]:
         """A class names the flat module declaring it, or, once relocated into
-        its row's package, the flat module of the same name it left behind. A
-        row's flat modules sit in its package's parent or a package above it,
-        nearest first; a module a row names by file that sits outside all of
-        them, and is not at its destination already, is refused by name."""
-
-        by_level = {
-            (self.level_of(module), PurePosixPath(module.file_path).stem): module
-            for module in flat_modules
-        }
+            its row's package, the flat module of the same name it left behind. A
+            row's flat modules sit in its package's parent or a package above it,
+            nearest first; a module a row names by file that sits outside all of
+            them, and is not at its destination already, is refused by name."""
+        by_level = {(self.level_of(module), PurePosixPath(module.file_path).stem): module for module in flat_modules}
         flat_paths = {module.file_path for module in flat_modules}
 
         def flat(row: DestinationRow, name: str) -> CompactModuleClassHeader | None:
-            for level in self.ancestors(row.package):
-                if (level, name) in by_level:
-                    return by_level[(level, name)]
-            return None
-
+            return next((by_level[level, name] for level in self.ancestors(row.package) if (level, name) in by_level), None)
         declaring = self.class_declarations(root_modules) if self.reads_classes else {}
-        packaged = {
-            ".".join(module.module_name.split(".")[1:]).replace(".", "/")
-            for module in root_modules
-        }
-        # A module of a row's name outside the row's levels is one the row cannot
-        # place; a name found nowhere was dissolved by an earlier stage.
-        stray = {
-            PurePosixPath(module.file_path).stem: (
-                ".".join(module.module_name.split(".")[1:]).replace(".", "/") + ".py"
-            )
-            for module in root_modules
-            if module.file_path not in flat_paths
-        }
+        packaged = {'.'.join(module.module_name.split('.')[1:]).replace('.', '/') for module in root_modules}
+        stray = {PurePosixPath(module.file_path).stem: '.'.join(module.module_name.split('.')[1:]).replace('.', '/') + '.py' for module in root_modules if module.file_path not in flat_paths}
         chosen: dict[str, str] = {}
         unplaced: list[str] = []
         for row in self.rows:
@@ -283,32 +231,21 @@ class DestinationTable:
                 if (module := flat(row, name)) is not None:
                     chosen.setdefault(module.file_path, destination)
                 elif destination not in packaged and (elsewhere := stray.get(name)):
-                    levels = " or ".join(
-                        f"`{level}`" if level else "the root" for level in self.ancestors(row.package)
-                    )
-                    unplaced.append(
-                        f"`{row.package}` names `{name}`, but `{elsewhere}` sits outside "
-                        f"{levels}, where the row reads its flat modules"
-                    )
-            packages = {level.replace("/", ".") for level in self.ancestors(row.package)}
-            packages.add(row.package.replace("/", "."))
+                    levels = ' or '.join((f'`{level}`' if level else 'the root' for level in self.ancestors(row.package)))
+                    unplaced.append(f'`{row.package}` names `{name}`, but `{elsewhere}` sits outside {levels}, where the row reads its flat modules')
+            packages = {level.replace('/', '.') for level in self.ancestors(row.package)}
+            packages.add(row.package.replace('/', '.'))
             for word in sorted(row.owner_words()):
-                owners = [
-                    module for package, module in declaring.get(word, ()) if package in packages
-                ]
+                owners = [module for package, module in declaring.get(word, ()) if package in packages]
                 if len(owners) != 1:
                     continue
                 stem = PurePosixPath(owners[0].file_path).stem
                 shell = owners[0] if owners[0].file_path in flat_paths else flat(row, stem)
                 if shell is not None:
-                    chosen.setdefault(shell.file_path, f"{row.package}/{stem}")
+                    chosen.setdefault(shell.file_path, f'{row.package}/{stem}')
         if unplaced:
-            raise ValueError("the table names modules NRA cannot place: " + "; ".join(unplaced))
-        declared = {
-            name: destination
-            for row in self.rows
-            for name, destination in row.module_destinations()
-        }
+            raise ValueError('the table names modules NRA cannot place: ' + '; '.join(unplaced))
+        declared = {name: destination for row in self.rows for name, destination in row.module_destinations()}
         merge_sources: set[str] = set()
         for row in self.rows:
             for name, target in row.module_merges():
@@ -320,26 +257,11 @@ class DestinationTable:
                 elif declared.get(target) in packaged:
                     chosen[source.file_path] = declared[target]
         level_by_path = {module.file_path: self.level_of(module) for module in flat_modules}
-        destination_paths = {
-            source_path: (
-                PurePosixPath(source_path).parents[len(PurePosixPath(level_by_path[source_path]).parts)]
-                / f"{destination}.py"
-            ).as_posix()
-            for source_path, destination in chosen.items()
-        }
+        destination_paths = {source_path: (PurePosixPath(source_path).parents[len(PurePosixPath(level_by_path[source_path]).parts)] / f'{destination}.py').as_posix() for source_path, destination in chosen.items()}
         cluster = tuple(sorted(chosen))
-        cluster_destinations = tuple(destination_paths[path] for path in cluster)
-        cluster_merge_sources = tuple(path for path in cluster if path in merge_sources)
-        return tuple(
-            FlatModuleDestination(
-                source_path=source_path,
-                destination_path=destination_paths[source_path],
-                cluster_paths=cluster,
-                cluster_destination_paths=cluster_destinations,
-                cluster_merge_source_paths=cluster_merge_sources,
-            )
-            for source_path in cluster
-        )
+        cluster_destinations = tuple((destination_paths[path] for path in cluster))
+        cluster_merge_sources = tuple((path for path in cluster if path in merge_sources))
+        return tuple((FlatModuleDestination(source_path=source_path, destination_path=destination_paths[source_path], cluster_paths=cluster, cluster_destination_paths=cluster_destinations, cluster_merge_source_paths=cluster_merge_sources) for source_path in cluster))
 
 
 @dataclass(frozen=True)
@@ -471,23 +393,13 @@ class TableDomain:
         return ()
 
     @staticmethod
-    def imported_module_names(
-        identity: PythonModulePathIdentity, node: ast.AST
-    ) -> tuple[str, ...]:
+    def imported_module_names(identity: PythonModulePathIdentity, node: ast.AST) -> tuple[str, ...]:
         match node:
             case ast.Import(names=aliases):
-                return tuple(
-                    ".".join(alias.name.split(".")[:end])
-                    for alias in aliases
-                    for end in range(1, alias.name.count(".") + 2)
-                )
+                return tuple(('.'.join(alias.name.split('.')[:end]) for alias in aliases for end in range(1, alias.name.count('.') + 2)))
             case ast.ImportFrom(module=module, level=level, names=aliases):
-                resolved = identity.resolve_import_from_module(
-                    imported_module=module, level=level
-                )
-                if resolved is None:
-                    return ()
-                return (resolved, *(f"{resolved}.{alias.name}" for alias in aliases))
+                resolved = identity.resolve_import_from_module(imported_module=module, level=level)
+                return () if resolved is None else (resolved, *(f'{resolved}.{alias.name}' for alias in aliases))
         return ()
 
     @cached_property
@@ -504,31 +416,11 @@ class TableDomain:
         )
 
     def policy(self) -> DomainSourcePathPolicy:
-        stems = tuple(seed.stem.encode() for seed in self.seeds)
-        spellers = frozenset(
-            path for path, text in self.candidates.items() if any(stem in text for stem in stems)
-        )
-        return DomainSourcePathPolicy(
-            include_tests=self.policy_base.include_tests,
-            admitted=spellers | self.import_closure | self.packages,
-        )
+        stems = tuple((seed.stem.encode() for seed in self.seeds))
+        return DomainSourcePathPolicy(include_tests=self.policy_base.include_tests, admitted=frozenset((path for path, text in self.candidates.items() if any((stem in text for stem in stems)))) | self.import_closure | self.packages)
 
 
-@dataclass(frozen=True)
-class FlatModuleDestination:
-    source_path: str
-    destination_path: str
-    cluster_paths: tuple[str, ...]
-    cluster_destination_paths: tuple[str, ...]
-    cluster_merge_source_paths: tuple[str, ...]
-
-    def metrics(self) -> PackageDestinationMetrics:
-        return PackageDestinationMetrics(
-            destination_path=self.destination_path,
-            cluster_paths=self.cluster_paths,
-            cluster_destination_paths=self.cluster_destination_paths,
-            cluster_merge_source_paths=self.cluster_merge_source_paths,
-        )
+FlatModuleDestination = declare_record('FlatModuleDestination', [('source_path', 'str'), ('destination_path', 'str'), ('cluster_paths', 'tuple[str, ...]'), ('cluster_destination_paths', 'tuple[str, ...]'), ('cluster_merge_source_paths', 'tuple[str, ...]')], namespace={'metrics': lambda self: PackageDestinationMetrics(destination_path=self.destination_path, cluster_paths=self.cluster_paths, cluster_destination_paths=self.cluster_destination_paths, cluster_merge_source_paths=self.cluster_merge_source_paths)})
 
 
 @dataclass(frozen=True)
@@ -611,18 +503,10 @@ class ClusterLayers:
             for path in self.present_paths
         }
 
-    def _edges(
-        self, path: str, statements: Callable[[ParsedModule], Iterable[ast.stmt]]
-    ) -> frozenset[str]:
+    def _edges(self, path: str, statements: Callable[[ParsedModule], Iterable[ast.stmt]]) -> frozenset[str]:
         graph = self.context.module_import_graph
         source_file = graph.source_file_for_path(path)
-        if source_file is None:
-            return frozenset()
-        return frozenset(
-            edge
-            for node in statements(self.context.parsed_module_for_source_path(path))
-            for edge in graph.statement_edges(source_file, node)
-        )
+        return frozenset() if source_file is None else frozenset((edge for node in statements(self.context.parsed_module_for_source_path(path)) for edge in graph.statement_edges(source_file, node)))
 
     def joins(self, path: str, other: str) -> bool:
         """Whether `path`'s code moves into the module `other` moves to."""
@@ -630,8 +514,7 @@ class ClusterLayers:
         return self.destinations[path] == self.destinations[other]
 
     def imports(self, importer: str, imported: str) -> bool:
-        module_name = self.context.module_import_graph.module_name_for_file_path(imported)
-        return module_name in self.imported_module_names(importer)
+        return self.context.module_import_graph.module_name_for_file_path(imported) in self.imported_module_names(importer)
 
     def upper_importers(self, path: str) -> tuple[str, ...]:
         """Flat modules of the cluster that still declare names, import `path`
@@ -761,20 +644,17 @@ class ClusterLayers:
     @cached_property
     def batch_candidates(self) -> tuple[str, ...]:
         """The modules that could relocate together in one stage: every present
-        module while each still declares names, keeps a module of its own and
-        moves into a destination of its own, less the ones `batch_exclusions`
-        names. Each move then derives from the same starting state and names its
-        peers' new homes (`BatchModuleMove`). Fewer than two, or a shared
-        destination, moves one module per stage."""
-
-        declaring = tuple(path for path in self.live_paths if not self.emptied(path))
+            module while each still declares names, keeps a module of its own and
+            moves into a destination of its own, less the ones `batch_exclusions`
+            names. Each move then derives from the same starting state and names its
+            peers' new homes (`BatchModuleMove`). Fewer than two, or a shared
+            destination, moves one module per stage."""
+        declaring = tuple((path for path in self.live_paths if not self.emptied(path)))
         if len(declaring) != len(self.live_paths):
             return ()
-        candidates = tuple(path for path in declaring if path not in self.batch_exclusions)
+        candidates = tuple((path for path in declaring if path not in self.batch_exclusions))
         destinations = [self.destinations[path] for path in candidates]
-        if len(candidates) < 2 or len(set(destinations)) != len(destinations):
-            return ()
-        return candidates
+        return () if len(candidates) < 2 or len(set(destinations)) != len(destinations) else candidates
 
     @cached_property
     def batch_exclusions(self) -> dict[str, str]:
@@ -914,14 +794,9 @@ class ClusterLayers:
     @cached_property
     def next_path(self) -> str | None:
         """The one module that moves next: an emptied module dissolves before
-        anything else relocates; otherwise the first top-layer module by path
-        whose destination it can move into."""
-
-        if self.dissolving_paths:
-            return self.dissolving_paths[0]
-        return next(
-            (path for path in self.tops if path not in self.top_refusals), None
-        )
+            anything else relocates; otherwise the first top-layer module by path
+            whose destination it can move into."""
+        return self.dissolving_paths[0] if self.dissolving_paths else next((path for path in self.tops if path not in self.top_refusals), None)
 
     @cached_property
     def tops(self) -> tuple[str, ...]:

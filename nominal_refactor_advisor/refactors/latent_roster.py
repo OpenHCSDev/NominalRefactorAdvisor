@@ -9,6 +9,7 @@ and prune any now-unused imports of the listed subclasses.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 
 import ast
@@ -19,26 +20,15 @@ from typing import ClassVar
 
 from metaclass_registry.core import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import (
-    REGISTERED_TYPE_LINEAGE,
-    SharedRegistryRootBase,
-    statements_without_docstring,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
+from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, SharedRegistryRootBase, statements_without_docstring
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by
 from nominal_refactor_advisor.source_location import SourceLineReference
@@ -146,27 +136,15 @@ class _LatentRosterContainer(
 
     @classmethod
     def for_call_name(cls, name: str) -> type[_LatentRosterContainer] | None:
-        for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(
-            cls, registry_base=_LatentRosterContainer
-        ):
-            if member.builtin_type().__name__ == name:
-                return member
-        return None
+        return next((member for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=_LatentRosterContainer) if member.builtin_type().__name__ == name), None)
 
     @classmethod
     def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
-        del is_already_tuple
-        return f"{cls.builtin_type().__name__}({tuple_expr})"
+        return f'{cls.builtin_type().__name__}({tuple_expr})'
 
     @classmethod
-    def require_order_soundness(
-        cls,
-        roster_name: str,
-        base: ResolvedClassTarget,
-        concrete: Sequence[CompactIndexedClass],
-        element_symbols: Sequence[str],
-    ) -> None:
-        del roster_name, base, concrete, element_symbols
+    def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
+        pass
 
 
 class _OrderedRosterContainer(_LatentRosterContainer):
@@ -192,32 +170,16 @@ class _OrderedRosterContainer(_LatentRosterContainer):
             )
 
 
-class _TupleRosterContainer(_OrderedRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return tuple
-
-    @classmethod
-    def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:
-        return tuple_expr if is_already_tuple else f"tuple({tuple_expr})"
+_TupleRosterContainer = declare_member('_TupleRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: tuple), wrap=classmethod(lambda cls, tuple_expr, *, is_already_tuple: tuple_expr if is_already_tuple else f'tuple({tuple_expr})'))
 
 
-class _ListRosterContainer(_OrderedRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return list
+_ListRosterContainer = declare_member('_ListRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: list))
 
 
-class _SetRosterContainer(_LatentRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return set
+_SetRosterContainer = declare_member('_SetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: set))
 
 
-class _FrozensetRosterContainer(_LatentRosterContainer):
-    @classmethod
-    def builtin_type(cls) -> type[object]:
-        return frozenset
+_FrozensetRosterContainer = declare_member('_FrozensetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: frozenset))
 
 
 def _extract_container_elements(
@@ -509,23 +471,10 @@ class LatentRosterDerivationProof:
             f"`{self.replacement_expr}` instead of hand-listing subclasses."
         )
 
-    def edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.roster_file_path])
         start, end = geometry.required_node_offsets(self.value_node)
-        value_edit = geometry.nominal_edit(
-            file_path=self.roster_file_path,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=self.replacement_expr,
-                ),
-            ),
-            rationale=rationale,
-        )
-        return (value_edit, *self.import_edits)
+        return (geometry.nominal_edit(file_path=self.roster_file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -10,16 +10,8 @@ from pathlib import Path
 
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import (
-    _suggest_close_names,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
-from nominal_refactor_advisor.source_identity import (
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-    SourceRoot,
-)
+from nominal_refactor_advisor.query_records import _suggest_close_names, matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
 
 _MIN_FILES_FOR_FAST_ABSENT = 32
 _MAX_EXTERNAL_FILES = 250
@@ -141,24 +133,15 @@ class _ImportFilter(ABC):
 
 class _AllImportsFilter(_ImportFilter):
     def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]:
-        del names_blob
-        return True, self
+        return (True, self)
 
     def allows_plain_import(self, root_mod: str, alias: str) -> bool:
-        del root_mod, alias
         return True
 
     def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter:
-        del base_idents
         return self
 
-    def mark_visited(
-        self,
-        mod_name: str,
-        visited_all: set[str],
-        visited_names: dict[str, set[str]],
-    ) -> bool:
-        del visited_names
+    def mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
         if mod_name in visited_all:
             return False
         visited_all.add(mod_name)
@@ -170,30 +153,25 @@ class _NamedImportsFilter(_ImportFilter):
     names: frozenset[str]
 
     def match_from_import(self, names_blob: str) -> tuple[bool, _ImportFilter]:
-        if "*" in names_blob:
-            return True, _ALL_IMPORTS
+        if '*' in names_blob:
+            return (True, _ALL_IMPORTS)
         if not self.names:
-            return False, self
+            return (False, self)
         matched: set[str] = set()
-        for part in names_blob.strip("() \t\r\n").split(","):
+        for part in names_blob.strip('() \t\r\n').split(','):
             tokens = part.strip().split()
             if not tokens:
                 continue
             orig = tokens[0]
-            alias = tokens[2] if len(tokens) >= 3 and tokens[1] == "as" else orig
-            if alias in self.names or orig in self.names:
+            if (tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else orig) in self.names or orig in self.names:
                 matched.add(orig)
-        if not matched:
-            return False, self
-        return True, _NamedImportsFilter(frozenset(matched))
+        return (False, self) if not matched else (True, _NamedImportsFilter(frozenset(matched)))
 
     def allows_plain_import(self, root_mod: str, alias: str) -> bool:
         return alias in self.names or root_mod in self.names
 
     def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter:
-        if not base_idents:
-            return self
-        return _NamedImportsFilter(self.names | base_idents)
+        return self if not base_idents else _NamedImportsFilter(self.names | base_idents)
 
     def mark_visited(
         self,
@@ -214,34 +192,27 @@ _ALL_IMPORTS = _AllImportsFilter()
 _EMPTY_NAMED_IMPORTS = _NamedImportsFilter(frozenset())
 
 
-def _extract_relevant_imports(
-    raw: bytes,
-    active_filter: _ImportFilter,
-    context: _ImportResolutionContext,
-) -> list[tuple[str, _ImportFilter]]:
-    effective_filter = active_filter.with_base_identifiers(
-        _extract_class_base_identifiers(raw)
-    )
+def _extract_relevant_imports(raw: bytes, active_filter: _ImportFilter, context: _ImportResolutionContext) -> list[tuple[str, _ImportFilter]]:
+    effective_filter = active_filter.with_base_identifiers(_extract_class_base_identifiers(raw))
     results: list[tuple[str, _ImportFilter]] = []
     for match in _FROM_IMPORT_RE.finditer(raw):
-        raw_mod = match.group(1).decode("ascii", errors="ignore")
+        raw_mod = match.group(1).decode('ascii', errors='ignore')
         resolved = context.resolve(raw_mod)
         if not resolved:
             continue
-        names_blob = match.group(2).decode("ascii", errors="ignore")
+        names_blob = match.group(2).decode('ascii', errors='ignore')
         matched, next_filter = effective_filter.match_from_import(names_blob)
         if matched:
             results.append((resolved, next_filter))
     for match in _PLAIN_IMPORT_RE.finditer(raw):
-        clause = match.group(1).decode("ascii", errors="ignore")
-        for part in clause.split(","):
+        clause = match.group(1).decode('ascii', errors='ignore')
+        for part in clause.split(','):
             tokens = part.strip().split()
             if not tokens:
                 continue
             mod_name = tokens[0]
-            root_mod = mod_name.split(".", 1)[0]
-            alias = tokens[2] if len(tokens) >= 3 and tokens[1] == "as" else root_mod
-            if effective_filter.allows_plain_import(root_mod, alias):
+            root_mod = mod_name.split('.', 1)[0]
+            if effective_filter.allows_plain_import(root_mod, tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else root_mod):
                 results.append((mod_name, _ALL_IMPORTS))
     return results
 
@@ -305,24 +276,9 @@ class FastAbsentScope:
             f" + vendored {', '.join(vendored)}" if vendored else ""
         )
 
-    def build_not_found_batch(
-        self,
-        subject_kind: str,
-        targets: Sequence[str],
-        candidates: set[str],
-    ) -> QueryResult:
-        results = [
-            QueryResult.not_found(
-                subject_kind,
-                target,
-                self.resolved_root,
-                suggestions=_suggest_close_names(target, candidates, limit=8),
-            )
-            for target in targets
-        ]
-        if len(results) == 1:
-            return results[0]
-        return QueryResult.from_batch(self.resolved_root, targets, results)
+    def build_not_found_batch(self, subject_kind: str, targets: Sequence[str], candidates: set[str]) -> QueryResult:
+        results = [QueryResult.not_found(subject_kind, target, self.resolved_root, suggestions=_suggest_close_names(target, candidates, limit=8)) for target in targets]
+        return results[0] if len(results) == 1 else QueryResult.from_batch(self.resolved_root, targets, results)
 
     def external_modules_may_contain(
         self,
@@ -402,18 +358,14 @@ class AbsentClassPrecheck(FastAbsentPrecheck):
 class AbsentSymbolPrecheck(FastAbsentPrecheck):
     """Proves symbol targets absent across repo sources and transitively inherited external bases."""
 
-    def check(
-        self,
-        scope: FastAbsentScope,
-        targets: Sequence[str],
-    ) -> QueryResult | None:
+    def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
         if not targets:
             return None
         token_parts: list[str] = []
         for target in targets:
-            if "." in target:
-                cls_part, member_part = target.rsplit(".", 1)
-                token_parts.append(cls_part.rsplit(".", 1)[-1])
+            if '.' in target:
+                cls_part, member_part = target.rsplit('.', 1)
+                token_parts.append(cls_part.rsplit('.', 1)[-1])
                 token_parts.append(member_part)
             else:
                 token_parts.append(target)
@@ -428,43 +380,22 @@ class AbsentSymbolPrecheck(FastAbsentPrecheck):
             if needles and _contains_any_token(raw, needles):
                 return None
             for name_bytes in _SYMBOL_DEF_RE.findall(raw):
-                candidates.add(name_bytes.decode("ascii"))
+                candidates.add(name_bytes.decode('ascii'))
             for name_bytes in _TOP_ASSIGN_RE.findall(raw):
-                candidates.add(name_bytes.decode("ascii"))
+                candidates.add(name_bytes.decode('ascii'))
             if needles:
-                external_seeds.extend(
-                    _extract_relevant_imports(
-                        raw, _EMPTY_NAMED_IMPORTS, _REPO_IMPORT_CONTEXT
-                    )
-                )
-        if needles and scope.external_modules_may_contain(external_seeds, needles):
-            return None
-        return scope.build_not_found_batch("symbol", targets, candidates)
+                external_seeds.extend(_extract_relevant_imports(raw, _EMPTY_NAMED_IMPORTS, _REPO_IMPORT_CONTEXT))
+        return None if needles and scope.external_modules_may_contain(external_seeds, needles) else scope.build_not_found_batch('symbol', targets, candidates)
 
 
 ABSENT_CLASS_PRECHECK = AbsentClassPrecheck()
 ABSENT_SYMBOL_PRECHECK = AbsentSymbolPrecheck()
 
 
-def run_fast_absent_precheck(
-    precheck: FastAbsentPrecheck,
-    root_path: Path,
-    targets: Sequence[str],
-    *,
-    subtrees: Sequence[str] = (),
-    include_tests: bool = False,
-    min_files: int = _MIN_FILES_FOR_FAST_ABSENT,
-) -> tuple[QueryResult, str] | None:
+def run_fast_absent_precheck(precheck: FastAbsentPrecheck, root_path: Path, targets: Sequence[str], *, subtrees: Sequence[str]=(), include_tests: bool=False, min_files: int=_MIN_FILES_FOR_FAST_ABSENT) -> tuple[QueryResult, str] | None:
     """Run `precheck` on `root_path` and return `(result, coverage)` when proven absent."""
-    scope = FastAbsentScope.discover(
-        root_path,
-        include_tests=include_tests,
-        subtrees=subtrees,
-        min_files=min_files,
-    )
+    scope = FastAbsentScope.discover(root_path, include_tests=include_tests, subtrees=subtrees, min_files=min_files)
     if scope is None:
         return None
     result = precheck.check(scope, targets)
-    if result is None:
-        return None
-    return result, scope.coverage()
+    return None if result is None else (result, scope.coverage())

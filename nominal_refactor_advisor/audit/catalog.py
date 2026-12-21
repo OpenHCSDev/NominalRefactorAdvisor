@@ -5,6 +5,7 @@ README.md's file list and index are this module's output, never a hand edit:
 `python -m nominal_refactor_advisor.audit.catalog` rewrites them.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import re
 from dataclasses import dataclass
@@ -15,13 +16,7 @@ from typing import ClassVar
 CATALOG = Path(str(files(__package__) / "patterns"))
 
 
-@dataclass(frozen=True)
-class Entry:
-    pattern: str
-    title: str
-
-    def line(self) -> str:
-        return f"- {self.pattern} {self.title}"
+Entry = declare_record('Entry', [('pattern', 'str'), ('title', 'str')], namespace={'line': lambda self: f'- {self.pattern} {self.title}'})
 
 
 @dataclass(frozen=True)

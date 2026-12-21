@@ -10,6 +10,7 @@ declare with different answers, and what each keeps alone.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -20,15 +21,7 @@ from itertools import combinations
 from typing import NamedTuple
 
 from nominal_refactor_advisor.ast_tools import suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import (
-    ClassBodyDeclarationDigest,
-    ClassBodyDeclarationKind,
-    CompactIndexedClass,
-    CompactModuleClassHeader,
-    CompactRepositoryPublicExposureIndex,
-    FieldDeclarationIndex,
-    StarSettlements,
-)
+from nominal_refactor_advisor.class_index import ClassBodyDeclarationDigest, ClassBodyDeclarationKind, CompactIndexedClass, CompactModuleClassHeader, CompactRepositoryPublicExposureIndex, FieldDeclarationIndex, StarSettlements
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -112,38 +105,7 @@ class ClassBodyDeclaration(ABC):
     line = AliasProperty[int]("declaration.line")
 
 
-@dataclass(frozen=True, slots=True)
-class ProvedClassBodyDeclaration(ClassBodyDeclaration):
-    """A declaration every name of which the repository binds."""
-
-    identity: ClassBodyDeclarationIdentity
-    field_identity: ClassBodyDeclarationIdentity | None = None
-    """The bare field it declares, `name: annotation`; none for a value or a method."""
-
-    @property
-    def identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        if self.field_identity is None or self.field_identity == self.identity:
-            return (self.identity,)
-        return (self.identity, self.field_identity)
-
-    @property
-    def field_identities(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        return () if self.field_identity is None else (self.field_identity,)
-
-    def has_identity(self, identity: ClassBodyDeclarationIdentity) -> bool:
-        return self.identity == identity
-
-    def has_field_identity(self, identity: ClassBodyDeclarationIdentity) -> bool:
-        return identity in self.field_identities
-
-    def same_declaration_as(self, other: ClassBodyDeclaration) -> bool:
-        return other.has_identity(self.identity)
-
-    def same_field_as(self, other: ClassBodyDeclaration) -> bool:
-        return any(other.has_field_identity(identity) for identity in self.field_identities)
-
-    def require_proved(self, spelling: str) -> ProvedClassBodyDeclaration:
-        return self
+ProvedClassBodyDeclaration = declare_record('ProvedClassBodyDeclaration', [('identity', 'ClassBodyDeclarationIdentity'), ('field_identity', 'ClassBodyDeclarationIdentity | None', None)], _bases=(ClassBodyDeclaration,), slots=True, namespace={'identities': property(lambda self: (self.identity,) if self.field_identity is None or self.field_identity == self.identity else (self.identity, self.field_identity)), 'field_identities': property(lambda self: () if self.field_identity is None else (self.field_identity,)), 'has_identity': lambda self, identity: self.identity == identity, 'has_field_identity': lambda self, identity: identity in self.field_identities, 'same_declaration_as': lambda self, other: other.has_identity(self.identity), 'same_field_as': lambda self, other: any((other.has_field_identity(identity) for identity in self.field_identities)), 'require_proved': lambda self, spelling: self})
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,9 +149,7 @@ class SharedClassBodyDeclaration(NamedTuple):
 
     @property
     def receipt_text(self) -> str:
-        if self.declaration_differs:
-            return f"`{self.name}` is the same field, declared differently"
-        return f"`{self.name}` is declared identically"
+        return f'`{self.name}` is the same field, declared differently' if self.declaration_differs else f'`{self.name}` is declared identically'
 
 
 class ResolvedClassBodyDeclaration(NamedTuple):
@@ -538,25 +498,16 @@ class ClassBodyIndex:
                         holders[identity].append(symbol)
             return {identity: tuple(symbols) for identity, symbols in holders.items()}
 
-    def holders_for_identities(
-        self,
-        wanted_names: frozenset[str],
-        wanted_identities: frozenset[ClassBodyDeclarationIdentity],
-    ) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
+    def holders_for_identities(self, wanted_names: frozenset[str], wanted_identities: frozenset[ClassBodyDeclarationIdentity]) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
         """Exact holder tuples for `wanted_identities` without building full
-        `declarations_by_symbol` across every class when `holders` is uncached."""
-
-        if "holders" in self.__dict__:
+            `declarations_by_symbol` across every class when `holders` is uncached."""
+        if 'holders' in self.__dict__:
             return self.holders
         if not wanted_identities or not wanted_names:
             return {}
         with suspend_cyclic_gc():
-            cache = (
-                _static_class_declarations_cache()
-                if ScanCache.active() is not None
-                else None
-            )
-            lazy = self.__dict__.get("_lazy_declarations_by_symbol")
+            cache = _static_class_declarations_cache() if ScanCache.active() is not None else None
+            lazy = self.__dict__.get('_lazy_declarations_by_symbol')
             found: dict[ClassBodyDeclarationIdentity, list[str]] = defaultdict(list)
             for symbol, indexed_class in self.classes_by_symbol.items():
                 if lazy is not None and symbol in lazy:
@@ -585,10 +536,7 @@ class ClassBodyIndex:
                     continue
                 module_name = indexed_class.module_name
                 for raw_decl in matching.values():
-                    if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository:
-                        decl = self._declaration(module_name, raw_decl)
-                    else:
-                        decl = _static_declaration(raw_decl)
+                    decl = self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)
                     for identity in decl.identities:
                         if identity in wanted_identities:
                             found[identity].append(symbol)

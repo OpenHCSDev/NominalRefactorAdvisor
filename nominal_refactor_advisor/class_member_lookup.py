@@ -1,30 +1,16 @@
 """Member ownership projected from native C3 and declared namespace changes."""
 
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.class_mro import DeclarationMroType
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
-from nominal_refactor_advisor.native_declarations import (
-    ClassNamespaceDeclaration,
-    QualifiedDeclaration,
-)
+from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclaration, QualifiedDeclaration
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 
 
-@dataclass(frozen=True)
-class ClassNamespaceDelta:
-    """An authored change projected over one declaration's existing bindings."""
-
-    declaration: ClassNamespaceDeclaration
-    added_names: frozenset[str] = frozenset()
-    removed_names: frozenset[str] = frozenset()
-
-    @property
-    def member_binding_names(self) -> frozenset[str]:
-        return (
-            self.declaration.member_binding_names - self.removed_names
-        ) | self.added_names
+ClassNamespaceDelta = declare_record('ClassNamespaceDelta', [('declaration', 'ClassNamespaceDeclaration'), ('added_names', 'frozenset[str]', frozenset()), ('removed_names', 'frozenset[str]', frozenset())], namespace={'member_binding_names': property(lambda self: self.declaration.member_binding_names - self.removed_names | self.added_names)})
 
 
 @dataclass(frozen=True)
@@ -59,10 +45,7 @@ class ClassMemberLookupProof:
         return tuple(namespaces)
 
     def owner_of(self, member_name: str) -> ClassNamespaceDeclaration | None:
-        for namespace in self.namespaces:
-            if member_name in namespace.member_binding_names:
-                return namespace.declaration
-        return None
+        return next((namespace.declaration for namespace in self.namespaces if member_name in namespace.member_binding_names), None)
 
     def require_owner(
         self, member_name: str, expected: ClassNamespaceDeclaration

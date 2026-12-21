@@ -34,11 +34,7 @@ from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.lexical_scopes import LexicalNameResolution, ScopeBindingProjection
@@ -50,14 +46,7 @@ from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads,
 from nominal_refactor_advisor.refactors.member_move import SignatureText
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keyword_argument
-from nominal_refactor_advisor.refactors.parameter_rename import (
-    DirectCallProbe,
-    as_function_node,
-    declaring_class,
-    geometry_for,
-    overriding_declarations,
-    require_free_parameter_name,
-)
+from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe, as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(builtins.__dict__)
 
@@ -167,7 +156,6 @@ def caller_scope_binds(parsed: ParsedModule, call: ast.Call, name: str) -> bool:
     """Whether `name` read at the call finds a binding: in its own scope, an enclosing
         function's (a class body is seen only from its own statements), the module's, or
         the builtins."""
-
     index = caller_scope_index(parsed)
     scope = index.scope_of(call)
     innermost = True
@@ -175,31 +163,23 @@ def caller_scope_binds(parsed: ParsedModule, call: ast.Call, name: str) -> bool:
         declarations = index.scope_declarations[scope]
         if name in declarations.global_names:
             break
-        visible = innermost or next(ClassDefinition.within((scope,)), None) is None
-        if visible and name in declarations.local_names | declarations.nonlocal_names:
+        if (innermost or next(ClassDefinition.within((scope,)), None) is None) and name in declarations.local_names | declarations.nonlocal_names:
             return True
         innermost = False
         scope = index.scope_of(scope)
     module = parsed.module
-    module_names = ScopeBindingProjection.from_nodes(module.body, node=module).local_names
-    return name in module_names or name in _BUILTIN_NAMES
+    return name in ScopeBindingProjection.from_nodes(module.body, node=module).local_names or name in _BUILTIN_NAMES
 
 
 def _expression(source: str, flag: str) -> tuple[str, frozenset[str]]:
     """The expression's source and the names it reads from the scope it is written in."""
-
     stripped = source.strip()
     try:
-        tree = ast.parse(stripped, mode="exec")
-        ast.parse(stripped, mode="eval")
+        tree = ast.parse(stripped, mode='exec')
+        ast.parse(stripped, mode='eval')
     except SyntaxError as error:
-        raise NeedsInput(f"{flag} {source!r} is not a Python expression: {error}", NeededInput.SOURCE_CHANGE) from error
-    free = frozenset(
-        surface.reference.id
-        for surface in ModuleLexicalDependencyProjection.from_module(tree).name_bindings
-        if surface.resolution is LexicalNameResolution.EXTERNAL
-    )
-    return stripped, free
+        raise NeedsInput(f'{flag} {source!r} is not a Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
+    return (stripped, frozenset((surface.reference.id for surface in ModuleLexicalDependencyProjection.from_module(tree).name_bindings if surface.resolution is LexicalNameResolution.EXTERNAL)))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -215,13 +195,10 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
 
     def declared_entry(self) -> str:
         """The parameter as each declaration spells it."""
-
         name = self.parameter_name
         annotation = self.validated_annotation()
-        default = None if self.default_source is None else _expression(self.default_source, "--default")[0]
-        if annotation is None:
-            return name if default is None else f"{name}={default}"
-        return f"{name}: {annotation}" if default is None else f"{name}: {annotation} = {default}"
+        default = None if self.default_source is None else _expression(self.default_source, '--default')[0]
+        return (name if default is None else f'{name}={default}') if annotation is None else f'{name}: {annotation}' if default is None else f'{name}: {annotation} = {default}'
 
     def source_edits_from_snapshot(
         self,

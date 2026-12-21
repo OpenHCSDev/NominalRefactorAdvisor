@@ -1,6 +1,7 @@
 """Declaration-owned execution scopes for Python import mutations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterable, Iterator
@@ -148,21 +149,7 @@ class ModuleImportScope(AttributedStrEnum):
         return self.is_guarded or not available_scope.is_guarded
 
 
-@dataclass(frozen=True)
-class TypeCheckingGuardReference:
-    """One syntax reference proved to denote ``typing.TYPE_CHECKING``."""
-
-    expression: ast.expr
-
-    @property
-    def source(self) -> str:
-        return ast.unparse(self.expression)
-
-    def matches(self, expression: ast.expr) -> bool:
-        return ast.dump(self.expression, include_attributes=False) == ast.dump(
-            expression,
-            include_attributes=False,
-        )
+TypeCheckingGuardReference = declare_record('TypeCheckingGuardReference', [('expression', 'ast.expr')], namespace={'source': property(lambda self: ast.unparse(self.expression)), 'matches': lambda self, expression: ast.dump(self.expression, include_attributes=False) == ast.dump(expression, include_attributes=False)})
 
 
 @dataclass(frozen=True)
@@ -198,40 +185,9 @@ class TypeCheckingGuardProjection:
         )
 
     @staticmethod
-    def _references_for_statement(
-        statement: ImportStatement,
-    ) -> tuple[TypeCheckingGuardReference, ...]:
-        if (
-            isinstance(statement, ast.ImportFrom)
-            and statement.level == 0
-            and statement.module == "typing"
-        ):
-            return tuple(
-                TypeCheckingGuardReference(
-                    ast.Name(id=ImportBoundNameProjection(statement).alias_bound_name(alias), ctx=ast.Load())
-                )
-                for alias in statement.names
-                if alias.name == "TYPE_CHECKING"
-            )
-        if isinstance(statement, ast.Import):
-            return tuple(
-                TypeCheckingGuardReference(
-                    ast.Attribute(
-                        value=ast.Name(
-                            id=ImportBoundNameProjection(statement).alias_bound_name(alias),
-                            ctx=ast.Load(),
-                        ),
-                        attr="TYPE_CHECKING",
-                        ctx=ast.Load(),
-                    )
-                )
-                for alias in statement.names
-                if alias.name == "typing"
-            )
-        return ()
+    def _references_for_statement(statement: ImportStatement) -> tuple[TypeCheckingGuardReference, ...]:
+        return tuple((TypeCheckingGuardReference(ast.Name(id=ImportBoundNameProjection(statement).alias_bound_name(alias), ctx=ast.Load())) for alias in statement.names if alias.name == 'TYPE_CHECKING')) if isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == 'typing') else tuple((TypeCheckingGuardReference(ast.Attribute(value=ast.Name(id=ImportBoundNameProjection(statement).alias_bound_name(alias), ctx=ast.Load()), attr='TYPE_CHECKING', ctx=ast.Load())) for alias in statement.names if alias.name == 'typing')) if isinstance(statement, ast.Import) else ()
 
     @property
     def preferred_reference_source(self) -> str | None:
-        if not self.references:
-            return None
-        return self.references[0].source
+        return None if not self.references else self.references[0].source

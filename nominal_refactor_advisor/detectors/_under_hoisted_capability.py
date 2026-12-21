@@ -14,29 +14,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_references import ClassReferenceRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    high_confidence_spec,
-)
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, high_confidence_spec
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import HierarchyCandidateMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
@@ -58,15 +41,8 @@ class UnderHoistedCapabilityCandidate:
     hand_wired_leaves: tuple[tuple[str, str, int], ...]
 
     def summary(self) -> str:
-        hand_names = ", ".join(name for name, _, _ in self.hand_wired_leaves[:5])
-        inh_names = ", ".join(self.inheriting_names[:5])
-        first_peer = self.hand_wired_leaves[0][0]
-        return (
-            f"Under `{self.base_name}`, sibling(s) `{inh_names}` inherit `{self.capability_name}` "
-            f"while peer(s) `{hand_names}` wire/reference `{self.capability_name}` by hand instead of inheriting it. "
-            f"Template: `class {first_peer}({self.capability_name}, {self.base_name}): ...` "
-            f"(or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring."
-        )
+        hand_names = ', '.join((name for name, _, _ in self.hand_wired_leaves[:5]))
+        return f"Under `{self.base_name}`, sibling(s) `{', '.join(self.inheriting_names[:5])}` inherit `{self.capability_name}` while peer(s) `{hand_names}` wire/reference `{self.capability_name}` by hand instead of inheriting it. Template: `class {self.hand_wired_leaves[0][0]}({self.capability_name}, {self.base_name}): ...` (or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring."
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
@@ -156,11 +132,7 @@ def _body_referenced_classes_by_owner(
 
 
 def _is_capability_mixin_candidate(indexed: CompactIndexedClass) -> bool:
-    if indexed.dataclass_declaration.fields or indexed.direct_enum_member_names:
-        return False
-    if indexed.simple_name.startswith("_"):
-        return False
-    return bool(indexed.method_names or indexed.abstract_method_names or indexed.body_declarations)
+    return False if indexed.dataclass_declaration.fields or indexed.direct_enum_member_names or indexed.simple_name.startswith('_') else bool(indexed.method_names or indexed.abstract_method_names or indexed.body_declarations)
 
 
 def _universal_registry_framework_roots(
@@ -441,70 +413,28 @@ class UnderHoistedCapabilityDetector(
         metrics=lambda candidate: candidate.metrics(),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> Sequence[UnderHoistedCapabilityCandidate]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> Sequence[UnderHoistedCapabilityCandidate]:
         return _under_hoisted_capability_candidates(context)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules or all("class " not in m.source for m in target_modules):
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
+        if not target_modules or all(('class ' not in m.source for m in target_modules)):
             return []
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        target_class_symbols = frozenset(
-            sym
-            for sym, indexed in class_index.classes_by_symbol.items()
-            if includes_path(Path(indexed.file_path))
-        )
+        target_class_symbols = frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if includes_path(Path(indexed.file_path))))
         if not target_class_symbols:
             return []
         module_by_path = {m.file_path: m for m in modules}
 
-        def load_projections(
-            owners: frozenset[str],
-        ) -> tuple[CompactModuleClassProjection, ...]:
-            needed_files = {
-                class_index.classes_by_symbol[sym].file_path
-                for sym in owners
-                if sym in class_index.classes_by_symbol
-            }
-            needed_mods = tuple(
-                mod
-                for fp in sorted(needed_files)
-                if (mod := module_by_path.get(fp)) is not None
-            )
+        def load_projections(owners: frozenset[str]) -> tuple[CompactModuleClassProjection, ...]:
+            needed_files = {class_index.classes_by_symbol[sym].file_path for sym in owners if sym in class_index.classes_by_symbol}
+            needed_mods = tuple((mod for fp in sorted(needed_files) if (mod := module_by_path.get(fp)) is not None))
             with suspend_cyclic_gc():
                 if needed_mods:
-                    CollectedFamilyCacheContext.preload_family_batches(
-                        needed_mods, CompactModuleClassProjectionFamily
-                    )
-                return tuple(
-                    proj
-                    for mod in needed_mods
-                    for proj in collect_family_items(
-                        mod, CompactModuleClassProjectionFamily
-                    )
-                )
-
-        candidates = _under_hoisted_capability_candidates_for_index(
-            class_index,
-            load_projections,
-            target_class_symbols=target_class_symbols,
-        )
-        findings = [
-            self._finding_for_candidate(candidate)
-            for candidate in candidates
-            if any(includes_path(Path(loc.file_path)) for loc in candidate.evidence)
-        ]
-        return self._normalize_findings(findings, config)
+                    CollectedFamilyCacheContext.preload_family_batches(needed_mods, CompactModuleClassProjectionFamily)
+                return tuple((proj for mod in needed_mods for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
+        candidates = _under_hoisted_capability_candidates_for_index(class_index, load_projections, target_class_symbols=target_class_symbols)
+        return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in candidates if any((includes_path(Path(loc.file_path)) for loc in candidate.evidence))], config)
 
 
 __all__ = [

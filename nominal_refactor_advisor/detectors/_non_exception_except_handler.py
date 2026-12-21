@@ -6,6 +6,7 @@ the first time the `try` block fails, silently turning an error boundary into a 
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping, Sequence
@@ -13,28 +14,14 @@ from dataclasses import dataclass
 import re
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-)
-from nominal_refactor_advisor.detectors._base import (
-    FocusedCompactScopeContext,
-)
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    GroupMembershipEscapeDetector,
-    is_test_module_path,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._relocation_escapes import GroupMembershipEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _KNOWN_NON_EXCEPTION_BASES = frozenset(
@@ -77,30 +64,25 @@ def _builtin_exception_names() -> frozenset[str]:
 _BUILTIN_EXCEPTION_NAMES = _builtin_exception_names()
 
 
-@dataclass(frozen=True)
-class ClassBaseHierarchyFacts:
-    """Class names and their direct base leaf names in one module."""
-
-    class_bases: tuple[tuple[str, tuple[str, ...]], ...]
+ClassBaseHierarchyFacts = declare_record('ClassBaseHierarchyFacts', [('class_bases', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 
-class _BaseLeafProbe(ShallowAstNodeProbe):
-    """Unwrap `Generic[T]` subscripts and return the terminal class name."""
+def _base_leaf_probe(expr: ast.expr) -> str:
+    leaf = ''
 
-    def __init__(self) -> None:
-        self.leaf = ""
+    def _generic_visit(node: ast.AST) -> None:
+        nonlocal leaf
+        leaf = ExpressionReference.decoded(node).terminal_name or ''
 
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.leaf = ExpressionReference.decoded(node.value).terminal_name or ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        self.leaf = ExpressionReference.decoded(node).terminal_name or ""
-
-    @classmethod
-    def leaf_of(cls, expr: ast.expr) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.leaf
+    def _visit(_node):
+        nonlocal leaf
+        match _node:
+            case ast.Subscript() as node:
+                leaf = ExpressionReference.decoded(node.value).terminal_name or ''
+            case _:
+                _generic_visit(_node)
+    _visit(expr)
+    return leaf
 
 
 def _caught_names_probe(node: ast.AST) -> list[str]:
@@ -117,7 +99,6 @@ def _caught_names_probe(node: ast.AST) -> list[str]:
                     _result.append(name)
             return _result
         case _:
-            del node
             return []
 
 
@@ -161,7 +142,7 @@ def _class_bases_in_module(
                 bases = tuple(
                     leaf
                     for base in cls_bases
-                    if (leaf := _BaseLeafProbe.leaf_of(base))
+                    if (leaf := _base_leaf_probe(base))
                 )
                 entries.append((cls_name, bases))
     return entries
@@ -224,9 +205,7 @@ class NonExceptionExceptHandlerSiteFamily(
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> ClassBaseHierarchyFacts:
-        if "class " not in parsed_module.source:
-            return ClassBaseHierarchyFacts(())
-        return ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
+        return ClassBaseHierarchyFacts(()) if 'class ' not in parsed_module.source else ClassBaseHierarchyFacts(tuple(_class_bases_in_module(parsed_module)))
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -348,17 +327,9 @@ class NonExceptionExceptHandlerDetector(
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: frozenset[str],
-    ) -> str:
-        del context
-        names = _listed(f"`{site.group}`" for site in sites)
-        return (
-            f"{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {names} — "
-            "guaranteed `TypeError` crash the first time the `try` block raises."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
+        names = _listed((f'`{site.group}`' for site in sites))
+        return f'{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {names} — guaranteed `TypeError` crash the first time the `try` block raises.'
 
 
 __all__ = [

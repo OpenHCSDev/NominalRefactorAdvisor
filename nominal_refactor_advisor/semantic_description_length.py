@@ -7,6 +7,7 @@ or independent writable sources.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Hashable, Iterable
@@ -17,15 +18,8 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import SemanticRecord
-from nominal_refactor_advisor.registry_identity import (
-    RegistryProtocolMixin,
-)
-from nominal_refactor_advisor.semantic_algebra import (
-    GroupedProjectionPartition,
-    ObjectFamilyShape,
-    ceil_log2_cardinality,
-    structural_key,
-)
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
+from nominal_refactor_advisor.semantic_algebra import GroupedProjectionPartition, ObjectFamilyShape, ceil_log2_cardinality, structural_key
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 ObjectT = TypeVar("ObjectT")
@@ -90,59 +84,13 @@ class SemanticCostVector(SemanticRecord):
         )
 
 
-@dataclass(frozen=True)
-class SemanticOrbit(Generic[ObjectT, KeyT]):
-    """One canonical-shape orbit under a semantics-preserving renaming action."""
-
-    canonical_key: KeyT
-    members: tuple[ObjectT, ...]
-
-    @property
-    def size(self) -> int:
-        return len(self.members)
-
-    @property
-    def duplicate_count(self) -> int:
-        return max(self.size - 1, 0)
+SemanticOrbit = declare_record('SemanticOrbit', [('canonical_key', 'KeyT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, KeyT],), namespace={'size': property(lambda self: len(self.members)), 'duplicate_count': property(lambda self: max(self.size - 1, 0))})
 
 
 SemanticOrbits: TypeAlias = tuple[SemanticOrbit[ObjectT, KeyT], ...]
 
 
-@dataclass(frozen=True)
-class OrbitPartition(
-    SemanticDescription,
-    GroupedProjectionPartition[ObjectT, KeyT, SemanticOrbit[ObjectT, KeyT]],
-):
-    """Partition of semantic objects by canonical shape."""
-
-    orbits: SemanticOrbits[ObjectT, KeyT]
-
-    @staticmethod
-    def projection_group_member(
-        value: KeyT, members: tuple[ObjectT, ...]
-    ) -> SemanticOrbit[ObjectT, KeyT]:
-        return SemanticOrbit(value, members)
-
-    @property
-    def object_count(self) -> int:
-        return sum((orbit.size for orbit in self.orbits))
-
-    @property
-    def orbit_count(self) -> int:
-        return len(self.orbits)
-
-    @property
-    def duplicate_count(self) -> int:
-        return sum((orbit.duplicate_count for orbit in self.orbits))
-
-    @property
-    def ambiguous_orbits(self) -> SemanticOrbits[ObjectT, KeyT]:
-        return tuple((orbit for orbit in self.orbits if orbit.size > 1))
-
-    @property
-    def description_cost(self) -> SemanticCostVector:
-        return SemanticCostVector(residual_objects=self.object_count)
+OrbitPartition = declare_record('OrbitPartition', [('orbits', 'SemanticOrbits[ObjectT, KeyT]')], _bases=(SemanticDescription, GroupedProjectionPartition[ObjectT, KeyT, SemanticOrbit[ObjectT, KeyT]]), namespace={'projection_group_member': staticmethod(lambda value, members: SemanticOrbit(value, members)), 'object_count': property(lambda self: sum((orbit.size for orbit in self.orbits))), 'orbit_count': property(lambda self: len(self.orbits)), 'duplicate_count': property(lambda self: sum((orbit.duplicate_count for orbit in self.orbits))), 'ambiguous_orbits': property(lambda self: tuple((orbit for orbit in self.orbits if orbit.size > 1))), 'description_cost': property(lambda self: SemanticCostVector(residual_objects=self.object_count))})
 
 
 @dataclass(frozen=True)
@@ -259,71 +207,10 @@ class CompressionCertificate(SemanticDescription):
 
     @property
     def rent_proof_summary(self) -> str:
-        status = "pays_rent" if self.pays_rent else "does_not_pay_rent"
-        return (
-            f"{status}: before={self.before_description_length}, "
-            f"after={self.after_description_length}, "
-            f"margin={self.margin_description_length}, "
-            f"certified_savings={self.certified_description_length_savings}"
-        )
+        return f"{('pays_rent' if self.pays_rent else 'does_not_pay_rent')}: before={self.before_description_length}, after={self.after_description_length}, margin={self.margin_description_length}, certified_savings={self.certified_description_length_savings}"
 
 
-@dataclass(frozen=True)
-class ClassFamilyCompressionProfile(SemanticDescription):
-    """MDL profile for pushing repeated class-family behavior into an ABC."""
-
-    class_count: int
-    shared_method_count: int
-    shared_statement_count: int
-    hook_count: int = 0
-    classvar_count: int = 0
-    provenance_object_count: int = 1
-
-    @classmethod
-    def from_repeated_method_family(
-        cls,
-        *,
-        class_count: int,
-        shared_statement_count: int,
-        hook_count: int = 0,
-        classvar_count: int = 0,
-    ) -> ClassFamilyCompressionProfile:
-        return cls(
-            class_count=class_count,
-            shared_method_count=1,
-            shared_statement_count=shared_statement_count,
-            hook_count=hook_count,
-            classvar_count=classvar_count,
-        )
-
-    @property
-    def manual_object_count(self) -> int:
-        return self.class_count * self.shared_method_count * self.shared_statement_count
-
-    @property
-    def residual_object_count(self) -> int:
-        return self.class_count * (self.hook_count + self.classvar_count)
-
-    @property
-    def semantic_axes(self) -> tuple[str, ...]:
-        return tuple((f"hook:{index}" for index in range(self.hook_count))) + tuple(
-            (f"classvar:{index}" for index in range(self.classvar_count))
-        )
-
-    @property
-    def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(
-            manual_object_count=self.manual_object_count,
-            replacement_shape=ObjectFamilyShape(
-                shared_objects=("abc_base", "template_method"),
-                per_axis_objects=("leaf_declaration",),
-            ),
-            semantic_axes=self.semantic_axes,
-            residual_object_count=self.residual_object_count,
-            provenance_object_count=self.provenance_object_count,
-        )
-
-    description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
+ClassFamilyCompressionProfile = declare_record('ClassFamilyCompressionProfile', [('class_count', 'int'), ('shared_method_count', 'int'), ('shared_statement_count', 'int'), ('hook_count', 'int', 0), ('classvar_count', 'int', 0), ('provenance_object_count', 'int', 1)], _bases=(SemanticDescription,), namespace={'from_repeated_method_family': classmethod(lambda cls, *, class_count, shared_statement_count, hook_count=0, classvar_count=0: cls(class_count=class_count, shared_method_count=1, shared_statement_count=shared_statement_count, hook_count=hook_count, classvar_count=classvar_count)), 'manual_object_count': property(lambda self: self.class_count * self.shared_method_count * self.shared_statement_count), 'residual_object_count': property(lambda self: self.class_count * (self.hook_count + self.classvar_count)), 'semantic_axes': property(lambda self: tuple((f'hook:{index}' for index in range(self.hook_count))) + tuple((f'classvar:{index}' for index in range(self.classvar_count)))), 'compression_certificate': property(lambda self: CompressionCertificate.from_object_family(manual_object_count=self.manual_object_count, replacement_shape=ObjectFamilyShape(shared_objects=('abc_base', 'template_method'), per_axis_objects=('leaf_declaration',)), semantic_axes=self.semantic_axes, residual_object_count=self.residual_object_count, provenance_object_count=self.provenance_object_count)), 'description_cost': AliasProperty[SemanticCostVector]('compression_certificate.description_cost')})
 
 
 @dataclass(frozen=True)
@@ -353,23 +240,7 @@ class MethodCompressionProfile(SemanticDescription):
     description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
 
 
-@dataclass(frozen=True)
-class ExactMethodRoleCompressionProfile(MethodCompressionProfile):
-    """MDL proof for introducing one mixin across unrelated exact method roles."""
-
-    shared_objects: ClassVar[tuple[str, ...]] = (
-        "nominal_mixin",
-        "layout_neutral_base",
-    )
-
-    def _wiring_object_count(self) -> int:
-        return self.class_count
+ExactMethodRoleCompressionProfile = declare_record('ExactMethodRoleCompressionProfile', [('shared_objects', 'ClassVar[tuple[str, ...]]', ('nominal_mixin', 'layout_neutral_base'))], _bases=(MethodCompressionProfile,), namespace={'_wiring_object_count': lambda self: self.class_count})
 
 
-@dataclass(frozen=True)
-class ExistingAuthorityMethodPromotionCompressionProfile(MethodCompressionProfile):
-    """MDL proof for centralizing exact methods on an already-proved authority."""
-
-    shared_objects: ClassVar[tuple[str, ...]] = (
-        "existing_authority_method_ownership",
-    )
+ExistingAuthorityMethodPromotionCompressionProfile = declare_record('ExistingAuthorityMethodPromotionCompressionProfile', [('shared_objects', 'ClassVar[tuple[str, ...]]', ('existing_authority_method_ownership',))], _bases=(MethodCompressionProfile,))

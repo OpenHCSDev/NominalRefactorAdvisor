@@ -5,6 +5,7 @@ repository and lists each slot with the facts every site feeds it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import ast
@@ -16,13 +17,7 @@ from pathlib import Path
 from typing import cast
 
 from nominal_refactor_advisor.ast_projection import CallKeywords
-from nominal_refactor_advisor.foreign_family import (
-    AttributeAccess,
-    CallExpression,
-    FunctionDefinition,
-    NameExpression,
-    NestedScope,
-)
+from nominal_refactor_advisor.foreign_family import AttributeAccess, CallExpression, FunctionDefinition, NameExpression, NestedScope
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.value_expression import LexicalValueReference
@@ -51,20 +46,7 @@ class SlotFeed:
         return f"{self.line}: {', '.join(sorted(self.facts))}"
 
 
-@dataclass(frozen=True)
-class ParallelFacts:
-    file: str
-    function: str
-    slot: Slot
-    feeds: tuple[SlotFeed, ...]
-
-    @property
-    def line(self) -> int:
-        return self.feeds[0].line
-
-    @property
-    def summary(self) -> str:
-        return f"{self.function}: {self.slot} fed by " + " | ".join(map(str, self.feeds))
+ParallelFacts = declare_record('ParallelFacts', [('file', 'str'), ('function', 'str'), ('slot', 'Slot'), ('feeds', 'tuple[SlotFeed, ...]')], namespace={'line': property(lambda self: self.feeds[0].line), 'summary': property(lambda self: f'{self.function}: {self.slot} fed by ' + ' | '.join(map(str, self.feeds)))})
 
 
 def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
@@ -85,24 +67,8 @@ def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
 
 def _facts(value: ast.expr) -> frozenset[str]:
     """The zero-argument method calls and `bool(...)` truth tests `value` reads."""
-
     calls = tuple(_calls(ast.walk(value)))
-    queries = {
-        f"{access.attr}()"
-        for call in calls
-        if not (call.args or call.keywords)
-        for access in AttributeAccess.within((call.func,))
-        if access.attr[:1].islower()
-    }
-    truths = {
-        f"bool({held})"
-        for call in calls
-        if len(call.args) == 1
-        for function in NameExpression.within((call.func,))
-        if function.id == bool.__name__
-        for held in _spelled(call.args[0])
-    }
-    return frozenset(queries | truths)
+    return frozenset({f'{access.attr}()' for call in calls if not (call.args or call.keywords) for access in AttributeAccess.within((call.func,)) if access.attr[:1].islower()} | {f'bool({held})' for call in calls if len(call.args) == 1 for function in NameExpression.within((call.func,)) if function.id == bool.__name__ for held in _spelled(call.args[0])})
 
 
 def _calls(nodes: Iterable[object]) -> Iterator[ast.Call]:
@@ -133,32 +99,5 @@ class ParallelFactsQueryVerb(SubtreeScopedQueryVerb):
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        findings = [
-            finding
-            for module in index.modules
-            if cls.in_scope(args, file := index.relpath(module.source_path))
-            for finding in parallel_facts(file, ast.parse(Path(module.source_path).read_text()))
-        ]
-        lines = [
-            cls.heading(index, args) + f": {len(findings)} slot(s) fed by two stores",
-            *(f"  {finding.file}:{finding.line}  {finding.summary}" for finding in findings),
-        ]
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "slots": [
-                    {
-                        "file": finding.file,
-                        "function": finding.function,
-                        "callee": finding.slot.callee,
-                        "subject": finding.slot.subject,
-                        "keyword": finding.slot.keyword,
-                        "feeds": [
-                            {"line": feed.line, "facts": sorted(feed.facts)} for feed in finding.feeds
-                        ],
-                    }
-                    for finding in findings
-                ],
-            },
-        )
+        findings = [finding for module in index.modules if cls.in_scope(args, (file := index.relpath(module.source_path))) for finding in parallel_facts(file, ast.parse(Path(module.source_path).read_text()))]
+        return QueryResult.from_lines([cls.heading(index, args) + f': {len(findings)} slot(s) fed by two stores', *(f'  {finding.file}:{finding.line}  {finding.summary}' for finding in findings)], {'root': str(index.root), 'slots': [{'file': finding.file, 'function': finding.function, 'callee': finding.slot.callee, 'subject': finding.slot.subject, 'keyword': finding.slot.keyword, 'feeds': [{'line': feed.line, 'facts': sorted(feed.facts)} for feed in finding.feeds]} for finding in findings]})

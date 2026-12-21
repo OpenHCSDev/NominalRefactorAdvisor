@@ -19,26 +19,11 @@ import threading
 import traceback
 from types import FrameType
 
-from nominal_refactor_advisor.ast_tools import (
-    flush_family_sqlite_stores,
-    release_process_heap_pages,
-)
+from nominal_refactor_advisor.ast_tools import flush_family_sqlite_stores, release_process_heap_pages
 from nominal_refactor_advisor.fork_point_types import ForkPointTypes, NeverWarm
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, RunningProgress
-from nominal_refactor_advisor.heavy_run_zygote import (
-    FinishedJob,
-    JobCommandTarget,
-    ProgressedJob,
-    RunJob,
-    WorkerReady,
-    ZygoteCommand,
-)
-from nominal_refactor_advisor.resident_store import (
-    ContextStreamCapture,
-    ExecutionCancelled,
-    ExecutionCancelToken,
-    ResidentRepoStore,
-)
+from nominal_refactor_advisor.heavy_run_zygote import FinishedJob, JobCommandTarget, ProgressedJob, RunJob, WorkerReady, ZygoteCommand
+from nominal_refactor_advisor.resident_store import ContextStreamCapture, ExecutionCancelled, ExecutionCancelToken, ResidentRepoStore
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
 
@@ -71,15 +56,11 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
     def handle_shed_signal(self, _signum: int, _frame: FrameType | None) -> None:
         self._shed_requested = True
 
-    def _shed_caches(self, *, recycle_if_fragmented: bool = False) -> None:
-        evicted = ResidentRepoStore.shed() + ResultReuse.clear()
-        if evicted > 0:
+    def _shed_caches(self, *, recycle_if_fragmented: bool=False) -> None:
+        if ResidentRepoStore.shed() + ResultReuse.clear() > 0:
             gc.collect()
             release_process_heap_pages()
-        if (
-            recycle_if_fragmented
-            and NraHostProcesses.current_rss_kib() > self._SHED_RECYCLE_RSS_KIB
-        ):
+        if recycle_if_fragmented and NraHostProcesses.current_rss_kib() > self._SHED_RECYCLE_RSS_KIB:
             self._recycle_requested = True
 
     def _maybe_shed(self, *, recycle_if_fragmented: bool = False) -> None:
@@ -89,8 +70,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         self._shed_caches(recycle_if_fragmented=recycle_if_fragmented)
 
     def _trim_post_job_caches(self) -> None:
-        evicted = ResidentRepoStore.trim_post_job()
-        if evicted > 0:
+        if ResidentRepoStore.trim_post_job() > 0:
             gc.collect()
             release_process_heap_pages()
 

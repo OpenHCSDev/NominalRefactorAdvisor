@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -17,47 +18,14 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    SourceModule,
-    is_sqlite_corruption_error,
-    unlink_sqlite_db_files,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule, is_sqlite_corruption_error, unlink_sqlite_db_files
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import (
-    _summarize_module,
-    compile_summary_request,
-)
-from nominal_refactor_advisor.query_compilation import (
-    ForeignSyntaxSkip,
-    ModuleCompilationOutcome,
-    ModuleSummary,
-    ModuleSummaryInput,
-    ModuleSummaryPreparation,
-    ModuleSummaryRequest,
-    PendingModuleSummary,
-    SourceModuleSummaryRequest,
-    SourceSummaryInput,
-    SummaryInput,
-    query_runtime_identity,
-)
-from nominal_refactor_advisor.query_external import (
-    ExternalModuleClasses,
-    ExternalModuleSource,
-)
-from nominal_refactor_advisor.query_records import (
-    QueryModuleRecord,
-    query_cache_revision,
-)
-from nominal_refactor_advisor.query_syntax import (
-    QuerySourceSnapshot,
-    QuerySourceText,
-    QuerySyntaxInput,
-    _RootSyntaxStamps,
-    _SourceSyntaxStamp,
-    decode_pickle_record,
-)
+from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
+from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleCompilationOutcome, ModuleSummary, ModuleSummaryInput, ModuleSummaryPreparation, ModuleSummaryRequest, PendingModuleSummary, SourceModuleSummaryRequest, SourceSummaryInput, SummaryInput, query_runtime_identity
+from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
+from nominal_refactor_advisor.query_records import QueryModuleRecord, query_cache_revision
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput, _RootSyntaxStamps, _SourceSyntaxStamp, decode_pickle_record
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
 from nominal_refactor_advisor.cache_paths import open_wal_sqlite
@@ -118,8 +86,7 @@ _initialized_dbs: set[tuple[int, int, Path]] = set()
 _pruned_dirs: set[tuple[int, Path]] = set()
 
 def _db_filename() -> str:
-    revision = query_cache_revision(_summarize_module.__module__)[:16]
-    return f"summaries-{revision}.sqlite3"
+    return f'summaries-{query_cache_revision(_summarize_module.__module__)[:16]}.sqlite3'
 
 def _encode_blob(raw: bytes) -> bytes:
     return _COMPRESSED_MAGIC + zlib.compress(raw, level=1)
@@ -598,11 +565,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return decode_pickle_record(raw_bytes, record_type, source_label)
 
     def _prefetched_blob(self, key: tuple[str, str]) -> tuple[bool, bytes | None]:
-        if self._prefetched_blobs is None or self._prefetched_keys is None:
-            return False, None
-        if key not in self._prefetched_keys:
-            return False, None
-        return True, self._prefetched_blobs.get(key)
+        return (False, None) if self._prefetched_blobs is None or self._prefetched_keys is None else (False, None) if key not in self._prefetched_keys else (True, self._prefetched_blobs.get(key))
 
     def _read_record[Record](
         self, bucket: str, cache_key: str, record_type: type[Record]
@@ -714,8 +677,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self._pending_store_rows = []
 
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
-        batch = self.external_classes_batch((source,))
-        return batch.get(source.inputs.identity.import_name)
+        return self.external_classes_batch((source,)).get(source.inputs.identity.import_name)
 
     def external_classes_batch(
         self, sources: Sequence[ExternalModuleSource]
@@ -772,12 +734,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return results
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
-        identity = (
-            str(root), include_tests,
-            query_cache_revision(_SourceSyntaxStamp.__module__), query_runtime_identity(),
-        )
-        key = hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
-        return _sharded_cache_path(self.directory, "roots-v2", key)
+        identity = (str(root), include_tests, query_cache_revision(_SourceSyntaxStamp.__module__), query_runtime_identity())
+        return _sharded_cache_path(self.directory, 'roots-v2', hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest())
 
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
         path = self._root_path(root, include_tests)
@@ -812,10 +770,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         self.reported_at = time.perf_counter()
 
 
-@dataclass(frozen=True)
-class _BoundQuerySummary:
-    record: QueryModuleRecord
-    summary: ModuleSummary
+_BoundQuerySummary = declare_record('_BoundQuerySummary', [('record', 'QueryModuleRecord'), ('summary', 'ModuleSummary')])
 
 
 class _QuerySource(ABC):
@@ -824,11 +779,8 @@ class _QuerySource(ABC):
         self.source_path = source_path
         self._prefetched_cache: tuple[frozenset[str], SourceSummaryInput] | None = None
 
-    def prefetched_inputs(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> SummaryInput | None:
+    def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
         """Return the likely cache key ahead of `prepare_summary` for batched SQLite lookup."""
-        del summaries, roots
         return None
 
     @abstractmethod
@@ -843,21 +795,10 @@ class _QuerySource(ABC):
     @abstractmethod
     def byte_size(self) -> int: ...
 
-    def _prepare_source_text(
-        self,
-        summaries: _ModuleSummaries,
-        roots: frozenset[str],
-        source_text: QuerySourceText,
-    ) -> ModuleSummaryPreparation:
-        inputs = summaries.source_inputs_for(
-            self.identity, roots, source_digest=source_text.digest
-        )
+    def _prepare_source_text(self, summaries: _ModuleSummaries, roots: frozenset[str], source_text: QuerySourceText) -> ModuleSummaryPreparation:
+        inputs = summaries.source_inputs_for(self.identity, roots, source_digest=source_text.digest)
         summary = summaries.get(inputs)
-        if summary is not None:
-            return summary
-        return SourceModuleSummaryRequest(
-            inputs=inputs, source_text=source_text, source_path=self.source_path,
-        )
+        return summary if summary is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         return _BoundQuerySummary(
@@ -884,18 +825,11 @@ class _DiskQuerySource(_QuerySource):
     def _disk_source_text(self) -> QuerySourceText:
         return QuerySourceText.read(self.identity.path)
 
-    def prefetched_inputs(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> SummaryInput | None:
+    def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
-        if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            digest = stamp.source_digest
-        else:
-            digest = self._disk_source_text.digest
-        inputs = summaries.source_inputs_for(
-            self.identity, roots, source_digest=digest
-        )
+        digest = stamp.source_digest if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size) else self._disk_source_text.digest
+        inputs = summaries.source_inputs_for(self.identity, roots, source_digest=digest)
         self._prefetched_cache = (roots, inputs)
         return inputs
 
@@ -984,18 +918,12 @@ class CapturedSourceQuerySource(_CapturedSourceTextBase):
         self._prefetched_cache = (roots, inputs)
         return inputs
 
-    def prepare_summary(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
         cached = self._prefetched_cache
         if cached is not None and cached[0] == roots:
             inputs = cached[1]
             summary = summaries.get(inputs)
-            if summary is not None:
-                return summary
-            return SourceModuleSummaryRequest(
-                inputs=inputs, source_text=self._query_source_text, source_path=self.source_path,
-            )
+            return summary if summary is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=self._query_source_text, source_path=self.source_path)
         return self._prepare_source_text(summaries, roots, self._query_source_text)
 
 
@@ -1014,19 +942,11 @@ class _RecordedQuerySource(_QuerySource):
     byte_size = AliasProperty[int]('record.byte_size')
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
-        if summary is self.summary:
-            return _BoundQuerySummary(self.record, summary)
-        return super().bind(summary)
+        return _BoundQuerySummary(self.record, summary) if summary is self.summary else super().bind(summary)
 
-    def prepare_summary(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> ModuleSummaryPreparation:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
         if self.summary.inputs.repo_roots == roots:
             return self.summary
         inputs = self.summary.inputs.recontext_inputs(self.identity, roots)
         summary = summaries.get(inputs)
-        if summary is None:
-            return self.summary.inputs.recontext_request(
-                inputs, self.summary, summaries.syntax_for, self.source_path
-            )
-        return summary
+        return self.summary.inputs.recontext_request(inputs, self.summary, summaries.syntax_for, self.source_path) if summary is None else summary

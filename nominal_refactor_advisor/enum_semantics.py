@@ -1,6 +1,7 @@
 """Nominal authority for standard-library enum declaration families."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -45,9 +46,7 @@ class PythonEnumBaseKind(AttributedStrEnum):
             ) from error
 
     def plain_enum_declaration(self, indexed):
-        if self is PythonEnumBaseKind.ENUM:
-            return not indexed.method_names
-        return False
+        return not indexed.method_names if self is PythonEnumBaseKind.ENUM else False
 
 
 class PythonEnumMemberValueABC(ABC):
@@ -73,15 +72,7 @@ class PythonEnumLiteralMemberValue(PythonEnumMemberValueABC):
 
     value: Hashable
 
-    def native_value(
-        self,
-        base: PythonEnumBaseKind,
-        name: str,
-        count: int,
-        previous_values: tuple[object, ...],
-        values_by_name: Mapping[str, object],
-    ) -> Hashable:
-        del base, name, count, previous_values, values_by_name
+    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> Hashable:
         return self.value
 
 
@@ -90,21 +81,8 @@ class PythonEnumAutoMemberValue(PythonEnumMemberValueABC, SingletonValue):
 
     __slots__ = ()
 
-    def native_value(
-        self,
-        base: PythonEnumBaseKind,
-        name: str,
-        count: int,
-        previous_values: tuple[object, ...],
-        values_by_name: Mapping[str, object],
-    ) -> object:
-        del values_by_name
-        return base.native_type._generate_next_value_(
-            name,
-            1,
-            count,
-            list(previous_values),
-        )
+    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
+        return base.native_type._generate_next_value_(name, 1, count, list(previous_values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,29 +91,14 @@ class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
 
     member_name: str
 
-    def native_value(
-        self,
-        base: PythonEnumBaseKind,
-        name: str,
-        count: int,
-        previous_values: tuple[object, ...],
-        values_by_name: Mapping[str, object],
-    ) -> object:
-        del base, name, count, previous_values
+    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
         try:
             return values_by_name[self.member_name]
         except KeyError as error:
-            raise ValueError(
-                f"Enum alias {self.member_name!r} has no preceding member"
-            ) from error
+            raise ValueError(f'Enum alias {self.member_name!r} has no preceding member') from error
 
 
-@dataclass(frozen=True, slots=True)
-class PythonEnumMemberDeclaration:
-    """One ordered enum-member declaration and its closed value proof."""
-
-    name: str
-    value: PythonEnumMemberValueABC
+PythonEnumMemberDeclaration = declare_record('PythonEnumMemberDeclaration', [('name', 'str'), ('value', 'PythonEnumMemberValueABC')], slots=True)
 
 
 class PythonEnumDeclarationFacet(ABC):

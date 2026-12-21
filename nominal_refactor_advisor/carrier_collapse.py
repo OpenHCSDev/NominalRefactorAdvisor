@@ -1,44 +1,22 @@
 """Shared nominal contracts for collapsing flat parameters into a carrier."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
-from collections.abc import (
-    Mapping,
-    Sequence,
-)
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, Self, TypeVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjection,
-    CompactProductAuthority,
-)
-from nominal_refactor_advisor.product_flow import (
-    CompactFunctionDeclaration,
-    CompactFlowContext,
-    CompactProductFlowModuleProjection,
-)
-from nominal_refactor_advisor.product_flow_authority import (
-    CompactCallableComponentAuthorityProof,
-    CompactFunctionCallIdentity,
-    CompactProductFlowRepository,
-    CompactResolvedFunctionCall,
-    ProductFlowRepository,
-    SourceProductFlowRepository,
-)
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactProductAuthority
+from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration, CompactFlowContext, CompactProductFlowModuleProjection
+from nominal_refactor_advisor.product_flow_authority import CompactCallableComponentAuthorityProof, CompactFunctionCallIdentity, CompactProductFlowRepository, CompactResolvedFunctionCall, ProductFlowRepository, SourceProductFlowRepository
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-@dataclass(frozen=True)
-class CarrierCollapseFieldBinding:
-    """One authority field mapped injectively to a callee parameter."""
-
-    field_name: str
-    parameter_name: str
-    value_reference: LexicalValueReference
+CarrierCollapseFieldBinding = declare_record('CarrierCollapseFieldBinding', [('field_name', 'str'), ('parameter_name', 'str'), ('value_reference', 'LexicalValueReference')])
 
 
 class CarrierCollapseCallEdge(ABC):
@@ -83,14 +61,7 @@ class CarrierCollapseCallEdge(ABC):
         )
 
 
-@dataclass(frozen=True)
-class CarrierCollapseParticipant:
-    """One function whose flat field parameters can become one carrier."""
-
-    declaration: CompactFunctionDeclaration
-    context: CompactFlowContext
-
-    symbol = AliasProperty[str]('declaration.identity.symbol')
+CarrierCollapseParticipant = declare_record('CarrierCollapseParticipant', [('declaration', 'CompactFunctionDeclaration'), ('context', 'CompactFlowContext')], namespace={'symbol': AliasProperty[str]('declaration.identity.symbol')})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -171,10 +142,4 @@ class CarrierCollapseBuilder(ABC, Generic[CarrierComponent]):
         raise NotImplementedError
 
     def proven_components(self) -> tuple[CarrierComponent, ...]:
-        if not self.repository.product_authorities_by_symbol:
-            return ()
-        return tuple(
-            component
-            for component in self.assessed_components()
-            if component.proof.is_proven
-        )
+        return () if not self.repository.product_authorities_by_symbol else tuple((component for component in self.assessed_components() if component.proof.is_proven))

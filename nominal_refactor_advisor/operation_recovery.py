@@ -14,13 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
-from zmqruntime.messages import (
-    ExecutionRecord,
-    ExecutionStatus,
-    ExecutionStatusSnapshot,
-    PongResponse,
-    ResponseType,
-)
+from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ExecutionStatusSnapshot, PongResponse, ResponseType
 from zmqruntime.timeouts import OperationDeadline
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
@@ -28,12 +22,7 @@ from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyReques
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import (
-    RetainedPreviewPatch,
-    OriginalCapacity,
-    ReceiptJournal,
-    RunReceipt,
-)
+from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, ReceiptJournal, RunReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -122,10 +111,7 @@ class OriginalOperationClient(HeavyRunClient):
             endpoint = client.get_server_info_snapshot()
             if endpoint.process_identity is None:
                 raise RuntimeError('The original endpoint supplied no process identity')
-            record = client.original_record(client.poll_status(
-                execution_id, timeout_ms=deadline.remaining_milliseconds(),
-            ), execution_id)
-            return OriginalCapacity.observed(request, record, endpoint.process_identity)
+            return OriginalCapacity.observed(request, client.original_record(client.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id), endpoint.process_identity)
 
     @classmethod
     @contextmanager
@@ -170,7 +156,7 @@ def _wait_seconds(value: str) -> float:
     return seconds
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', type=OperationIdentity.parse)
     parser.add_argument('--receipt-home', type=Path, default=ReceiptJournal.default().home)
@@ -203,8 +189,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.append('--capacity')
         if wait_requested:
             arguments.extend(('--wait', str(wait_seconds)))
-        # Keep the current observer, but use the interpreter that owns the original receipt.
-        # No receipt fields or original request/source artifacts are rewritten.
         return binding.run_recovery_subprocess(main.__module__, main.__name__, arguments)
     if args.show_diff:
         try:
@@ -213,11 +197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f'nra: {error}', file=sys.stderr, flush=True)
             return 1
         if patch.unified_diff:
-            print(
-                patch.unified_diff,
-                end='' if patch.unified_diff.endswith('\n') else '\n',
-                flush=True,
-            )
+            print(patch.unified_diff, end='' if patch.unified_diff.endswith('\n') else '\n', flush=True)
         return 0
     if args.apply:
         try:
@@ -226,12 +206,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (FileNotFoundError, ValueError, OSError) as error:
             print(f'nra: {error}', file=sys.stderr, flush=True)
             return 1
-        print(
-            f'APPLIED retained preview patch from operation {args.operation.hex} '
-            f'({patch.operation_label}): {len(created)} created, '
-            f'{len(modified)} modified, {len(deleted)} deleted',
-            flush=True,
-        )
+        print(f'APPLIED retained preview patch from operation {args.operation.hex} ({patch.operation_label}): {len(created)} created, {len(modified)} modified, {len(deleted)} deleted', flush=True)
         return 0
     with ExitStack() as observation:
         observer_exit = 0
@@ -241,54 +216,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             receipt = journal.read(args.operation)
             try:
                 if args.capacity:
-                    capacity = receipt.read_capacity(
-                        lambda execution_id: OriginalOperationClient.read_capacity(
-                            receipt.request,
-                            wait_seconds,
-                            execution_id,
-                        ),
-                    )
+                    capacity = receipt.read_capacity(lambda execution_id: OriginalOperationClient.read_capacity(receipt.request, wait_seconds, execution_id))
                 elif args.cancel:
-                    receipt = receipt.cancel(
-                        lambda execution_id: OriginalOperationClient.cancel_original(
-                            receipt.request,
-                            journal,
-                            wait_seconds,
-                            execution_id,
-                        ),
-                        cancel_local=lambda: OriginalOperationClient.cancel_local(
-                            receipt.request,
-                            journal,
-                            wait_seconds,
-                        ),
-                    )
+                    receipt = receipt.cancel(lambda execution_id: OriginalOperationClient.cancel_original(receipt.request, journal, wait_seconds, execution_id), cancel_local=lambda: OriginalOperationClient.cancel_local(receipt.request, journal, wait_seconds))
                 elif wait_requested:
-                    observed = receipt.wait_for_terminal(
-                        lambda execution_id: observation.enter_context(
-                            OriginalOperationClient.read_terminal(receipt.request, wait_seconds, execution_id)
-                        ),
-                    )
+                    observed = receipt.wait_for_terminal(lambda execution_id: observation.enter_context(OriginalOperationClient.read_terminal(receipt.request, wait_seconds, execution_id)))
             except TimeoutError as error:
                 print(f'nra: {error}', file=sys.stderr, flush=True)
                 observer_exit = 124
-            # A remote terminal record remains authoritative if observer cleanup fails.
-            # Present that record first; cleanup errors still fail this observer command.
             if args.show_output and observer_exit == 0:
-                if observed is not None:
-                    return HeavyAnswer.of(observed).replay()
-                return receipt.answer().replay()
+                return HeavyAnswer.of(observed).replay() if observed is not None else receipt.answer().replay()
         summary = journal.summary(args.operation, observed)
         request_source = summary.pop('request_source')
         if args.show_request:
             print(request_source, end='', flush=True)
             return observer_exit
-        print(json.dumps({
-            **summary,
-            'operation': args.operation.hex,
-            **({'capacity': asdict(capacity)} if capacity is not None else {}),
-            **binding.metadata_fields(),
-            'observer_source_directory': str(ChildSearchPath.package_directory()),
-        }, sort_keys=True), flush=True)
+        print(json.dumps({**summary, 'operation': args.operation.hex, **({'capacity': asdict(capacity)} if capacity is not None else {}), **binding.metadata_fields(), 'observer_source_directory': str(ChildSearchPath.package_directory())}, sort_keys=True), flush=True)
         return observer_exit
 
 

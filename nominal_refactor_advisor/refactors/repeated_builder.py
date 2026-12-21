@@ -1,187 +1,65 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import copy
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import (
-    Callable,
-    Iterable,
-    Mapping,
-    Sequence,
-)
-from dataclasses import (
-    dataclass,
-    replace,
-)
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from enum import StrEnum
 import textwrap
-from typing import (
-    Self,
-    TypeVar,
-    cast,
-)
+from typing import Self, TypeVar, cast
 
-from nominal_refactor_advisor.annotation_semantics import (
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    optional_values,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_projection import (
-    EFFECTFUL_EXPRESSION_NODES,
-    YIELD_EXPRESSION_NODES,
-    CallKeywords,
-    ExpressionReference,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ROOT_NAME_PROJECTION,
-    root_agnostic_expression_fingerprint,
-    statements_without_docstring,
-    walk_function_body_nodes,
-)
+from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values, variadic_parameters
+from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, YIELD_EXPRESSION_NODES, CallKeywords, ExpressionReference
+from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, root_agnostic_expression_fingerprint, statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
-from nominal_refactor_advisor.class_index import (
-    ClassBodyModuleScope,
-    reads_class_cell_or_private_name,
-)
+from nominal_refactor_advisor.class_index import ClassBodyModuleScope, reads_class_cell_or_private_name
 from nominal_refactor_advisor.class_method_facets import ClassMethodReceiverRequirements
 from nominal_refactor_advisor.class_references import ClassReferenceRole
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-)
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.fold_keywords import (
-    FoldKeywordBundleOperation,
-)
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ClassReferenceSites,
-    OverlapClass,
-    obsolete_import_edits,
-    require_static_c3,
-    required_name_imports,
-)
+from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
+from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, OverlapClass, obsolete_import_edits, require_static_c3, required_name_imports
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    ResolvedFunctionProjectionTarget,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityReferenceProof,
-    DataclassPayloadAuthorityTarget,
-)
-from nominal_refactor_advisor.refactors.authority_extraction import (
-    SourceDerivedAuthorityProjectionOperation,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import ResolvedFunctionProjectionTarget
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityReferenceProof, DataclassPayloadAuthorityTarget
+from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
 from nominal_refactor_advisor.refactors.class_creation import MroWalk
-from nominal_refactor_advisor.refactors.restated_overrides import (
-    MemberDeletionCreationProof,
-    NamespaceReaders,
-    RestatedOverrideDeletion,
-)
-from nominal_refactor_advisor.refactors.sibling_override_steps import (
-    AbstractHookDeclaration,
-    HookDeclaration,
-    MethodKind,
-    NotImplementedHookDeclaration,
-    SiblingOverrideStepHoist,
-    _calls_super_member,
-    _contains_node_type,
-    _decorator_terminal_name,
-    _forwarded_hook_call,
-    _leading_docstring_stmt,
-    _method_header_signature,
-    _parameter_signature_key,
-    _render_expr_source,
-    _statement_source_block,
-    _ABSTRACT_DECORATORS,
-)
+from nominal_refactor_advisor.refactors.restated_overrides import MemberDeletionCreationProof, NamespaceReaders, RestatedOverrideDeletion
+from nominal_refactor_advisor.refactors.sibling_override_steps import AbstractHookDeclaration, HookDeclaration, MethodKind, NotImplementedHookDeclaration, SiblingOverrideStepHoist, _calls_super_member, _contains_node_type, _decorator_terminal_name, _forwarded_hook_call, _leading_docstring_stmt, _method_header_signature, _parameter_signature_key, _render_expr_source, _statement_source_block, _ABSTRACT_DECORATORS
 from nominal_refactor_advisor.local_dataflow import FunctionNode, names_stored_in
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    _always_terminates,
-    _class_append_edits,
-)
+from nominal_refactor_advisor.refactors.type_test_dispatch import _always_terminates, _class_append_edits
 from nominal_refactor_advisor.codemod import NominalConstructorCall
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassBodySourceAuthority,
-    PythonExpressionSourceFormatter,
-)
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, PythonExpressionSourceFormatter
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_runtime import (
-    DelegatedRecipeDeclaration,
-    CodemodSourceSnapshot,
-    ExecutableRecipeEvaluation,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import DelegatedRecipeDeclaration, CodemodSourceSnapshot, ExecutableRecipeEvaluation, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceLineSpan,
-    SourceNodeSpan,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceLineSpan, SourceNodeSpan, SourceSpanReplacement, SourceTargetEditor, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.foreign_family import FunctionDefinition, NestedScope
 from nominal_refactor_advisor.json_reports import json_report_field
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
-from nominal_refactor_advisor.owner_candidates import (
-    OwnerCandidate,
-    OwnerCost,
-    OwnerReceiptKind,
-    SymbolOwnerCandidateABC,
-    ranked,
-)
+from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind, SymbolOwnerCandidateABC, ranked
 from nominal_refactor_advisor.receipts import Receipt
-from nominal_refactor_advisor.refactor_concepts import (
-    ConstructorKwargCarrierProjectionConcept,
-    ConstructorKwargCollapseConcept,
-    RefactorConcept,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaimCarrier,
-    SemanticAuthorityKind,
-)
-from nominal_refactor_advisor.semantic_match import (
-    AstNameTemplateMatch,
-    Maybe,
-    single_item,
-)
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeKind,
-)
+from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept, ConstructorKwargCollapseConcept, RefactorConcept
+from nominal_refactor_advisor.semantic_descent import AuthorityClaimCarrier, SemanticAuthorityKind
+from nominal_refactor_advisor.semantic_match import AstNameTemplateMatch, Maybe, single_item
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-@dataclass(frozen=True)
-class RepeatedCallAuthorityParameter:
-    """Shared generated parameter identity for repeated-call authorities."""
-
-    name: str
-    annotation: str
+RepeatedCallAuthorityParameter = declare_record('RepeatedCallAuthorityParameter', [('name', 'str'), ('annotation', 'str')])
 
 
 def _repeated_builder_value_source(
@@ -191,11 +69,7 @@ def _repeated_builder_value_source(
     return geometry.segment_for_node(value)
 
 
-def _repeated_builder_root_name_source(
-    geometry: SourceTextGeometry,
-    value: ast.expr,
-) -> str | None:
-    del geometry
+def _repeated_builder_root_name_source(geometry: SourceTextGeometry, value: ast.expr) -> str | None:
     roots = ROOT_NAME_PROJECTION.root_names(value)
     return next(iter(roots)) if len(roots) == 1 else None
 
@@ -224,48 +98,20 @@ RepeatedAuthorityParameterT = TypeVar(
 )
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityParameter(RepeatedCallAuthorityParameter):
-    """One generated builder-authority parameter projected from call sites."""
-
-    source_field_name: str
-    value_projection: RepeatedBuilderParameterProjection = (
-        RepeatedBuilderParameterProjection.VALUE
-    )
-    unwrap_single_tuple: bool = False
+RepeatedBuilderAuthorityParameter = declare_record('RepeatedBuilderAuthorityParameter', [('source_field_name', 'str'), ('value_projection', 'RepeatedBuilderParameterProjection', RepeatedBuilderParameterProjection.VALUE), ('unwrap_single_tuple', 'bool', False)], _bases=(RepeatedCallAuthorityParameter,))
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderConstructorArgument:
-    """One constructor argument emitted by the generated builder authority."""
-
-    field_name: str
-    value_source: str
+RepeatedBuilderConstructorArgument = declare_record('RepeatedBuilderConstructorArgument', [('field_name', 'str'), ('value_source', 'str')])
 
 
 
 
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityMethod(ConstructorKwargCollapseConcept):
-    """Generated builder-authority method signature and constructor mapping."""
-
-    method_name: str
-    parameters: tuple[RepeatedBuilderAuthorityParameter, ...]
-    constructor_arguments: tuple[RepeatedBuilderConstructorArgument, ...]
-
-    minimum_call_site_count = ConstantProperty[int](3)
+RepeatedBuilderAuthorityMethod = declare_record('RepeatedBuilderAuthorityMethod', [('method_name', 'str'), ('parameters', 'tuple[RepeatedBuilderAuthorityParameter, ...]'), ('constructor_arguments', 'tuple[RepeatedBuilderConstructorArgument, ...]')], _bases=(ConstructorKwargCollapseConcept,), namespace={'minimum_call_site_count': ConstantProperty[int](3)})
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderSourceProjectionAuthorityMethod(
-    RepeatedBuilderAuthorityMethod,
-    ConstructorKwargCarrierProjectionConcept,
-):
-    """Builder method that derives constructor fields from one source object."""
-
-    minimum_call_site_count = ConstantProperty[int](2)
+RepeatedBuilderSourceProjectionAuthorityMethod = declare_record('RepeatedBuilderSourceProjectionAuthorityMethod', _bases=(RepeatedBuilderAuthorityMethod, ConstructorKwargCarrierProjectionConcept), namespace={'minimum_call_site_count': ConstantProperty[int](2)})
 
 
 @dataclass(frozen=True)
@@ -288,11 +134,8 @@ class RepeatedBuilderCallSite:
     @property
     def field_names(self) -> tuple[str, ...]:
         """Return the exact keyword schema observed at this constructor call."""
-
         keywords = CallKeywords.of(self.call.keywords)
-        if self.call.args or keywords.splats:
-            return ()
-        return keywords.names
+        return () if self.call.args or keywords.splats else keywords.names
 
     @property
     def mapping_key(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -309,26 +152,11 @@ class RepeatedBuilderCallSite:
         )
 
     def root_parameter(self, root_name: str) -> ast.arg | None:
-        for parameter in (
-            *self.participant.node.args.posonlyargs,
-            *self.participant.node.args.args,
-            *self.participant.node.args.kwonlyargs,
-        ):
-            if parameter.arg == root_name and declared_annotations(parameter):
-                return parameter
-        return None
+        return next((parameter for parameter in (*self.participant.node.args.posonlyargs, *self.participant.node.args.args, *self.participant.node.args.kwonlyargs) if parameter.arg == root_name and declared_annotations(parameter)), None)
 
     def owner_class_symbol(self, context: CodemodSelectorContext) -> str | None:
         """Return the nominal class that owns this participant method."""
-
-        if not self.participant.target.node_kind.is_method:
-            return None
-        if self.participant.owner_qualname is None:
-            return None
-        return context.required_class_family_index.symbol_for(
-            file_path=self.participant.source_path,
-            qualname=self.participant.owner_qualname,
-        )
+        return None if not self.participant.target.node_kind.is_method or self.participant.owner_qualname is None else context.required_class_family_index.symbol_for(file_path=self.participant.source_path, qualname=self.participant.owner_qualname)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -406,109 +234,25 @@ class ExistingMethodOwner(SymbolOwnerCandidateABC):
         )
 
     @classmethod
-    def from_method(
-        cls,
-        context: CodemodSelectorContext,
-        declaration: IndexedClass,
-        method: ast.FunctionDef,
-        authority_symbol: str,
-        field_names: tuple[str, ...],
-    ) -> Self | None:
+    def from_method(cls, context: CodemodSelectorContext, declaration: IndexedClass, method: ast.FunctionDef, authority_symbol: str, field_names: tuple[str, ...]) -> Self | None:
         body = statements_without_docstring(method.body)
-        if (
-            len(body) != 1
-            or not isinstance(body[0], ast.Return)
-            or not isinstance(body[0].value, ast.Call)
-        ):
+        if len(body) != 1 or not isinstance(body[0], ast.Return) or (not isinstance(body[0].value, ast.Call)):
             return None
-        constructor = NominalConstructorCall.from_context(
-            context,
-            declaration.file_path,
-            method,
-            body[0].value,
-        )
-        if (
-            constructor is None
-            or constructor.constructor_symbol != authority_symbol
-            or not RepeatedBuilderAuthorityDerivation.constructor_call_matches(
-                constructor.call_node,
-                field_names,
-            )
-        ):
-            return None
-        return cls(
-            module_name=declaration.module_name,
-            receipts=(),
-            cost=OwnerCost(statements_rewritten=0, imports_added=0, cycles_created=0),
-            declaration=declaration,
-            method=method,
-            constructor=constructor,
-        )
+        constructor = NominalConstructorCall.from_context(context, declaration.file_path, method, body[0].value)
+        return None if constructor is None or constructor.constructor_symbol != authority_symbol or (not RepeatedBuilderAuthorityDerivation.constructor_call_matches(constructor.call_node, field_names)) else cls(module_name=declaration.module_name, receipts=(), cost=OwnerCost(statements_rewritten=0, imports_added=0, cycles_created=0), declaration=declaration, method=method, constructor=constructor)
 
-    def invocation_signature(
-        self,
-    ) -> ConsumerFamilyBuilderInvocationSignature | None:
+    def invocation_signature(self) -> ConsumerFamilyBuilderInvocationSignature | None:
         arguments = self.method.args
-        if (
-            self.method.decorator_list
-            or arguments.posonlyargs
-            or variadic_parameters(arguments)
-            or arguments.kwonlyargs
-            or arguments.defaults
-            or arguments.kw_defaults
-            or not arguments.args
-        ):
+        if self.method.decorator_list or arguments.posonlyargs or variadic_parameters(arguments) or arguments.kwonlyargs or arguments.defaults or arguments.kw_defaults or (not arguments.args):
             return None
         receiver_name = arguments.args[0].arg
-        parameter_names = tuple(argument.arg for argument in arguments.args[1:])
-        parameter_occurrences = tuple(
-            node.id
-            for keyword in self.constructor.keyword_arguments
-            for node in ast.walk(keyword.value)
-            if isinstance(node, ast.Name) and node.id in parameter_names
-        )
-        if parameter_occurrences != parameter_names:
-            return None
-        if any(
-            not self._field_expression_is_relocatable(
-                keyword.value,
-                receiver_name,
-                frozenset(parameter_names),
-            )
-            for keyword in self.constructor.keyword_arguments
-        ):
-            return None
-        return ConsumerFamilyBuilderInvocationSignature(
-            receiver_name=receiver_name,
-            parameter_names=parameter_names,
-        )
+        parameter_names = tuple((argument.arg for argument in arguments.args[1:]))
+        return None if tuple((node.id for keyword in self.constructor.keyword_arguments for node in ast.walk(keyword.value) if isinstance(node, ast.Name) and node.id in parameter_names)) != parameter_names or any((not self._field_expression_is_relocatable(keyword.value, receiver_name, frozenset(parameter_names)) for keyword in self.constructor.keyword_arguments)) else ConsumerFamilyBuilderInvocationSignature(receiver_name=receiver_name, parameter_names=parameter_names)
 
     @staticmethod
-    def _field_expression_is_relocatable(
-        expression: ast.expr,
-        receiver_name: str,
-        parameter_names: frozenset[str],
-    ) -> bool:
-        referenced_parameters = frozenset(
-            node.id
-            for node in ast.walk(expression)
-            if isinstance(node, ast.Name) and node.id in parameter_names
-        )
-        if referenced_parameters:
-            return len(referenced_parameters) == 1
-        return bool(
-            isinstance(expression, ast.Constant)
-            or (isinstance(expression, ast.Name) and expression.id == receiver_name)
-            or (
-                isinstance(expression, ast.Call)
-                and isinstance(expression.func, ast.Name)
-                and expression.func.id == "type"
-                and len(expression.args) == 1
-                and isinstance(expression.args[0], ast.Name)
-                and expression.args[0].id == receiver_name
-                and not expression.keywords
-            )
-        )
+    def _field_expression_is_relocatable(expression: ast.expr, receiver_name: str, parameter_names: frozenset[str]) -> bool:
+        referenced_parameters = frozenset((node.id for node in ast.walk(expression) if isinstance(node, ast.Name) and node.id in parameter_names))
+        return len(referenced_parameters) == 1 if referenced_parameters else bool(isinstance(expression, ast.Constant) or (isinstance(expression, ast.Name) and expression.id == receiver_name) or (isinstance(expression, ast.Call) and isinstance(expression.func, ast.Name) and (expression.func.id == 'type') and (len(expression.args) == 1) and isinstance(expression.args[0], ast.Name) and (expression.args[0].id == receiver_name) and (not expression.keywords)))
 
     def required_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
         target_ids = SourceIndexTargetSelector.for_function_or_method(
@@ -577,46 +321,14 @@ class ExistingMethodOwner(SymbolOwnerCandidateABC):
             )
         )
 
-    def is_unique_method_authority_for(
-        self,
-        context: CodemodSelectorContext,
-        call_sites: tuple[RepeatedBuilderCallSite, ...],
-    ) -> bool:
+    def is_unique_method_authority_for(self, context: CodemodSelectorContext, call_sites: tuple[RepeatedBuilderCallSite, ...]) -> bool:
         """Prove no participant MRO has a competing repository declaration."""
-
         class_index = context.required_class_family_index
-        owner_symbols = tuple(
-            call_site.owner_class_symbol(context) for call_site in call_sites
-        )
-        if any(symbol is None for symbol in owner_symbols):
-            return False
-        return all(
-            frozenset(
-                symbol
-                for symbol in (
-                    owner_symbol,
-                    *class_index.ancestor_symbols(owner_symbol),
-                )
-                for declaration in (class_index.class_for(symbol),)
-                if declaration is not None
-                if any(
-                    isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
-                    and statement.name == self.method.name
-                    for statement in declaration.node.body
-                )
-            )
-            == frozenset((self.declaration.symbol,))
-            for owner_symbol in owner_symbols
-            if owner_symbol is not None
-        )
+        owner_symbols = tuple((call_site.owner_class_symbol(context) for call_site in call_sites))
+        return False if any((symbol is None for symbol in owner_symbols)) else all((frozenset((symbol for symbol in (owner_symbol, *class_index.ancestor_symbols(owner_symbol)) for declaration in (class_index.class_for(symbol),) if declaration is not None if any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == self.method.name for statement in declaration.node.body)))) == frozenset((self.declaration.symbol,)) for owner_symbol in owner_symbols if owner_symbol is not None))
 
 
-@dataclass(frozen=True)
-class ConsumerFamilyBuilderInvocationSignature:
-    """Exact instance-method signature available to inherited call sites."""
-
-    receiver_name: str
-    parameter_names: tuple[str, ...]
+ConsumerFamilyBuilderInvocationSignature = declare_record('ConsumerFamilyBuilderInvocationSignature', [('receiver_name', 'str'), ('parameter_names', 'tuple[str, ...]')])
 
 
 @dataclass(frozen=True)
@@ -629,83 +341,25 @@ class ConsumerFamilyBuilderCallProjection:
     match: AstNameTemplateMatch
 
     @classmethod
-    def from_candidate(
-        cls,
-        candidate: ExistingMethodOwner,
-        signature: ConsumerFamilyBuilderInvocationSignature,
-        call_site: RepeatedBuilderCallSite,
-    ) -> Self | None:
-        receiver_name = ClassMethodReceiverRequirements.receiver_name(
-            call_site.participant.node
-        )
-        call_keyword_names = tuple(keyword.arg for keyword in call_site.call.keywords)
-        if (
-            receiver_name is None
-            or candidate.constructor.keyword_names != call_keyword_names
-        ):
+    def from_candidate(cls, candidate: ExistingMethodOwner, signature: ConsumerFamilyBuilderInvocationSignature, call_site: RepeatedBuilderCallSite) -> Self | None:
+        receiver_name = ClassMethodReceiverRequirements.receiver_name(call_site.participant.node)
+        call_keyword_names = tuple((keyword.arg for keyword in call_site.call.keywords))
+        if receiver_name is None or candidate.constructor.keyword_names != call_keyword_names:
             return None
-        match = AstNameTemplateMatch.from_expression_pairs(
-            tuple(
-                candidate.constructor.required_keyword_argument(field_name).value
-                for field_name in candidate.constructor.keyword_names
-            ),
-            tuple(keyword.value for keyword in call_site.call.keywords),
-            (signature.receiver_name, *signature.parameter_names),
-        )
-        if match is None or any(
-            match.value_for(parameter_name) is None
-            for parameter_name in signature.parameter_names
-        ):
+        match = AstNameTemplateMatch.from_expression_pairs(tuple((candidate.constructor.required_keyword_argument(field_name).value for field_name in candidate.constructor.keyword_names)), tuple((keyword.value for keyword in call_site.call.keywords)), (signature.receiver_name, *signature.parameter_names))
+        if match is None or any((match.value_for(parameter_name) is None for parameter_name in signature.parameter_names)):
             return None
         matched_receiver = match.value_for(signature.receiver_name)
-        if matched_receiver is not None and not (
-            isinstance(matched_receiver, ast.Name)
-            and matched_receiver.id == receiver_name
-        ):
-            return None
-        return cls(
-            call_site=call_site,
-            receiver_name=receiver_name,
-            parameter_names=signature.parameter_names,
-            match=match,
-        )
+        return None if matched_receiver is not None and (not (isinstance(matched_receiver, ast.Name) and matched_receiver.id == receiver_name)) else cls(call_site=call_site, receiver_name=receiver_name, parameter_names=signature.parameter_names, match=match)
 
-    def required_replacement(
-        self,
-        candidate: ExistingMethodOwner,
-        geometry: SourceTextGeometry,
-    ) -> SourceTextSpanReplacement:
+    def required_replacement(self, candidate: ExistingMethodOwner, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
         offsets = geometry.required_node_offsets(self.call_site.call)
         span = SourceTextSpan.from_offsets(offsets)
         if span.contains_comment(geometry.source):
-            raise ValueError(
-                "Inherited builder descent will not discard constructor comments"
-            )
-        parameter_values = tuple(
-            (parameter_name, self.match.required_value_for(parameter_name))
-            for parameter_name in self.parameter_names
-        )
-        replacement_call = ast.Call(
-            func=ast.Attribute(
-                value=ast.Name(id=self.receiver_name, ctx=ast.Load()),
-                attr=candidate.method.name,
-                ctx=ast.Load(),
-            ),
-            args=[],
-            keywords=[
-                ast.keyword(arg=name, value=copy.deepcopy(value))
-                for name, value in parameter_values
-            ],
-        )
-        replacement_source = PythonExpressionSourceFormatter().replacement_source(
-            ast.fix_missing_locations(replacement_call),
-            line_prefix=geometry.line_indent(span.start_offset),
-        )
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=span.start_offset,
-            end_offset=span.end_offset,
-            replacement_source=replacement_source,
-        )
+            raise ValueError('Inherited builder descent will not discard constructor comments')
+        parameter_values = tuple(((parameter_name, self.match.required_value_for(parameter_name)) for parameter_name in self.parameter_names))
+        replacement_call = ast.Call(func=ast.Attribute(value=ast.Name(id=self.receiver_name, ctx=ast.Load()), attr=candidate.method.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=name, value=copy.deepcopy(value)) for name, value in parameter_values])
+        return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(span.start_offset)))
 
 
 class RepeatedBuilderSourceDerivation(ABC):
@@ -876,11 +530,7 @@ class CallReplacementBuilderDerivation(RepeatedBuilderSourceDerivation):
     def call_rewrite_rationale(self) -> str:
         raise NotImplementedError
 
-    def authority_source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        del context
+    def authority_source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         return ()
 
     @abstractmethod
@@ -927,19 +577,7 @@ class CallReplacementBuilderDerivation(RepeatedBuilderSourceDerivation):
         return tuple(edits)
 
 
-class ClassFamilyRepeatedBuilderDerivationABC(
-    RepeatedBuilderSourceDerivation,
-    ConstructorKwargCollapseConcept,
-):
-    """Repeated-builder derivation whose authority is a scanned class family."""
-
-    @property
-    def executable_declaration_type(self) -> type[RefactorConcept]:
-        return type(self)
-
-    @property
-    def authority_kind(self) -> SemanticAuthorityKind:
-        return SemanticAuthorityKind.CLASS_FAMILY
+ClassFamilyRepeatedBuilderDerivationABC = declare_member('ClassFamilyRepeatedBuilderDerivationABC', (RepeatedBuilderSourceDerivation, ConstructorKwargCollapseConcept), executable_declaration_type=property(lambda self: type(self)), authority_kind=property(lambda self: SemanticAuthorityKind.CLASS_FAMILY))
 
 
 @dataclass(frozen=True)
@@ -955,51 +593,16 @@ class InheritedConsumerBuilderAuthorityDescent(
     projections: tuple[ConsumerFamilyBuilderCallProjection, ...]
 
     @classmethod
-    def from_candidate(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        candidate: ExistingMethodOwner,
-        call_sites: tuple[RepeatedBuilderCallSite, ...],
-    ) -> Self | None:
+    def from_candidate(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, candidate: ExistingMethodOwner, call_sites: tuple[RepeatedBuilderCallSite, ...]) -> Self | None:
         signature = candidate.invocation_signature()
         if signature is None:
             return None
-        family_call_sites = tuple(
-            call_site
-            for call_site in call_sites
-            if candidate.is_inherited_by(context, call_site)
-        )
-        if not candidate.is_unique_method_authority_for(
-            context,
-            family_call_sites,
-        ):
+        family_call_sites = tuple((call_site for call_site in call_sites if candidate.is_inherited_by(context, call_site)))
+        if not candidate.is_unique_method_authority_for(context, family_call_sites):
             return None
-        consumer_call_sites = tuple(
-            call_site
-            for call_site in family_call_sites
-            if call_site.participant.node is not candidate.method
-        )
-        projections = tuple(
-            projection
-            for call_site in consumer_call_sites
-            if (
-                projection := ConsumerFamilyBuilderCallProjection.from_candidate(
-                    candidate,
-                    signature,
-                    call_site,
-                )
-            )
-            is not None
-        )
-        if len(consumer_call_sites) < 2 or len(projections) != len(consumer_call_sites):
-            return None
-        return cls(
-            authority=authority,
-            candidate=candidate,
-            call_sites=call_sites,
-            projections=projections,
-        )
+        consumer_call_sites = tuple((call_site for call_site in family_call_sites if call_site.participant.node is not candidate.method))
+        projections = tuple((projection for call_site in consumer_call_sites if (projection := ConsumerFamilyBuilderCallProjection.from_candidate(candidate, signature, call_site)) is not None))
+        return None if len(consumer_call_sites) < 2 or len(projections) != len(consumer_call_sites) else cls(authority=authority, candidate=candidate, call_sites=call_sites, projections=projections)
 
     def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
         return self.candidate.required_target(context)
@@ -1027,45 +630,13 @@ class InheritedConsumerBuilderAuthorityDescent(
         return projection.required_replacement(self.candidate, geometry)
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderSourceProjectionTemplate:
-    """One constructor call normalized by replacing its source root with `source`."""
-
-    root_name: str
-    source_annotation: str
-    source_symbol: str
-    normalized_value_fingerprints: tuple[str, ...]
-    value_sources_by_field: tuple[tuple[str, str], ...]
+RepeatedBuilderSourceProjectionTemplate = declare_record('RepeatedBuilderSourceProjectionTemplate', [('root_name', 'str'), ('source_annotation', 'str'), ('source_symbol', 'str'), ('normalized_value_fingerprints', 'tuple[str, ...]'), ('value_sources_by_field', 'tuple[tuple[str, str], ...]')])
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderInvariantFieldPlan:
-    """One field slot in an invariant-selector builder authority."""
-
-    constructor_argument: RepeatedBuilderConstructorArgument
-    parameter: RepeatedBuilderAuthorityParameter | None = None
-    constant_value: ast.AST | None = None
+RepeatedBuilderInvariantFieldPlan = declare_record('RepeatedBuilderInvariantFieldPlan', [('constructor_argument', 'RepeatedBuilderConstructorArgument'), ('parameter', 'RepeatedBuilderAuthorityParameter | None', None), ('constant_value', 'ast.AST | None', None)])
 
 
-@dataclass(frozen=True)
-class RepeatedBuilderAuthorityRecipeParts(AuthorityClaimCarrier):
-    """Exact targets and source-derived operation for a builder extraction."""
-
-    operation: DeriveRepeatedBuilderAuthorityOperation
-    derivation: RepeatedBuilderSourceDerivation
-
-    def recipe_for(self, finding: RefactorFinding) -> RefactorRecipe:
-        return (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-extract-builder-authority",
-                reason=(
-                    "Move repeated constructor field mapping behind an owned "
-                    "builder authority."
-                ),
-            )
-            .with_authority_claim(self.authority_claim)
-            .with_operation(self.operation)
-        )
+RepeatedBuilderAuthorityRecipeParts = declare_record('RepeatedBuilderAuthorityRecipeParts', [('operation', 'DeriveRepeatedBuilderAuthorityOperation'), ('derivation', 'RepeatedBuilderSourceDerivation')], _bases=(AuthorityClaimCarrier,), namespace={'recipe_for': lambda self, finding: RefactorRecipe(recipe_id=f'{finding.stable_id}-extract-builder-authority', reason='Move repeated constructor field mapping behind an owned builder authority.').with_authority_claim(self.authority_claim).with_operation(self.operation)})
 
 
 class RepeatedBuilderCallFindingRecipeSynthesizer(
@@ -1075,199 +646,64 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
 ):
     """Build class-owned constructor authority recipes for repeated builder calls."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation(
-                "repeated-builder authority extraction requires a source selector context",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('repeated-builder authority extraction requires a source selector context', (NeededInput.PROOF,))
         if context.class_family_index is None:
             context = context.execution_snapshot()
         try:
-            evidence_targets, constructor_symbol, constructor_target = (
-                self._resolve_finding_targets(finding, context)
-            )
+            evidence_targets, constructor_symbol, constructor_target = self._resolve_finding_targets(finding, context)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        parts, primary_error = self._derive_authority_parts(
-            context,
-            evidence_targets,
-            constructor_symbol,
-            constructor_target,
-        )
+        parts, primary_error = self._derive_authority_parts(context, evidence_targets, constructor_symbol, constructor_target)
         if parts is not None:
-            return ExecutableRecipeEvaluation(
-                executable_recipe=parts.recipe_for(finding),
-                evaluation_declaration_type=parts.derivation.executable_declaration_type,
-            )
-        fold_evaluation, fold_error = self._fold_keywords_evaluation(
-            finding,
-            context,
-            constructor_target,
-            evidence_targets,
-        )
-        if fold_evaluation is not None:
-            return fold_evaluation
-        if fold_error is not None:
-            return self.stopped_evaluation(fold_error)
-        if primary_error is not None:
-            return self.stopped_evaluation(primary_error)
-        return self.rejected_evaluation(
-            "repeated-builder authority extraction found no recipe parts",
-            (NeededInput.OPERATION,),
-        )
+            return ExecutableRecipeEvaluation(executable_recipe=parts.recipe_for(finding), evaluation_declaration_type=parts.derivation.executable_declaration_type)
+        fold_evaluation, fold_error = self._fold_keywords_evaluation(finding, context, constructor_target, evidence_targets)
+        return fold_evaluation if fold_evaluation is not None else self.stopped_evaluation(fold_error) if fold_error is not None else self.stopped_evaluation(primary_error) if primary_error is not None else self.rejected_evaluation('repeated-builder authority extraction found no recipe parts', (NeededInput.OPERATION,))
 
-    def _resolve_finding_targets(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> tuple[
-        tuple[tuple[AstTargetDigest, ast.Call], ...],
-        str,
-        AstTargetDigest,
-    ]:
-        expected_constructor = (
-            finding.metrics.plan_mapping_name
-            if isinstance(finding.metrics, MappingMetrics)
-            else None
-        )
-        evidence_targets = tuple(
-            self.evidence_target(
-                context,
-                evidence,
-                constructor_name=expected_constructor,
-            )
-            for evidence in finding.evidence
-        )
-        constructor_symbols = frozenset(
-            context.class_reference_resolver_for_source_path(
-                target.file_path
-            ).symbol_for_reference(call.func)
-            for target, call in evidence_targets
-        )
+    def _resolve_finding_targets(self, finding: RefactorFinding, context: CodemodSelectorContext) -> tuple[tuple[tuple[AstTargetDigest, ast.Call], ...], str, AstTargetDigest]:
+        expected_constructor = finding.metrics.plan_mapping_name if isinstance(finding.metrics, MappingMetrics) else None
+        evidence_targets = tuple((self.evidence_target(context, evidence, constructor_name=expected_constructor) for evidence in finding.evidence))
+        constructor_symbols = frozenset((context.class_reference_resolver_for_source_path(target.file_path).symbol_for_reference(call.func) for target, call in evidence_targets))
         if None in constructor_symbols or len(constructor_symbols) != 1:
-            raise NeedsInput(
-                "Repeated-builder evidence must resolve one nominal constructor",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput('Repeated-builder evidence must resolve one nominal constructor', NeededInput.OPERATION)
         constructor_symbol = cast(str, next(iter(constructor_symbols)))
-        indexed_class = context.required_class_family_index.class_for(
-            constructor_symbol
-        )
+        indexed_class = context.required_class_family_index.class_for(constructor_symbol)
         if indexed_class is None:
-            raise NeedsInput(
-                "Repeated-builder constructor is absent from the class index",
-                NeededInput.OPERATION,
-            )
-        authority_target_ids = SourceIndexTargetSelector(
-            node_kinds=(AstTargetNodeKind.CLASS,),
-            file_paths=(indexed_class.file_path,),
-            qualnames=(indexed_class.qualname,),
-        ).target_ids(context)
+            raise NeedsInput('Repeated-builder constructor is absent from the class index', NeededInput.OPERATION)
+        authority_target_ids = SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(indexed_class.file_path,), qualnames=(indexed_class.qualname,)).target_ids(context)
         if len(authority_target_ids) != 1:
-            raise NeedsInput(
-                "Repeated-builder constructor must resolve to one exact class",
-                NeededInput.OPERATION,
-            )
-        constructor_target = context.source_index.target_by_id[
-            authority_target_ids[0]
-        ]
-        return evidence_targets, constructor_symbol, constructor_target
+            raise NeedsInput('Repeated-builder constructor must resolve to one exact class', NeededInput.OPERATION)
+        return (evidence_targets, constructor_symbol, context.source_index.target_by_id[authority_target_ids[0]])
 
-    def _derive_authority_parts(
-        self,
-        context: CodemodSelectorContext,
-        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
-        constructor_symbol: str,
-        constructor_target: AstTargetDigest,
-    ) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
+    def _derive_authority_parts(self, context: CodemodSelectorContext, evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...], constructor_symbol: str, constructor_target: AstTargetDigest) -> tuple[RepeatedBuilderAuthorityRecipeParts | None, ValueError | None]:
         try:
-            projection_target = self.unique_constructor_participant(
-                context,
-                evidence_targets,
-                constructor_symbol,
-            )
-            operation = DeriveRepeatedBuilderAuthorityOperation(
-                target=SourceRewriteTarget(target_id=constructor_target.target_id),
-                projection_target=SourceRewriteTarget.from_semantic_target(
-                    projection_target
-                ),
-            )
+            projection_target = self.unique_constructor_participant(context, evidence_targets, constructor_symbol)
+            operation = DeriveRepeatedBuilderAuthorityOperation(target=SourceRewriteTarget(target_id=constructor_target.target_id), projection_target=SourceRewriteTarget.from_semantic_target(projection_target))
             derivation = operation.required_derivation(context)
-            evidence_source_identities = frozenset(
-                (target.target_id, call.lineno, call.col_offset)
-                for target, call in evidence_targets
-            )
-            if not evidence_source_identities.issubset(
-                frozenset(
-                    call_site.source_identity for call_site in derivation.call_sites
-                )
-            ):
-                raise NeedsInput(
-                    "Repeated-builder evidence does not belong to the unique "
-                    "current proven family",
-                    NeededInput.OPERATION,
-                )
+            if not frozenset(((target.target_id, call.lineno, call.col_offset) for target, call in evidence_targets)).issubset(frozenset((call_site.source_identity for call_site in derivation.call_sites))):
+                raise NeedsInput('Repeated-builder evidence does not belong to the unique current proven family', NeededInput.OPERATION)
             derivation.required_source_edits(context)
         except ValueError as error:
-            return None, error
-        return (
-            RepeatedBuilderAuthorityRecipeParts(
-                authority_claim=ast_target_authority_claim_from_target(
-                    derivation.authority_target(context),
-                    authority_kind=derivation.authority_kind,
-                ),
-                operation=operation,
-                derivation=derivation,
-            ),
-            None,
-        )
+            return (None, error)
+        return (RepeatedBuilderAuthorityRecipeParts(authority_claim=ast_target_authority_claim_from_target(derivation.authority_target(context), authority_kind=derivation.authority_kind), operation=operation, derivation=derivation), None)
 
-    def _fold_keywords_evaluation(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-        constructor_target: AstTargetDigest,
-        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
-    ) -> tuple[ExecutableRecipeEvaluation | None, ValueError | None]:
+    def _fold_keywords_evaluation(self, finding: RefactorFinding, context: CodemodSelectorContext, constructor_target: AstTargetDigest, evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...]) -> tuple[ExecutableRecipeEvaluation | None, ValueError | None]:
         source_names = self._candidate_fold_source_names(evidence_targets)
         if not source_names:
-            return None, None
+            return (None, None)
         snapshot = context.execution_snapshot()
         first_error: ValueError | None = None
         for source_name in source_names:
-            operation = FoldKeywordBundleOperation(
-                target=SourceRewriteTarget(target_id=constructor_target.target_id),
-                source_name=source_name,
-            )
+            operation = FoldKeywordBundleOperation(target=SourceRewriteTarget(target_id=constructor_target.target_id), source_name=source_name)
             try:
                 operation.source_edits_from_snapshot(snapshot)
             except ValueError as error:
                 if first_error is None:
                     first_error = error
                 continue
-            recipe = (
-                RefactorRecipe(
-                    recipe_id=f"{finding.stable_id}-fold-keyword-bundle",
-                    reason=(
-                        "Fold repeated constructor keyword bundle copied from "
-                        f"`{source_name}` into an owned classmethod factory."
-                    ),
-                )
-                .with_authority_claim(
-                    ast_target_authority_claim_from_target(
-                        constructor_target,
-                        authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
-                    )
-                )
-                .with_operation(operation)
-            )
-            return self.executable_evaluation(recipe), None
-        return None, first_error
+            return (self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-fold-keyword-bundle', reason=f'Fold repeated constructor keyword bundle copied from `{source_name}` into an owned classmethod factory.').with_authority_claim(ast_target_authority_claim_from_target(constructor_target, authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA)).with_operation(operation)), None)
+        return (None, first_error)
 
     @staticmethod
     def _candidate_fold_source_names(
@@ -1379,67 +815,22 @@ class RepeatedBuilderCallFindingRecipeSynthesizer(
         return target, nominal_calls[0]
 
     @staticmethod
-    def unique_constructor_participant(
-        context: CodemodSelectorContext,
-        evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...],
-        constructor_symbol: str,
-    ) -> AstTargetDigest:
-        participants = tuple(
-            dict.fromkeys(target for target, _call in evidence_targets)
-        )
-        candidates = tuple(
-            target
-            for target in participants
-            for node in FunctionDefinition.within(
-                (context.ast_target_nodes_by_id.get(target.target_id),)
-            )
-            if sum(
-                1
-                for call in walk_function_body_nodes(node.body)
-                if isinstance(call, ast.Call)
-                and context.class_reference_resolver_for_source_path(
-                    target.file_path
-                ).symbol_for_reference(call.func)
-                == constructor_symbol
-            )
-            == 1
-        )
+    def unique_constructor_participant(context: CodemodSelectorContext, evidence_targets: tuple[tuple[AstTargetDigest, ast.Call], ...], constructor_symbol: str) -> AstTargetDigest:
+        participants = tuple(dict.fromkeys((target for target, _call in evidence_targets)))
+        candidates = tuple((target for target in participants for node in FunctionDefinition.within((context.ast_target_nodes_by_id.get(target.target_id),)) if sum((1 for call in walk_function_body_nodes(node.body) if isinstance(call, ast.Call) and context.class_reference_resolver_for_source_path(target.file_path).symbol_for_reference(call.func) == constructor_symbol)) == 1))
         if not candidates:
             schema_candidates: list[AstTargetDigest] = []
             for target in participants:
-                for node in FunctionDefinition.within(
-                    (context.ast_target_nodes_by_id.get(target.target_id),)
-                ):
-                    resolver = context.class_reference_resolver_for_source_path(
-                        target.file_path
-                    )
-                    matched_calls = tuple(
-                        call
-                        for call in walk_function_body_nodes(node.body)
-                        if isinstance(call, ast.Call)
-                        and resolver.symbol_for_reference(call.func)
-                        == constructor_symbol
-                    )
+                for node in FunctionDefinition.within((context.ast_target_nodes_by_id.get(target.target_id),)):
+                    resolver = context.class_reference_resolver_for_source_path(target.file_path)
+                    matched_calls = tuple((call for call in walk_function_body_nodes(node.body) if isinstance(call, ast.Call) and resolver.symbol_for_reference(call.func) == constructor_symbol))
                     if not matched_calls:
                         continue
-                    schemas = {
-                        CallKeywords.of(call.keywords).names
-                        for call in matched_calls
-                        if not call.args and not CallKeywords.of(call.keywords).splats
-                    }
-                    if len(schemas) == 1 and len(matched_calls) == sum(
-                        1
-                        for call in matched_calls
-                        if not call.args and not CallKeywords.of(call.keywords).splats
-                    ):
+                    if len({CallKeywords.of(call.keywords).names for call in matched_calls if not call.args and (not CallKeywords.of(call.keywords).splats)}) == 1 and len(matched_calls) == sum((1 for call in matched_calls if not call.args and (not CallKeywords.of(call.keywords).splats))):
                         schema_candidates.append(target)
             candidates = tuple(schema_candidates)
         if not candidates:
-            raise NeedsInput(
-                "Repeated-builder evidence has no participant with one nominal "
-                "constructor call",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput('Repeated-builder evidence has no participant with one nominal constructor call', NeededInput.OPERATION)
         return candidates[0]
 
     def action_keys_for_finding(
@@ -1511,7 +902,6 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         return SemanticAuthorityKind.DATACLASS_SCHEMA
 
     def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
-        del context
         return self.authority
 
     rewrite_call_sites = AliasProperty[tuple[RepeatedBuilderCallSite, ...]]('call_sites')
@@ -1631,20 +1021,9 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         return tuple(call_sites)
 
     @classmethod
-    def mapping_fingerprint(
-        cls,
-        call: ast.Call,
-        field_names: tuple[str, ...],
-    ) -> tuple[str, ...] | None:
+    def mapping_fingerprint(cls, call: ast.Call, field_names: tuple[str, ...]) -> tuple[str, ...] | None:
         values_by_field = cls.call_keyword_values_by_field(call, field_names)
-        if values_by_field is None:
-            return None
-        return tuple(
-            root_agnostic_expression_fingerprint(
-                values_by_field[field_name], preserve_constants=True
-            )
-            for field_name in field_names
-        )
+        return None if values_by_field is None else tuple((root_agnostic_expression_fingerprint(values_by_field[field_name], preserve_constants=True) for field_name in field_names))
 
     @staticmethod
     def constructor_call_matches(
@@ -1659,51 +1038,18 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
             == frozenset(field_names)
         )
 
-    def authority_source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        source = context.sources_by_file_path[self.authority.file_path]
-        constructor_source = self.constructor_replacement_source(
-            source,
-            self.authority,
-            self.authority.node,
-            constructor_name=self.authority.name,
-            method=self.method,
-        )
-        return (
-            SourceSpanReplacement(
-                file_path=self.authority.file_path,
-                span=SourceLineSpan(self.authority.line, self.authority.end_line),
-                replacement_lines=SourceTargetEditor.source_lines(constructor_source),
-                rationale=(
-                    "Insert the source-derived builder on its constructor authority."
-                ),
-            ),
-        )
+    def authority_source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+        constructor_source = self.constructor_replacement_source(context.sources_by_file_path[self.authority.file_path], self.authority, self.authority.node, constructor_name=self.authority.name, method=self.method)
+        return (SourceSpanReplacement(file_path=self.authority.file_path, span=SourceLineSpan(self.authority.line, self.authority.end_line), replacement_lines=SourceTargetEditor.source_lines(constructor_source), rationale='Insert the source-derived builder on its constructor authority.'),)
 
-    def required_call_replacement(
-        self,
-        geometry: SourceTextGeometry,
-        call_site: RepeatedBuilderCallSite,
-    ) -> SourceTextSpanReplacement:
+    def required_call_replacement(self, geometry: SourceTextGeometry, call_site: RepeatedBuilderCallSite) -> SourceTextSpanReplacement:
         call = call_site.call
         offsets = geometry.required_node_offsets(call)
-        span = SourceTextSpan.from_offsets(offsets)
-        if span.contains_comment(geometry.source):
-            raise ValueError(
-                "Repeated-builder authority extraction will not discard call comments"
-            )
-        replacement = self.call_replacement(
-            geometry,
-            call,
-            constructor_name=self.authority.name,
-            method=self.method,
-        )
+        if SourceTextSpan.from_offsets(offsets).contains_comment(geometry.source):
+            raise ValueError('Repeated-builder authority extraction will not discard call comments')
+        replacement = self.call_replacement(geometry, call, constructor_name=self.authority.name, method=self.method)
         if replacement is None:
-            raise ValueError(
-                "Repeated-builder call no longer satisfies its derived authority"
-            )
+            raise ValueError('Repeated-builder call no longer satisfies its derived authority')
         return replacement
 
     @classmethod
@@ -1787,19 +1133,9 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         )
 
     @classmethod
-    def source_projection_templates(
-        cls,
-        context: CodemodSelectorContext,
-        call_sites: tuple[RepeatedBuilderCallSite, ...],
-        field_names: tuple[str, ...],
-    ) -> tuple[RepeatedBuilderSourceProjectionTemplate, ...] | None:
-        templates = tuple(
-            cls.source_projection_template_for_call(context, site, field_names)
-            for site in call_sites
-        )
-        if any(template is None for template in templates):
-            return None
-        return tuple(template for template in templates if template is not None)
+    def source_projection_templates(cls, context: CodemodSelectorContext, call_sites: tuple[RepeatedBuilderCallSite, ...], field_names: tuple[str, ...]) -> tuple[RepeatedBuilderSourceProjectionTemplate, ...] | None:
+        templates = tuple((cls.source_projection_template_for_call(context, site, field_names) for site in call_sites))
+        return None if any((template is None for template in templates)) else tuple((template for template in templates if template is not None))
 
     @staticmethod
     def source_projection_templates_share_shape(
@@ -1812,42 +1148,20 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         return len(set(template_fingerprints)) == 1 and len(set(source_symbols)) == 1
 
     @classmethod
-    def source_projection_template_for_call(
-        cls,
-        context: CodemodSelectorContext,
-        call_site: RepeatedBuilderCallSite,
-        field_names: tuple[str, ...],
-    ) -> RepeatedBuilderSourceProjectionTemplate | None:
+    def source_projection_template_for_call(cls, context: CodemodSelectorContext, call_site: RepeatedBuilderCallSite, field_names: tuple[str, ...]) -> RepeatedBuilderSourceProjectionTemplate | None:
         root_name = cls.call_source_root_name(call_site.call)
         if root_name is None:
             return None
         parameter = call_site.root_parameter(root_name)
-        values_by_field = cls.call_keyword_values_by_field(
-            call_site.call,
-            field_names,
-        )
+        values_by_field = cls.call_keyword_values_by_field(call_site.call, field_names)
         if parameter is None or values_by_field is None:
             return None
-        annotation_reference = DataclassAuthorityReferenceProof.annotation_reference(
-            parameter.annotation
-        )
+        annotation_reference = DataclassAuthorityReferenceProof.annotation_reference(parameter.annotation)
         if annotation_reference is None:
             return None
-        source_symbol = context.class_reference_resolver_for_source_path(
-            call_site.participant.source_path
-        ).symbol_for_reference(annotation_reference)
-        source_annotation = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.deferred_source_or_none(
-            parameter.annotation
-        )
-        if source_symbol is None or source_annotation is None:
-            return None
-        return cls.source_projection_template(
-            root_name,
-            source_annotation,
-            source_symbol,
-            field_names,
-            values_by_field,
-        )
+        source_symbol = context.class_reference_resolver_for_source_path(call_site.participant.source_path).symbol_for_reference(annotation_reference)
+        source_annotation = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.deferred_source_or_none(parameter.annotation)
+        return None if source_symbol is None or source_annotation is None else cls.source_projection_template(root_name, source_annotation, source_symbol, field_names, values_by_field)
 
     @classmethod
     def source_projection_template(
@@ -1889,19 +1203,12 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         roots: set[str] = set()
         for keyword in CallKeywords.of(call.keywords).named:
             roots.update(ROOT_NAME_PROJECTION.root_names(keyword.value))
-        if len(roots) != 1:
-            return None
-        return next(iter(roots))
+        return None if len(roots) != 1 else next(iter(roots))
 
     @staticmethod
-    def call_keyword_values_by_field(
-        call: ast.Call,
-        field_names: tuple[str, ...],
-    ) -> dict[str, ast.expr] | None:
+    def call_keyword_values_by_field(call: ast.Call, field_names: tuple[str, ...]) -> dict[str, ast.expr] | None:
         values_by_field = dict(CallKeywords.of(call.keywords).by_name)
-        if frozenset(values_by_field) != frozenset(field_names):
-            return None
-        return {field_name: values_by_field[field_name] for field_name in field_names}
+        return None if frozenset(values_by_field) != frozenset(field_names) else {field_name: values_by_field[field_name] for field_name in field_names}
 
     @classmethod
     def source_projection_anchor_field_name(
@@ -1928,23 +1235,15 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         return None
 
     @staticmethod
-    def source_value_with_root_name(
-        value: ast.expr,
-        old_root_name: str,
-        new_root_name: str,
-    ) -> ast.expr:
-        class RootNameRewriter(ast.NodeTransformer):
-            def visit_Name(self, node: ast.Name) -> ast.AST:
-                if node.id == old_root_name:
-                    return ast.copy_location(
-                        ast.Name(id=new_root_name, ctx=copy.deepcopy(node.ctx)),
-                        node,
-                    )
-                return node
+    def source_value_with_root_name(value: ast.expr, old_root_name: str, new_root_name: str) -> ast.expr:
 
+        class RootNameRewriter(ast.NodeTransformer):
+
+            def visit_Name(self, node: ast.Name) -> ast.AST:
+                return ast.copy_location(ast.Name(id=new_root_name, ctx=copy.deepcopy(node.ctx)), node) if node.id == old_root_name else node
         rewritten = RootNameRewriter().visit(copy.deepcopy(value))
         if not isinstance(rewritten, ast.expr):
-            raise TypeError(f"Expected expression rewrite, got {type(rewritten)!r}")
+            raise TypeError(f'Expected expression rewrite, got {type(rewritten)!r}')
         return ast.fix_missing_locations(rewritten)
 
     @classmethod
@@ -1982,38 +1281,10 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         )
 
     @classmethod
-    def invariant_selector_field_plans(
-        cls,
-        field_names: tuple[str, ...],
-        annotation_by_field: Mapping[str, str],
-        matching_calls: tuple[ast.Call, ...],
-        *,
-        context: CodemodSelectorContext,
-        source_path: str,
-    ) -> tuple[RepeatedBuilderInvariantFieldPlan, ...] | None:
-        values_by_field = {
-            field_name: tuple(
-                keyword.value
-                for call in matching_calls
-                for keyword in call.keywords
-                if keyword.arg == field_name
-            )
-            for field_name in field_names
-        }
-        plans = tuple(
-            cls.invariant_selector_field_plan(
-                field_name,
-                annotation_by_field,
-                values_by_field[field_name],
-                call_count=len(matching_calls),
-                context=context,
-                source_path=source_path,
-            )
-            for field_name in field_names
-        )
-        if any(plan is None for plan in plans):
-            return None
-        return tuple(plan for plan in plans if plan is not None)
+    def invariant_selector_field_plans(cls, field_names: tuple[str, ...], annotation_by_field: Mapping[str, str], matching_calls: tuple[ast.Call, ...], *, context: CodemodSelectorContext, source_path: str) -> tuple[RepeatedBuilderInvariantFieldPlan, ...] | None:
+        values_by_field = {field_name: tuple((keyword.value for call in matching_calls for keyword in call.keywords if keyword.arg == field_name)) for field_name in field_names}
+        plans = tuple((cls.invariant_selector_field_plan(field_name, annotation_by_field, values_by_field[field_name], call_count=len(matching_calls), context=context, source_path=source_path) for field_name in field_names))
+        return None if any((plan is None for plan in plans)) else tuple((plan for plan in plans if plan is not None))
 
     @classmethod
     def invariant_selector_field_plan(
@@ -2052,28 +1323,9 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         )
 
     @classmethod
-    def constant_invariant_field_plan(
-        cls,
-        field_name: str,
-        values: tuple[ast.AST, ...],
-        *,
-        context: CodemodSelectorContext,
-        source_path: str,
-    ) -> RepeatedBuilderInvariantFieldPlan | None:
-        value_sources = tuple(ast.unparse(value) for value in values)
-        if len(set(value_sources)) != 1 or not cls.authority_constant_value(
-            context,
-            source_path,
-            values[0],
-        ):
-            return None
-        return RepeatedBuilderInvariantFieldPlan(
-            constructor_argument=RepeatedBuilderConstructorArgument(
-                field_name=field_name,
-                value_source=value_sources[0],
-            ),
-            constant_value=values[0],
-        )
+    def constant_invariant_field_plan(cls, field_name: str, values: tuple[ast.AST, ...], *, context: CodemodSelectorContext, source_path: str) -> RepeatedBuilderInvariantFieldPlan | None:
+        value_sources = tuple((ast.unparse(value) for value in values))
+        return None if len(set(value_sources)) != 1 or not cls.authority_constant_value(context, source_path, values[0]) else RepeatedBuilderInvariantFieldPlan(constructor_argument=RepeatedBuilderConstructorArgument(field_name=field_name, value_source=value_sources[0]), constant_value=values[0])
 
     @classmethod
     def parameter_invariant_field_plan(
@@ -2144,95 +1396,40 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         )
 
     @classmethod
-    def authority_constant_value(
-        cls,
-        context: CodemodSelectorContext,
-        source_path: str,
-        value: ast.AST,
-    ) -> bool:
-        if isinstance(value, ast.Constant):
-            return True
-        if isinstance(value, ast.Attribute):
-            return (
-                context.class_reference_resolver_for_source_path(
-                    source_path
-                ).symbol_for_reference(value.value)
-                is not None
-            )
-        if isinstance(value, ast.Tuple | ast.List | ast.Set):
-            return all(
-                cls.authority_constant_value(context, source_path, item)
-                for item in value.elts
-            )
-        return False
+    def authority_constant_value(cls, context: CodemodSelectorContext, source_path: str, value: ast.AST) -> bool:
+        return True if isinstance(value, ast.Constant) else context.class_reference_resolver_for_source_path(source_path).symbol_for_reference(value.value) is not None if isinstance(value, ast.Attribute) else all((cls.authority_constant_value(context, source_path, item) for item in value.elts)) if isinstance(value, ast.Tuple | ast.List | ast.Set) else False
 
     @staticmethod
     def single_tuple_item(value: ast.AST) -> ast.AST | None:
-        if not isinstance(value, ast.Tuple):
-            return None
-        if len(value.elts) != 1:
-            return None
-        return value.elts[0]
+        return None if not isinstance(value, ast.Tuple) or len(value.elts) != 1 else value.elts[0]
 
     @staticmethod
     def singular_field_name(field_name: str) -> str:
-        if field_name.endswith("ies"):
-            return f"{field_name[:-3]}y"
-        if field_name.endswith("s"):
-            return field_name[:-1]
-        return field_name
+        return f'{field_name[:-3]}y' if field_name.endswith('ies') else field_name[:-1] if field_name.endswith('s') else field_name
 
     @staticmethod
     def scalar_annotation(annotation: str) -> str | None:
         try:
-            annotation_node = ast.parse(annotation, mode="eval").body
+            annotation_node = ast.parse(annotation, mode='eval').body
         except SyntaxError:
             return None
-        annotation_node = DataclassAuthorityReferenceProof.annotation_reference(
-            annotation_node
-        )
-        if not isinstance(
-            annotation_node, ast.Subscript
-        ) or ExpressionReference.decoded(annotation_node.value).terminal_name not in {
-            "tuple",
-            "Tuple",
-        }:
+        annotation_node = DataclassAuthorityReferenceProof.annotation_reference(annotation_node)
+        if not isinstance(annotation_node, ast.Subscript) or ExpressionReference.decoded(annotation_node.value).terminal_name not in {'tuple', 'Tuple'}:
             return None
         slice_node = annotation_node.slice
         if not isinstance(slice_node, ast.Tuple) or len(slice_node.elts) != 2:
             return None
         element_type, repetition = slice_node.elts
-        if not isinstance(repetition, ast.Constant) or repetition.value is not Ellipsis:
-            return None
-        return ast.unparse(element_type)
+        return None if not isinstance(repetition, ast.Constant) or repetition.value is not Ellipsis else ast.unparse(element_type)
 
     @classmethod
-    def invariant_selector_method_name(
-        cls,
-        constant_values: Iterable[ast.AST],
-    ) -> str | None:
-        tokens = tuple(
-            token
-            for value in constant_values
-            for token in cls.invariant_value_tokens(value)
-        )
-        if not tokens:
-            return None
-        return f"for_{'_or_'.join(dict.fromkeys(tokens))}"
+    def invariant_selector_method_name(cls, constant_values: Iterable[ast.AST]) -> str | None:
+        tokens = tuple((token for value in constant_values for token in cls.invariant_value_tokens(value)))
+        return None if not tokens else f"for_{'_or_'.join(dict.fromkeys(tokens))}"
 
     @classmethod
     def invariant_value_tokens(cls, value: ast.AST) -> tuple[str, ...]:
-        if isinstance(value, ast.Tuple | ast.List | ast.Set):
-            return tuple(
-                token
-                for item in value.elts
-                for token in cls.invariant_value_tokens(item)
-            )
-        if isinstance(value, ast.Attribute):
-            return tuple(CLASS_NAME_ALGEBRA.ordered_tokens(value.attr))
-        if isinstance(value, ast.Name):
-            return tuple(CLASS_NAME_ALGEBRA.ordered_tokens(value.id))
-        return ()
+        return tuple((token for item in value.elts for token in cls.invariant_value_tokens(item))) if isinstance(value, ast.Tuple | ast.List | ast.Set) else tuple(CLASS_NAME_ALGEBRA.ordered_tokens(value.attr)) if isinstance(value, ast.Attribute) else tuple(CLASS_NAME_ALGEBRA.ordered_tokens(value.id)) if isinstance(value, ast.Name) else ()
 
     def constructor_replacement_source(
         self,
@@ -2279,37 +1476,14 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         )
 
     @classmethod
-    def call_replacement(
-        cls,
-        geometry: SourceTextGeometry,
-        node: ast.AST,
-        *,
-        constructor_name: str,
-        method: RepeatedBuilderAuthorityMethod,
-    ) -> SourceTextSpanReplacement | None:
-        if not isinstance(node, ast.Call):
+    def call_replacement(cls, geometry: SourceTextGeometry, node: ast.AST, *, constructor_name: str, method: RepeatedBuilderAuthorityMethod) -> SourceTextSpanReplacement | None:
+        if not isinstance(node, ast.Call) or not RepeatedBuilderAuthorityDerivation.constructor_call_matches(node, tuple((argument.field_name for argument in method.constructor_arguments))):
             return None
-        if not RepeatedBuilderAuthorityDerivation.constructor_call_matches(
-            node,
-            tuple(argument.field_name for argument in method.constructor_arguments),
-        ):
-            return None
-        argument_sources = {
-            parameter.name: cls.parameter_source(geometry, node, parameter)
-            for parameter in method.parameters
-        }
-        if any(argument_sources[name] is None for name in argument_sources):
+        argument_sources = {parameter.name: cls.parameter_source(geometry, node, parameter) for parameter in method.parameters}
+        if any((argument_sources[name] is None for name in argument_sources)):
             return None
         start_offset, end_offset = geometry.required_node_offsets(node)
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start_offset,
-            end_offset=end_offset,
-            replacement_source=(
-                f"{constructor_name}.{method.method_name}("
-                f"{', '.join(f'{parameter.name}={argument_sources[parameter.name]}' for parameter in method.parameters)}"
-                ")"
-            ),
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=f"{constructor_name}.{method.method_name}({', '.join((f'{parameter.name}={argument_sources[parameter.name]}' for parameter in method.parameters))})")
 
     @classmethod
     def parameter_source(
@@ -2377,16 +1551,7 @@ def _all_method_param_names(method: FunctionNode) -> frozenset[str]:
     )
 
 
-@dataclass(frozen=True)
-class _SiblingReceiptMethod:
-    owner: OverlapClass
-    method: FunctionNode
-    participant: ResolvedFunctionProjectionTarget
-    returns: tuple[ast.Return, ...]
-    calls: tuple[ast.Call, ...]
-    scope: ClassBodyModuleScope
-    class_bound_names: frozenset[str]
-    source: str
+_SiblingReceiptMethod = declare_record('_SiblingReceiptMethod', [('owner', 'OverlapClass'), ('method', 'FunctionNode'), ('participant', 'ResolvedFunctionProjectionTarget'), ('returns', 'tuple[ast.Return, ...]'), ('calls', 'tuple[ast.Call, ...]'), ('scope', 'ClassBodyModuleScope'), ('class_bound_names', 'frozenset[str]'), ('source', 'str')])
 
 
 @dataclass(frozen=True)
@@ -2400,114 +1565,57 @@ class _SiblingReceiptSlotPlan:
         keywords: list[ast.keyword] = []
         var_by_name = dict(zip(self.varying_names, self.varying_vars, strict=True))
         for kw_name in self.kw_names:
-            if kw_name in self.invariant_exprs:
-                value = copy.deepcopy(self.invariant_exprs[kw_name])
-            else:
-                value = ast.Name(id=var_by_name[kw_name], ctx=ast.Load())
+            value = copy.deepcopy(self.invariant_exprs[kw_name]) if kw_name in self.invariant_exprs else ast.Name(id=var_by_name[kw_name], ctx=ast.Load())
             keywords.append(ast.keyword(arg=kw_name, value=value))
-        return ast.Call(
-            func=ast.Name(id=constructor_name, ctx=ast.Load()),
-            args=[],
-            keywords=keywords,
-        )
+        return ast.Call(func=ast.Name(id=constructor_name, ctx=ast.Load()), args=[], keywords=keywords)
 
-    def render_template_body(
-        self,
-        hoist_source: str,
-        constructor_name: str,
-        hook_call: str,
-        inner_indent: str,
-    ) -> str:
+    def render_template_body(self, hoist_source: str, constructor_name: str, hook_call: str, inner_indent: str) -> str:
         var_by_name = dict(zip(self.varying_names, self.varying_vars, strict=True))
         ctor_args: list[str] = []
         for kw_name in self.kw_names:
-            if kw_name in self.invariant_exprs:
-                val_src = _render_expr_source(hoist_source, self.invariant_exprs[kw_name])
-            else:
-                val_src = var_by_name[kw_name]
-            ctor_args.append(f"{kw_name}={val_src}")
+            val_src = _render_expr_source(hoist_source, self.invariant_exprs[kw_name]) if kw_name in self.invariant_exprs else var_by_name[kw_name]
+            ctor_args.append(f'{kw_name}={val_src}')
         ctor_call_src = f"{constructor_name}({', '.join(ctor_args)})"
-        if not self.varying_vars:
-            return f"{inner_indent}{hook_call}\n{inner_indent}return {ctor_call_src}\n"
-        lhs = (
-            self.varying_vars[0]
-            if len(self.varying_vars) == 1
-            else ", ".join(self.varying_vars)
-        )
-        return (
-            f"{inner_indent}{lhs} = {hook_call}\n"
-            f"{inner_indent}return {ctor_call_src}\n"
-        )
+        return f'{inner_indent}{hook_call}\n{inner_indent}return {ctor_call_src}\n' if not self.varying_vars else f"{inner_indent}{(self.varying_vars[0] if len(self.varying_vars) == 1 else ', '.join(self.varying_vars))} = {hook_call}\n{inner_indent}return {ctor_call_src}\n"
 
-    def render_hook_method(
-        self,
-        sibling: _SiblingReceiptMethod,
-        hook_name: str,
-        method_kind: MethodKind,
-        indent: str,
-    ) -> str:
+    def render_hook_method(self, sibling: _SiblingReceiptMethod, hook_name: str, method_kind: MethodKind, indent: str) -> str:
         source = sibling.source
         source_lines = source.splitlines(keepends=True)
         geometry = SourceTextGeometry(source)
-        method_start, method_end = geometry.node_span_offsets(
-            SourceNodeSpan(sibling.method, Include)
-        )
-        first_body = sibling.method.body[0]
-        body_start_raw, _ = geometry.required_node_offsets(first_body)
-        body_line_start = source.rfind("\n", method_start, body_start_raw) + 1
+        method_start, method_end = geometry.node_span_offsets(SourceNodeSpan(sibling.method, Include))
+        body_start_raw, _ = geometry.required_node_offsets(sibling.method.body[0])
+        body_line_start = source.rfind('\n', method_start, body_start_raw) + 1
         raw_body = source[body_line_start:method_end]
-
         replacements: list[tuple[int, int, str]] = []
         for ret, call in zip(sibling.returns, sibling.calls, strict=True):
             kw_map = {kw.name: kw.value for kw in CallKeywords.of(call.keywords).named}
             if not self.varying_names:
                 r_start, r_end = geometry.required_node_offsets(ret)
-                replacements.append((r_start - body_line_start, r_end - body_line_start, "return"))
+                replacements.append((r_start - body_line_start, r_end - body_line_start, 'return'))
             elif len(self.varying_names) == 1:
-                (ret_value,) = optional_values(ret)
+                ret_value, = optional_values(ret)
                 v_start, v_end = geometry.required_node_offsets(ret_value)
                 expr_src = _render_expr_source(source, kw_map[self.varying_names[0]])
                 replacements.append((v_start - body_line_start, v_end - body_line_start, expr_src))
             else:
-                (ret_value,) = optional_values(ret)
+                ret_value, = optional_values(ret)
                 v_start, v_end = geometry.required_node_offsets(ret_value)
-                parts = [
-                    _render_expr_source(source, kw_map[name])
-                    for name in self.varying_names
-                ]
-                replacements.append(
-                    (
-                        v_start - body_line_start,
-                        v_end - body_line_start,
-                        f"({', '.join(parts)})",
-                    )
-                )
+                parts = [_render_expr_source(source, kw_map[name]) for name in self.varying_names]
+                replacements.append((v_start - body_line_start, v_end - body_line_start, f"({', '.join(parts)})"))
         spliced_body = raw_body
         for rel_start, rel_end, text in sorted(replacements, reverse=True):
-            spliced_body = f"{spliced_body[:rel_start]}{text}{spliced_body[rel_end:]}"
+            spliced_body = f'{spliced_body[:rel_start]}{text}{spliced_body[rel_end:]}'
         dedented_body = textwrap.dedent(spliced_body)
-        inner_indent = f"{indent}    "
-        reindented_body = "".join(
-            f"{inner_indent}{line}" if line.strip() else line
-            for line in dedented_body.splitlines(keepends=True)
-        )
-        if not reindented_body.endswith("\n"):
-            reindented_body = f"{reindented_body}\n"
-
-        pieces: list[str] = [
-            f"{indent}@{dec}\n"
-            for dec in method_kind.sibling_hook_decorators(sibling.method)
-        ]
-        header = _method_header_signature(
-            sibling.method,
-            hook_name,
-            source_lines,
-            preserve_return_annotation=False,
-        )
+        inner_indent = f'{indent}    '
+        reindented_body = ''.join((f'{inner_indent}{line}' if line.strip() else line for line in dedented_body.splitlines(keepends=True)))
+        if not reindented_body.endswith('\n'):
+            reindented_body = f'{reindented_body}\n'
+        pieces: list[str] = [f'{indent}@{dec}\n' for dec in method_kind.sibling_hook_decorators(sibling.method)]
+        header = _method_header_signature(sibling.method, hook_name, source_lines, preserve_return_annotation=False)
         for line in header.splitlines():
-            pieces.append(f"{indent}{line}\n" if line.strip() else "\n")
+            pieces.append(f'{indent}{line}\n' if line.strip() else '\n')
         pieces.append(reindented_body)
-        return "".join(pieces)
+        return ''.join(pieces)
 
 
 class DeclaringReceiptHookTarget(ABC):
@@ -2525,63 +1633,14 @@ class DeclaringReceiptHookTarget(ABC):
     ) -> str:
         raise NotImplementedError
 
-    def obsolete_declaring_decorators(
-        self, declaring_method: FunctionNode
-    ) -> tuple[ast.expr, ...]:
-        del declaring_method
+    def obsolete_declaring_decorators(self, declaring_method: FunctionNode) -> tuple[ast.expr, ...]:
         return ()
 
 
-@dataclass(frozen=True)
-class DeclaredReceiptHookTarget(DeclaringReceiptHookTarget):
-    """Renders an `@abstractmethod` or `raise NotImplementedError` hook on `declaring`."""
-
-    hook_declaration: HookDeclaration
-
-    def render(
-        self,
-        slot_plan: _SiblingReceiptSlotPlan,
-        template_method: FunctionNode,
-        template_lines: Sequence[str],
-        hook_name: str,
-        method_kind: MethodKind,
-        indent: str,
-    ) -> str:
-        del slot_plan
-        return self.hook_declaration.render(
-            template_method,
-            hook_name,
-            indent,
-            method_kind,
-            template_lines,
-            preserve_return_annotation=False,
-        )
-
-    def obsolete_declaring_decorators(
-        self, declaring_method: FunctionNode
-    ) -> tuple[ast.expr, ...]:
-        return self.hook_declaration.obsolete_declaring_decorators(declaring_method)
+DeclaredReceiptHookTarget = declare_record('DeclaredReceiptHookTarget', [('hook_declaration', 'HookDeclaration')], _bases=(DeclaringReceiptHookTarget,), namespace={'render': lambda self, slot_plan, template_method, template_lines, hook_name, method_kind, indent: self.hook_declaration.render(template_method, hook_name, indent, method_kind, template_lines, preserve_return_annotation=False), 'obsolete_declaring_decorators': lambda self, declaring_method: self.hook_declaration.obsolete_declaring_decorators(declaring_method)})
 
 
-@dataclass(frozen=True)
-class ConcreteReceiptHookTarget(DeclaringReceiptHookTarget):
-    """Preserves a concrete base method's own body as the default hook on `declaring`."""
-
-    declaring_sibling: _SiblingReceiptMethod
-
-    def render(
-        self,
-        slot_plan: _SiblingReceiptSlotPlan,
-        template_method: FunctionNode,
-        template_lines: Sequence[str],
-        hook_name: str,
-        method_kind: MethodKind,
-        indent: str,
-    ) -> str:
-        del template_method, template_lines
-        return slot_plan.render_hook_method(
-            self.declaring_sibling, hook_name, method_kind, indent
-        )
+ConcreteReceiptHookTarget = declare_record('ConcreteReceiptHookTarget', [('declaring_sibling', '_SiblingReceiptMethod')], _bases=(DeclaringReceiptHookTarget,), namespace={'render': lambda self, slot_plan, template_method, template_lines, hook_name, method_kind, indent: slot_plan.render_hook_method(self.declaring_sibling, hook_name, method_kind, indent)})
 
 
 class DeclaringReceiptPlacement(ABC):
@@ -2710,7 +1769,6 @@ class AppendingDeclaringReceiptMethod(DeclaringReceiptPlacement):
     signature_method = AliasProperty[FunctionNode]('exemplar_method')
 
     def signature_lines(self, declaring_source: str) -> list[str]:
-        del declaring_source
         return self.exemplar_source.splitlines(keepends=True)
 
     def declaring_edits(
@@ -2787,43 +1845,15 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
     hoist_source_owner: OverlapClass
 
     @classmethod
-    def _load_receipt_sibling(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        owner: OverlapClass,
-        member_name: str,
-        authority_symbol: str,
-        expected_kw_names: frozenset[str],
-        *,
-        expected_sig: tuple[object, ...] | None,
-        expected_kind: MethodKind | None,
-        expected_is_async: bool | None,
-    ) -> tuple[_SiblingReceiptMethod, MethodKind] | None:
+    def _load_receipt_sibling(cls, snapshot: CodemodSourceSnapshot, owner: OverlapClass, member_name: str, authority_symbol: str, expected_kw_names: frozenset[str], *, expected_sig: tuple[object, ...] | None, expected_kind: MethodKind | None, expected_is_async: bool | None) -> tuple[_SiblingReceiptMethod, MethodKind] | None:
         try:
-            method, kind = SiblingOverrideStepHoist._require_single_method(
-                owner, member_name, allow_abstract=False
-            )
+            method, kind = SiblingOverrideStepHoist._require_single_method(owner, member_name, allow_abstract=False)
         except ValueError:
             return None
-        if kind.sibling_receipt_kind(expected_kind) is None:
-            return None
-        if expected_is_async is not None and (
-            isinstance(method, ast.AsyncFunctionDef) != expected_is_async
-        ):
-            return None
-        if expected_sig is not None and _parameter_signature_key(method) != expected_sig:
-            return None
-        positional = (*method.args.posonlyargs, *method.args.args)
-        if not positional:
-            return None
-        if _calls_super_member(method, member_name):
+        if kind.sibling_receipt_kind(expected_kind) is None or (expected_is_async is not None and isinstance(method, ast.AsyncFunctionDef) != expected_is_async) or (expected_sig is not None and _parameter_signature_key(method) != expected_sig) or (not (*method.args.posonlyargs, *method.args.args)) or _calls_super_member(method, member_name):
             return None
         stmts = tuple(statements_without_docstring(method.body))
-        if not stmts:
-            return None
-        if _contains_node_type(stmts, YIELD_EXPRESSION_NODES):
-            return None
-        if not _always_terminates(stmts):
+        if not stmts or _contains_node_type(stmts, YIELD_EXPRESSION_NODES) or (not _always_terminates(stmts)):
             return None
         returns = _collect_function_returns(stmts)
         if not returns:
@@ -2834,94 +1864,41 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
             if not isinstance(ret.value, ast.Call):
                 return None
             call = ret.value
-            if call.args or CallKeywords.of(call.keywords).splats:
-                return None
-            if resolver.symbol_for_reference(call.func) != authority_symbol:
-                return None
-            if frozenset(CallKeywords.of(call.keywords).names) != expected_kw_names:
+            if call.args or CallKeywords.of(call.keywords).splats or resolver.symbol_for_reference(call.func) != authority_symbol or (frozenset(CallKeywords.of(call.keywords).names) != expected_kw_names):
                 return None
             calls.append(call)
-        target_ids = SourceIndexTargetSelector.for_function_or_method(
-            file_path=owner.file_path,
-            qualname=f"{owner.qualname}.{member_name}",
-        ).target_ids(snapshot)
+        target_ids = SourceIndexTargetSelector.for_function_or_method(file_path=owner.file_path, qualname=f'{owner.qualname}.{member_name}').target_ids(snapshot)
         if len(target_ids) != 1:
             return None
-        participant = ResolvedFunctionProjectionTarget.from_target(
-            snapshot,
-            source_path=owner.file_path,
-            target=snapshot.source_index.target_by_id[target_ids[0]],
-        )
+        participant = ResolvedFunctionProjectionTarget.from_target(snapshot, source_path=owner.file_path, target=snapshot.source_index.target_by_id[target_ids[0]])
         if participant is None:
             return None
         parsed = snapshot.parsed_module_for_source_path(owner.file_path)
-        scope = ClassBodyModuleScope.for_lines(parsed, (owner.node.lineno,))[
-            owner.node.lineno
-        ]
+        scope = ClassBodyModuleScope.for_lines(parsed, (owner.node.lineno,))[owner.node.lineno]
         class_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.node.body)
-        return (
-            _SiblingReceiptMethod(
-                owner=owner,
-                method=method,
-                participant=participant,
-                returns=returns,
-                calls=tuple(calls),
-                scope=scope,
-                class_bound_names=class_bound,
-                source=snapshot.sources_by_file_path[owner.file_path],
-            ),
-            kind,
-        )
+        return (_SiblingReceiptMethod(owner=owner, method=method, participant=participant, returns=returns, calls=tuple(calls), scope=scope, class_bound_names=class_bound, source=snapshot.sources_by_file_path[owner.file_path]), kind)
 
     @classmethod
-    def _build_slot_plan(
-        cls,
-        participating: Sequence[_SiblingReceiptMethod],
-        kw_names: tuple[str, ...],
-        param_names: frozenset[str],
-        constructor_name: str,
-    ) -> _SiblingReceiptSlotPlan | None:
+    def _build_slot_plan(cls, participating: Sequence[_SiblingReceiptMethod], kw_names: tuple[str, ...], param_names: frozenset[str], constructor_name: str) -> _SiblingReceiptSlotPlan | None:
         all_stored: set[str] = set()
         for sibling in participating:
             all_stored.update(names_stored_in(sibling.method.body))
         first_sibling = participating[0]
-        all_calls_with_owner = [
-            (sibling, call)
-            for sibling in participating
-            for call in sibling.calls
-        ]
-        first_kw_map = {
-            kw.name: kw.value
-            for kw in CallKeywords.of(first_sibling.calls[0].keywords).named
-        }
+        all_calls_with_owner = [(sibling, call) for sibling in participating for call in sibling.calls]
+        first_kw_map = {kw.name: kw.value for kw in CallKeywords.of(first_sibling.calls[0].keywords).named}
         invariant_exprs: dict[str, ast.expr] = {}
         varying_names: list[str] = []
         for kw_name in kw_names:
             first_expr = first_kw_map[kw_name]
             first_dump = ast.dump(first_expr, include_attributes=False)
-            is_invariant = True
-            if reads_class_cell_or_private_name(first_expr) or _contains_node_type(
-                (ast.Expr(value=first_expr),),
-                EFFECTFUL_EXPRESSION_NODES,
-            ):
-                is_invariant = False
+            is_invariant = False if reads_class_cell_or_private_name(first_expr) or _contains_node_type((ast.Expr(value=first_expr),), EFFECTFUL_EXPRESSION_NODES) else True
             if is_invariant:
                 for _sib, call in all_calls_with_owner[1:]:
-                    kw_map = {
-                        kw.name: kw.value for kw in CallKeywords.of(call.keywords).named
-                    }
-                    if ast.dump(kw_map[kw_name], include_attributes=False) != first_dump:
+                    if ast.dump({kw.name: kw.value for kw in CallKeywords.of(call.keywords).named}[kw_name], include_attributes=False) != first_dump:
                         is_invariant = False
                         break
             if is_invariant:
-                free_names = sorted(
-                    {
-                        ref.id
-                        for ref in ModuleLexicalDependencyProjection.from_module(
-                            ast.Module(body=[ast.Expr(value=first_expr)], type_ignores=[])
-                        ).external_name_references
-                    }
-                )
+                free_names = sorted({ref.id for ref in ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=first_expr)], type_ignores=[])).external_name_references})
                 for name in free_names:
                     if name in param_names:
                         if name in all_stored:
@@ -2948,32 +1925,16 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
                 invariant_exprs[kw_name] = first_expr
             else:
                 varying_names.append(kw_name)
-
         used_names = set(param_names) | {constructor_name}
         varying_vars: list[str] = []
         for kw_name in varying_names:
-            candidate = require_fresh_declaration_name(
-                kw_name,
-                used_names,
-                kind="parameter",
-                alternatives=(f"_{kw_name}", f"{kw_name}_value", f"{kw_name}_arg"),
-            )
+            candidate = require_fresh_declaration_name(kw_name, used_names, kind='parameter', alternatives=(f'_{kw_name}', f'{kw_name}_value', f'{kw_name}_arg'))
             used_names.add(candidate)
             varying_vars.append(candidate)
-        return _SiblingReceiptSlotPlan(
-            kw_names=kw_names,
-            invariant_exprs=invariant_exprs,
-            varying_names=tuple(varying_names),
-            varying_vars=tuple(varying_vars),
-        )
+        return _SiblingReceiptSlotPlan(kw_names=kw_names, invariant_exprs=invariant_exprs, varying_names=tuple(varying_names), varying_vars=tuple(varying_vars))
 
     @classmethod
-    def from_call_sites(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        call_sites: tuple[RepeatedBuilderCallSite, ...],
-    ) -> SiblingReceiptTemplateDerivation | None:
+    def from_call_sites(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, call_sites: tuple[RepeatedBuilderCallSite, ...]) -> SiblingReceiptTemplateDerivation | None:
         if not call_sites:
             return None
         authority_symbol = authority.symbol_in(context)
@@ -2983,7 +1944,6 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
         verdicts = snapshot.class_overlap_verdicts
         index = verdicts.class_index
         classes = index.classes_by_symbol
-
         member_names: set[str] = set()
         owner_symbols: list[str] = []
         for site in call_sites:
@@ -2995,48 +1955,26 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
         distinct_owners = tuple(dict.fromkeys(owner_symbols))
         if len(member_names) != 1 or len(distinct_owners) < 2:
             return None
-        (member_name,) = member_names
-        if member_name.startswith("__") and member_name.endswith("__"):
+        member_name, = member_names
+        if member_name.startswith('__') and member_name.endswith('__'):
             return None
         kw_names = call_sites[0].field_names
         if not kw_names:
             return None
         expected_kw_names = frozenset(kw_names)
-
-        # Find the lowest common scanned ancestor of all participating sibling classes.
         common_ancestors: set[str] | None = None
         for sym in distinct_owners:
-            lineage = {
-                anc
-                for anc in (sym, *index.ancestor_symbols(sym))
-                if anc in classes
-            }
-            common_ancestors = (
-                lineage if common_ancestors is None else (common_ancestors & lineage)
-            )
+            lineage = {anc for anc in (sym, *index.ancestor_symbols(sym)) if anc in classes}
+            common_ancestors = lineage if common_ancestors is None else common_ancestors & lineage
         if not common_ancestors:
             return None
-        declaring_candidates = [
-            sym
-            for sym in common_ancestors
-            if member_name in classes[sym].member_binding_names
-        ]
+        declaring_candidates = [sym for sym in common_ancestors if member_name in classes[sym].member_binding_names]
         if declaring_candidates:
-            declaring_symbol = max(
-                declaring_candidates,
-                key=lambda sym: (len(index.ancestor_symbols(sym)), sym),
-            )
+            declaring_symbol = max(declaring_candidates, key=lambda sym: (len(index.ancestor_symbols(sym)), sym))
         else:
-            declaring_symbol = max(
-                common_ancestors,
-                key=lambda sym: (len(index.ancestor_symbols(sym)), sym),
-            )
-            if any(
-                anc in classes and member_name in classes[anc].member_binding_names
-                for anc in index.ancestor_symbols(declaring_symbol)
-            ):
+            declaring_symbol = max(common_ancestors, key=lambda sym: (len(index.ancestor_symbols(sym)), sym))
+            if any((anc in classes and member_name in classes[anc].member_binding_names for anc in index.ancestor_symbols(declaring_symbol))):
                 return None
-
         declaring = OverlapClass.for_symbol(snapshot, declaring_symbol)
         try:
             declaring_ancestry = require_static_c3(snapshot, declaring.facts)
@@ -3044,96 +1982,47 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
             return None
         if frozenset(declaring_ancestry) & _NON_CONCRETE_RECEIPT_BASES:
             return None
-
         declaring_method: FunctionNode | None = None
         declaring_kind: MethodKind | None = None
         expected_sig: tuple[object, ...] | None = None
         expected_is_async: bool | None = None
         if member_name in declaring.facts.member_binding_names:
             try:
-                declaring_method, declaring_kind = (
-                    SiblingOverrideStepHoist._require_single_method(
-                        declaring, member_name, allow_abstract=True
-                    )
-                )
+                declaring_method, declaring_kind = SiblingOverrideStepHoist._require_single_method(declaring, member_name, allow_abstract=True)
             except ValueError:
                 return None
-            if declaring_kind.sibling_receipt_kind() is None:
-                return None
-            if _calls_super_member(declaring_method, member_name):
+            if declaring_kind.sibling_receipt_kind() is None or _calls_super_member(declaring_method, member_name):
                 return None
             expected_sig = _parameter_signature_key(declaring_method)
             expected_is_async = isinstance(declaring_method, ast.AsyncFunctionDef)
-
-        descendant_symbols = tuple(
-            sorted(
-                index.descendant_symbols(declaring_symbol),
-                key=lambda sym: (len(index.ancestor_symbols(sym)), sym),
-            )
-        )
-        overriding_symbols = tuple(
-            sym
-            for sym in descendant_symbols
-            if sym in classes and member_name in classes[sym].member_binding_names
-        )
+        descendant_symbols = tuple(sorted(index.descendant_symbols(declaring_symbol), key=lambda sym: (len(index.ancestor_symbols(sym)), sym)))
+        overriding_symbols = tuple((sym for sym in descendant_symbols if sym in classes and member_name in classes[sym].member_binding_names))
         overriding_set = frozenset(overriding_symbols)
-        if not all(
-            sym == declaring_symbol or sym in overriding_set for sym in distinct_owners
-        ):
+        if not all((sym == declaring_symbol or sym in overriding_set for sym in distinct_owners)):
             return None
-
         siblings: list[_SiblingReceiptMethod] = []
         resolved_kind = declaring_kind
         for sym in overriding_symbols:
             child = OverlapClass.for_symbol(snapshot, sym)
-            loaded = cls._load_receipt_sibling(
-                snapshot,
-                child,
-                member_name,
-                authority_symbol,
-                expected_kw_names,
-                expected_sig=expected_sig,
-                expected_kind=resolved_kind,
-                expected_is_async=expected_is_async,
-            )
+            loaded = cls._load_receipt_sibling(snapshot, child, member_name, authority_symbol, expected_kw_names, expected_sig=expected_sig, expected_kind=resolved_kind, expected_is_async=expected_is_async)
             if loaded is None:
                 return None
             sibling_method, child_kind = loaded
             if expected_sig is None:
                 expected_sig = _parameter_signature_key(sibling_method.method)
-                expected_is_async = isinstance(
-                    sibling_method.method, ast.AsyncFunctionDef
-                )
+                expected_is_async = isinstance(sibling_method.method, ast.AsyncFunctionDef)
                 resolved_kind = child_kind
             siblings.append(sibling_method)
         if resolved_kind is None:
             return None
-
         declaring_sibling: _SiblingReceiptMethod | None = None
-        if declaring_method is not None and not any(
-            _decorator_terminal_name(dec) in _ABSTRACT_DECORATORS
-            for dec in declaring_method.decorator_list
-        ):
-            loaded_decl = cls._load_receipt_sibling(
-                snapshot,
-                declaring,
-                member_name,
-                authority_symbol,
-                expected_kw_names,
-                expected_sig=expected_sig,
-                expected_kind=resolved_kind,
-                expected_is_async=expected_is_async,
-            )
+        if declaring_method is not None and (not any((_decorator_terminal_name(dec) in _ABSTRACT_DECORATORS for dec in declaring_method.decorator_list))):
+            loaded_decl = cls._load_receipt_sibling(snapshot, declaring, member_name, authority_symbol, expected_kw_names, expected_sig=expected_sig, expected_kind=resolved_kind, expected_is_async=expected_is_async)
             if loaded_decl is not None:
                 declaring_sibling = loaded_decl[0]
-
-        participating: list[_SiblingReceiptMethod] = (
-            [declaring_sibling, *siblings] if declaring_sibling is not None else list(siblings)
-        )
+        participating: list[_SiblingReceiptMethod] = [declaring_sibling, *siblings] if declaring_sibling is not None else list(siblings)
         if len(participating) < 2 or not siblings:
             return None
-
-        # Verify every non-overriding descendant and direct caller is preserved.
         for desc_sym in descendant_symbols:
             desc_facts = classes.get(desc_sym)
             if desc_facts is None:
@@ -3148,42 +2037,26 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
                 continue
             if declaring_sibling is None:
                 return None
-
         if declaring_method is not None and declaring_sibling is None:
-            is_abstract_decl = bool(declaring.facts.abstract_method_names) or any(
-                _decorator_terminal_name(dec) in _ABSTRACT_DECORATORS
-                for dec in declaring_method.decorator_list
-            )
-            if not is_abstract_decl:
+            if not (bool(declaring.facts.abstract_method_names) or any((_decorator_terminal_name(dec) in _ABSTRACT_DECORATORS for dec in declaring_method.decorator_list))):
                 allowed_roles = frozenset((ClassReferenceRole.TYPE_TEST,))
-                for site in ClassReferenceSites(
-                    snapshot, frozenset((declaring.symbol,))
-                ).sites:
+                for site in ClassReferenceSites(snapshot, frozenset((declaring.symbol,))).sites:
                     if site.is_base or site.is_annotation or site.role in allowed_roles:
                         continue
                     return None
-
-        # Pick a collision-free hook name across the entire hierarchy.
-        family_symbols = (
-            declaring_symbol,
-            *index.ancestor_symbols(declaring_symbol),
-            *descendant_symbols,
-        )
+        family_symbols = (declaring_symbol, *index.ancestor_symbols(declaring_symbol), *descendant_symbols)
         bound_in_family: set[str] = set()
         for sym in family_symbols:
             decl = classes.get(sym)
             if decl is not None:
                 bound_in_family.update(decl.member_binding_names)
         hook_name: str | None = None
-        for candidate_hook in (f"_{member_name}_step", f"_{member_name}_parts"):
+        for candidate_hook in (f'_{member_name}_step', f'_{member_name}_parts'):
             if candidate_hook not in bound_in_family:
                 hook_name = candidate_hook
                 break
         if hook_name is None:
             return None
-
-        # Prove renaming `member_name` -> `hook_name` on siblings & declaring is invisible to
-        # class creation and class-namespace readers.
         names_changed = frozenset((member_name, hook_name))
         namespace_readers = NamespaceReaders(snapshot)
         try:
@@ -3191,108 +2064,38 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
                 child = sib.owner
                 child_ancestry = require_static_c3(snapshot, child.facts)
                 child_order = verdicts.linearized(child.symbol)
-                child_proof = MemberDeletionCreationProof(
-                    snapshot,
-                    child.facts,
-                    child_ancestry,
-                    f"`{child.qualname}.{member_name}`",
-                    names_changed,
-                    frozenset(),
-                    MroWalk(child_order, child_order, child.symbol, names_changed),
-                )
-                RestatedOverrideDeletion.require_once_per_class(
-                    child_proof, child, sib.method
-                )
+                child_proof = MemberDeletionCreationProof(snapshot, child.facts, child_ancestry, f'`{child.qualname}.{member_name}`', names_changed, frozenset(), MroWalk(child_order, child_order, child.symbol, names_changed))
+                RestatedOverrideDeletion.require_once_per_class(child_proof, child, sib.method)
                 RestatedOverrideDeletion.require_plain_decorators(child_proof, child)
                 child_proof.require_unchanged()
                 namespace_readers.require_unread(child.facts, names_changed)
-
             declaring_order = verdicts.linearized(declaring.symbol)
-            declaring_proof = MemberDeletionCreationProof(
-                snapshot,
-                declaring.facts,
-                declaring_ancestry,
-                f"`{declaring.qualname}.{member_name}`",
-                names_changed,
-                frozenset(),
-                MroWalk(
-                    declaring_order, declaring_order, declaring.symbol, names_changed
-                ),
-            )
+            declaring_proof = MemberDeletionCreationProof(snapshot, declaring.facts, declaring_ancestry, f'`{declaring.qualname}.{member_name}`', names_changed, frozenset(), MroWalk(declaring_order, declaring_order, declaring.symbol, names_changed))
             RestatedOverrideDeletion.require_plain_decorators(declaring_proof, declaring)
             declaring_proof.require_unchanged()
             namespace_readers.require_unread(declaring.facts, names_changed)
         except ValueError:
             return None
-
         param_names = _all_method_param_names(participating[0].method)
-        slot_plan = cls._build_slot_plan(
-            participating, kw_names, param_names, authority.name
-        )
+        slot_plan = cls._build_slot_plan(participating, kw_names, param_names, authority.name)
         if slot_plan is None:
             return None
-
         hoist_source_owner = participating[0].owner
         try:
-            required_name_imports(
-                snapshot,
-                (ast.Return(value=slot_plan.template_ctor_call(authority.name)),),
-                hoist_source_owner,
-                declaring,
-                rationale="Import symbols needed by hoisted sibling receipt template.",
-            )
+            required_name_imports(snapshot, (ast.Return(value=slot_plan.template_ctor_call(authority.name)),), hoist_source_owner, declaring, rationale='Import symbols needed by hoisted sibling receipt template.')
         except ValueError:
             return None
-
         hook_target: DeclaringReceiptHookTarget
         if declaring_sibling is not None:
             hook_target = ConcreteReceiptHookTarget(declaring_sibling=declaring_sibling)
         elif declaring_method is not None:
-            abstract_dec = next(
-                (
-                    ast.unparse(dec)
-                    for dec in declaring_method.decorator_list
-                    if _decorator_terminal_name(dec) in _ABSTRACT_DECORATORS
-                ),
-                None,
-            )
-            hook_decl: HookDeclaration = (
-                AbstractHookDeclaration(abstract_dec)
-                if abstract_dec is not None
-                else NotImplementedHookDeclaration()
-            )
+            abstract_dec = next((ast.unparse(dec) for dec in declaring_method.decorator_list if _decorator_terminal_name(dec) in _ABSTRACT_DECORATORS), None)
+            hook_decl: HookDeclaration = AbstractHookDeclaration(abstract_dec) if abstract_dec is not None else NotImplementedHookDeclaration()
             hook_target = DeclaredReceiptHookTarget(hook_declaration=hook_decl)
         else:
-            hook_target = DeclaredReceiptHookTarget(
-                hook_declaration=NotImplementedHookDeclaration()
-            )
-
-        placement: DeclaringReceiptPlacement = (
-            ReplacingDeclaringReceiptMethod(declaring_method=declaring_method)
-            if declaring_method is not None
-            else AppendingDeclaringReceiptMethod(
-                exemplar_method=participating[0].method,
-                exemplar_source=participating[0].source,
-            )
-        )
-        all_sites = tuple(
-            RepeatedBuilderCallSite(call=call, participant=sib.participant)
-            for sib in participating
-            for call in sib.calls
-        )
-        return cls(
-            authority=authority,
-            call_sites=all_sites,
-            declaring=declaring,
-            placement=placement,
-            hook_target=hook_target,
-            member_name=member_name,
-            hook_name=hook_name,
-            method_kind=resolved_kind,
-            siblings=tuple(siblings),
-            slot_plan=slot_plan,
-            hoist_source_owner=hoist_source_owner,
-        )
+            hook_target = DeclaredReceiptHookTarget(hook_declaration=NotImplementedHookDeclaration())
+        placement: DeclaringReceiptPlacement = ReplacingDeclaringReceiptMethod(declaring_method=declaring_method) if declaring_method is not None else AppendingDeclaringReceiptMethod(exemplar_method=participating[0].method, exemplar_source=participating[0].source)
+        return cls(authority=authority, call_sites=tuple((RepeatedBuilderCallSite(call=call, participant=sib.participant) for sib in participating for call in sib.calls)), declaring=declaring, placement=placement, hook_target=hook_target, member_name=member_name, hook_name=hook_name, method_kind=resolved_kind, siblings=tuple(siblings), slot_plan=slot_plan, hoist_source_owner=hoist_source_owner)
 
     def authority_target(self, context: CodemodSelectorContext) -> AstTargetDigest:
         target_ids = SourceIndexTargetSelector(
@@ -3306,70 +2109,19 @@ class SiblingReceiptTemplateDerivation(ClassFamilyRepeatedBuilderDerivationABC):
             )
         return context.source_index.target_by_id[target_ids[0]]
 
-    def required_source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def required_source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         snapshot = context.execution_snapshot()
-        rationale = (
-            f"Hoist repeated `{self.authority.name}` construction into template method "
-            f"`{self.declaring.qualname}.{self.member_name}` calling `{self.hook_name}`."
-        )
-        hoist_source = snapshot.sources_by_file_path[self.hoist_source_owner.file_path]
-        edits: list[NominalSourceEdit] = list(
-            self.placement.declaring_edits(
-                snapshot,
-                self.declaring,
-                self.member_name,
-                self.hook_name,
-                self.method_kind,
-                self.hook_target,
-                self.slot_plan,
-                hoist_source,
-                self.authority.name,
-                rationale,
-            )
-        )
-        edits.extend(
-            required_name_imports(
-                snapshot,
-                (ast.Return(value=self.slot_plan.template_ctor_call(self.authority.name)),),
-                self.hoist_source_owner,
-                self.declaring,
-                rationale,
-            )
-        )
+        rationale = f'Hoist repeated `{self.authority.name}` construction into template method `{self.declaring.qualname}.{self.member_name}` calling `{self.hook_name}`.'
+        edits: list[NominalSourceEdit] = list(self.placement.declaring_edits(snapshot, self.declaring, self.member_name, self.hook_name, self.method_kind, self.hook_target, self.slot_plan, snapshot.sources_by_file_path[self.hoist_source_owner.file_path], self.authority.name, rationale))
+        edits.extend(required_name_imports(snapshot, (ast.Return(value=self.slot_plan.template_ctor_call(self.authority.name)),), self.hoist_source_owner, self.declaring, rationale))
         for sibling in self.siblings:
             body = ClassBodySourceAuthority(sibling.owner.node, sibling.source)
             indent = body.indentation
-            start, end = body.geometry.node_span_offsets(
-                SourceNodeSpan(sibling.method, Include)
-            )
-            rendered = self.slot_plan.render_hook_method(
-                sibling, self.hook_name, self.method_kind, indent
-            )
-            edits.extend(
-                body.geometry.physical_edits(
-                    file_path=sibling.owner.file_path,
-                    replacements=(
-                        SourceTextSpanReplacement.from_offsets(
-                            start_offset=start,
-                            end_offset=end,
-                            replacement_source=rendered,
-                        ),
-                    ),
-                    rationale=rationale,
-                )
-            )
+            start, end = body.geometry.node_span_offsets(SourceNodeSpan(sibling.method, Include))
+            rendered = self.slot_plan.render_hook_method(sibling, self.hook_name, self.method_kind, indent)
+            edits.extend(body.geometry.physical_edits(file_path=sibling.owner.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=rendered),), rationale=rationale))
             if sibling.owner.file_path != self.declaring.file_path:
-                edits.extend(
-                    obsolete_import_edits(
-                        snapshot,
-                        sibling.owner.file_path,
-                        tuple(ast.Expr(value=call) for call in sibling.calls),
-                        rationale,
-                    )
-                )
+                edits.extend(obsolete_import_edits(snapshot, sibling.owner.file_path, tuple((ast.Expr(value=call) for call in sibling.calls)), rationale))
         return tuple(edits)
 
 

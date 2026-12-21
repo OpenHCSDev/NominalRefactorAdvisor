@@ -35,19 +35,9 @@ class ChildSearchPath:
 
     def isolated_argv(self, code: str, *arguments: str) -> list[str]:
         """Ignore ambient Python configuration; admit only the selected source roots."""
-        roots = [str(directory) for directory in self.first]
-        return [
-            sys.executable, "-I", "-c",
-            f"import sys; sys.path[:0] = {roots!r};\n{code}", *arguments,
-        ]
+        return [sys.executable, '-I', '-c', f'import sys; sys.path[:0] = {[str(directory) for directory in self.first]!r};\n{code}', *arguments]
 
     def environment(self) -> dict[str, str]:
         """This process's environment with this search path."""
-
-        inherited = [
-            entry
-            for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-            if entry and not any(Path(entry).resolve().is_relative_to(tree) for tree in self.excluded)
-        ]
-        search_path = os.pathsep.join([*(str(directory) for directory in self.first), *inherited])
-        return {**os.environ, "PYTHONPATH": search_path}
+        inherited = [entry for entry in os.environ.get('PYTHONPATH', '').split(os.pathsep) if entry and (not any((Path(entry).resolve().is_relative_to(tree) for tree in self.excluded)))]
+        return {**os.environ, 'PYTHONPATH': os.pathsep.join([*(str(directory) for directory in self.first), *inherited])}

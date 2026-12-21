@@ -8,6 +8,7 @@ measure class. Parsing uses the running interpreter: run with the project's Pyth
 file the parser cannot read is reported as Unparsed and contributes nothing.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 
@@ -39,9 +40,7 @@ class MeasuredRevisions(ABC):
     def measure(self, rev: str, path: str) -> ParseOutcome: ...
 
 
-class Measure(Family, ABC, root=True):
-    """One kind of structural debt. Its capabilities say who counts it: the census (NodeCount),
-    the gate (Compared), or both."""
+Measure = declare_member('Measure', (Family, ABC), _kwds={'root': True})
 
 
 class NodeCount(Measure, ABC):
@@ -227,12 +226,7 @@ class LongFunction(PatternMeasure):
         return False
 
 
-class ClassDefinition(PatternMeasure):
-    node_types = (ast.ClassDef,)
-
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        return True
+ClassDefinition = declare_member('ClassDefinition', (PatternMeasure,), node_types=(ast.ClassDef,), matches=classmethod(lambda cls, node: True))
 
 
 class AbstractBase(PatternMeasure):

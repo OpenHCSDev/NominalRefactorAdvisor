@@ -82,8 +82,7 @@ class _QuerySubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        module = cast(_CliQueryModule, import_module(f"{__package__}.query"))
-        return module.run_query_argv(tuple(argv), use_heavy_run=True)
+        return cast(_CliQueryModule, import_module(f'{__package__}.query')).run_query_argv(tuple(argv), use_heavy_run=True)
 
 
 class _VerifySubcommand(_FastSubcommand):
@@ -91,8 +90,7 @@ class _VerifySubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        module = cast(_CliVerifyModule, import_module(f"{__package__}.verify"))
-        return module.run_verify_argv(argv)
+        return cast(_CliVerifyModule, import_module(f'{__package__}.verify')).run_verify_argv(argv)
 
 
 class _RuntimeInstallSubcommand(_FastSubcommand):
@@ -100,7 +98,6 @@ class _RuntimeInstallSubcommand(_FastSubcommand):
 
     @classmethod
     def delegate_unmanaged_runtime(cls, running: RuntimeRef, argv: Sequence[str]) -> None:
-        del running, argv
         return
 
     @staticmethod
@@ -121,8 +118,7 @@ class _UpdateSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        module = cast(_CliUpdateModule, import_module(f"{__package__}.runtime_update"))
-        return module.run_update_argv(argv)
+        return cast(_CliUpdateModule, import_module(f'{__package__}.runtime_update')).run_update_argv(argv)
 
 
 class _BootstrapSubcommand(_RuntimeInstallSubcommand):
@@ -157,11 +153,7 @@ class _OperationSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        module = cast(
-            _CliRecoveryModule,
-            import_module(f"{__package__}.operation_recovery"),
-        )
-        return module.main(argv)
+        return cast(_CliRecoveryModule, import_module(f'{__package__}.operation_recovery')).main(argv)
 
 
 class _SdkSubcommand(_FastSubcommand):
@@ -169,8 +161,7 @@ class _SdkSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        module = cast(_CliSdkModule, import_module(f"{__package__}.sdk"))
-        return module.run_sdk_argv(argv)
+        return cast(_CliSdkModule, import_module(f'{__package__}.sdk')).run_sdk_argv(argv)
 
 
 class _FromCheckoutSubcommand(_FastSubcommand):
@@ -211,11 +202,9 @@ class _QueryFastSubcommand(_FastSubcommand):
 
     @classmethod
     def run(cls, argv: Sequence[str]) -> int:
-        query_module = cast(_CliQueryModule, import_module(f"{__package__}.query"))
-        global_flags = {"--json", "--no-cache", "--include-tests", "--timing"}
-        hoisted = [a for a in argv if a in global_flags]
-        rest = [a for a in argv if a not in global_flags]
-        return query_module.run_query_argv((*hoisted, cls.name, *rest))
+        query_module = cast(_CliQueryModule, import_module(f'{__package__}.query'))
+        global_flags = {'--json', '--no-cache', '--include-tests', '--timing'}
+        return query_module.run_query_argv((*[a for a in argv if a in global_flags], cls.name, *[a for a in argv if a not in global_flags]))
 
 
 class _BoundarySubcommand(_QueryFastSubcommand):
@@ -245,8 +234,7 @@ class _FixSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        cli_module = cast(_CliFixModule, import_module(f"{__package__}.cli"))
-        return cli_module.run_fix_argv(tuple(argv))
+        return cast(_CliFixModule, import_module(f'{__package__}.cli')).run_fix_argv(tuple(argv))
 
 
 _HELP_FLAGS = frozenset({"-h", "--help"})
@@ -296,16 +284,9 @@ def _take_launcher_refresh_count() -> int:
         return _MAX_LAUNCHER_REFRESHES
 
 
-def _refresh_published_launcher_on_draining(
-    running: RuntimeRef,
-    argv: Sequence[str],
-    error: CoordinatorDraining,
-    refresh_count: int,
-) -> bool:
+def _refresh_published_launcher_on_draining(running: RuntimeRef, argv: Sequence[str], error: CoordinatorDraining, refresh_count: int) -> bool:
     """Re-exec through the newly published `nra` launcher when promotion happened before submission."""
-    if refresh_count >= _MAX_LAUNCHER_REFRESHES:
-        return False
-    if not Path(__file__).resolve().is_relative_to(running.root):
+    if refresh_count >= _MAX_LAUNCHER_REFRESHES or not Path(__file__).resolve().is_relative_to(running.root):
         return False
     try:
         published = error.published_runtime()
@@ -313,15 +294,10 @@ def _refresh_published_launcher_on_draining(
         return False
     if published.root == running.root:
         return False
-    launcher = published.script("nra")
+    launcher = published.script('nra')
     if not launcher.is_file():
         return False
-    print(
-        f"nra: runtime changed from {running.root.name} to {published.root.name} "
-        "before submission; re-launching through the published nra launcher",
-        file=sys.stderr,
-        flush=True,
-    )
+    print(f'nra: runtime changed from {running.root.name} to {published.root.name} before submission; re-launching through the published nra launcher', file=sys.stderr, flush=True)
     sys.stdout.flush()
     sys.stderr.flush()
     os.environ[_LAUNCHER_REFRESH_ENV] = str(refresh_count + 1)
@@ -333,34 +309,20 @@ def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> in
     subcommand = _FastSubcommand.__registry__.get(raw_argv[0]) if raw_argv else None
     if subcommand is not None:
         subcommand.delegate_unmanaged_runtime(running, raw_argv)
-        record_ghost_hit(f"nra:cli:{subcommand.name}", repo="NominalRefactorAdvisor")
+        record_ghost_hit(f'nra:cli:{subcommand.name}', repo='NominalRefactorAdvisor')
         code = subcommand.run(raw_argv[1:])
         sys.stdout.flush()
         sys.stderr.flush()
         raise SystemExit(code)
-
     _exec_published_runtime_if_installed(running, raw_argv)
-    if (
-        not _HELP_FLAGS.intersection(raw_argv)
-        and any(token == "--diff-base" or token.startswith("--diff-base=") for token in raw_argv)
-    ):
-        thin_code: int | None = import_module(
-            f"{__package__}.cli_diff_specs"
-        ).try_submit_thin_diff_base(
-            raw_argv,
-            fallback=_run_full_cli_in_process,
-        )
+    if not _HELP_FLAGS.intersection(raw_argv) and any((token == '--diff-base' or token.startswith('--diff-base=') for token in raw_argv)):
+        thin_code: int | None = import_module(f'{__package__}.cli_diff_specs').try_submit_thin_diff_base(raw_argv, fallback=_run_full_cli_in_process)
         if thin_code is not None:
-            record_ghost_hit("nra:cli:diff_base", repo="NominalRefactorAdvisor")
+            record_ghost_hit('nra:cli:diff_base', repo='NominalRefactorAdvisor')
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(thin_code)
-
-    cli_module = cast(
-        _CliProcessMainModule,
-        import_module(f"{__package__}.cli"),
-    )
-    return cli_module.process_main()
+    return cast(_CliProcessMainModule, import_module(f'{__package__}.cli')).process_main()
 
 
 def process_main() -> int:

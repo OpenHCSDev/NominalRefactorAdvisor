@@ -7,6 +7,7 @@ counts at both revisions, their difference, the lines that introduced a strict o
 the sites of every grown measure.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import ast
@@ -32,12 +33,7 @@ from metaclass_registry.mro_dispatch import MroDispatch, handles
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object, json_report_property
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.audit.lexical import (
-    DecoratorBinding,
-    ModuleScope,
-    NominalProof,
-    UnprovedIdentity,
-)
+from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, NominalProof, UnprovedIdentity
 from nominal_refactor_advisor.audit.measures import Measure, WholeModule, parsed, scoped
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.repository import ChangedPaths, ChangedSource
@@ -59,16 +55,10 @@ class Side(Family, ABC, root=True, affix="Side"):
         return cls.members()
 
 
-class BaseSide(Side):
-    @staticmethod
-    def ref(base: str, head: str) -> str:
-        return base
+BaseSide = declare_member('BaseSide', (Side,), ref=staticmethod(lambda base, head: base))
 
 
-class HeadSide(Side):
-    @staticmethod
-    def ref(base: str, head: str) -> str:
-        return head
+HeadSide = declare_member('HeadSide', (Side,), ref=staticmethod(lambda base, head: head))
 
 
 P = typing_extensions.TypeVar("P", bound=Project, contravariant=True, default=Project)
@@ -208,7 +198,6 @@ class MeasureCount(JsonMappingKey, ABC):
         return result
 
     def project_json_value(self, projection: JsonReportValueProjection) -> str:
-        del projection
         return self.text
 
     def project_json_key(self) -> str:
@@ -392,15 +381,7 @@ class CountedSource(Compared):
                 {key: value for key, value in after.items() if cls.owns(key)})
 
 
-@dataclass(frozen=True)
-class Site(DataclassJsonReport):
-    """One counted occurrence: the file and line a grown measure points at."""
-
-    path: str
-    line: int
-
-    def text(self) -> str:
-        return f"{self.path}:{self.line}"
+Site = declare_record('Site', [('path', 'str'), ('line', 'int')], _bases=(DataclassJsonReport,), namespace={'text': lambda self: f'{self.path}:{self.line}'})
 
 
 class LocatedSource(CountedSource):
@@ -501,26 +482,10 @@ class PerFileMeasure(CountedSource):
                 {key: head.get(key, 0) for key in identities})
 
 
-class PerFileModuleMeasure(PerFileMeasure, WholeModule):
-    """A whole-module count, kept separately for each file the measure admits."""
-
-    @classmethod
-    def count(cls, repo: Project, source: bytes, filename: str) -> int:
-        return cls.module_occurrences(cls.tree(source, filename)) if cls.admits(repo, filename) else 0
+PerFileModuleMeasure = declare_member('PerFileModuleMeasure', (PerFileMeasure, WholeModule), count=classmethod(lambda cls, repo, source, filename: cls.module_occurrences(cls.tree(source, filename)) if cls.admits(repo, filename) else 0))
 
 
-class OncePerSite:
-    """For a measure whose `sites` already yields exactly the nodes it counts: each counts once.
-
-    `OccurrenceMeasure.occurrences` stays abstract because which nodes count is each
-    measure's own answer, and an abstract measure is no member of the gate: a default of
-    one there made every intermediate base a measured member over every node of the tree,
-    and its position lookup failed on the first node no source position covers. This is a
-    capability mixed into a measure, never a measure itself, for the same reason."""
-
-    @staticmethod
-    def occurrences(node: ast.AST) -> int:
-        return 1
+OncePerSite = declare_member('OncePerSite', occurrences=staticmethod(lambda node: 1))
 
 
 class PerFileOccurrenceMeasure(PerFileMeasure, OccurrenceMeasure):
@@ -575,21 +540,10 @@ class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
                                       for side in Side.sides()))
 
 
-class NonBlockingCompared(Compared):
-    """A compared measure whose raw delta never blocks a merge on its own."""
-
-    @classmethod
-    def blocks(cls, delta: Counts) -> bool:
-        return False
+NonBlockingCompared = declare_member('NonBlockingCompared', (Compared,), blocks=classmethod(lambda cls, delta: False))
 
 
-class Advisory(NonBlockingCompared):
-    """Growth that restates no fact, such as a lint convention or layout: the gate warns
-    on the file and never fails on it. Only measures of restated facts block a merge."""
-
-    @classmethod
-    def grew(cls, key: MeasureCount, grown: int) -> str:
-        return key.warning(f"{cls.__name__} +{grown} (warns, never blocks)")
+Advisory = declare_member('Advisory', (NonBlockingCompared,), grew=classmethod(lambda cls, key, grown: key.warning(f'{cls.__name__} +{grown} (warns, never blocks)')))
 
 
 @dataclass(frozen=True, eq=False)
@@ -668,15 +622,7 @@ class DeclaredClass:
                      if name not in base.fields and binding.marks(statement.annotation))
 
 
-@dataclass(frozen=True)
-class Move:
-    """One declaration proved moved unchanged: its parts in the scope it left, paired in walk
-    order with its parts in the scope it reached."""
-
-    left: DeclaredClass | DeclaredDefinition
-    gave: tuple[ast.AST, ...]
-    reached: DeclaredClass | DeclaredDefinition
-    took: tuple[ast.AST, ...]
+Move = declare_record('Move', [('left', 'DeclaredClass | DeclaredDefinition'), ('gave', 'tuple[ast.AST, ...]'), ('reached', 'DeclaredClass | DeclaredDefinition'), ('took', 'tuple[ast.AST, ...]')])
 
 
 @dataclass(frozen=True)

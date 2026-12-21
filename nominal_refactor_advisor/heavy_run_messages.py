@@ -7,6 +7,7 @@ re-exported here for callers that also construct analysis-scoped requests.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import hashlib
@@ -18,49 +19,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from nominal_refactor_advisor.analysis_scope import (
-    AnalysisPathScope,
-    SubmittedAnalysisPathScope,
-)
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionWorkingDirectory
-from nominal_refactor_advisor.heavy_run_envelope import (
-    AdmittedInLane as AdmittedInLane,
-    ExecutionOptions as ExecutionOptions,
-    HeavyAnswer as HeavyAnswer,
-    HeavyRequest as HeavyRequest,
-    HeavyRequestOwner as HeavyRequestOwner,
-    NativeExecutionOptions as NativeExecutionOptions,
-    SubmittedInputReceipt as SubmittedInputReceipt,
-    ThinCliExecutionOptions as ThinCliExecutionOptions,
-    code_identity as code_identity,
-    detector_suite_semantic_identity as detector_suite_semantic_identity,
-    type_checker_semantic_identity as type_checker_semantic_identity,
-    unification_semantic_identity as unification_semantic_identity,
-)
+from nominal_refactor_advisor.heavy_run_envelope import AdmittedInLane as AdmittedInLane, ExecutionOptions as ExecutionOptions, HeavyAnswer as HeavyAnswer, HeavyRequest as HeavyRequest, HeavyRequestOwner as HeavyRequestOwner, NativeExecutionOptions as NativeExecutionOptions, SubmittedInputReceipt as SubmittedInputReceipt, ThinCliExecutionOptions as ThinCliExecutionOptions, code_identity as code_identity, detector_suite_semantic_identity as detector_suite_semantic_identity, type_checker_semantic_identity as type_checker_semantic_identity, unification_semantic_identity as unification_semantic_identity
 from nominal_refactor_advisor.sdk_environment import with_virtual_env
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    ResidentDiffLane,
-    ResidentQueryLane,
-)
-from nominal_refactor_advisor.submission_inputs import (
-    SubmittedDiffInputs,
-    SubmittedSourceCorpus,
-)
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, ResidentDiffLane, ResidentQueryLane
+from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 from nominal_refactor_advisor.sdk_environment import current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
-@dataclass(frozen=True, kw_only=True)
-class CapturedSourceRequest(HeavyRequest):
-    """A request captures its declared reader roots before entering the queue."""
-
-    reader_roots: tuple[Path, ...]
-
-    def capture_inputs(self) -> SubmittedSourceCorpus:
-        return SubmittedSourceCorpus.capture(self.reader_roots)
+CapturedSourceRequest = declare_record('CapturedSourceRequest', [('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequest,), kw_only=True, namespace={'capture_inputs': lambda self: SubmittedSourceCorpus.capture(self.reader_roots)})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -131,23 +102,7 @@ class DiffAnalysisRequest(AnalysisRequest):
             return super().invoke()
 
 
-@dataclass(frozen=True)
-class QueryInvocation(HeavyRequestOwner):
-    """Nominal `HeavyRequestOwner` for a validated `nra query` CLI invocation."""
-
-    query_argv: tuple[str, ...]
-    primary_root: Path
-    reader_roots: tuple[Path, ...]
-
-    @property
-    def heavy_request(self) -> HeavyRequest:
-        return QueryRequest(
-            argv=("query", *self.query_argv),
-            cwd=str(ExecutionWorkingDirectory.current()),
-            virtual_env=current_virtual_env(),
-            reader_roots=self.reader_roots,
-            invocation=self,
-        )
+QueryInvocation = declare_record('QueryInvocation', [('query_argv', 'tuple[str, ...]'), ('primary_root', 'Path'), ('reader_roots', 'tuple[Path, ...]')], _bases=(HeavyRequestOwner,), namespace={'heavy_request': property(lambda self: QueryRequest(argv=('query', *self.query_argv), cwd=str(ExecutionWorkingDirectory.current()), virtual_env=current_virtual_env(), reader_roots=self.reader_roots, invocation=self))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -168,8 +123,7 @@ class QueryRequest(CapturedSourceRequest):
 
     def invoke(self) -> int:
         with with_virtual_env(self.virtual_env):
-            query_mod = import_module(".query", __package__)
-            return int(query_mod.run_query_argv(self.invocation.query_argv))
+            return int(import_module('.query', __package__).run_query_argv(self.invocation.query_argv))
 
 
 class AnalysisInvocation(HeavyRequestOwner):
@@ -219,11 +173,6 @@ class AnalysisInvocation(HeavyRequestOwner):
         return self.request_owner.create_request()
 
 
-@dataclass(frozen=True, kw_only=True)
-class ParsedAnalysisInvocation(AnalysisInvocation):
-    """Parser output and its original argument vector belong to one invocation."""
-
-    args: argparse.Namespace
-    argv: tuple[str, ...]
+ParsedAnalysisInvocation = declare_record('ParsedAnalysisInvocation', [('args', 'argparse.Namespace'), ('argv', 'tuple[str, ...]')], _bases=(AnalysisInvocation,), kw_only=True)
 
 

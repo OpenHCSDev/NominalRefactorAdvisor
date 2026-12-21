@@ -1,6 +1,7 @@
 """Literal strings standing for an identity the code declares, and type tests against the
 code's own classes: both bind by spelling where a typed reference would bind by declaration."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import enum
@@ -41,20 +42,10 @@ class NamedAccess(IdentityReading):
     """The literal names the attribute, module or family member a call reaches by name."""
 
 
-@dataclass(frozen=True)
-class IdentitySite:
-    line: int
-    spelling: str
-    reading: type[IdentityReading]
-    target: str
+IdentitySite = declare_record('IdentitySite', [('line', 'int'), ('spelling', 'str'), ('reading', 'type[IdentityReading]'), ('target', 'str')])
 
 
-@dataclass(frozen=True)
-class ModuleDeclarations:
-    """One module's top-level multi-word function names and its classes with their base names."""
-
-    functions: tuple[str, ...]
-    classes: tuple[tuple[str, tuple[str, ...]], ...]
+ModuleDeclarations = declare_record('ModuleDeclarations', [('functions', 'tuple[str, ...]'), ('classes', 'tuple[tuple[str, tuple[str, ...]], ...]')])
 
 
 class DeclaredPositions(MroDispatch):
@@ -320,15 +311,7 @@ class DeclaredSpellings:
                 and self.kind_spelling.fullmatch(node.value) is not None)
 
 
-class ProductionInventoryMeasure(InventoryMeasure[ModuleDeclarations]):
-    """Inventory measure spanning every production Python path in the repository."""
-
-    @classmethod
-    def inventory(cls, repo: Project, ref: str, root: str) -> frozenset[str]:
-        return repo.production_paths(ref)
-
-    reading = DeclaredSpellings.declarations
-    align = PerFileMeasure.align
+ProductionInventoryMeasure = declare_member('ProductionInventoryMeasure', (InventoryMeasure[ModuleDeclarations],), inventory=classmethod(lambda cls, repo, ref, root: repo.production_paths(ref)), reading=DeclaredSpellings.declarations, align=PerFileMeasure.align)
 
 
 class StringIdentity(ProductionInventoryMeasure):

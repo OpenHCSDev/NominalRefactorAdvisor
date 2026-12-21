@@ -12,26 +12,13 @@ import types
 import dataclasses
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from dataclasses import (
-    dataclass,
-    field,
-)
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property, lru_cache
 import inspect
 from textwrap import dedent
-from types import (
-    FunctionType,
-    ModuleType,
-)
-from typing import (
-    ClassVar,
-    Self,
-    TYPE_CHECKING,
-    TypeAlias,
-    cast,
-    get_args,
-)
+from types import FunctionType, ModuleType
+from typing import ClassVar, Self, TYPE_CHECKING, TypeAlias, cast, get_args
 
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_descendants
@@ -353,9 +340,7 @@ class NativeDeclaration(QualifiedDeclaration):
         return id(self.declaration)
 
     def __eq__(self, other: object) -> bool:
-        if type(self) is not type(other):
-            return NotImplemented
-        return self.declaration is cast(NativeDeclaration, other).declaration
+        return NotImplemented if type(self) is not type(other) else self.declaration is cast(NativeDeclaration, other).declaration
 
     @property
     def qualified_name(self) -> str:

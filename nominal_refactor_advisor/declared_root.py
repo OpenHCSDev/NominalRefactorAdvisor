@@ -16,6 +16,7 @@ keyword named by ``value``. A repository that declares nothing gets a handback.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 
@@ -85,27 +86,10 @@ class ValueCarrier(ABC):
         is spelled ``source``."""
 
 
-class AssignedValue(ValueCarrier):
-    """The member assigns its value as a class attribute."""
-
-    def member(
-        self, attribute: str, class_name: str, value: str, source: str
-    ) -> tuple[list[str], list[str]]:
-        return [], [f"{attribute} = {source}"]
+AssignedValue = declare_member('AssignedValue', (ValueCarrier,), member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
 
 
-@dataclass(frozen=True)
-class DerivedValue(ValueCarrier):
-    """The root derives the value from the class name; a differing one is a keyword."""
-
-    derived: Callable[[str], object]
-
-    def member(
-        self, attribute: str, class_name: str, value: str, source: str
-    ) -> tuple[list[str], list[str]]:
-        if self.derived(class_name) == value:
-            return [], []
-        return [f"{attribute}={source}"], []
+DerivedValue = declare_record('DerivedValue', [('derived', 'Callable[[str], object]')], _bases=(ValueCarrier,), namespace={'member': lambda self, attribute, class_name, value, source: ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])})
 
 
 @dataclass(frozen=True)
@@ -148,32 +132,7 @@ def _module_matches_prefix(module_name: str, prefix: str) -> bool:
     return module_name == prefix or module_name.startswith(f"{prefix}.")
 
 
-@dataclass(frozen=True)
-class DerivedSpelling:
-    """A family whose members' spellings the repository's own function derives.
-
-    Declared once per family mechanism in the repository's table::
-
-        [tool.nominal-refactor-advisor]
-        derived-spellings = [{ family = "package.module:Family",
-                               rule = "package.module:words",
-                               affix = "affix", spelling = "declared_name" }]
-
-    A root below `family` is a class that inherits it directly or passes the
-    `affix` class keyword. A member below a root spells itself by its own
-    `spelling` keyword or class constant, else by `rule` applied to its class
-    name with the root's affix removed. NRA calls `rule`; it never restates it.
-    """
-
-    family: str
-    rule: Callable[[str], object]
-    affix: str
-    spelling: str
-
-    def of(self, name: str, affix: str) -> str:
-        """The spelling `rule` derives for a member class named `name`."""
-
-        return str(self.rule(name.removesuffix(affix)))
+DerivedSpelling = declare_record('DerivedSpelling', [('family', 'str'), ('rule', 'Callable[[str], object]'), ('affix', 'str'), ('spelling', 'str')], namespace={'of': lambda self, name, affix: str(self.rule(name.removesuffix(affix)))})
 
 
 @dataclass(frozen=True)
@@ -210,17 +169,7 @@ class DeclaredRoot:
     @staticmethod
     def nearest_pyproject(path: Path) -> Path | None:
         """The closest ``pyproject.toml`` in ``path``'s ancestor directories."""
-
-        if ScanCache.active() is not None and path.is_absolute():
-            return _nearest_pyproject_for_parent(path.parent)
-        return next(
-            (
-                directory / "pyproject.toml"
-                for directory in path.resolve().parents
-                if (directory / "pyproject.toml").is_file()
-            ),
-            None,
-        )
+        return _nearest_pyproject_for_parent(path.parent) if ScanCache.active() is not None and path.is_absolute() else next((directory / 'pyproject.toml' for directory in path.resolve().parents if (directory / 'pyproject.toml').is_file()), None)
 
     @staticmethod
     def project_name(repo_root: Path) -> str:
@@ -238,9 +187,7 @@ class DeclaredRoot:
     @staticmethod
     def enclosing_repo_root(path: Path) -> Path | None:
         """The closest Python project or Git-verified worktree above ``path``."""
-
-        start = path.parent if path.suffix else path
-        return _enclosing_repo_root_for_parent(start)
+        return _enclosing_repo_root_for_parent(path.parent if path.suffix else path)
 
     @staticmethod
     @cache
@@ -288,16 +235,8 @@ class DeclaredRoot:
     @classmethod
     def line_length_for(cls, path: Path) -> int:
         """The line length the formatter declared for ``path``'s repository."""
-
         pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            return BLACK_DEFAULT_LINE_LENGTH
-        table = (
-            _pyproject_table(pyproject)
-            if ScanCache.active() is not None
-            else tomllib.loads(pyproject.read_text())
-        )
-        return cls.line_length_of(table)
+        return BLACK_DEFAULT_LINE_LENGTH if pyproject is None else cls.line_length_of(_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))
 
     @classmethod
     def durable_bases_for(cls, path: Path) -> frozenset[str]:
@@ -419,22 +358,16 @@ class DeclaredRoot:
     @classmethod
     def derived_spellings_for(cls, path: Path) -> tuple[DerivedSpelling, ...]:
         """The families ``path``'s repository declares derive their members' spellings."""
-
         pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            return ()
-        return _derived_spellings_of(pyproject)
+        return () if pyproject is None else _derived_spellings_of(pyproject)
 
     @classmethod
     def first_party_for(cls, path: Path) -> frozenset[str]:
         """The top-level modules ruff's import sort counts as first party for
-        ``path``'s repository: everything directly under each ``[tool.ruff] src``
-        directory (ruff's default is the project root), plus ``known-first-party``."""
-
+            ``path``'s repository: everything directly under each ``[tool.ruff] src``
+            directory (ruff's default is the project root), plus ``known-first-party``."""
         pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            return frozenset()
-        return _first_party_of(pyproject)
+        return frozenset() if pyproject is None else _first_party_of(pyproject)
 
     @staticmethod
     def line_length_of(declared: dict[str, object]) -> int:

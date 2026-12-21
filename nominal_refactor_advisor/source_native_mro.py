@@ -1,23 +1,17 @@
 """Project source hierarchies across authenticated native class boundaries."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
-from dataclasses import (
-    dataclass,
-    field,
-    replace,
-)
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import CLASS_METHOD_OWNERSHIP_HOOK_NAMES
-from nominal_refactor_advisor.class_member_lookup import (
-    ClassMemberLookupProof,
-    ClassNamespaceDelta,
-)
+from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
 from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
@@ -27,18 +21,7 @@ from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
-@dataclass(frozen=True)
-class NativeClassBaseSubstitution:
-    """One source-owned base occurrence replaced by a native declaration."""
-
-    owner: IndexedClass
-    base: ast.expr
-    replacement: NativeClassMroDeclaration
-
-    def replaces(self, owner: IndexedClass, base: ast.expr) -> bool:
-        return owner.symbol == self.owner.symbol and SourceByteSpan.require_node(
-            base
-        ) == SourceByteSpan.require_node(self.base)
+NativeClassBaseSubstitution = declare_record('NativeClassBaseSubstitution', [('owner', 'IndexedClass'), ('base', 'ast.expr'), ('replacement', 'NativeClassMroDeclaration')], namespace={'replaces': lambda self, owner, base: owner.symbol == self.owner.symbol and SourceByteSpan.require_node(base) == SourceByteSpan.require_node(self.base)})
 
 
 @dataclass(frozen=True)
@@ -169,24 +152,10 @@ class SourceNativeClassMro:
             raise ValueError("Replacement target is not a source class")
         return result
 
-    def require_inherited_method(
-        self,
-        substitution: NativeClassBaseSubstitution,
-        method_name: str,
-    ) -> None:
-        projected = replace(self, substitution=substitution).for_source_class(
-            substitution.owner
-        )
-        expected = substitution.replacement.declaration
-        owner = NativeClassMroDeclaration(expected).member_owner(method_name)
+    def require_inherited_method(self, substitution: NativeClassBaseSubstitution, method_name: str) -> None:
+        projected = replace(self, substitution=substitution).for_source_class(substitution.owner)
+        owner = NativeClassMroDeclaration(substitution.replacement.declaration).member_owner(method_name)
         if owner is None:
-            raise ValueError("Native replacement has no declared method owner")
+            raise ValueError('Native replacement has no declared method owner')
         expected_owner = NativeClassMroDeclaration(owner)
-        ClassMemberLookupProof(
-            projected,
-            (
-                ClassNamespaceDelta(
-                    substitution.owner, removed_names=frozenset((method_name,))
-                ),
-            ),
-        ).require_owner(method_name, expected_owner)
+        ClassMemberLookupProof(projected, (ClassNamespaceDelta(substitution.owner, removed_names=frozenset((method_name,))),)).require_owner(method_name, expected_owner)

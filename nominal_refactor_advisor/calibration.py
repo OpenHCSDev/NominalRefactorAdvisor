@@ -23,12 +23,7 @@ from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.economics import ScanEconomicsProof
 from nominal_refactor_advisor.finding_counts import FindingDetectorCount, FindingSummary
 from nominal_refactor_advisor.planner import build_refactor_plans
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord,
-    DataclassJsonReport,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import SemanticRecord, DataclassJsonReport, json_report_field, json_report_property
 
 
 _DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS = 20.0
@@ -116,9 +111,7 @@ def _non_negative_int(value: object, context: str) -> int:
 
 
 def _optional_non_negative_int(value: object | None, context: str) -> int | None:
-    if value is None:
-        return None
-    return _non_negative_int(value, context)
+    return None if value is None else _non_negative_int(value, context)
 
 
 @dataclass(frozen=True)
@@ -146,16 +139,10 @@ class DetectorExpectation(SemanticRecord):
         )
 
     def underflow_reason(self, observed_count: int) -> str | None:
-        if observed_count == 0 and self.min_count > 0:
-            return f"missing_detector:{self.detector_id}"
-        if observed_count < self.min_count:
-            return f"under_min:{self.detector_id}:{observed_count}<{self.min_count}"
-        return None
+        return f'missing_detector:{self.detector_id}' if observed_count == 0 and self.min_count > 0 else f'under_min:{self.detector_id}:{observed_count}<{self.min_count}' if observed_count < self.min_count else None
 
     def overflow_reason(self, observed_count: int) -> str | None:
-        if self.max_count is not None and observed_count > self.max_count:
-            return f"over_max:{self.detector_id}:{observed_count}>{self.max_count}"
-        return None
+        return f'over_max:{self.detector_id}:{observed_count}>{self.max_count}' if self.max_count is not None and observed_count > self.max_count else None
 
 
 def _manifest_path(value: object, context: str, manifest_dir: Path) -> str:
@@ -273,18 +260,9 @@ class CalibrationManifest(SemanticRecord):
 
     @classmethod
     def from_file(cls, manifest_path: Path) -> CalibrationManifest:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        row = MANIFEST_MAPPING(manifest, "calibration manifest")
-        targets = tuple(
-            (
-                CalibrationTarget.from_manifest(
-                    item,
-                    manifest_dir=manifest_path.resolve().parent,
-                )
-                for item in MANIFEST_SEQUENCE(row.get("targets"), "targets")
-            )
-        )
-        return cls(targets=targets)
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        row = MANIFEST_MAPPING(manifest, 'calibration manifest')
+        return cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in MANIFEST_SEQUENCE(row.get('targets'), 'targets'))))
 
 
 @dataclass(frozen=True)
@@ -412,55 +390,20 @@ class CalibrationReport(DataclassJsonReport):
 
 def empty_calibration_scan_authority_target_result(target: CalibrationTarget, unavailable_reason: str) -> CalibrationTargetResult:
     path = Path(target.path)
-    scan = ScanEconomicsProof.from_findings_and_plans(
-        label=target.name,
-        path=path,
-        elapsed_seconds=0.0,
-        scan_budget_seconds=target.max_scan_seconds,
-        findings=(),
-        plans=(),
-    )
-    return CalibrationTargetResult(
-        target=target,
-        scan=scan,
-        unavailable_reason=unavailable_reason,
-    )
+    return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=0.0, scan_budget_seconds=target.max_scan_seconds, findings=(), plans=()), unavailable_reason=unavailable_reason)
 
 
-def run_calibration_target(
-    target: CalibrationTarget,
-    *,
-    config: DetectorConfig | None = None,
-    cache_dir: Path | None = None,
-    use_parse_cache: bool = True,
-) -> CalibrationTargetResult:
+def run_calibration_target(target: CalibrationTarget, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationTargetResult:
     """Run one calibration target and return its proof result."""
-
     path = Path(target.path)
     if not path.exists():
-        return empty_calibration_scan_authority_target_result(target, f"path does not exist: {path}")
+        return empty_calibration_scan_authority_target_result(target, f'path does not exist: {path}')
     started = perf_counter()
-    modules = parse_python_modules(
-        path,
-        cache_dir=cache_dir,
-        use_parse_cache=use_parse_cache,
-    )
+    modules = parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     findings = analyze_modules(modules, config)
     plans = build_refactor_plans(findings, path)
     elapsed = perf_counter() - started
-    scan = ScanEconomicsProof.from_findings_and_plans(
-        label=target.name,
-        path=path,
-        elapsed_seconds=elapsed,
-        scan_budget_seconds=target.max_scan_seconds,
-        findings=findings,
-        plans=plans,
-    )
-    return CalibrationTargetResult(
-        target=target,
-        scan=scan,
-        finding_summary=FindingSummary.from_findings(findings),
-    )
+    return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=elapsed, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=plans), finding_summary=FindingSummary.from_findings(findings))
 
 
 def run_calibration_manifest(

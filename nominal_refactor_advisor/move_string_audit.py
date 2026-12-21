@@ -10,6 +10,7 @@ After ``nra codemod move`` or ``nra codemod move-package`` rewrites AST imports
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -39,18 +40,7 @@ _IGNORED_DIR_NAMES: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class StringModuleReference:
-    """One remaining string-literal or config reference to a moved module."""
-
-    file_path: str
-    line: int
-    kind: str
-    old_module: str
-    snippet: str
-
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+StringModuleReference = declare_record('StringModuleReference', [('file_path', 'str'), ('line', 'int'), ('kind', 'str'), ('old_module', 'str'), ('snippet', 'str')], namespace={'to_dict': lambda self: asdict(self)})
 
 
 @dataclass(frozen=True)
@@ -86,14 +76,7 @@ class StringRewriteOutcome:
             path.write_text(rewrite.after.required_text(path), encoding="utf-8")
 
 
-@dataclass(frozen=True)
-class _CollectedStringLiteral:
-    lineno: int
-    col_offset: int
-    end_lineno: int
-    end_col_offset: int
-    value: str
-    in_joined_str: bool
+_CollectedStringLiteral = declare_record('_CollectedStringLiteral', [('lineno', 'int'), ('col_offset', 'int'), ('end_lineno', 'int'), ('end_col_offset', 'int'), ('value', 'str'), ('in_joined_str', 'bool')])
 
 
 def moved_module_names_for_result(
@@ -141,8 +124,7 @@ def infer_module_name_for_path(file_path: Path, roots: Sequence[str]) -> str:
 
 def _build_module_pattern(old_modules: Sequence[str]) -> re.Pattern[str]:
     ordered = sorted(set(old_modules), key=len, reverse=True)
-    escaped = "|".join(re.escape(mod) for mod in ordered)
-    return re.compile(rf"(?<![A-Za-z0-9_])({escaped})(?![A-Za-z0-9_])")
+    return re.compile(f"(?<![A-Za-z0-9_])({'|'.join((re.escape(mod) for mod in ordered))})(?![A-Za-z0-9_])")
 
 
 def _string_literal_collector(_root: ast.AST):
@@ -184,9 +166,7 @@ def _string_literal_collector(_root: ast.AST):
                 raw = _node.value
                 if raw.__class__ is not str:
                     return
-                end_lineno = _node.end_lineno or _node.lineno
-                end_col = _node.end_col_offset or _node.col_offset
-                literals.append(_CollectedStringLiteral(lineno=_node.lineno, col_offset=_node.col_offset, end_lineno=end_lineno, end_col_offset=end_col, value=str(raw), in_joined_str=_in_joined_str))
+                literals.append(_CollectedStringLiteral(lineno=_node.lineno, col_offset=_node.col_offset, end_lineno=_node.end_lineno or _node.lineno, end_col_offset=_node.end_col_offset or _node.col_offset, value=str(raw), in_joined_str=_in_joined_str))
             case ast.Module() | ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
                 _visit_scoped(_node)
             case _:

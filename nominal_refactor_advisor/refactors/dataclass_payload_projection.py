@@ -1,54 +1,21 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    DictProjectionTarget,
-    FunctionReturnProjectionTarget,
-    ResolvedFunctionProjectionTarget,
-    ReturnDictFieldValueExtractor,
-    assigned_dict_statement_at_line,
-    from_assigned_dict_location,
-    from_statement_node,
-    return_dict_projection_target_authority_from_function_location,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityMappingRecipeBuilder,
-    DataclassInstanceFieldRunProjection,
-    DataclassPayloadAuthorityTarget,
-    DataclassProjectionBoundary,
-    DataclassesModuleReference,
-    SourceDerivedDataclassProjection,
-    SourceDerivedDataclassProjectionOperation,
-    SourceDerivedDataclassProjectionRecipeParts,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorImportBoundary,
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import DictProjectionTarget, FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget, ReturnDictFieldValueExtractor, assigned_dict_statement_at_line, from_assigned_dict_location, from_statement_node, return_dict_projection_target_authority_from_function_location
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassInstanceFieldRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorImportBoundary, SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextReplacement,
-)
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 
-@dataclass(frozen=True)
-class DataclassPayloadProjectionCandidate:
-    """One exhaustive return- or assigned-dict projection proved against a dataclass."""
-
-    projection: DictProjectionTarget
-    field_run: DataclassInstanceFieldRunProjection
-    dataclasses_reference: DataclassesModuleReference
-    source_replacement: SourceTextReplacement
+DataclassPayloadProjectionCandidate = declare_record('DataclassPayloadProjectionCandidate', [('projection', 'DictProjectionTarget'), ('field_run', 'DataclassInstanceFieldRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
 
 
 @dataclass(frozen=True)
@@ -111,93 +78,30 @@ class DataclassPayloadProjectionDerivation(
         )
 
     @classmethod
-    def candidate_from_statement(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        function: ResolvedFunctionProjectionTarget,
-        statement: ast.Return | ast.Assign | ast.AnnAssign,
-        authority_import_source: str | None,
-    ) -> DataclassPayloadProjectionCandidate | None:
-        projection = from_statement_node(
-            function,
-            statement,
-            authority.field_names,
-        )
+    def candidate_from_statement(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, function: ResolvedFunctionProjectionTarget, statement: ast.Return | ast.Assign | ast.AnnAssign, authority_import_source: str | None) -> DataclassPayloadProjectionCandidate | None:
+        projection = from_statement_node(function, statement, authority.field_names)
         if projection is None:
             return None
-        field_run = DataclassInstanceFieldRunProjection.from_targets(
-            authority,
-            projection,
-        )
-        dataclasses_reference = DataclassesModuleReference.from_projection(
-            context,
-            projection,
-        )
-        if (
-            field_run is None
-            or dataclasses_reference is None
-            or not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)
-        ):
+        field_run = DataclassInstanceFieldRunProjection.from_targets(authority, projection)
+        dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
+        if field_run is None or dataclasses_reference is None or (not field_run.instance.owner_has_nominal_authority_type(context, authority, projection, authority_import_source)):
             return None
-        source_replacement = cls._payload_replacement(
-            context,
-            authority,
-            projection,
-            field_run,
-            dataclasses_reference,
-        )
-        if source_replacement is None:
-            return None
-        return DataclassPayloadProjectionCandidate(
-            projection=projection,
-            field_run=field_run,
-            dataclasses_reference=dataclasses_reference,
-            source_replacement=source_replacement,
-        )
+        source_replacement = cls._payload_replacement(context, authority, projection, field_run, dataclasses_reference)
+        return None if source_replacement is None else DataclassPayloadProjectionCandidate(projection=projection, field_run=field_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
 
     @staticmethod
-    def _payload_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DictProjectionTarget,
-        field_run: DataclassInstanceFieldRunProjection,
-        dataclasses_reference: DataclassesModuleReference,
-    ) -> SourceTextReplacement | None:
+    def _payload_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DictProjectionTarget, field_run: DataclassInstanceFieldRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         replacement_span = field_run.replacement_span(geometry)
         owner_source = geometry.segment_for_node(field_run.instance.owner_node)
-        if replacement_span is None or owner_source is None:
+        if replacement_span is None or owner_source is None or replacement_span.contains_comment(source):
             return None
-        if replacement_span.contains_comment(source):
-            return None
-        replacement_source = field_run.render_replacement_source(
-            geometry,
-            authority,
-            dataclasses_reference,
-            owner_source,
-        )
-        if replacement_source is None:
-            return None
-        return replacement_span.replacement(source, replacement_source)
+        replacement_source = field_run.render_replacement_source(geometry, authority, dataclasses_reference, owner_source)
+        return None if replacement_source is None else replacement_span.replacement(source, replacement_source)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassPayloadProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[DictProjectionTarget]
-):
-    """Derive one exhaustive return- or assigned-dict projection from a dataclass authority."""
-
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[DictProjectionTarget]:
-        return DataclassPayloadProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+DeriveDataclassPayloadProjectionOperation = declare_record('DeriveDataclassPayloadProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DictProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassPayloadProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -212,30 +116,22 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
     """Derive an exhaustive direct-instance mapping from dataclass fields."""
 
     finding: RefactorFinding
+    projection_label = "dataclass payload projection"
+    executable_recipe_label = "executable instance-field recipe"
+    rejection_requirement = (
+        "one contiguous, exhaustive, declaration-ordered run with at least one "
+        "direct field read from a nominally typed authority instance"
+    )
+    operation_cls = DeriveDataclassPayloadProjectionOperation
 
     def rejection_reason(self) -> str:
         if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass payload projection requires mapping metrics"
+            return 'dataclass payload projection requires mapping metrics'
         seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
         if seed is None:
-            return (
-                "dataclass payload projection requires projection and authority "
-                "locations"
-            )
+            return 'dataclass payload projection requires projection and authority locations'
         import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
-        if import_boundary is None:
-            return "dataclass payload projection requires source-index-resolved files"
-        if import_boundary.import_would_create_cycle(self):
-            return "dataclass payload projection import would create a module cycle"
-        if self.parts is not None:
-            return (
-                "dataclass payload projection has an executable instance-field recipe"
-            )
-        return (
-            "dataclass payload projection requires one contiguous, exhaustive, "
-            "declaration-ordered run with at least one direct field read from a "
-            "nominally typed authority instance"
-        )
+        return 'dataclass payload projection requires source-index-resolved files' if import_boundary is None else 'dataclass payload projection import would create a module cycle' if import_boundary.import_would_create_cycle(self) else super().rejection_reason()
 
     def projection_shape_is_applicable(
         self,
@@ -260,47 +156,9 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
         )
         return (
             function is not None
-            and assigned_dict_statement_at_line(
-                function,
-                seed.projection.line,
-            )
-            is not None
+            and assigned_dict_statement_at_line(function, seed.projection.line) is not None
         )
 
-    def projection_target(
-        self,
-        seed: SemanticMirrorRecipeSeedLocations,
-        source_path: str,
-    ) -> DictProjectionTarget | None:
-        return_target = return_dict_projection_target_authority_from_function_location(
-            self,
-            source_path=source_path,
-            function_qualname=seed.projection.subject_symbol,
-            line=seed.projection.line,
-            field_names=self.finding.metrics.plan_field_names,
-        )
-        if return_target is not None:
-            return return_target
-        return from_assigned_dict_location(
-            self,
-            source_path=source_path,
-            line=seed.projection.line,
-            field_names=self.finding.metrics.plan_field_names,
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DictProjectionTarget,
-    ) -> SourceDerivedDataclassProjectionRecipeParts[DictProjectionTarget] | None:
-        operation = DeriveDataclassPayloadProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
-        )
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DictProjectionTarget | None:
+        return_target = return_dict_projection_target_authority_from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)
+        return return_target if return_target is not None else from_assigned_dict_location(self, source_path=source_path, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)

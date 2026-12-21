@@ -1,6 +1,7 @@
 """Shared filesystem locations for advisor caches."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -45,69 +46,10 @@ def open_wal_sqlite(
     return connection
 
 
-@dataclass(frozen=True, kw_only=True)
-class ParseCachePolicy:
-    """Boolean policy controlling parse-cache use."""
-
-    use_parse_cache: bool = True
+ParseCachePolicy = declare_record('ParseCachePolicy', [('use_parse_cache', 'bool', True)], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ParseCacheDirectory(ParseCachePolicy):
-    """Filesystem authority for parse-cache backed analysis."""
-
-    _COLLECTED_FAMILY_DIR_NAME: ClassVar[str] = "collected-family-v2"
-
-    parse_cache_dir: Path | None = None
-
-    @classmethod
-    def from_collected_family_cache_dir(
-        cls,
-        family_cache_dir: Path,
-    ) -> ParseCacheDirectory:
-        """Reconstruct the owning parse-cache directory from a collected-family cache path."""
-
-        parse_cache_dir = (
-            family_cache_dir.parent
-            if family_cache_dir.name == cls._COLLECTED_FAMILY_DIR_NAME
-            else family_cache_dir
-        )
-        return cls(parse_cache_dir=parse_cache_dir, use_parse_cache=True)
-
-    @property
-    def collected_family_cache_dir(self) -> Path | None:
-        if not self.use_parse_cache or self.parse_cache_dir is None:
-            return None
-        return self.parse_cache_dir / self._COLLECTED_FAMILY_DIR_NAME
-
-    @property
-    def inheritance_amortization_cache_dir(self) -> Path | None:
-        if not self.use_parse_cache or self.parse_cache_dir is None:
-            return None
-        return self.parse_cache_dir / "inheritance-amortization"
-
-    @property
-    def analysis_cache_dir(self) -> Path | None:
-        if not self.use_parse_cache:
-            return None
-        if self.parse_cache_dir is not None:
-            return advisor_cache_layout.analysis_sibling(self.parse_cache_dir)
-        return advisor_cache_layout.analysis_cache_dir()
-
-    @property
-    def semantic_descent_cache_dir(self) -> Path | None:
-        if not self.use_parse_cache or self.parse_cache_dir is None:
-            return None
-        return advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)
-
-    def semantic_hash_store(self, *, schema_version: int) -> SemanticHashStore:
-        """Return the active semantic-hash store for this parse-cache policy."""
-        if not self.use_parse_cache or self.parse_cache_dir is None:
-            return DISABLED_SEMANTIC_HASH_STORE
-        return SqliteSemanticHashStore(
-            cache_dir=self.parse_cache_dir,
-            schema_version=schema_version,
-        )
+ParseCacheDirectory = declare_record('ParseCacheDirectory', [('_COLLECTED_FAMILY_DIR_NAME', 'ClassVar[str]', 'collected-family-v2'), ('parse_cache_dir', 'Path | None', None)], _bases=(ParseCachePolicy,), kw_only=True, namespace={'from_collected_family_cache_dir': classmethod(lambda cls, family_cache_dir: cls(parse_cache_dir=family_cache_dir.parent if family_cache_dir.name == cls._COLLECTED_FAMILY_DIR_NAME else family_cache_dir, use_parse_cache=True)), 'collected_family_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / self._COLLECTED_FAMILY_DIR_NAME), 'inheritance_amortization_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / 'inheritance-amortization'), 'analysis_cache_dir': property(lambda self: None if not self.use_parse_cache else advisor_cache_layout.analysis_sibling(self.parse_cache_dir) if self.parse_cache_dir is not None else advisor_cache_layout.analysis_cache_dir()), 'semantic_descent_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)), 'semantic_hash_store': lambda self, *, schema_version: DISABLED_SEMANTIC_HASH_STORE if not self.use_parse_cache or self.parse_cache_dir is None else SqliteSemanticHashStore(cache_dir=self.parse_cache_dir, schema_version=schema_version)})
 
 
 class SemanticHashStore(ABC):
@@ -128,11 +70,9 @@ class DisabledSemanticHashStore(SemanticHashStore):
     """No-op store used when parse caching is disabled or unconfigured."""
 
     def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]:
-        del source_signatures
         return {}
 
     def load_one(self, source_signature: str) -> str | None:
-        del source_signature
         return None
 
     def store_many(self, entries: Sequence[tuple[str, str]]) -> None:
@@ -308,18 +248,14 @@ class AdvisorCacheLayout:
     def host_cache_home(self) -> Path:
         """Host coordination ignores shell HOME/XDG overrides, except the explicit override."""
         explicit = self.configured_cache_home()
-        if explicit is not None:
-            return explicit
-        return RuntimeLayout.actual_user_home() / ".cache" / self.application_cache_dir_name
+        return explicit if explicit is not None else RuntimeLayout.actual_user_home() / '.cache' / self.application_cache_dir_name
 
     def persistent_cache_home(self) -> Path:
         explicit_cache_home = self.configured_cache_home()
         if explicit_cache_home is not None:
             return explicit_cache_home
         xdg_cache_home = os.environ.get(self.xdg_cache_home_name)
-        if xdg_cache_home:
-            return Path(xdg_cache_home) / self.application_cache_dir_name
-        return Path.home() / ".cache" / self.application_cache_dir_name
+        return Path(xdg_cache_home) / self.application_cache_dir_name if xdg_cache_home else Path.home() / '.cache' / self.application_cache_dir_name
 
     def persistent_cache_base(self) -> Path:
         return self.persistent_cache_home() / self.shared_entry_name
@@ -340,46 +276,20 @@ class AdvisorCacheLayout:
         return self.persistent_cache_base() / self.type_baseline_entry_name
 
     def analysis_sibling(self, parse_cache_dir: Path) -> Path:
-        if parse_cache_dir.name == self.ast_parse_entry_name:
-            return parse_cache_dir.parent / self.analysis_entry_name
-        return parse_cache_dir.with_name(
-            f"{parse_cache_dir.name}-{self.analysis_entry_name}"
-        )
+        return parse_cache_dir.parent / self.analysis_entry_name if parse_cache_dir.name == self.ast_parse_entry_name else parse_cache_dir.with_name(f'{parse_cache_dir.name}-{self.analysis_entry_name}')
 
     def semantic_descent_sibling(self, parse_cache_dir: Path) -> Path:
-        if parse_cache_dir.name == self.ast_parse_entry_name:
-            return parse_cache_dir.parent / self.semantic_descent_entry_name
-        return parse_cache_dir.with_name(
-            f"{parse_cache_dir.name}-{self.semantic_descent_entry_name}"
-        )
+        return parse_cache_dir.parent / self.semantic_descent_entry_name if parse_cache_dir.name == self.ast_parse_entry_name else parse_cache_dir.with_name(f'{parse_cache_dir.name}-{self.semantic_descent_entry_name}')
 
 
 advisor_cache_layout = AdvisorCacheLayout()
 
 
 
-@dataclass(frozen=True, kw_only=True)
-class AdvisorCacheRetentionPolicy:
-    """Bound persistent derived state without affecting analysis correctness."""
-
-    max_root_count: int = 128
-    max_total_bytes: int = 4 * 1024**3
-    max_root_bytes: int = 2 * 1024**3
-    max_root_file_count: int = 120_000
-    maintenance_interval_seconds: float = 3600.0
-    # An over-full root is pruned to this share of its cap, so it is not over again an hour later.
-    prune_target_share: float = 0.6
-    active_lock_seconds: float = 600.0
+AdvisorCacheRetentionPolicy = declare_record('AdvisorCacheRetentionPolicy', [('max_root_count', 'int', 128), ('max_total_bytes', 'int', 4 * 1024 ** 3), ('max_root_bytes', 'int', 2 * 1024 ** 3), ('max_root_file_count', 'int', 120000), ('maintenance_interval_seconds', 'float', 3600.0), ('prune_target_share', 'float', 0.6), ('active_lock_seconds', 'float', 600.0)], kw_only=True)
 
 
-@dataclass(frozen=True)
-class AdvisorCacheMaintenanceReport:
-    """Observable effects from one cache-retention pass."""
-
-    removed_root_count: int = 0
-    removed_file_count: int = 0
-    removed_bytes: int = 0
-    skipped: bool = False
+AdvisorCacheMaintenanceReport = declare_record('AdvisorCacheMaintenanceReport', [('removed_root_count', 'int', 0), ('removed_file_count', 'int', 0), ('removed_bytes', 'int', 0), ('skipped', 'bool', False)])
 
 
 @dataclass(frozen=True)
@@ -466,14 +376,13 @@ class AdvisorCacheRetention:
     def _acquire_lock(self) -> int | None:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         try:
-            return os.open(self._maintenance_lock_path, flags, 0o600)
+            return os.open(self._maintenance_lock_path, flags, 384)
         except FileExistsError:
             try:
-                lock_age = time() - self._maintenance_lock_path.stat().st_mtime
-                if lock_age < self.policy.active_lock_seconds:
+                if time() - self._maintenance_lock_path.stat().st_mtime < self.policy.active_lock_seconds:
                     return None
                 self._maintenance_lock_path.unlink()
-                return os.open(self._maintenance_lock_path, flags, 0o600)
+                return os.open(self._maintenance_lock_path, flags, 384)
             except (FileExistsError, FileNotFoundError, OSError):
                 return None
         except OSError:

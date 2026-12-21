@@ -1,6 +1,7 @@
 """A base another base of the same class already supplies."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
@@ -10,25 +11,10 @@ from functools import partial
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.detectors._class_overlap import (
-    _focused_header_overlap_state,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    CompactModuleProjectionDetectorMixin,
-    CompactProjectionGroups,
-    CrossModuleCandidateDetector,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._class_overlap import _focused_header_overlap_state
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, CrossModuleCandidateDetector, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.patterns import PatternId
@@ -58,17 +44,7 @@ def _base_restated_base_slot() -> list[
     return [None]
 
 
-@dataclass(frozen=True)
-class RestatedBaseCandidate:
-    """One class and the bases it lists that another of its bases supplies."""
-
-    indexed: CompactIndexedClass
-    restated: tuple[tuple[str, str], ...]
-    """Each restated base, with the base whose order already holds it."""
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),)
+RestatedBaseCandidate = declare_record('RestatedBaseCandidate', [('indexed', 'CompactIndexedClass'), ('restated', 'tuple[tuple[str, str], ...]')], namespace={'evidence': property(lambda self: (SourceLocation(self.indexed.file_path, self.indexed.line, self.indexed.qualname),))})
 
 
 class ClassRestatementDetector[
@@ -173,15 +149,9 @@ class RestatedBaseDetector(
             tuple((listed[index], supplier) for index, supplier in restated),
         )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[RestatedBaseCandidate, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RestatedBaseCandidate, ...]:
         verdicts = self._verdicts(context)
         _candidate_for = partial(self._candidate_for_class, verdicts)
-
         if ScanCache.active() is not None:
             slot = _base_restated_base_slot()
             base_entry = slot[0]
@@ -190,38 +160,14 @@ class RestatedBaseDetector(
                 base_by_path = {p.file_path: p for p in base_projs}
                 cur_projs = tuple(context.projections)
                 cur_by_path = {p.file_path: p for p in cur_projs}
-                changed = tuple(
-                    p for p in cur_projs if base_by_path.get(p.file_path) is not p
-                )
-                removed = tuple(
-                    p for path, p in base_by_path.items() if path not in cur_by_path
-                )
+                changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
+                removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
                 if len(changed) + len(removed) <= 64:
-                    old_by_sym = {
-                        c.symbol: c
-                        for p in (
-                            *(
-                                base_by_path[p.file_path]
-                                for p in changed
-                                if p.file_path in base_by_path
-                            ),
-                            *removed,
-                        )
-                        for c in p.classes
-                    }
+                    old_by_sym = {c.symbol: c for p in (*(base_by_path[p.file_path] for p in changed if p.file_path in base_by_path), *removed) for c in p.classes}
                     new_by_sym = {c.symbol: c for p in changed for c in p.classes}
 
                     def _rb_sig(c: CompactIndexedClass) -> tuple[object, ...]:
-                        return (
-                            c.base_references,
-                            c.base_argument_sources,
-                            c.base_references_are_complete,
-                            c.resolved_base_symbols,
-                            c.declared_base_names,
-                            c.mro_bases_are_static,
-                            c.star_resolution,
-                        )
-
+                        return (c.base_references, c.base_argument_sources, c.base_references_are_complete, c.resolved_base_symbols, c.declared_base_names, c.mro_bases_are_static, c.star_resolution)
                     semantically_changed: set[str] = set()
                     line_shifted: dict[str, CompactIndexedClass] = {}
                     for sym in old_by_sym.keys() | new_by_sym.keys():
@@ -236,15 +182,7 @@ class RestatedBaseDetector(
                         affected.update(base_index.descendant_symbols(sym))
                         affected.update(context.class_index.descendant_symbols(sym))
                     classes = context.class_index.classes_by_symbol
-                    by_symbol = {
-                        sym: (
-                            replace(cand, indexed=line_shifted[sym])
-                            if sym in line_shifted
-                            else cand
-                        )
-                        for sym, cand in base_by_symbol.items()
-                        if sym in classes and sym not in affected
-                    }
+                    by_symbol = {sym: replace(cand, indexed=line_shifted[sym]) if sym in line_shifted else cand for sym, cand in base_by_symbol.items() if sym in classes and sym not in affected}
                     for sym in affected:
                         indexed = classes.get(sym)
                         if indexed is None:
@@ -252,16 +190,7 @@ class RestatedBaseDetector(
                         cand = _candidate_for(indexed)
                         if cand is not None:
                             by_symbol[sym] = cand
-                    return tuple(
-                        sorted(
-                            by_symbol.values(),
-                            key=lambda candidate: (
-                                candidate.indexed.file_path,
-                                candidate.indexed.line,
-                            ),
-                        )
-                    )
-
+                    return tuple(sorted(by_symbol.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
         by_symbol_full: dict[str, RestatedBaseCandidate] = {}
         for indexed in context.class_index.classes_by_symbol.values():
             cand = _candidate_for(indexed)
@@ -270,17 +199,8 @@ class RestatedBaseDetector(
         if ScanCache.active() is not None:
             slot = _base_restated_base_slot()
             if slot[0] is None:
-                slot[0] = (
-                    tuple(context.projections),
-                    context.class_index,
-                    by_symbol_full,
-                )
-        return tuple(
-            sorted(
-                by_symbol_full.values(),
-                key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line),
-            )
-        )
+                slot[0] = (tuple(context.projections), context.class_index, by_symbol_full)
+        return tuple(sorted(by_symbol_full.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
 
     def _finding_for_candidate(self, candidate: RestatedBaseCandidate) -> RefactorFinding:
         return self.build_finding(

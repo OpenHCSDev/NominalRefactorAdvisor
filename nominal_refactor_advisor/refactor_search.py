@@ -25,6 +25,7 @@ never ran. Inherited pairs are scored on each state's own source text.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -48,97 +49,26 @@ from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardSuite
 from nominal_refactor_advisor.codemod_source_edits import FileText
-from nominal_refactor_advisor.codemod_workflow import (
-    CodemodRefactorGoalRunner,
-    CodemodRefactorTrajectoryBudget,
-    CodemodWorkflowScan,
-    CodemodWorkflowStopReason,
-    FindingCoverage,
-    ProvedWorkflowScan,
-    _enlarge_pipe,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjectionFamily,
-    register_base_modules_for_class_digests,
-)
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-    IdentitySpellingFamily,
-)
+from nominal_refactor_advisor.codemod_workflow import CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodWorkflowScan, CodemodWorkflowStopReason, FindingCoverage, ProvedWorkflowScan, _enlarge_pipe
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, register_base_modules_for_class_digests
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily, IdentitySpellingFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.false_distinction_observations import (
-    EmptySubclassSiteFamily,
-    _EmptySubclassBaseline,
-    _base_empty_subclass_slot,
-    _build_empty_subclass_baseline,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    ModuleReferenceFamily,
-    ProjectEntryPoints,
-    ReferenceIndex,
-    _base_reference_index_slot,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
-    DetectorConfig,
-)
-from nominal_refactor_advisor.detectors._helpers import (
-    _MethodFamilyMethodPlan,
-    _MethodFamilyPlanBaseline,
-    _base_method_family_plan_slot,
-)
-from nominal_refactor_advisor.detectors._record_checks import (
-    RedundantTypeCheckDetector,
-)
-from nominal_refactor_advisor.detectors._registration_owners import (
-    HandRolledRegistrationDetector,
-)
-from nominal_refactor_advisor.detectors._restated_bases import (
-    RestatedBaseDetector,
-    _base_restated_base_slot,
-)
-from nominal_refactor_advisor.detectors._restated_identity import (
-    RestatedIdentityDetector,
-    _base_restated_identity_slot,
-)
-from nominal_refactor_advisor.detectors._restated_overrides import (
-    RestatedOverrideDetector,
-    _base_restated_override_slot,
-)
-from nominal_refactor_advisor.detectors._runtime import (
-    _LatentRosterBaseline,
-    _base_latent_roster_slots,
-    _compact_concrete_family_context,
-    _compact_latent_implementation_roster_candidates,
-)
-from nominal_refactor_advisor.refactors.sibling_overrides import (
-    _base_sibling_override_slots,
-    sibling_override_candidates,
-)
-from nominal_refactor_advisor.refactors.sibling_override_steps import (
-    _base_sibling_override_steps_slots,
-    sibling_override_step_candidates,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    CompactSemanticDescentRepository,
-    CompactSemanticModuleProjectionFamily,
-    _base_semantic_descent_slot,
-)
-from nominal_refactor_advisor.hidden_imports import (
-    CompactHiddenImportPlan,
-    HiddenImportModuleFamily,
-    _base_hidden_import_plan_slot,
-)
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord,
-    json_report_field,
-    json_report_property,
-)
-from nominal_refactor_advisor.member_census import (
-    CensusCorpus,
-    MemberAwarenessCensusBuilder,
-)
+from nominal_refactor_advisor.false_distinction_observations import EmptySubclassSiteFamily, _EmptySubclassBaseline, _base_empty_subclass_slot, _build_empty_subclass_baseline
+from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints, ReferenceIndex, _base_reference_index_slot
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, DetectorConfig
+from nominal_refactor_advisor.detectors._helpers import _MethodFamilyMethodPlan, _MethodFamilyPlanBaseline, _base_method_family_plan_slot
+from nominal_refactor_advisor.detectors._record_checks import RedundantTypeCheckDetector
+from nominal_refactor_advisor.detectors._registration_owners import HandRolledRegistrationDetector
+from nominal_refactor_advisor.detectors._restated_bases import RestatedBaseDetector, _base_restated_base_slot
+from nominal_refactor_advisor.detectors._restated_identity import RestatedIdentityDetector, _base_restated_identity_slot
+from nominal_refactor_advisor.detectors._restated_overrides import RestatedOverrideDetector, _base_restated_override_slot
+from nominal_refactor_advisor.detectors._runtime import _LatentRosterBaseline, _base_latent_roster_slots, _compact_concrete_family_context, _compact_latent_implementation_roster_candidates
+from nominal_refactor_advisor.refactors.sibling_overrides import _base_sibling_override_slots, sibling_override_candidates
+from nominal_refactor_advisor.refactors.sibling_override_steps import _base_sibling_override_steps_slots, sibling_override_step_candidates
+from nominal_refactor_advisor.semantic_descent import CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, _base_semantic_descent_slot
+from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFamily, _base_hidden_import_plan_slot
+from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_field, json_report_property
+from nominal_refactor_advisor.member_census import CensusCorpus, MemberAwarenessCensusBuilder
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.package_walks import ModuleWalks
@@ -146,13 +76,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 
 
-@dataclass(frozen=True)
-class StateScore(SemanticRecord):
-    """One source state on all three axes."""
-
-    findings: int
-    derived: int
-    add_member_edits: int
+StateScore = declare_record('StateScore', [('findings', 'int'), ('derived', 'int'), ('add_member_edits', 'int')], _bases=(SemanticRecord,))
 
 
 # Characters per token of Python source, for the token cost of a diff: a stated
@@ -241,40 +165,10 @@ class SearchMove(SemanticRecord, ABC):
         return self
 
 
-@dataclass(frozen=True)
-class UnscoredMove(SearchMove):
-    """The concept could not be played from this state, and why."""
-
-    reason: str
-
-    def dominates(self, other: ScoredMove) -> bool:
-        return False
-
-    def front_member(self, moves: tuple[SearchMove, ...]) -> tuple[ScoredMove, ...]:
-        return ()
-
-    def looked_past(
-        self,
-        search: RefactorSearch,
-        scan: CodemodWorkflowScan,
-        widened: frozenset[str],
-        depth: int,
-    ) -> SearchMove:
-        return self
-
-    def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
-        return (f"not played {self.concept}: {self.reason}",)
+UnscoredMove = declare_record('UnscoredMove', [('reason', 'str')], _bases=(SearchMove,), namespace={'dominates': lambda self, other: False, 'front_member': lambda self, moves: (), 'looked_past': lambda self, search, scan, widened, depth: self, 'off_front': lambda self, front: (f'not played {self.concept}: {self.reason}',)})
 
 
-@dataclass(frozen=True)
-class CappedMove(UnscoredMove):
-    """A concept skipped because its live target count exceeded `budget.max_targets`."""
-
-    target_count: int
-    max_targets: int
-
-    def capped_entry(self) -> tuple[CappedMove, ...]:
-        return (self,)
+CappedMove = declare_record('CappedMove', [('target_count', 'int'), ('max_targets', 'int')], _bases=(UnscoredMove,), namespace={'capped_entry': lambda self: (self,)})
 
 
 @dataclass(frozen=True)
@@ -363,13 +257,7 @@ class ScoredMove(SearchMove):
         return self
 
     def off_front(self, front: tuple[ScoredMove, ...]) -> tuple[str, ...]:
-        if self in front:
-            return ()
-        return (
-            f"dominated {self.concept}: -{self.findings_removed} finding(s) "
-            f"for {self.tokens} token(s), -{self.add_member_edits_removed} add-member "
-            f"edit(s), +{self.derived_gained} derived",
-        )
+        return () if self in front else (f'dominated {self.concept}: -{self.findings_removed} finding(s) for {self.tokens} token(s), -{self.add_member_edits_removed} add-member edit(s), +{self.derived_gained} derived',)
 
 
 @dataclass(frozen=True)
@@ -413,36 +301,15 @@ class PlayableMove(ScoredMove):
 
     end: EndState = json_report_field(included=False, compare=False, repr=False)
 
-    def looked_past(
-        self,
-        search: RefactorSearch,
-        scan: CodemodWorkflowScan,
-        widened: frozenset[str],
-        depth: int,
-    ) -> SearchMove:
-        played = ScoredMove(
-            concept=self.concept,
-            stages=self.stages,
-            tokens=self.tokens,
-            before=self.before,
-            after=self.after,
-        )
-        if self.concept not in widened:
-            return played
-        return replace(
-            played, following=search.turn(self.end.scan_from(scan), self.after, depth).front
-        )
+    def looked_past(self, search: RefactorSearch, scan: CodemodWorkflowScan, widened: frozenset[str], depth: int) -> SearchMove:
+        played = ScoredMove(concept=self.concept, stages=self.stages, tokens=self.tokens, before=self.before, after=self.after)
+        return played if self.concept not in widened else replace(played, following=search.turn(self.end.scan_from(scan), self.after, depth).front)
 
     def encode_for_worker(self, scan):
         return (type(self), self.concept, self.stages, self.tokens, self.before, self.after, _DeltaEndState.encode(scan, self.end))
 
 
-@dataclass(frozen=True, kw_only=True)
-class AchievedOneStagePlayableMove(PlayableMove):
-    """A one-stage play that achieved cleanly with zero obstacles, reusable by identical sub-concepts."""
-
-    def reused_for_subconcept(self, concept_key: str) -> SearchMove:
-        return replace(self, concept=concept_key)
+AchievedOneStagePlayableMove = declare_record('AchievedOneStagePlayableMove', _bases=(PlayableMove,), kw_only=True, namespace={'reused_for_subconcept': lambda self, concept_key: replace(self, concept=concept_key)})
 
 
 @dataclass(frozen=True)
@@ -472,30 +339,10 @@ class SearchTurn(SemanticRecord):
     @json_report_property()
     def frontier_status(self) -> str:
         """Distinguish an empty frontier with capped concepts from an exhausted subtree."""
-
-        if self.front:
-            return "moves_available"
-        if self.capped_concepts:
-            return "capped_unexplored"
-        return "exhausted"
+        return 'moves_available' if self.front else 'capped_unexplored' if self.capped_concepts else 'exhausted'
 
 
-@dataclass(frozen=True)
-class SearchBudget(SemanticRecord):
-    """How far and how wide the search looks, and which concepts are too broad to play."""
-
-    depth: int = field(default=2, metadata={"cli_help": "how many moves ahead to look"})
-    width: int = field(default=2, metadata={"cli_help": "how many best moves to look past"})
-    max_targets: int = field(
-        default=100, metadata={"cli_help": "skip a concept with more targets than this"}
-    )
-    workers: int = field(
-        default=0,
-        metadata={
-            "cli_help": "how many concepts to play at the same time; 0 chooses by "
-            "processors and free memory, as --analysis-workers does"
-        },
-    )
+SearchBudget = declare_record('SearchBudget', [('depth', 'int', field(default=2, metadata={'cli_help': 'how many moves ahead to look'})), ('width', 'int', field(default=2, metadata={'cli_help': 'how many best moves to look past'})), ('max_targets', 'int', field(default=100, metadata={'cli_help': 'skip a concept with more targets than this'})), ('workers', 'int', field(default=0, metadata={'cli_help': 'how many concepts to play at the same time; 0 chooses by processors and free memory, as --analysis-workers does'}))], _bases=(SemanticRecord,))
 
 
 class SearchWorkerBudget(ABC):
@@ -518,14 +365,7 @@ class SearchWorkerBudget(ABC):
         return _ACTIVE_SEARCH_WORKER_BUDGET.get()
 
 
-@dataclass(frozen=True)
-class FixedSearchWorkerBudget(SearchWorkerBudget):
-    """Constant inner-scan worker count when a concept plays alone."""
-
-    workers: int = 1
-
-    def available(self) -> int:
-        return max(1, self.workers)
+FixedSearchWorkerBudget = declare_record('FixedSearchWorkerBudget', [('workers', 'int', 1)], _bases=(SearchWorkerBudget,), namespace={'available': lambda self: max(1, self.workers)})
 
 
 _ACTIVE_SEARCH_WORKER_BUDGET: ContextVar[SearchWorkerBudget] = ContextVar(
@@ -557,17 +397,7 @@ class SharedSearchWorkerBudget(SearchWorkerBudget):
         return min(6, max(1, self.total_workers // max(1, int(self.active_plays.value))))
 
 
-@dataclass(frozen=True, kw_only=True)
-class BudgetedCodemodRefactorGoalRunner(CodemodRefactorGoalRunner):
-    """Goal runner that draws idle search workers whenever peer plays finish."""
-
-    worker_budget: SearchWorkerBudget = field(default_factory=FixedSearchWorkerBudget)
-
-    def effective_analysis_workers(self) -> int:
-        return self.worker_budget.available()
-
-    def _pooled_exact_reproof_workers(self, effective_workers: int) -> int:
-        return min(6, effective_workers)
+BudgetedCodemodRefactorGoalRunner = declare_record('BudgetedCodemodRefactorGoalRunner', [('worker_budget', 'SearchWorkerBudget', field(default_factory=FixedSearchWorkerBudget))], _bases=(CodemodRefactorGoalRunner,), kw_only=True, namespace={'effective_analysis_workers': lambda self: self.worker_budget.available(), '_pooled_exact_reproof_workers': lambda self, effective_workers: min(6, effective_workers)})
 
 
 @dataclass(frozen=True)
@@ -1104,58 +934,19 @@ class RefactorSearch:
                 play.abandon()
         return tuple(moves[concept] for concept in concepts)
 
-    def unplayed(
-        self, scan: CodemodWorkflowScan, concept: type[RefactorConcept]
-    ) -> UnscoredMove | None:
+    def unplayed(self, scan: CodemodWorkflowScan, concept: type[RefactorConcept]) -> UnscoredMove | None:
         """Why `concept` has no move to play from `scan`, or None when it has one to play."""
-
         key = concept.concept_key()
         targets = len(scan.concept_findings(concept))
-        if not targets:
-            return UnscoredMove(key, "no targets")
-        if targets > self.budget.max_targets:
-            return CappedMove(
-                key,
-                f"{targets} targets exceed the per-concept cap of {self.budget.max_targets}",
-                target_count=targets,
-                max_targets=self.budget.max_targets,
-            )
-        return None
+        return UnscoredMove(key, 'no targets') if not targets else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
 
-    def move(
-        self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]
-    ) -> SearchMove:
+    def move(self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]) -> SearchMove:
         key = concept.concept_key()
-        report = BudgetedCodemodRefactorGoalRunner(
-            roots=self.roots,
-            config=self.config,
-            dry_run=True,
-            guard_suite=ArchitectureGuardSuite(),
-            initial_scan=scan,
-            migration_type=concept,
-            trajectory_budget=CodemodRefactorTrajectoryBudget(),
-            worker_budget=SearchWorkerBudget.current(),
-        ).run()
+        report = BudgetedCodemodRefactorGoalRunner(roots=self.roots, config=self.config, dry_run=True, guard_suite=ArchitectureGuardSuite(), initial_scan=scan, migration_type=concept, trajectory_budget=CodemodRefactorTrajectoryBudget(), worker_budget=SearchWorkerBudget.current()).run()
         if not report.stop_reason.completed or not report.stages:
-            return UnscoredMove(key, f"goal search stopped: {report.stop_reason.value}")
+            return UnscoredMove(key, f'goal search stopped: {report.stop_reason.value}')
         end = report.trajectory_proof.proved_terminal.state.scan
-        move_cls: type[PlayableMove] = (
-            AchievedOneStagePlayableMove
-            if (
-                report.stop_reason is CodemodWorkflowStopReason.ACHIEVED
-                and len(report.stages) == 1
-                and not report.trajectory_proof.obstacles
-            )
-            else PlayableMove
-        )
-        return move_cls(
-            concept=key,
-            stages=len(report.stages),
-            tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path),
-            before=start,
-            after=self.score(end),
-            end=EndState.of(scan, end),
-        )
+        return (AchievedOneStagePlayableMove if report.stop_reason is CodemodWorkflowStopReason.ACHIEVED and len(report.stages) == 1 and (not report.trajectory_proof.obstacles) else PlayableMove)(concept=key, stages=len(report.stages), tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path), before=start, after=self.score(end), end=EndState.of(scan, end))
 
 
 @dataclass(frozen=True)
@@ -1185,21 +976,7 @@ class _DeltaEndState:
                         break
             refs.append(finding if found_idx is None else found_idx)
         start_text_files = start.text_files
-        changed_text = {
-            path: text
-            for path, text in end.text_files.items()
-            if start_text_files.get(path) != text
-        }
-        removed_text = tuple(
-            path for path in start_text_files if path not in end.text_files
-        )
-        return cls(
-            sources=end.sources,
-            changed_text_files=changed_text,
-            removed_text_files=removed_text,
-            finding_refs=tuple(refs),
-            coverage=end.coverage,
-        )
+        return cls(sources=end.sources, changed_text_files={path: text for path, text in end.text_files.items() if start_text_files.get(path) != text}, removed_text_files=tuple((path for path in start_text_files if path not in end.text_files)), finding_refs=tuple(refs), coverage=end.coverage)
 
     def decode(self, start: CodemodWorkflowScan) -> EndState:
         start_findings = start.findings
@@ -1233,19 +1010,12 @@ def _parse_cpu_list(spec: str) -> tuple[int, ...]:
     return tuple(cpus)
 
 
-def _background_play_cpu_affinity(
-    priority_count: int,
-    background_count: int,
-) -> frozenset[int] | None:
+def _background_play_cpu_affinity(priority_count: int, background_count: int) -> frozenset[int] | None:
     """On Linux SMT hosts, keep ``search_nice > 0`` background plays off a slice of
     physical cores reserved for ``search_nice == 0`` critical-path plays and their
     speculative/reproof children. Critical-path plays keep full host affinity so they
     get uncontended physical cores while still spilling across idle cores freely."""
-    if (
-        not sys.platform.startswith("linux")
-        or priority_count <= 0
-        or background_count <= 0
-    ):
+    if not sys.platform.startswith('linux') or priority_count <= 0 or background_count <= 0:
         return None
     try:
         allowed = os.sched_getaffinity(0)
@@ -1256,28 +1026,20 @@ def _background_play_cpu_affinity(
     for cpu in sorted(allowed):
         if cpu in seen:
             continue
-        sib_path = Path(
-            f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list"
-        )
+        sib_path = Path(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list')
         try:
-            siblings = tuple(
-                c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed
-            )
+            siblings = tuple((c for c in _parse_cpu_list(sib_path.read_text()) if c in allowed))
         except OSError:
             siblings = (cpu,)
         if not siblings:
             siblings = (cpu,)
         seen.update(siblings)
         cores.append(siblings)
-    if len(cores) < 4 or not any(len(group) > 1 for group in cores):
+    if len(cores) < 4 or not any((len(group) > 1 for group in cores)):
         return None
     reserved_core_count = min(len(cores) // 2, priority_count + 1)
-    background_cpus = frozenset(
-        cpu for group in cores[reserved_core_count:] for cpu in group
-    )
-    if not background_cpus:
-        return None
-    return background_cpus
+    background_cpus = frozenset((cpu for group in cores[reserved_core_count:] for cpu in group))
+    return None if not background_cpus else background_cpus
 
 
 @dataclass(eq=False)

@@ -1,6 +1,7 @@
 """Detector for bare-literal call-site overrides of owner class default constants."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Sequence
@@ -8,35 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.owner_default_literal_override import OwnerDefaultConstant, OwnerDefaultLiteralOverrideSite, _decode_scalar_literal, _extract_class_owner_defaults, _is_test_path, _reference_parts
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -56,30 +36,13 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from collections.abc import Iterable
 
 
-@dataclass(frozen=True)
-class CompactLiteralKwargCall(RestatingSite):
-    """One call expression passing at least one bare scalar literal keyword argument."""
-
-    enclosing_classes: tuple[str, ...]
-    col_offset: int
-    func_parts: tuple[str, ...]
-    literal_kwargs: tuple[tuple[str, int | float | bool, str], ...]
+CompactLiteralKwargCall = declare_record('CompactLiteralKwargCall', [('enclosing_classes', 'tuple[str, ...]'), ('col_offset', 'int'), ('func_parts', 'tuple[str, ...]'), ('literal_kwargs', 'tuple[tuple[str, int | float | bool, str], ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OwnerDefaultProjectionSite(RestatingSite):
-    """Per-module compact payload carrying declared owner defaults and scalar-kwarg calls."""
-
-    module_name: str
-    owner_defaults: tuple[OwnerDefaultConstant, ...]
-    literal_calls: tuple[CompactLiteralKwargCall, ...]
+OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('module_name', 'str'), ('owner_defaults', 'tuple[OwnerDefaultConstant, ...]'), ('literal_calls', 'tuple[CompactLiteralKwargCall, ...]')], _bases=(RestatingSite,))
 
 
-@dataclass(frozen=True)
-class OwnerDefaultProjectionModule(RestatingSiteModule):
-    """Compact module projection for owner default constant override analysis."""
-
-    sites: tuple[OwnerDefaultProjectionSite, ...]
+OwnerDefaultProjectionModule = declare_record('OwnerDefaultProjectionModule', [('sites', 'tuple[OwnerDefaultProjectionSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
@@ -255,52 +218,24 @@ class OwnerDefaultLiteralOverrideDetector(
         (ObservationTag.METHOD_ROLE,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_projections = CompactModuleClassProjectionFamily.modules_in(
-            projections_by_family
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         class_index = CompactClassFamilyIndex.require(context)
-        class_resolver = CompactClassReferenceResolver.from_index(
-            class_projections, class_index
-        )
-        proj_modules = OwnerDefaultLiteralOverrideProjectionFamily.modules_in(
-            projections_by_family
-        )
-
+        class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
+        proj_modules = OwnerDefaultLiteralOverrideProjectionFamily.modules_in(projections_by_family)
         defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
         for mod in proj_modules:
             for proj in mod.sites:
                 for default in proj.owner_defaults:
-                    defaults_by_symbol.setdefault(default.owner_symbol, {})[
-                        default.param_name
-                    ] = default
+                    defaults_by_symbol.setdefault(default.owner_symbol, {})[default.param_name] = default
+        return [] if not defaults_by_symbol else self._findings_from_defaults_and_modules(defaults_by_symbol, proj_modules, class_resolver)
 
-        if not defaults_by_symbol:
-            return []
-        return self._findings_from_defaults_and_modules(
-            defaults_by_symbol, proj_modules, class_resolver
-        )
-
-    def _findings_from_defaults_and_modules(
-        self,
-        defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]],
-        proj_modules: Sequence[OwnerDefaultProjectionModule],
-        class_resolver: CompactClassReferenceResolver,
-    ) -> list[RefactorFinding]:
+    def _findings_from_defaults_and_modules(self, defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]], proj_modules: Sequence[OwnerDefaultProjectionModule], class_resolver: CompactClassReferenceResolver) -> list[RefactorFinding]:
         sites: list[OwnerDefaultLiteralOverrideSite] = []
         for mod in proj_modules:
             for proj in mod.sites:
                 for call in proj.literal_calls:
-                    resolved = class_resolver.symbol_for(
-                        module_name=proj.module_name,
-                        reference_parts=call.func_parts,
-                    )
+                    resolved = class_resolver.symbol_for(module_name=proj.module_name, reference_parts=call.func_parts)
                     if not resolved or resolved in call.enclosing_classes:
                         continue
                     owner_defaults = defaults_by_symbol.get(resolved)
@@ -310,50 +245,12 @@ class OwnerDefaultLiteralOverrideDetector(
                         owner_default = owner_defaults.get(kw_arg)
                         if not owner_default:
                             continue
-                        sites.append(
-                            OwnerDefaultLiteralOverrideSite(
-                                call_file_path=call.file_path,
-                                caller_symbol=call.symbol,
-                                call_line=call.lineno,
-                                call_col=call.col_offset,
-                                owner_default=owner_default,
-                                arg_value=arg_value,
-                                arg_repr=arg_repr,
-                            )
-                        )
-
+                        sites.append(OwnerDefaultLiteralOverrideSite(call_file_path=call.file_path, caller_symbol=call.symbol, call_line=call.lineno, call_col=call.col_offset, owner_default=owner_default, arg_value=arg_value, arg_repr=arg_repr))
         findings: list[RefactorFinding] = []
         for site in sites:
             owner = site.owner_default
-            if site.matches_owner_default:
-                message = (
-                    f"`{site.caller_symbol}` passes redundant `{owner.param_name}={site.arg_repr}` "
-                    f"duplicating `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` "
-                    f"(TIME-7); drop the argument so the caller inherits the owner's default."
-                )
-            else:
-                message = (
-                    f"`{site.caller_symbol}` passes bare literal `{owner.param_name}={site.arg_repr}` "
-                    f"silently overriding `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` "
-                    f"(TIME-7 / Paper1 Thm 4.13); inherit the owner's default or declare a named constant/policy on `{owner.owner_qualname}`."
-                )
-            findings.append(
-                self.build_finding(
-                    message,
-                    (
-                        SourceLocation(
-                            site.call_file_path,
-                            site.call_line,
-                            f"{site.caller_symbol}:{owner.param_name}",
-                        ),
-                        SourceLocation(
-                            owner.owner_file_path,
-                            owner.constant_line,
-                            f"{owner.owner_qualname}.{owner.constant_name}",
-                        ),
-                    ),
-                )
-            )
+            message = f"`{site.caller_symbol}` passes redundant `{owner.param_name}={site.arg_repr}` duplicating `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7); drop the argument so the caller inherits the owner's default." if site.matches_owner_default else f"`{site.caller_symbol}` passes bare literal `{owner.param_name}={site.arg_repr}` silently overriding `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7 / Paper1 Thm 4.13); inherit the owner's default or declare a named constant/policy on `{owner.owner_qualname}`."
+            findings.append(self.build_finding(message, (SourceLocation(site.call_file_path, site.call_line, f'{site.caller_symbol}:{owner.param_name}'), SourceLocation(owner.owner_file_path, owner.constant_line, f'{owner.owner_qualname}.{owner.constant_name}'))))
         return findings
 
     def action_keys_for_finding(

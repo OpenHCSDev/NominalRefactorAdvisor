@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import (
-    Callable,
-    Mapping,
-)
+from collections.abc import Callable, Mapping
 
 from dataclasses import dataclass
 from functools import lru_cache
 from types import BuiltinFunctionType, FunctionType
-from typing import (
-    ClassVar,
-    Generic,
-    cast,
-)
+from typing import ClassVar, Generic, cast
 
 from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
-from nominal_refactor_advisor.native_declarations import (
-    ClassNamespaceDeclaration,
-    NativeDeclaration,
-)
+from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclaration, NativeDeclaration
 
 
 @dataclass(frozen=True, eq=False)

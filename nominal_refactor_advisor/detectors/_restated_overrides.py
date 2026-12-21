@@ -1,47 +1,23 @@
 """A member its class declares exactly as the class it would inherit it from."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
-    CompactMultiProjectionCandidateDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._restated_bases import (
-    ClassRestatementDetector,
-    RestatedBaseCandidate,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
+from nominal_refactor_advisor.detectors._restated_bases import ClassRestatementDetector, RestatedBaseCandidate
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.restated_overrides import inherited_restatements
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -79,25 +55,15 @@ class OwnDictKeyReadSite(RestatingSite):
     """One constant attribute key read directly from a class/object own `__dict__` or `vars(...)`."""
 
 
-@dataclass(frozen=True)
-class OwnDictKeyReadModule(RestatingSiteModule):
-    """All own-`__dict__` constant key reads collected from one module."""
-
-    sites: tuple[OwnDictKeyReadSite, ...]
+OwnDictKeyReadModule = declare_record('OwnDictKeyReadModule', [('sites', 'tuple[OwnDictKeyReadSite, ...]')], _bases=(RestatingSiteModule,))
 
 
 def _constant_string_key(expr: ast.expr) -> str:
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier():
-        return expr.value
-    return ""
+    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier() else ''
 
 
 def _is_own_namespace_expr(expr: ast.expr) -> bool:
-    if isinstance(expr, ast.Attribute):
-        return expr.attr == "__dict__"
-    if isinstance(expr, ast.Call):
-        return isinstance(expr.func, ast.Name) and expr.func.id == "vars"
-    return False
+    return expr.attr == '__dict__' if isinstance(expr, ast.Attribute) else isinstance(expr.func, ast.Name) and expr.func.id == 'vars' if isinstance(expr, ast.Call) else False
 
 
 def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
@@ -193,17 +159,8 @@ class RestatedOverrideDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _candidates_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> tuple[RestatedOverrideCandidate, ...]:
-        repo_context = CompactClassRepositoryContext.require(context)
-        return self._filter_candidates(
-            projections_by_family,
-            self._candidates_from_compact_context(repo_context, config),
-        )
+    def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> tuple[RestatedOverrideCandidate, ...]:
+        return self._filter_candidates(projections_by_family, self._candidates_from_compact_context(CompactClassRepositoryContext.require(context), config))
 
     def _filter_candidates(
         self,
@@ -235,12 +192,7 @@ class RestatedOverrideDetector(
         restated = inherited_restatements(verdicts, indexed.symbol)
         return RestatedOverrideCandidate(indexed, restated) if restated else None
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[RestatedOverrideCandidate, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RestatedOverrideCandidate, ...]:
         verdicts = self._verdicts(context)
         if ScanCache.active() is not None:
             slot = _base_restated_override_slot()
@@ -250,51 +202,14 @@ class RestatedOverrideDetector(
                 base_by_path = {p.file_path: p for p in base_projs}
                 cur_projs = tuple(context.projections)
                 cur_by_path = {p.file_path: p for p in cur_projs}
-                changed = tuple(
-                    p for p in cur_projs if base_by_path.get(p.file_path) is not p
-                )
-                removed = tuple(
-                    p for path, p in base_by_path.items() if path not in cur_by_path
-                )
+                changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
+                removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
                 if len(changed) + len(removed) <= 64:
-                    old_by_sym = {
-                        c.symbol: c
-                        for p in (
-                            *(
-                                base_by_path[p.file_path]
-                                for p in changed
-                                if p.file_path in base_by_path
-                            ),
-                            *removed,
-                        )
-                        for c in p.classes
-                    }
+                    old_by_sym = {c.symbol: c for p in (*(base_by_path[p.file_path] for p in changed if p.file_path in base_by_path), *removed) for c in p.classes}
                     new_by_sym = {c.symbol: c for p in changed for c in p.classes}
 
                     def _ro_sig(c: CompactIndexedClass) -> tuple[object, ...]:
-                        return (
-                            c.base_references,
-                            c.base_references_are_complete,
-                            c.resolved_base_symbols,
-                            c.declared_base_names,
-                            c.mro_bases_are_static,
-                            c.star_resolution,
-                            c.abstract_method_names,
-                            tuple(
-                                (
-                                    d.kind,
-                                    d.name,
-                                    d.digest,
-                                    d.bindings,
-                                    d.deferred,
-                                    d.unbound,
-                                    d.field_declaration,
-                                    d.reads_its_class,
-                                )
-                                for d in c.body_declarations
-                            ),
-                        )
-
+                        return (c.base_references, c.base_references_are_complete, c.resolved_base_symbols, c.declared_base_names, c.mro_bases_are_static, c.star_resolution, c.abstract_method_names, tuple(((d.kind, d.name, d.digest, d.bindings, d.deferred, d.unbound, d.field_declaration, d.reads_its_class) for d in c.body_declarations)))
                     semantically_changed: set[str] = set()
                     line_shifted: dict[str, CompactIndexedClass] = {}
                     for sym in old_by_sym.keys() | new_by_sym.keys():
@@ -309,50 +224,20 @@ class RestatedOverrideDetector(
                         affected.update(base_index.descendant_symbols(sym))
                         affected.update(context.class_index.descendant_symbols(sym))
                     classes = context.class_index.classes_by_symbol
-                    by_symbol = {
-                        sym: (
-                            replace(cand, indexed=line_shifted[sym])
-                            if sym in line_shifted
-                            else cand
-                        )
-                        for sym, cand in base_by_symbol.items()
-                        if sym in classes and sym not in affected
-                    }
+                    by_symbol = {sym: replace(cand, indexed=line_shifted[sym]) if sym in line_shifted else cand for sym, cand in base_by_symbol.items() if sym in classes and sym not in affected}
                     for sym in affected:
                         indexed = classes.get(sym)
                         if indexed is None:
                             continue
-                        if candidate := self._candidate_for_class(verdicts, indexed):
+                        if (candidate := self._candidate_for_class(verdicts, indexed)):
                             by_symbol[sym] = candidate
-                    return tuple(
-                        sorted(
-                            by_symbol.values(),
-                            key=lambda candidate: (
-                                candidate.indexed.file_path,
-                                candidate.indexed.line,
-                            ),
-                        )
-                    )
-
-        by_symbol_full = {
-            indexed.symbol: candidate
-            for indexed in context.class_index.classes_by_symbol.values()
-            if (candidate := self._candidate_for_class(verdicts, indexed)) is not None
-        }
+                    return tuple(sorted(by_symbol.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
+        by_symbol_full = {indexed.symbol: candidate for indexed in context.class_index.classes_by_symbol.values() if (candidate := self._candidate_for_class(verdicts, indexed)) is not None}
         if ScanCache.active() is not None:
             slot = _base_restated_override_slot()
             if slot[0] is None:
-                slot[0] = (
-                    tuple(context.projections),
-                    context.class_index,
-                    by_symbol_full,
-                )
-        return tuple(
-            sorted(
-                by_symbol_full.values(),
-                key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line),
-            )
-        )
+                slot[0] = (tuple(context.projections), context.class_index, by_symbol_full)
+        return tuple(sorted(by_symbol_full.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
 
     def _finding_for_candidate(self, candidate: RestatedOverrideCandidate) -> RefactorFinding:
         return self.build_finding(

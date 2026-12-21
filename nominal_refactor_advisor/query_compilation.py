@@ -1,6 +1,7 @@
 """Source-neutral query compilation inputs and their complete module facts."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -15,17 +16,8 @@ from pathlib import Path
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_records import (
-    CallSiteTuple,
-    FieldAccessTuple,
-    QueryModuleRecord,
-    ReferenceSiteTuple,
-)
-from nominal_refactor_advisor.query_syntax import (
-    QuerySourceSnapshot,
-    QuerySourceText,
-    QuerySyntaxInput,
-)
+from nominal_refactor_advisor.query_records import CallSiteTuple, FieldAccessTuple, QueryModuleRecord, ReferenceSiteTuple
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -39,13 +31,7 @@ def query_runtime_identity() -> tuple[str, str, str]:
     )
 
 
-@dataclass(frozen=True)
-class ModuleCompilationStamp:
-    """Authenticated source digest and runtime environment shared by compilation inputs."""
-
-    source_digest: str
-    producer_revision: str
-    interpreter: tuple[str, str, str]
+ModuleCompilationStamp = declare_record('ModuleCompilationStamp', [('source_digest', 'str'), ('producer_revision', 'str'), ('interpreter', 'tuple[str, str, str]')])
 
 
 
@@ -73,11 +59,8 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
         source_path: str,
     ) -> PendingModuleSummary: ...
 
-    def cache_records(
-        self, summary: ModuleSummary, syntax: bytes
-    ) -> tuple[tuple[str, str, object], ...]:
+    def cache_records(self, summary: ModuleSummary, syntax: bytes) -> tuple[tuple[str, str, object], ...]:
         """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
-        del syntax
         return ((self.cache_bucket_name, self.cache_key, summary),)
 
     def verify_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
@@ -107,9 +90,7 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
 
     @cached_property
     def cache_key(self) -> str:
-        # Addresses depend on declared values, not pickle's object-sharing memo.
-        payload = json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(",", ":"))
-        return hashlib.sha256(payload.encode("ascii")).hexdigest()
+        return hashlib.sha256(json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
 
     @classmethod
     def bind_source(
@@ -145,14 +126,9 @@ class SourceSummaryInput(SummaryInput):
             producer_revision=producer_revision,
         )()
 
-    def recover_tree(
-        self,
-        source_text: QuerySourceText,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-    ) -> ast.Module:
-        del syntax_bytes_for
+    def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         if source_text.digest != self.source_digest:
-            raise ValueError(f"Source text digest mismatch for {self.import_name}")
+            raise ValueError(f'Source text digest mismatch for {self.import_name}')
         return source_text.parse(self.import_name)
 
     def recontext_inputs(
@@ -163,18 +139,9 @@ class SourceSummaryInput(SummaryInput):
             producer_revision=self.producer_revision,
         )
 
-    def recontext_request(
-        self,
-        next_inputs: SummaryInput,
-        summary: ModuleSummary,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-        source_path: str,
-    ) -> PendingModuleSummary:
-        del syntax_bytes_for
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
         assert isinstance(next_inputs, SourceSummaryInput)
-        return SourceModuleSummaryRequest(
-            inputs=next_inputs, source_text=summary.source_text, source_path=source_path
-        )
+        return SourceModuleSummaryRequest(inputs=next_inputs, source_text=summary.source_text, source_path=source_path)
 
 
 @dataclass(frozen=True)
@@ -210,15 +177,10 @@ class ModuleSummaryInput(SummaryInput):
             producer_revision=producer_revision,
         )(syntax_digest=syntax_digest)
 
-    def recover_tree(
-        self,
-        source_text: QuerySourceText,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-    ) -> ast.Module:
-        del source_text
+    def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         raw = syntax_bytes_for(self)
         if hashlib.sha256(raw).hexdigest() != self.syntax_digest:
-            raise ValueError(f"Syntax certificate digest mismatch for {self.cache_key}")
+            raise ValueError(f'Syntax certificate digest mismatch for {self.cache_key}')
         return self.decode_tree(raw)
 
     def recontext_inputs(
@@ -229,22 +191,9 @@ class ModuleSummaryInput(SummaryInput):
             source_digest=self.source_digest, producer_revision=self.producer_revision,
         )
 
-    def recontext_request(
-        self,
-        next_inputs: SummaryInput,
-        summary: ModuleSummary,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-        source_path: str,
-    ) -> PendingModuleSummary:
-        del source_path
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
         assert isinstance(next_inputs, ModuleSummaryInput)
-        # Retain the certified original bytes. Re-pickling an equal AST can
-        # change incidental object sharing and manufacture a new identity.
-        return ModuleSummaryRequest(
-            inputs=next_inputs,
-            syntax=syntax_bytes_for(self),
-            source_text=summary.source_text,
-        )
+        return ModuleSummaryRequest(inputs=next_inputs, syntax=syntax_bytes_for(self), source_text=summary.source_text)
 
     def cache_records(
         self, summary: ModuleSummary, syntax: bytes
@@ -278,14 +227,7 @@ class ModuleSummaryPreparation(ABC):
     ) -> None: ...
 
 
-@dataclass(frozen=True)
-class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
-    """Text and positioned syntax share the compilation's one authenticated input."""
-
-    inputs: SummaryInput
-    source_text: QuerySourceText
-
-    syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
+PositionedModuleSummary = declare_record('PositionedModuleSummary', [('inputs', 'SummaryInput'), ('source_text', 'QuerySourceText')], _bases=(ModuleSummaryPreparation, QuerySourceSnapshot), namespace={'syntax_input': AliasProperty[QuerySyntaxInput]('inputs')})
 
 
 @dataclass(frozen=True)
@@ -317,15 +259,7 @@ class PendingModuleSummary(PositionedModuleSummary):
             on_summary(summary)
 
 
-@dataclass(frozen=True)
-class ModuleSummaryRequest(PendingModuleSummary):
-    inputs: ModuleSummaryInput
-    syntax: bytes
-
-    display_source_path = AliasProperty[str]('inputs.import_name')
-
-    def prepare(self) -> tuple[ModuleSummaryInput, QuerySourceText, bytes, ast.Module]:
-        return self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax)
+ModuleSummaryRequest = declare_record('ModuleSummaryRequest', [('inputs', 'ModuleSummaryInput'), ('syntax', 'bytes')], _bases=(PendingModuleSummary,), namespace={'display_source_path': AliasProperty[str]('inputs.import_name'), 'prepare': lambda self: (self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax))})
 
 
 @dataclass(frozen=True)
@@ -341,9 +275,8 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
 
     def prepare(self) -> tuple[SourceSummaryInput, QuerySourceText, bytes, ast.Module]:
         if query_runtime_identity() != self.inputs.interpreter:
-            raise ValueError("Worker interpreter differs from admitted source context")
-        tree = self.source_text.parse(self.source_path)
-        return self.inputs, self.source_text, b"", tree
+            raise ValueError('Worker interpreter differs from admitted source context')
+        return (self.inputs, self.source_text, b'', self.source_text.parse(self.source_path))
 
 
 class ModuleCompilationOutcome(ABC):
@@ -368,8 +301,7 @@ class ForeignSyntaxSkip(ModuleCompilationOutcome):
     reason: str
 
     def format_notice(self) -> str:
-        location = f"{self.source_path}:{self.lineno}" if self.lineno is not None else self.source_path
-        return f"{location} ({self.reason})"
+        return f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})"
 
     def record_into(
         self,

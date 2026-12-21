@@ -1,6 +1,7 @@
 """Duplicate classes and missing mixins (#68, shapes 5 and 6)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
 from dataclasses import fields as dataclass_fields
@@ -8,42 +9,15 @@ from pathlib import Path
 import re
 from typing import ClassVar, TypeVar, cast
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, suspend_cyclic_gc
 from nominal_refactor_advisor.class_body import ClassBodyIndex, ClassBodyOverlap
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-    ModuleClassOverlapProjection,
-    build_compact_class_family_index,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, ModuleClassOverlapProjection, build_compact_class_family_index
 
-from nominal_refactor_advisor.class_overlap import (
-    PART_DECLARATIONS,
-    REPORTED,
-    ClassOverlapCandidate,
-    ClassOverlapMetrics,
-    ClassOverlapShape,
-    ClassOverlapVerdicts,
-)
+from nominal_refactor_advisor.class_overlap import PART_DECLARATIONS, REPORTED, ClassOverlapCandidate, ClassOverlapMetrics, ClassOverlapShape, ClassOverlapVerdicts
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    CompactProjectionContextCacheKey,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactProjectionContextCacheKey, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from collections.abc import Iterator
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
@@ -98,19 +72,7 @@ _FIELD_ORDER_TOKENS = ("fields(", "astuple", "asdict", "__dataclass_fields__")
 _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 
 
-class ModuleClassOverlapProjectionFamily(
-    CollectedFamily[CompactModuleClassProjection]
-):
-    """Disk-cached overlap-only class projection (header + class refs + field order + scripts)."""
-
-    item_type = CompactModuleClassProjection
-    cache_payload_max_bytes = CompactModuleClassProjectionFamily.cache_payload_max_bytes
-
-    @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[CompactModuleClassProjection]:
-        return [parsed_module.fact(ModuleClassOverlapProjection).projection]
+ModuleClassOverlapProjectionFamily = declare_member('ModuleClassOverlapProjectionFamily', (CollectedFamily[CompactModuleClassProjection],), item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes, collect=classmethod(lambda cls, parsed_module: [parsed_module.fact(ModuleClassOverlapProjection).projection]))
 
 
 def _header_only_projection(
@@ -122,58 +84,29 @@ def _header_only_projection(
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
-def _focused_header_overlap_state(
-    modules: ParsedModuleSet,
-) -> tuple[
-    tuple[CompactModuleClassProjection, ...],
-    CompactClassFamilyIndex,
-    ClassBodyIndex,
-    dict[str, tuple[str, ...]],
-]:
+def _focused_header_overlap_state(modules: ParsedModuleSet) -> tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, ClassBodyIndex, dict[str, tuple[str, ...]]]:
     """Cached header-only projections, class index, and body index shared across
     focused class-overlap detectors without building `_compact_class_references`."""
-
     with suspend_cyclic_gc():
         module_tuple = modules.modules
-        all_warm = all(
-            module.has_family_batch(CompactModuleClassProjectionFamily)
-            for module in module_tuple
-        )
-        if all_warm:
-            light_projections = CompactModuleClassProjectionFamily.collect_modules(
-                modules
-            )
+        if all((module.has_family_batch(CompactModuleClassProjectionFamily) for module in module_tuple)):
+            light_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
             class_index = build_compact_class_family_index(light_projections)
-            alias_sources: Sequence[
-                CompactModuleClassProjection | CompactModuleClassHeader
-            ] = light_projections
+            alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassHeader] = light_projections
         else:
             headers = CompactModuleClassHeader.from_modules(module_tuple)
-            light_projections = tuple(
-                CompactModuleClassProjectionFamily._required_module_projection(module)
-                if module.has_family_batch(CompactModuleClassProjectionFamily)
-                else _header_only_projection(header)
-                for module, header in zip(module_tuple, headers)
-            )
+            light_projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else _header_only_projection(header) for module, header in zip(module_tuple, headers)))
             class_index = CompactClassFamilyIndex.from_modules(module_tuple)
             alias_sources = headers
         bodies = ClassBodyIndex.from_projections(light_projections)
         aliases_by_target: dict[str, set[str]] = {}
         for source in alias_sources:
-            for local_name, target in (
-                *source.import_aliases,
-                *source.type_checking_import_aliases,
-            ):
-                orig = target.rsplit(".", 1)[-1]
+            for local_name, target in (*source.import_aliases, *source.type_checking_import_aliases):
+                orig = target.rsplit('.', 1)[-1]
                 if local_name != orig:
                     aliases_by_target.setdefault(target, set()).add(local_name)
                     aliases_by_target.setdefault(orig, set()).add(local_name)
-        return (
-            light_projections,
-            class_index,
-            bodies,
-            {k: tuple(sorted(v)) for k, v in aliases_by_target.items()},
-        )
+        return (light_projections, class_index, bodies, {k: tuple(sorted(v)) for k, v in aliases_by_target.items()})
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
@@ -278,54 +211,32 @@ def _hydrate_overlap_verdicts(
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
-def _focused_reportable_candidates(
-    modules: ParsedModuleSet,
-    target_symbols: frozenset[str],
-) -> tuple[ClassOverlapCandidate, ...]:
+def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: frozenset[str]) -> tuple[ClassOverlapCandidate, ...]:
     """Compute `reportable_candidates_touching(target_symbols)` while hydrating
     `ModuleClassOverlapProjection` only on modules that can reference the
     overlapping classes, their lineage, or their dataclass field-order reads."""
-
-    light_projections, class_index, bodies, _aliases_by_target = (
-        _focused_header_overlap_state(modules)
-    )
+    light_projections, class_index, bodies, _aliases_by_target = _focused_header_overlap_state(modules)
     overlaps = bodies.overlaps_sharing_with(target_symbols)
     light_verdicts = ClassOverlapVerdicts(light_projections, class_index)
-    light_verdicts.__dict__["bodies"] = bodies
+    light_verdicts.__dict__['bodies'] = bodies
     inheritors = light_verdicts._inheritors_pairing_with(target_symbols)
-    if not overlaps and not inheritors:
+    if not overlaps and (not inheritors):
         return ()
-
     floor_declarations = REPORTED.declarations
     floor_weight = REPORTED.weight
 
     def _passes_header_ladder_floor(overlap: ClassBodyOverlap) -> bool:
         first_cls = light_verdicts.resolved(overlap.first)
         second_cls = light_verdicts.resolved(overlap.second)
-        members = frozenset(
-            (*first_cls.direct_enum_member_names, *second_cls.direct_enum_member_names)
-        )
+        members = frozenset((*first_cls.direct_enum_member_names, *second_cls.direct_enum_member_names))
         axis = light_verdicts.family_axis_names(first_cls, second_cls, overlap)
-        extractable = tuple(
-            shared
-            for shared in overlap.shared
-            if shared.name not in members and shared.name not in axis
-        )
-        if sum(shared.kind.shared_receipt.weight for shared in extractable) < floor_weight:
-            return False
-        if (
-            not (not members and (overlap.first_is_contained or overlap.second_is_contained))
-            and len(extractable) < floor_declarations
-        ):
-            return False
-        return True
-
+        extractable = tuple((shared for shared in overlap.shared if shared.name not in members and shared.name not in axis))
+        return not (sum((shared.kind.shared_receipt.weight for shared in extractable)) < floor_weight or (not (not members and (overlap.first_is_contained or overlap.second_is_contained)) and len(extractable) < floor_declarations))
     part_floor_declarations = min(floor_declarations, PART_DECLARATIONS)
 
     def _possible_candidate_symbols(overlap: ClassBodyOverlap) -> set[str]:
         """Exact header-only superset of `(candidate.owner.symbol, *candidate.restating_symbols)`
         producible by `verdict(overlap)` across the full block and all restricted sub-parts."""
-
         symbols: set[str] = {overlap.first.symbol, overlap.second.symbol}
         for shared in overlap.shared:
             symbols.add(shared.first_owner.symbol)
@@ -334,39 +245,19 @@ def _focused_reportable_candidates(
         def _record_existing(sub_ov: ClassBodyOverlap, min_decl: int) -> None:
             sub_first = light_verdicts.resolved(sub_ov.first)
             sub_second = light_verdicts.resolved(sub_ov.second)
-            if (
-                sub_second.symbol in class_index.ancestor_symbols(sub_first.symbol)
-                or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol)
-            ):
+            if sub_second.symbol in class_index.ancestor_symbols(sub_first.symbol) or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol):
                 return
-            members = frozenset(
-                (*sub_first.direct_enum_member_names, *sub_second.direct_enum_member_names)
-            )
+            members = frozenset((*sub_first.direct_enum_member_names, *sub_second.direct_enum_member_names))
             axis = light_verdicts.family_axis_names(sub_first, sub_second, sub_ov)
-            extractable = tuple(
-                shared
-                for shared in sub_ov.shared
-                if shared.name not in members and shared.name not in axis
-            )
+            extractable = tuple((shared for shared in sub_ov.shared if shared.name not in members and shared.name not in axis))
             if len(extractable) >= min_decl:
                 existing = light_verdicts.existing_owner(sub_first, sub_second, extractable)
                 if existing is not None:
                     symbols.add(existing.symbol)
-
         _record_existing(overlap, floor_declarations)
         agreeing = overlap.agreeing_names
-        tried: set[frozenset[str]] = {
-            frozenset(shared.name for shared in overlap.shared)
-        }
-        for part in (
-            overlap.matching_names,
-            agreeing,
-            frozenset(
-                shared.name
-                for shared in overlap.shared
-                if shared.name in agreeing and not shared.kind.is_field
-            ),
-        ):
+        tried: set[frozenset[str]] = {frozenset((shared.name for shared in overlap.shared))}
+        for part in (overlap.matching_names, agreeing, frozenset((shared.name for shared in overlap.shared if shared.name in agreeing and (not shared.kind.is_field)))):
             if not part or part in tried:
                 continue
             tried.add(part)
@@ -375,20 +266,10 @@ def _focused_reportable_candidates(
             symbols.add(sub_ov.second.symbol)
             _record_existing(sub_ov, part_floor_declarations)
         return symbols
-
     surviving_overlaps_list: list[ClassBodyOverlap] = []
     seed_symbols: set[str] = set()
     for overlap in overlaps:
-        if not (
-            (
-                overlap.first_is_contained
-                or overlap.second_is_contained
-                or len(overlap.shared) >= floor_declarations
-            )
-            and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol)
-            and overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)
-            and _passes_header_ladder_floor(overlap)
-        ):
+        if not ((overlap.first_is_contained or overlap.second_is_contained or len(overlap.shared) >= floor_declarations) and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol) and (overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)) and _passes_header_ladder_floor(overlap)):
             continue
         possible = _possible_candidate_symbols(overlap)
         if target_symbols.isdisjoint(possible):
@@ -407,11 +288,7 @@ def _focused_reportable_candidates(
             continue
         first_own = bodies.declarations_of(first)
         second_own = bodies.declarations_of(second)
-        if (
-            len(shared_names) < floor_declarations
-            and not (first_own.keys() <= shared_names)
-            and not (second_own.keys() <= shared_names)
-        ):
+        if len(shared_names) < floor_declarations and (not first_own.keys() <= shared_names) and (not second_own.keys() <= shared_names):
             continue
         first_ancestors = class_index.ancestor_symbols(first)
         second_ancestors = class_index.ancestor_symbols(second)
@@ -421,11 +298,7 @@ def _focused_reportable_candidates(
         for name in shared_names:
             first_owner = first_resolved[name].owner.symbol
             second_owner = second_resolved[name].owner.symbol
-            if (
-                first_owner == second_owner
-                or (first_owner != first and second_owner != second)
-                or (first_owner == first and second_owner == second)
-            ):
+            if first_owner == second_owner or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second):
                 continue
             if first_owner in second_ancestors or second_owner in first_ancestors:
                 continue
@@ -433,39 +306,21 @@ def _focused_reportable_candidates(
             break
         if not has_candidate_inherited:
             continue
-        inherited_overlap = bodies.overlap(first, second).with_inherited(
-            first_resolved,
-            second_resolved,
-            first_ancestors=first_ancestors,
-            second_ancestors=second_ancestors,
-        )
-        if (
-            inherited_overlap.inherited
-            and (
-                inherited_overlap.first_is_contained
-                or inherited_overlap.second_is_contained
-                or len(inherited_overlap.shared) >= floor_declarations
-            )
-            and not light_verdicts._restated_through_an_ancestor(inherited_overlap)
-            and _passes_header_ladder_floor(inherited_overlap)
-        ):
+        inherited_overlap = bodies.overlap(first, second).with_inherited(first_resolved, second_resolved, first_ancestors=first_ancestors, second_ancestors=second_ancestors)
+        if inherited_overlap.inherited and (inherited_overlap.first_is_contained or inherited_overlap.second_is_contained or len(inherited_overlap.shared) >= floor_declarations) and (not light_verdicts._restated_through_an_ancestor(inherited_overlap)) and _passes_header_ladder_floor(inherited_overlap):
             possible = _possible_candidate_symbols(inherited_overlap)
             if target_symbols.isdisjoint(possible):
                 continue
             surviving_inheriting_pairs.append((first, second))
             surviving_inheriting_overlaps.append(inherited_overlap)
             seed_symbols.update(possible)
-
-    if not surviving_overlaps and not surviving_inheriting_overlaps:
+    if not surviving_overlaps and (not surviving_inheriting_overlaps):
         return ()
-
     verdicts = _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))
-    if "candidates" not in verdicts.__dict__:
-        touching = verdicts.__dict__.setdefault("_candidates_touching", {})
+    if 'candidates' not in verdicts.__dict__:
+        touching = verdicts.__dict__.setdefault('_candidates_touching', {})
         if target_symbols not in touching:
-            touching[target_symbols] = verdicts.judged(
-                surviving_overlaps, frozenset(surviving_inheriting_pairs)
-            )
+            touching[target_symbols] = verdicts.judged(surviving_overlaps, frozenset(surviving_inheriting_pairs))
     return verdicts.reportable_candidates_touching(target_symbols)
 
 
@@ -542,114 +397,35 @@ class ClassOverlapDetectorABC(
 
     shape: ClassVar[ClassOverlapShape]
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         target_symbols = self._focused_target_symbols(modules, includes_path)
         if not target_symbols:
             return []
-        candidates = tuple(
-            candidate
-            for candidate in _focused_reportable_candidates(modules, target_symbols)
-            if candidate.shape is type(self).shape
-        )
+        candidates = tuple((candidate for candidate in _focused_reportable_candidates(modules, target_symbols) if candidate.shape is type(self).shape))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ClassOverlapCandidate, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ClassOverlapCandidate, ...]:
         verdicts = self._verdicts_for_compact_context(context)
-        reportable = (
-            verdicts.reportable_candidates_touching(context.focused_class_symbols)
-            if context.focused_class_symbols is not None
-            else verdicts.reportable_candidates
-        )
-        return tuple(
-            candidate
-            for candidate in reportable
-            if candidate.shape is type(self).shape
-        )
+        reportable = verdicts.reportable_candidates_touching(context.focused_class_symbols) if context.focused_class_symbols is not None else verdicts.reportable_candidates
+        return tuple((candidate for candidate in reportable if candidate.shape is type(self).shape))
 
     def _finding_for_candidate(self, candidate: ClassOverlapCandidate) -> RefactorFinding:
-        concept = "; ".join(
-            f"{receipt.weight:+.1f} {receipt.detail}"
-            for receipt in candidate.receipts
-            if not receipt.kind.guards
-        )
-        refusals = "; ".join(receipt.detail for receipt in candidate.refusals)
-        restating = ", ".join(
-            f"`{indexed_class.qualname}`" for indexed_class in candidate.restating_classes
-        )
-        inherited = tuple(
-            name for name in candidate.shared_names if name in candidate.inherited_names
-        )
+        concept = '; '.join((f'{receipt.weight:+.1f} {receipt.detail}' for receipt in candidate.receipts if not receipt.kind.guards))
+        refusals = '; '.join((receipt.detail for receipt in candidate.refusals))
+        restating = ', '.join((f'`{indexed_class.qualname}`' for indexed_class in candidate.restating_classes))
+        inherited = tuple((name for name in candidate.shared_names if name in candidate.inherited_names))
         if inherited:
             owned = candidate.owned_shared_names
-            if owned:
-                declarations_summary = (
-                    f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` "
-                    f"({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})"
-                )
-            else:
-                declarations_summary = (
-                    f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` "
-                    f"({', '.join(inherited)})"
-                )
+            declarations_summary = f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` ({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})" if owned else f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` ({', '.join(inherited)})"
         else:
-            declarations_summary = (
-                f"{len(candidate.overlap.shared)} declaration(s) "
-                f"of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
-            )
-        return self.build_finding(
-            (
-                f"{restating} restate {declarations_summary}; "
-                f"concept score {candidate.confidence:.2f} (uncalibrated) from: "
-                f"{concept}. Move {candidate.move.value}: "
-                + (f"codemod-only block: {refusals} (not a design veto — trace callers; internal signatures can change or be removed)." if refusals else "permitted.")
-                + (
-                    " Owner to pick, confidence uncalibrated (see metrics.owner_candidates): "
-                    + "; ".join(
-                        f"{owner.confidence:.2f} {owner.describe()}"
-                        + (
-                            ""
-                            if owner.permitted
-                            else (
-                                " (codemod keyword-cure: "
-                                if owner.keyword_cure
-                                else " (codemod-only block: "
-                            )
-                            + ", ".join(
-                                dict.fromkeys(receipt.kind.value for receipt in owner.refusals)
-                            )
-                            + ")"
-                        )
-                        for owner in candidate.owner_candidates
-                    )
-                    + "."
-                    if candidate.owner_candidates
-                    else ""
-                )
-            ),
-            candidate.evidence,
-            metrics=ClassOverlapMetrics.of(candidate),
-        )
+            declarations_summary = f"{len(candidate.overlap.shared)} declaration(s) of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
+        return self.build_finding(f'{restating} restate {declarations_summary}; concept score {candidate.confidence:.2f} (uncalibrated) from: {concept}. Move {candidate.move.value}: ' + (f'codemod-only block: {refusals} (not a design veto — trace callers; internal signatures can change or be removed).' if refusals else 'permitted.') + (' Owner to pick, confidence uncalibrated (see metrics.owner_candidates): ' + '; '.join((f'{owner.confidence:.2f} {owner.describe()}' + ('' if owner.permitted else (' (codemod keyword-cure: ' if owner.keyword_cure else ' (codemod-only block: ') + ', '.join(dict.fromkeys((receipt.kind.value for receipt in owner.refusals))) + ')') for owner in candidate.owner_candidates)) + '.' if candidate.owner_candidates else ''), candidate.evidence, metrics=ClassOverlapMetrics.of(candidate))
 
     @staticmethod
-    def preferred_operations(
-        metrics: ClassOverlapMetrics, context: CodemodSelectorContext
-    ) -> Iterator[RepositorySourceReprovedOperation]:
+    def preferred_operations(metrics: ClassOverlapMetrics, context: CodemodSelectorContext) -> Iterator[RepositorySourceReprovedOperation]:
         """A stronger move that replaces the verdict's own, offered only once it
-        proves on current source: none here; a detector whose verdicts admit
-        one declares it."""
-
-        del metrics, context
+            proves on current source: none here; a detector whose verdicts admit
+            one declares it."""
         yield from ()
 
     def action_keys_for_evaluation(
@@ -725,180 +501,76 @@ class ClassOverlapDetectorABC(
         return 0
 
     @staticmethod
-    def picked_operations(
-        finding: RefactorFinding,
-        metrics: ClassOverlapMetrics,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RepositorySourceReprovedOperation, ...]:
+    def picked_operations(finding: RefactorFinding, metrics: ClassOverlapMetrics, snapshot: CodemodSourceSnapshot) -> tuple[RepositorySourceReprovedOperation, ...]:
         """The operations the picker's owner calls for; `NeedsInput` names what a
-        pick still needs when there are none.
+                pick still needs when there are none.
 
-        A new mixin is declared before a composing class in its module; an
-        existing class first gains the block declarations it lacks; a shared
-        base takes the block as a fold. Each restating class then composes the
-        owner through its own compose-existing verdict at the next stage. A
-        verdict covered by a pick on another finding adds nothing itself.
-        """
-
+                A new mixin is declared before a composing class in its module; an
+                existing class first gains the block declarations it lacks; a shared
+                base takes the block as a fold. Each restating class then composes the
+                owner through its own compose-existing verdict at the next stage. A
+                verdict covered by a pick on another finding adds nothing itself.
+                """
         pick = metrics.owner_pick
         if pick is None:
             auto_pick = _auto_pick_existing_owner(metrics.owner_candidates)
             if auto_pick is not None:
                 pick = auto_pick
             else:
-                if not any(
-                    owner.permitted or owner.keyword_cure for owner in metrics.owner_candidates
-                ):
-                    blocking = tuple(
-                        receipt for owner in metrics.owner_candidates for receipt in owner.refusals
-                    )
-                    needs = tuple(
-                        dict.fromkeys(
-                            receipt.kind.needs
-                            for receipt in blocking
-                            if receipt.kind.needs is not NeededInput.OWNER_PICK
-                        )
-                    ) or (NeededInput.PROOF,)
-                    raise NeedsInput(
-                        "every owner candidate needs: "
-                        + "; ".join(dict.fromkeys(receipt.detail for receipt in blocking)),
-                        *needs,
-                    )
-                raise NeedsInput(
-                    "an extract-mixin move needs an owner pick (--codemod-owner-picks)",
-                    NeededInput.OWNER_PICK,
-                )
+                if not any((owner.permitted or owner.keyword_cure for owner in metrics.owner_candidates)):
+                    blocking = tuple((receipt for owner in metrics.owner_candidates for receipt in owner.refusals))
+                    needs = tuple(dict.fromkeys((receipt.kind.needs for receipt in blocking if receipt.kind.needs is not NeededInput.OWNER_PICK))) or (NeededInput.PROOF,)
+                    raise NeedsInput('every owner candidate needs: ' + '; '.join(dict.fromkeys((receipt.detail for receipt in blocking))), *needs)
+                raise NeedsInput('an extract-mixin move needs an owner pick (--codemod-owner-picks)', NeededInput.OWNER_PICK)
         owner = pick.candidate
         verdicts = snapshot.class_overlap_verdicts
-        # Refused before any stage: keywording constructions for a move that
-        # cannot land would only churn the source.
         snapshot.class_overlap_verdicts.field_order_reads.require_unread(owner.reordered)
         if owner.keyword_cure:
             return ClassOverlapDetectorABC.keywordings(owner.keyword_cure, verdicts)
-        composers = tuple(
-            indexed_class
-            for symbol in owner.composers
-            if (indexed_class := verdicts.class_index.class_for(symbol)) is not None
-        )
+        composers = tuple((indexed_class for symbol in owner.composers if (indexed_class := verdicts.class_index.class_for(symbol)) is not None))
         match owner:
             case HoistingMixinOwner():
                 base = verdicts.class_index.class_for(owner.base)
                 restater = verdicts.class_index.class_for(owner.restater)
                 if base is None or restater is None:
-                    raise NeedsInput("the hoisting base left the source", NeededInput.OWNER_PICK)
+                    raise NeedsInput('the hoisting base left the source', NeededInput.OWNER_PICK)
                 if pick.hoisted_name is None or pick.hoisted_judgement is None:
                     raise NeedsInput("a hoist needs the pick's hoisted_name and hoisted_judgement", NeededInput.OWNER_PICK)
-                hoist = CreateMixinOperation(
-                    target=source_rewrite_target(base),
-                    member_names=owner.hoisted,
-                    mixin_name=pick.hoisted_name,
-                    docstring=pick.hoisted_judgement[:1].upper() + pick.hoisted_judgement[1:].rstrip(".") + ".",
-                    composers=tuple(
-                        source_rewrite_target(composer)
-                        for symbol in owner.hoist_composers
-                        if (composer := verdicts.class_index.class_for(symbol)) is not None
-                    ),
-                    home_module=owner.hoist_module_name,
-                )
-                rest = ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts)
-                return (
-                    CreateMixinsInOrderOperation(
-                        target=hoist.target, steps=(hoist, *rest)
-                    ),
-                )
+                hoist = CreateMixinOperation(target=source_rewrite_target(base), member_names=owner.hoisted, mixin_name=pick.hoisted_name, docstring=pick.hoisted_judgement[:1].upper() + pick.hoisted_judgement[1:].rstrip('.') + '.', composers=tuple((source_rewrite_target(composer) for symbol in owner.hoist_composers if (composer := verdicts.class_index.class_for(symbol)) is not None)), home_module=owner.hoist_module_name)
+                return (CreateMixinsInOrderOperation(target=hoist.target, steps=(hoist, *ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts))),)
             case NewMixinOwner():
                 creations = ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts)
-                cure = tuple(
-                    dict.fromkeys(symbol for creation in creations for symbol in creation.keyword_cure(snapshot))
-                )
-                if cure:
-                    return ClassOverlapDetectorABC.keywordings(cure, verdicts)
-                return creations
+                cure = tuple(dict.fromkeys((symbol for creation in creations for symbol in creation.keyword_cure(snapshot))))
+                return ClassOverlapDetectorABC.keywordings(cure, verdicts) if cure else creations
             case ExistingClassOwner():
                 existing = verdicts.class_index.class_for(owner.symbol)
-                missing = tuple(name for name in owner.block if name not in owner.held)
+                missing = tuple((name for name in owner.block if name not in owner.held))
                 if existing is None or not composers:
-                    raise NeedsInput("the picked owner left the source", NeededInput.OWNER_PICK)
-                if not missing:
-                    return (
-                        ComposeExistingClassesOperation(
-                            target=source_rewrite_target(composers[0]),
-                            owners=(source_rewrite_target(existing),),
-                            composers=tuple(
-                                source_rewrite_target(item) for item in composers[1:]
-                            ),
-                        ),
-                    )
-                return (
-                    ExtendOwnerOperation(
-                        target=source_rewrite_target(existing),
-                        anchor=source_rewrite_target(composers[0]),
-                        member_names=missing,
-                    ),
-                )
+                    raise NeedsInput('the picked owner left the source', NeededInput.OWNER_PICK)
+                return (ComposeExistingClassesOperation(target=source_rewrite_target(composers[0]), owners=(source_rewrite_target(existing),), composers=tuple((source_rewrite_target(item) for item in composers[1:]))),) if not missing else (ExtendOwnerOperation(target=source_rewrite_target(existing), anchor=source_rewrite_target(composers[0]), member_names=missing),)
             case ComposeExistingOwner():
-                owners = tuple(
-                    indexed_class
-                    for symbol in owner.symbols
-                    if (indexed_class := verdicts.class_index.class_for(symbol)) is not None
-                )
+                owners = tuple((indexed_class for symbol in owner.symbols if (indexed_class := verdicts.class_index.class_for(symbol)) is not None))
                 if len(owners) != len(owner.symbols) or not composers:
-                    raise NeedsInput("the picked owners left the source", NeededInput.OWNER_PICK)
-                return (
-                    ComposeExistingClassesOperation(
-                        target=source_rewrite_target(composers[0]),
-                        owners=tuple(source_rewrite_target(item) for item in owners),
-                        composers=tuple(
-                            source_rewrite_target(item) for item in composers[1:]
-                        ),
-                    ),
-                )
+                    raise NeedsInput('the picked owners left the source', NeededInput.OWNER_PICK)
+                return (ComposeExistingClassesOperation(target=source_rewrite_target(composers[0]), owners=tuple((source_rewrite_target(item) for item in owners)), composers=tuple((source_rewrite_target(item) for item in composers[1:]))),)
             case SharedBaseOwner():
                 base = verdicts.class_index.class_for(owner.symbol)
                 if base is None:
-                    raise NeedsInput("the picked base left the source", NeededInput.OWNER_PICK)
-                return (
-                    FoldSharedDeclarationsIntoBaseOperation(
-                        target=source_rewrite_target(base),
-                        member_names=owner.block,
-                    ),
-                )
+                    raise NeedsInput('the picked base left the source', NeededInput.OWNER_PICK)
+                return (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=owner.block),)
             case HoldSourceOwner():
                 source = verdicts.class_index.class_for(owner.symbol)
                 if source is None or not composers:
-                    raise NeedsInput("the picked source left the source", NeededInput.OWNER_PICK)
-                if not (pick.name or "").isidentifier():
+                    raise NeedsInput('the picked source left the source', NeededInput.OWNER_PICK)
+                if not (pick.name or '').isidentifier():
                     raise NeedsInput("a hold-source pick needs the held field's `name`", NeededInput.OWNER_PICK)
                 for copier in composers:
                     if source.file_path != copier.file_path:
-                        shadowing = next(
-                            (
-                                cls.symbol
-                                for cls in verdicts.class_index.classes_by_symbol.values()
-                                if cls.file_path == copier.file_path
-                                and cls.qualname == source.qualname
-                                and cls.symbol != source.symbol
-                            ),
-                            None,
-                        )
+                        shadowing = next((cls.symbol for cls in verdicts.class_index.classes_by_symbol.values() if cls.file_path == copier.file_path and cls.qualname == source.qualname and (cls.symbol != source.symbol)), None)
                         if shadowing is not None:
-                            raise NeedsInput(
-                                f"carrier `{source.symbol}` shares local name `{source.qualname}` "
-                                f"with `{shadowing}` in `{copier.file_path}`",
-                                NeededInput.SOURCE_CHANGE,
-                            )
-                return tuple(
-                    ReplaceFieldsWithCarrierOperation(
-                        target=source_rewrite_target(copier),
-                        field_projections=tuple(
-                            CarrierFieldProjection(source_field=name, carrier_attribute=name)
-                            for name in owner.block
-                        ),
-                        carrier_field_declaration=f"{pick.name}: {source.qualname}",
-                    )
-                    for copier in composers
-                )
-        raise NeedsInput(f"`{owner.kind}` owners have no move", NeededInput.OPERATION)
+                            raise NeedsInput(f'carrier `{source.symbol}` shares local name `{source.qualname}` with `{shadowing}` in `{copier.file_path}`', NeededInput.SOURCE_CHANGE)
+                return tuple((ReplaceFieldsWithCarrierOperation(target=source_rewrite_target(copier), field_projections=tuple((CarrierFieldProjection(source_field=name, carrier_attribute=name) for name in owner.block)), carrier_field_declaration=f'{pick.name}: {source.qualname}') for copier in composers))
+        raise NeedsInput(f'`{owner.kind}` owners have no move', NeededInput.OPERATION)
 
     @staticmethod
     def new_mixin(
@@ -1068,102 +740,44 @@ class ClassOverlapDetectorABC(
                 return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         metrics = finding.metrics
         if context is None or not isinstance(metrics, ClassOverlapMetrics):
-            return self.rejected_evaluation(
-                "a class overlap needs its verdict and source",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('a class overlap needs its verdict and source', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         verdicts = snapshot.class_overlap_verdicts
         preferred = tuple(self.preferred_operations(metrics, context))
         if preferred:
             return self.proved_evaluation(finding, preferred, context)
         if not metrics.permitted:
-            if not metrics.keyword_cure:
-                return self.rejected_evaluation(
-                    "the move needs: "
-                    + "; ".join(receipt.detail for receipt in metrics.refusals),
-                    tuple(receipt.kind.needs for receipt in metrics.refusals),
-                )
-            return self.keywording_evaluation(finding, metrics.keyword_cure, verdicts, context)
+            return self.rejected_evaluation('the move needs: ' + '; '.join((receipt.detail for receipt in metrics.refusals)), tuple((receipt.kind.needs for receipt in metrics.refusals))) if not metrics.keyword_cure else self.keywording_evaluation(finding, metrics.keyword_cure, verdicts, context)
         if metrics.move is ComposeExisting:
             owner = verdicts.class_index.class_for(metrics.owner_symbol)
-            restating = tuple(
-                verdicts.class_index.class_for(symbol) for symbol in metrics.restating_symbols
-            )
+            restating = tuple((verdicts.class_index.class_for(symbol) for symbol in metrics.restating_symbols))
             if owner is None or None in restating:
-                return self.rejected_evaluation(
-                    "the overlap's classes left the source",
-                    (NeededInput.PROOF,),
-                )
-            composers = tuple(
-                indexed_class for indexed_class in restating if indexed_class is not None
-            )
+                return self.rejected_evaluation("the overlap's classes left the source", (NeededInput.PROOF,))
+            composers = tuple((indexed_class for indexed_class in restating if indexed_class is not None))
             try:
                 home_module = self.owner_home(snapshot, owner, composers)
             except NeedsInput as missing:
                 return self.stopped_evaluation(missing)
-            operations: tuple[RepositorySourceReprovedOperation, ...] = (
-                tuple(
-                    ComposeExistingClassOperation(
-                        target=source_rewrite_target(indexed_class),
-                        owner=source_rewrite_target(owner),
-                    )
-                    for indexed_class in composers
-                )
-                if home_module is None
-                else (
-                    ComposeMovedOwnerOperation(
-                        target=source_rewrite_target(composers[0]),
-                        owner=source_rewrite_target(owner),
-                        home_module=home_module,
-                        composers=tuple(source_rewrite_target(item) for item in composers[1:]),
-                    ),
-                )
-            )
+            operations: tuple[RepositorySourceReprovedOperation, ...] = tuple((ComposeExistingClassOperation(target=source_rewrite_target(indexed_class), owner=source_rewrite_target(owner)) for indexed_class in composers)) if home_module is None else (ComposeMovedOwnerOperation(target=source_rewrite_target(composers[0]), owner=source_rewrite_target(owner), home_module=home_module, composers=tuple((source_rewrite_target(item) for item in composers[1:]))),)
         elif metrics.move is PromoteToSharedBase:
-            first, second = (
-                verdicts.class_index.class_for(symbol)
-                for symbol in (metrics.owner_symbol, *metrics.restating_symbols)
-            )
-            base = (
-                None
-                if first is None or second is None
-                else verdicts.sole_shared_base(first, second, metrics.shared_declaration_names)
-            )
+            first, second = (verdicts.class_index.class_for(symbol) for symbol in (metrics.owner_symbol, *metrics.restating_symbols))
+            base = None if first is None or second is None else verdicts.sole_shared_base(first, second, metrics.shared_declaration_names)
             if base is None:
-                return self.rejected_evaluation(
-                    "the two classes share no sole base",
-                    (NeededInput.SOURCE_CHANGE,),
-                )
-            operations = (
-                FoldSharedDeclarationsIntoBaseOperation(
-                    target=source_rewrite_target(base),
-                    member_names=metrics.shared_declaration_names,
-                ),
-            )
+                return self.rejected_evaluation('the two classes share no sole base', (NeededInput.SOURCE_CHANGE,))
+            operations = (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=metrics.shared_declaration_names),)
         elif metrics.move is ExtractMixin:
             pick = metrics.owner_pick
             if pick is not None and pick.finding != finding.stable_id:
-                return self.covered_evaluation(
-                    f"the owner pick on {pick.finding}",
-                    covering_finding_id=pick.finding,
-                )
+                return self.covered_evaluation(f'the owner pick on {pick.finding}', covering_finding_id=pick.finding)
             try:
                 operations = self.picked_operations(finding, metrics, snapshot)
             except NeedsInput as missing:
                 return self.stopped_evaluation(missing)
         else:
-            return self.rejected_evaluation(
-                f"`{metrics.move.value}` changes a class identity; it stays a finding",
-                (NeededInput.SOURCE_CHANGE,),
-            )
+            return self.rejected_evaluation(f'`{metrics.move.value}` changes a class identity; it stays a finding', (NeededInput.SOURCE_CHANGE,))
         return self.proved_evaluation(finding, operations, context)
 
     def proved_evaluation(
@@ -1230,19 +844,7 @@ class DuplicateClassDetector(ClassOverlapDetectorABC):
             yield operation
 
 
-class MissingMixinDetector(ClassOverlapDetectorABC):
-    """Two classes sharing a block of declarations, each keeping its own."""
-
-    shape = ClassOverlapShape.MISSING_MIXIN
-    finding_spec = finding_spec_template(
-        PatternId.MISSING_MIXIN,
-        "Two classes declare the same block",
-        "Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.",
-        "one mixin or shared base declaring the block, composed by both classes",
-        "three or more identical declarations shared by two classes that each keep differences",
-        (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING),
-        (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST),
-    )
+MissingMixinDetector = declare_member('MissingMixinDetector', (ClassOverlapDetectorABC,), shape=ClassOverlapShape.MISSING_MIXIN, finding_spec=finding_spec_template(PatternId.MISSING_MIXIN, 'Two classes declare the same block', 'Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.', 'one mixin or shared base declaring the block, composed by both classes', 'three or more identical declarations shared by two classes that each keep differences', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST)))
 
 
 __all__ = (

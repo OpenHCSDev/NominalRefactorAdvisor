@@ -1,6 +1,7 @@
 """`nra query reachers`: which scopes, and which entry points, statically reach a callable."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import argparse
 import ast
@@ -16,40 +17,17 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_projection import CallNodeCollector, ExpressionReference
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
-from nominal_refactor_advisor.query_callers import (
-    CallerEdge,
-    DefaultFactoryEdge,
-    ReportedKind,
-    StaticCallers,
-    TypedReceiverEdge,
-)
+from nominal_refactor_advisor.query_callers import CallerEdge, DefaultFactoryEdge, ReportedKind, StaticCallers, TypedReceiverEdge
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
-from nominal_refactor_advisor.query_records import (
-    _CALLABLE_MEMBER_KINDS,
-    CallSiteTuple,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import _CALLABLE_MEMBER_KINDS, CallSiteTuple, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
-from nominal_refactor_advisor.query_verbs.sinks import (
-    _ProcSinkCategory,
-    _resolve_entrypoint_scopes,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    ModuleReferenceFamily,
-    ProjectEntryPoints,
-)
+from nominal_refactor_advisor.query_verbs.sinks import _ProcSinkCategory, _resolve_entrypoint_scopes
+from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints
 
 
-@dataclass(frozen=True)
-class _EntryPoint:
-    """A scope a process starts in: a script module, or a function a manifest names."""
-
-    scope: str
-    how: str
-    location: str
+_EntryPoint = declare_record('_EntryPoint', [('scope', 'str'), ('how', 'str'), ('location', 'str')])
 
 
 class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
@@ -62,13 +40,7 @@ class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]:
         """The entry points of this kind among the indexed modules under the queried root."""
-
-        own_modules = tuple(
-            (mod.import_name, Path(mod.source_path))
-            for mod in index.modules
-            if Path(mod.source_path).is_relative_to(index.root)
-        )
-        return cls.found_among(index, own_modules)
+        return cls.found_among(index, tuple(((mod.import_name, Path(mod.source_path)) for mod in index.modules if Path(mod.source_path).is_relative_to(index.root))))
 
     @classmethod
     @abstractmethod
@@ -234,13 +206,7 @@ class _OpenProbe:
         )
 
 
-@dataclass(frozen=True)
-class _TargetView:
-    """What makes an unresolved call site relevant to one target."""
-
-    reacher_leaves: frozenset[str]
-    escapes: tuple[str, ...]
-    """Where a def that reaches the target is used as a value (passed, stored, returned)."""
+_TargetView = declare_record('_TargetView', [('reacher_leaves', 'frozenset[str]'), ('escapes', 'tuple[str, ...]')])
 
 
 class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
@@ -252,60 +218,18 @@ class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
         """Whether the site is one of this kind, whatever the target."""
 
     @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool:
         """Whether a site of this kind could reach `view`'s target."""
-
-        del src_path, site, view, probe
         return True
 
 
-class _GetattrOpen(_OpenEdgeKind):
-    label = "getattr"
-    meaning = (
-        "a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a "
-        "literal name counts only when it names a method that reaches the target. A fetched "
-        "member bound to a name and called later is a callable-value site"
-    )
-
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        return site[1] in {"getattr", "builtins.getattr"} and any(
-            probe.syntax.called_on_the_spot(src_path, call)
-            for call in probe.syntax.calls(src_path, site[2], "getattr")
-        )
-
-    @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
-        return any(
-            _string_argument(call, 1) in {"", *view.reacher_leaves}
-            for call in probe.syntax.calls(src_path, site[2], "getattr")
-        )
+_GetattrOpen = declare_member('_GetattrOpen', (_OpenEdgeKind,), label='getattr', meaning='a member fetched by name and called where it is fetched (`getattr(obj, name)(...)`); a literal name counts only when it names a method that reaches the target. A fetched member bound to a name and called later is a callable-value site', matches=classmethod(lambda cls, src_path, site, probe: site[1] in {'getattr', 'builtins.getattr'} and any((probe.syntax.called_on_the_spot(src_path, call) for call in probe.syntax.calls(src_path, site[2], 'getattr')))), applies=classmethod(lambda cls, src_path, site, view, probe: any((_string_argument(call, 1) in {'', *view.reacher_leaves} for call in probe.syntax.calls(src_path, site[2], 'getattr')))))
 
 
-class _ComputedImportOpen(_OpenEdgeKind):
-    label = "computed-import"
-    meaning = "a module named by a value computed at run time (a literal name is a static import)"
-
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        return site[0] in {"import_module", "__import__"} and any(
-            not _string_argument(call, 0)
-            for call in probe.syntax.calls(src_path, site[2], site[0])
-        )
+_ComputedImportOpen = declare_member('_ComputedImportOpen', (_OpenEdgeKind,), label='computed-import', meaning='a module named by a value computed at run time (a literal name is a static import)', matches=classmethod(lambda cls, src_path, site, probe: site[0] in {'import_module', '__import__'} and any((not _string_argument(call, 0) for call in probe.syntax.calls(src_path, site[2], site[0])))))
 
 
-class _SubprocessOpen(_OpenEdgeKind):
-    label = "subprocess"
-    meaning = "starts another process; that process's own entry point is reported on its own"
-
-    @classmethod
-    def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
-        del src_path, probe
-        return bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))
+_SubprocessOpen = declare_member('_SubprocessOpen', (_OpenEdgeKind,), label='subprocess', meaning="starts another process; that process's own entry point is reported on its own", matches=classmethod(lambda cls, src_path, site, probe: bool(_ProcSinkCategory.matched_category(site[0], site[1], site[5]))))
 
 
 class _CallableValueOpen(_OpenEdgeKind):
@@ -319,15 +243,10 @@ class _CallableValueOpen(_OpenEdgeKind):
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
         leaf, dotted, _line, scope, _loop, _expr = site
         callees = probe.callees(src_path, site)
-        if callees:
-            return all(probe.names_a_value(callee) for callee in callees)
-        return "." not in dotted and not probe.declares_bare_name(scope, leaf)
+        return all((probe.names_a_value(callee) for callee in callees)) if callees else '.' not in dotted and (not probe.declares_bare_name(scope, leaf))
 
     @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
-        del src_path, site, probe
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool:
         return bool(view.escapes)
 
 
@@ -343,19 +262,11 @@ class _UntypedReceiverOpen(_OpenEdgeKind):
         return "." in dotted and not probe.callees(src_path, site)
 
     @classmethod
-    def applies(
-        cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe
-    ) -> bool:
-        del src_path, probe
+    def applies(cls, src_path: str, site: CallSiteTuple, view: _TargetView, probe: _OpenProbe) -> bool:
         return site[0] in view.reacher_leaves
 
 
-@dataclass(frozen=True)
-class _OpenSite(CallSiteRow):
-    """A call site the static call graph cannot follow, and the chain to the scope it sits in."""
-
-    kind: str
-    via: tuple[str, ...]
+_OpenSite = declare_record('_OpenSite', [('kind', 'str'), ('via', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 
 class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
@@ -367,27 +278,16 @@ class _ReachStatus(ABC, metaclass=AutoRegisterMeta):
     rank: ClassVar[int]
 
 
-class _Reaches(_ReachStatus):
-    label = "REACHES"
-    rank = 0
+_Reaches = declare_member('_Reaches', (_ReachStatus,), label='REACHES', rank=0)
 
 
-class _Open(_ReachStatus):
-    label = "OPEN"
-    rank = 1
+_Open = declare_member('_Open', (_ReachStatus,), label='OPEN', rank=1)
 
 
-class _DoesNotReach(_ReachStatus):
-    label = "DOES NOT REACH"
-    rank = 2
+_DoesNotReach = declare_member('_DoesNotReach', (_ReachStatus,), label='DOES NOT REACH', rank=2)
 
 
-@dataclass(frozen=True)
-class _EntryVerdict:
-    entry: _EntryPoint
-    status: type[_ReachStatus]
-    chain: tuple[CallerEdge, ...]
-    open_sites: tuple[_OpenSite, ...]
+_EntryVerdict = declare_record('_EntryVerdict', [('entry', '_EntryPoint'), ('status', 'type[_ReachStatus]'), ('chain', 'tuple[CallerEdge, ...]'), ('open_sites', 'tuple[_OpenSite, ...]')])
 
 
 @dataclass(frozen=True)
@@ -514,18 +414,15 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         )
 
     @classmethod
-    def _resolve_target(
-        cls, index: RepositoryQueryIndex, target: str
-    ) -> tuple[tuple[tuple[str, str, int], ...], QueryResult]:
+    def _resolve_target(cls, index: RepositoryQueryIndex, target: str) -> tuple[tuple[tuple[str, str, int], ...], QueryResult]:
         scopes, error = _resolve_entrypoint_scopes(index, target)
         if scopes:
-            return scopes, QueryResult.from_lines((), {})
+            return (scopes, QueryResult.from_lines((), {}))
         classes = index.find_classes(target)
         if len(classes) == 1:
             found = classes[0]
-            rel = index.relpath(index.module_source_path(found.owner_module))
-            return ((found.fqn, rel, found.start_line),), QueryResult.from_lines((), {})
-        return (), error or QueryResult.not_found("callable", target, index.root)
+            return (((found.fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {}))
+        return ((), error or QueryResult.not_found('callable', target, index.root))
 
     @classmethod
     def execute_one(

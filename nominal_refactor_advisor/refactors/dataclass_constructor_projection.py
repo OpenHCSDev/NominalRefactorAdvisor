@@ -1,53 +1,24 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
 from dataclasses import dataclass
 from typing import cast
 
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    FunctionReturnProjectionTarget,
-    ProductFieldValue,
-    ResolvedFunctionProjectionTarget,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityMappingRecipeBuilder,
-    DataclassPayloadAuthorityTarget,
-    DataclassProjectionBoundary,
-    SourceDerivedDataclassProjection,
-    SourceDerivedDataclassProjectionOperation,
-    SourceDerivedDataclassProjectionRecipeParts,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ProductFieldValue, ResolvedFunctionProjectionTarget
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    StatementValue,
-)
-from nominal_refactor_advisor.ast_tools import (
-    statements_without_docstring,
-    walk_function_body_nodes,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, StatementValue
+from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.codemod import NominalConstructorCall
-from nominal_refactor_advisor.codemod_declaration_source import (
-    PythonExpressionSourceFormatter,
-)
+from nominal_refactor_advisor.codemod_declaration_source import PythonExpressionSourceFormatter
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextReplacement,
-    SourceTextSpan,
-)
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.refactor_concepts import (
-    ConstructorKwargCarrierProjectionConcept,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -56,15 +27,7 @@ class DataclassConstructorFieldArgument(ProductFieldValue):
     """One authority field and its value at an external constructor call."""
 
 
-@dataclass(frozen=True)
-class DataclassConstructorProjectionTarget(ResolvedFunctionProjectionTarget):
-    """External nominal constructor call carrying all dataclass authority fields."""
-
-    constructor: NominalConstructorCall
-    field_arguments: tuple[DataclassConstructorFieldArgument, ...]
-    remaining_keywords: tuple[ast.keyword, ...]
-
-    call_node = AliasProperty[ast.Call]('constructor.call_node')
+DataclassConstructorProjectionTarget = declare_record('DataclassConstructorProjectionTarget', [('constructor', 'NominalConstructorCall'), ('field_arguments', 'tuple[DataclassConstructorFieldArgument, ...]'), ('remaining_keywords', 'tuple[ast.keyword, ...]')], _bases=(ResolvedFunctionProjectionTarget,), namespace={'call_node': AliasProperty[ast.Call]('constructor.call_node')})
 
 
 @dataclass(frozen=True)
@@ -103,78 +66,20 @@ class DataclassConstructorProjectionMethod:
         )
 
     @classmethod
-    def from_method(
-        cls,
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        method_node: ast.FunctionDef,
-        constructor_symbol: str,
-        remaining_keyword_names: tuple[str, ...],
-    ) -> DataclassConstructorProjectionMethod | None:
+    def from_method(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, method_node: ast.FunctionDef, constructor_symbol: str, remaining_keyword_names: tuple[str, ...]) -> DataclassConstructorProjectionMethod | None:
         body = statements_without_docstring(method_node.body)
-        if (
-            method_node.decorator_list
-            or len(body) != 1
-            or not isinstance(body[0], ast.Return)
-            or not isinstance(body[0].value, ast.Call)
-            or variadic_parameters(method_node.args)
-        ):
+        if method_node.decorator_list or len(body) != 1 or (not isinstance(body[0], ast.Return)) or (not isinstance(body[0].value, ast.Call)) or variadic_parameters(method_node.args):
             return None
-        positional_parameters = (
-            *method_node.args.posonlyargs,
-            *method_node.args.args,
-        )
+        positional_parameters = (*method_node.args.posonlyargs, *method_node.args.args)
         if not positional_parameters or len(method_node.args.posonlyargs) > 1:
             return None
         receiver = positional_parameters[0]
-        if method_node.args.posonlyargs:
-            keyword_parameters = (
-                *method_node.args.args,
-                *method_node.args.kwonlyargs,
-            )
-        else:
-            keyword_parameters = (
-                *method_node.args.args[1:],
-                *method_node.args.kwonlyargs,
-            )
-        parameter_names = tuple(parameter.arg for parameter in keyword_parameters)
-        if len(frozenset(parameter_names)) != len(parameter_names) or frozenset(
-            parameter_names
-        ) != frozenset(remaining_keyword_names):
+        keyword_parameters = (*method_node.args.args, *method_node.args.kwonlyargs) if method_node.args.posonlyargs else (*method_node.args.args[1:], *method_node.args.kwonlyargs)
+        parameter_names = tuple((parameter.arg for parameter in keyword_parameters))
+        if len(frozenset(parameter_names)) != len(parameter_names) or frozenset(parameter_names) != frozenset(remaining_keyword_names):
             return None
-        constructor = NominalConstructorCall.from_context(
-            context,
-            authority.file_path,
-            method_node,
-            body[0].value,
-        )
-        if (
-            constructor is None
-            or constructor.constructor_symbol != constructor_symbol
-            or frozenset(constructor.keyword_names)
-            != frozenset((*authority.field_names, *parameter_names))
-        ):
-            return None
-        if any(
-            not cls.keyword_forwards_receiver_field(
-                constructor,
-                field_name,
-                receiver.arg,
-            )
-            for field_name in authority.field_names
-        ):
-            return None
-        if any(
-            not cls.keyword_forwards_parameter(constructor, parameter_name)
-            for parameter_name in parameter_names
-        ):
-            return None
-        return cls(
-            node=method_node,
-            constructor=constructor,
-            receiver_name=receiver.arg,
-            parameter_names=parameter_names,
-        )
+        constructor = NominalConstructorCall.from_context(context, authority.file_path, method_node, body[0].value)
+        return None if constructor is None or constructor.constructor_symbol != constructor_symbol or frozenset(constructor.keyword_names) != frozenset((*authority.field_names, *parameter_names)) or any((not cls.keyword_forwards_receiver_field(constructor, field_name, receiver.arg) for field_name in authority.field_names)) else None if any((not cls.keyword_forwards_parameter(constructor, parameter_name) for parameter_name in parameter_names)) else cls(node=method_node, constructor=constructor, receiver_name=receiver.arg, parameter_names=parameter_names)
 
     @staticmethod
     def keyword_forwards_receiver_field(
@@ -204,13 +109,7 @@ class DataclassConstructorProjectionMethod:
         )
 
 
-@dataclass(frozen=True)
-class DataclassConstructorProjectionCandidate:
-    """One constructor projection and its exact authority-method relation."""
-
-    projection: DataclassConstructorProjectionTarget
-    authority_method: DataclassConstructorProjectionMethod
-    source_replacement: SourceTextReplacement
+DataclassConstructorProjectionCandidate = declare_record('DataclassConstructorProjectionCandidate', [('projection', 'DataclassConstructorProjectionTarget'), ('authority_method', 'DataclassConstructorProjectionMethod'), ('source_replacement', 'SourceTextReplacement')])
 
 
 @dataclass(frozen=True)
@@ -268,75 +167,23 @@ class DataclassConstructorProjectionDerivation(
         )
 
     @classmethod
-    def candidate_from_call(
-        cls,
-        context: CodemodSelectorContext,
-        boundary: DataclassProjectionBoundary,
-        call_node: ast.Call,
-    ) -> DataclassConstructorProjectionCandidate | None:
-        constructor = NominalConstructorCall.from_context(
-            context,
-            boundary.function.source_path,
-            boundary.function.node,
-            call_node,
-        )
+    def candidate_from_call(cls, context: CodemodSelectorContext, boundary: DataclassProjectionBoundary, call_node: ast.Call) -> DataclassConstructorProjectionCandidate | None:
+        constructor = NominalConstructorCall.from_context(context, boundary.function.source_path, boundary.function.node, call_node)
         if constructor is None:
             return None
         field_name_set = frozenset(boundary.authority.field_names)
-        projected_field_names = tuple(
-            name for name in constructor.keyword_names if name in field_name_set
-        )
-        if projected_field_names != boundary.authority.field_names:
+        if tuple((name for name in constructor.keyword_names if name in field_name_set)) != boundary.authority.field_names:
             return None
-        field_arguments = tuple(
-            DataclassConstructorFieldArgument(
-                field_name=field_name,
-                value_node=constructor.required_keyword_argument(field_name).value,
-            )
-            for field_name in boundary.authority.field_names
-        )
-        remaining_keywords = tuple(
-            keyword
-            for keyword in constructor.keyword_arguments
-            if keyword.arg not in field_name_set
-        )
-        if not cls.remaining_values_are_post_construction_safe(
-            boundary.function,
-            remaining_keywords,
-        ):
+        field_arguments = tuple((DataclassConstructorFieldArgument(field_name=field_name, value_node=constructor.required_keyword_argument(field_name).value) for field_name in boundary.authority.field_names))
+        remaining_keywords = tuple((keyword for keyword in constructor.keyword_arguments if keyword.arg not in field_name_set))
+        if not cls.remaining_values_are_post_construction_safe(boundary.function, remaining_keywords):
             return None
-        authority_methods = (
-            DataclassConstructorProjectionMethod.candidates_from_authority(
-                context,
-                boundary.authority,
-                constructor.constructor_symbol,
-                tuple(cast(str, keyword.arg) for keyword in remaining_keywords),
-            )
-        )
+        authority_methods = DataclassConstructorProjectionMethod.candidates_from_authority(context, boundary.authority, constructor.constructor_symbol, tuple((cast(str, keyword.arg) for keyword in remaining_keywords)))
         if len(authority_methods) != 1:
             return None
-        projection = DataclassConstructorProjectionTarget(
-            source_path=boundary.function.source_path,
-            function_qualname=boundary.function.function_qualname,
-            target=boundary.function.target,
-            node=boundary.function.node,
-            constructor=constructor,
-            field_arguments=field_arguments,
-            remaining_keywords=remaining_keywords,
-        )
-        source_replacement = cls._constructor_replacement(
-            context,
-            boundary.authority,
-            projection,
-            authority_methods[0],
-        )
-        if source_replacement is None:
-            return None
-        return DataclassConstructorProjectionCandidate(
-            projection=projection,
-            authority_method=authority_methods[0],
-            source_replacement=source_replacement,
-        )
+        projection = DataclassConstructorProjectionTarget(source_path=boundary.function.source_path, function_qualname=boundary.function.function_qualname, target=boundary.function.target, node=boundary.function.node, constructor=constructor, field_arguments=field_arguments, remaining_keywords=remaining_keywords)
+        source_replacement = cls._constructor_replacement(context, boundary.authority, projection, authority_methods[0])
+        return None if source_replacement is None else DataclassConstructorProjectionCandidate(projection=projection, authority_method=authority_methods[0], source_replacement=source_replacement)
 
     @staticmethod
     def remaining_values_are_post_construction_safe(
@@ -354,12 +201,7 @@ class DataclassConstructorProjectionDerivation(
         )
 
     @staticmethod
-    def _constructor_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DataclassConstructorProjectionTarget,
-        authority_method: DataclassConstructorProjectionMethod,
-    ) -> SourceTextReplacement | None:
+    def _constructor_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassConstructorProjectionTarget, authority_method: DataclassConstructorProjectionMethod) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         offsets = geometry.node_offsets(projection.call_node)
@@ -368,75 +210,31 @@ class DataclassConstructorProjectionDerivation(
         replacement_span = SourceTextSpan.from_offsets(offsets)
         if replacement_span.contains_comment(source):
             return None
-        authority_instance = ast.Call(
-            func=ast.Name(id=authority.name, ctx=ast.Load()),
-            args=[],
-            keywords=[
-                ast.keyword(
-                    arg=field.field_name,
-                    value=copy.deepcopy(field.value_node),
-                )
-                for field in projection.field_arguments
-            ],
-        )
-        replacement_call = ast.Call(
-            func=ast.Attribute(
-                value=authority_instance,
-                attr=authority_method.method_name,
-                ctx=ast.Load(),
-            ),
-            args=[],
-            keywords=[
-                copy.deepcopy(keyword) for keyword in projection.remaining_keywords
-            ],
-        )
-        replacement_source = PythonExpressionSourceFormatter().replacement_source(
-            ast.fix_missing_locations(replacement_call),
-            line_prefix=geometry.line_indent(replacement_span.start_offset),
-        )
-        return replacement_span.replacement(source, replacement_source)
+        authority_instance = ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments])
+        replacement_call = ast.Call(func=ast.Attribute(value=authority_instance, attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
+        return replacement_span.replacement(source, PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassConstructorProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget]
-):
-    """Derive one constructor call through an equivalent dataclass method."""
-
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[DataclassConstructorProjectionTarget]:
-        return DataclassConstructorProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+DeriveDataclassConstructorProjectionOperation = declare_record('DeriveDataclassConstructorProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassConstructorProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassConstructorProjectionMappingRecipeBuilder(
     DataclassAuthorityMappingRecipeBuilder[
         ResolvedFunctionProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[
-            DataclassConstructorProjectionTarget
-        ],
+        SourceDerivedDataclassProjectionRecipeParts[DataclassConstructorProjectionTarget],
     ],
     ConstructorKwargCarrierProjectionConcept,
 ):
     """Derive constructor keyword mirrors through an existing dataclass method."""
 
     finding: RefactorFinding
-
-    def rejection_reason(self) -> str:
-        if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass constructor projection requires mapping metrics"
-        if self.parts is not None:
-            return "dataclass constructor projection has an executable authority recipe"
-        return (
-            "dataclass constructor projection requires one nominal constructor call "
-            "that is equivalent to a direct authority method"
-        )
+    projection_label = "dataclass constructor projection"
+    executable_recipe_label = "executable authority recipe"
+    rejection_requirement = (
+        "one nominal constructor call that is equivalent to a direct authority method"
+    )
+    operation_cls = DeriveDataclassConstructorProjectionOperation
 
     def projection_shape_is_applicable(
         self,
@@ -453,10 +251,7 @@ class DataclassConstructorProjectionMappingRecipeBuilder(
             return False
         field_names = frozenset(self.finding.metrics.plan_field_names)
         return any(
-            field_names
-            <= frozenset(
-                CallKeywords.of(call.keywords).names
-            )
+            field_names <= frozenset(CallKeywords.of(call.keywords).names)
             for call in ast.walk(function_return.return_node.value)
             if isinstance(call, ast.Call)
         )
@@ -471,26 +266,4 @@ class DataclassConstructorProjectionMappingRecipeBuilder(
             source_path=source_path,
             function_qualname=seed.projection.subject_symbol,
             line=seed.projection.line,
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: ResolvedFunctionProjectionTarget,
-    ) -> (
-        SourceDerivedDataclassProjectionRecipeParts[
-            DataclassConstructorProjectionTarget
-        ]
-        | None
-    ):
-        operation = DeriveDataclassConstructorProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
         )

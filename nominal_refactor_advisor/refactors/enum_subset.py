@@ -7,43 +7,18 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Self, cast
 
-from nominal_refactor_advisor.refactors.class_family_collection import (
-    ClassFamilyCollectionFactory,
-)
-from nominal_refactor_advisor.assignment_projection import (
-    SingleAssignmentAndValueNameProjection,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    MappingSemanticMirrorRecipeBuilder,
-    SemanticMirrorOperationTargets,
-)
+from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionFactory
+from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder, SemanticMirrorOperationTargets
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
-from nominal_refactor_advisor.refactors.carrier_fields import (
-    ClassDeclarationPromotionClass,
-)
-from nominal_refactor_advisor.refactors.authority_extraction import (
-    SourceDerivedAuthorityProjectionOperation,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
+from nominal_refactor_advisor.refactors.carrier_fields import ClassDeclarationPromotionClass
+from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DerivedProjectionConcept
@@ -60,20 +35,12 @@ class EnumStringMemberDeclaration:
     value: str
 
     @classmethod
-    def from_statement(
-        cls, statement: ast.stmt
-    ) -> EnumStringMemberDeclaration | None:
+    def from_statement(cls, statement: ast.stmt) -> EnumStringMemberDeclaration | None:
         pair = SingleAssignmentAndValueNameProjection(statement).pair
         if pair is None:
             return None
         name, value = pair
-        if (
-            name.startswith("_")
-            or not isinstance(value, ast.Constant)
-            or not isinstance(value.value, str)
-        ):
-            return None
-        return cls(name=name, value=value.value)
+        return None if name.startswith('_') or not isinstance(value, ast.Constant) or (not isinstance(value.value, str)) else cls(name=name, value=value.value)
 
 
 @dataclass(frozen=True)
@@ -100,14 +67,9 @@ class EnumStringAuthority:
             raise ValueError("Enum subset authority has aliased string values")
         return cls(target=target, members=members)
 
-    def members_for_values(
-        self,
-        values: frozenset[str],
-    ) -> tuple[EnumStringMemberDeclaration, ...] | None:
-        selected = tuple(member for member in self.members if member.value in values)
-        if not selected or frozenset(member.value for member in selected) != values:
-            return None
-        return selected
+    def members_for_values(self, values: frozenset[str]) -> tuple[EnumStringMemberDeclaration, ...] | None:
+        selected = tuple((member for member in self.members if member.value in values))
+        return None if not selected or frozenset((member.value for member in selected)) != values else selected
 
 
 @dataclass(frozen=True)
@@ -126,59 +88,30 @@ class EnumSubsetProjection:
         return self.accessor_name_for_assignment(self.assignment_name)
 
     @classmethod
-    def from_statement(
-        cls,
-        statement: ast.stmt,
-        authority: EnumStringAuthority,
-        reference: ClassAuthorityReferenceProof,
-    ) -> EnumSubsetProjection | None:
+    def from_statement(cls, statement: ast.stmt, authority: EnumStringAuthority, reference: ClassAuthorityReferenceProof) -> EnumSubsetProjection | None:
         pair = SingleAssignmentAndValueNameProjection(statement).pair
-        if pair is None or pair[0] == "__all__":
+        if pair is None or pair[0] == '__all__':
             return None
         _assignment_name, value = pair
         values = cls.frozenset_values(value, reference.unavailable_builtin_names)
         if values is None:
             return None
         members = authority.members_for_values(values)
-        if members is None:
-            return None
-        return cls(
-            statement=cast(ast.Assign | ast.AnnAssign, statement),
-            members=members,
-        )
+        return None if members is None else cls(statement=cast(ast.Assign | ast.AnnAssign, statement), members=members)
 
     @staticmethod
-    def frozenset_values(
-        value: ast.AST,
-        unavailable_builtin_names: frozenset[str],
-    ) -> frozenset[str] | None:
-        elements = ClassFamilyCollectionFactory.FROZENSET.elements(
-            value, unavailable_builtin_names
-        )
+    def frozenset_values(value: ast.AST, unavailable_builtin_names: frozenset[str]) -> frozenset[str] | None:
+        elements = ClassFamilyCollectionFactory.FROZENSET.elements(value, unavailable_builtin_names)
         if elements is None:
             return None
-        values = frozenset(
-            element.value
-            for element in elements
-            if isinstance(element, ast.Constant) and isinstance(element.value, str)
-        )
-        if not values or len(values) != len(elements):
-            return None
-        return values
+        values = frozenset((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)))
+        return None if not values or len(values) != len(elements) else values
 
     @staticmethod
     def accessor_name_for_assignment(assignment_name: str) -> str:
-        identifier = re.sub(
-            r"[^0-9A-Za-z_]+",
-            "_",
-            assignment_name.strip("_").lower(),
-        )
-        identifier = re.sub(r"_+", "_", identifier).strip("_")
-        if not identifier:
-            return "derived_values"
-        if identifier[0].isdigit() or keyword_module.iskeyword(identifier):
-            return f"derived_{identifier}"
-        return identifier
+        identifier = re.sub('[^0-9A-Za-z_]+', '_', assignment_name.strip('_').lower())
+        identifier = re.sub('_+', '_', identifier).strip('_')
+        return 'derived_values' if not identifier else f'derived_{identifier}' if identifier[0].isdigit() or keyword_module.iskeyword(identifier) else identifier
 
 
 @dataclass(frozen=True)
@@ -261,29 +194,12 @@ class EnumSubsetDerivation:
     projection_path = AliasProperty[str]('projection_module.file_path')
 
     def method_source(self, indentation: str) -> str:
-        member_lines = "".join(
-            f"{indentation}        cls.{member.name}.value,\n"
-            for member in self.projection.members
-        )
-        return (
-            "\n"
-            f"{indentation}@classmethod\n"
-            f"{indentation}def {self.projection.accessor_name}("
-            "cls) -> frozenset[str]:\n"
-            f"{indentation}    return frozenset((\n"
-            f"{member_lines}"
-            f"{indentation}    ))\n"
-        )
+        return f"\n{indentation}@classmethod\n{indentation}def {self.projection.accessor_name}(cls) -> frozenset[str]:\n{indentation}    return frozenset((\n{''.join((f'{indentation}        cls.{member.name}.value,\n' for member in self.projection.members))}{indentation}    ))\n"
 
     def assignment_source(self) -> str:
         projection = self.projection
-        value_source = f"{self.authority.target.name}.{projection.accessor_name}()"
-        if isinstance(projection.statement, ast.AnnAssign):
-            return (
-                f"{projection.assignment_name}: "
-                f"{ast.unparse(projection.statement.annotation)} = {value_source}"
-            )
-        return f"{projection.assignment_name} = {value_source}"
+        value_source = f'{self.authority.target.name}.{projection.accessor_name}()'
+        return f'{projection.assignment_name}: {ast.unparse(projection.statement.annotation)} = {value_source}' if isinstance(projection.statement, ast.AnnAssign) else f'{projection.assignment_name} = {value_source}'
 
     def append_authority_import_edits(self, edits, owner):
         """Append the enum-subset authority import edits when an import is required."""
@@ -358,36 +274,16 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
     @cached_property
     def targets(self) -> SemanticMirrorOperationTargets | None:
         targets = SemanticMirrorOperationTargets.from_finding(self, self.finding)
-        if (
-            targets is None
-            or not ClassDeclarationPromotionClass(targets.authority.node).is_enum_class
-        ):
-            return None
-        return targets
+        return None if targets is None or not ClassDeclarationPromotionClass(targets.authority.node).is_enum_class else targets
 
     @cached_property
     def candidate_operation(self) -> DeriveEnumSubsetOperation | None:
-        if self.targets is None:
-            return None
-        return DeriveEnumSubsetOperation(
-            target=SourceRewriteTarget(
-                target_id=self.targets.authority.target_id
-            ),
-            projection_target=SourceRewriteTarget(
-                target_id=self.targets.projection_module.target_id
-            ),
-        )
+        return None if self.targets is None else DeriveEnumSubsetOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.targets.projection_module.target_id))
 
     @classmethod
-    def for_finding(
-        cls,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> Self | None:
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
         builder = super().for_finding(finding, context)
-        if builder is None or builder.candidate_operation is None:
-            return None
-        return builder
+        return None if builder is None or builder.candidate_operation is None else builder
 
     @cached_property
     def proven_operation(self) -> DeriveEnumSubsetOperation | None:
@@ -402,21 +298,7 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
 
     def recipe(self) -> RefactorRecipe | None:
         operation = self.proven_operation
-        if operation is None or self.targets is None:
-            return None
-        return (
-            RefactorRecipe(
-                recipe_id=f"{self.finding.stable_id}-derive-enum-subset-mapping",
-                reason="Move enum subset projection behind the enum authority.",
-            )
-            .with_authority_claim(
-                ast_target_authority_claim_from_target(
-                    self.targets.authority,
-                    authority_kind=SemanticAuthorityKind.ENUM,
-                )
-            )
-            .with_operation(operation)
-        )
+        return None if operation is None or self.targets is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-enum-subset-mapping', reason='Move enum subset projection behind the enum authority.').with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.ENUM)).with_operation(operation)
 
     def rejection_reason(self) -> str:
         operation = self.candidate_operation

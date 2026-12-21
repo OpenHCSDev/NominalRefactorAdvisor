@@ -10,6 +10,7 @@ hollow leaf classes with zero compatibility shims.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -21,57 +22,20 @@ from enum import Enum
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceSpanEdit,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _REGISTERING_FAMILY_BASE_NAMES,
-    _append_import_lines_edit,
-    _bindings_for_parsed_module,
-    _class_line_bounds,
-    _CollapseAstProbe,
-    _declared_member_names,
-    _non_direct_import_refusal_reason,
-    _open_extension_ancestor_refusal_reason,
-    _registered_family_refusal_reason,
-    _TopLevelBindingsCollector,
-)
-from nominal_refactor_advisor.refactors.collapse_protocol import (
-    _AllExportFinder,
-    _has_dataclass_decorator,
-    _import_from_remaining_line,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
-from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    CollapseHollowSubclassesOperation,
-    _active_targets_in_module,
-    _coalesce_line_span_edits,
-    _find_declared_family_usage_hit,
-    _module_calls_subclasses_on_names,
-    _node_accesses_subclasses_dunder,
-    _prune_all_exports_edits,
-    _prune_dropped_imports_and_add_canonical,
-    _TextSpanEdit,
-)
-from nominal_refactor_advisor.refactors.inheritance_family_recipes import (
-    _registered_detectors,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _CollapseAstProbe, _declared_member_names, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _TopLevelBindingsCollector
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _has_dataclass_decorator, _import_from_remaining_line
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, _active_targets_in_module, _coalesce_line_span_edits, _find_declared_family_usage_hit, _module_calls_subclasses_on_names, _node_accesses_subclasses_dunder, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _TextSpanEdit
+from nominal_refactor_advisor.refactors.inheritance_family_recipes import _registered_detectors
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -144,10 +108,8 @@ class _LiteralValueProbe(ast.NodeVisitor):
 
 def _upper_snake(name: str) -> str:
     """Convert `CamelCase` or `snake_case` class name to `UPPER_SNAKE_CASE`."""
-    cleaned = name.lstrip("_")
-    if not cleaned:
-        return "MEMBER"
-    return _CAMEL_SPLIT_RE.sub("_", cleaned).replace("__", "_").upper()
+    cleaned = name.lstrip('_')
+    return 'MEMBER' if not cleaned else _CAMEL_SPLIT_RE.sub('_', cleaned).replace('__', '_').upper()
 
 
 def _unwrap_classvar_annotation(ann_src: str) -> str:
@@ -220,27 +182,21 @@ class _ConstantLiteralProbe(ast.NodeVisitor):
         self._depth -= 1
 
     def visit_Name(self, node: ast.Name) -> None:
-        del node
         self.is_pure = False
 
     def visit_Call(self, node: ast.Call) -> None:
-        del node
         self.is_pure = False
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        del node
         self.is_pure = False
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        del node
         self.is_pure = False
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        del node
         self.is_pure = False
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
         self.is_pure = False
 
 
@@ -376,9 +332,8 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.unsafe_reason = f"line {lineno}: {reason}"
 
     def _record_span(self, node: ast.expr, replacement: str) -> None:
-        end_col = node.end_col_offset
-        if end_col is None or node.lineno != node.end_lineno:
-            self._fail(node.lineno, f"multi-line expression `{ast.unparse(node)}` cannot be rewritten inline")
+        if node.end_col_offset is None or node.lineno != node.end_lineno:
+            self._fail(node.lineno, f'multi-line expression `{ast.unparse(node)}` cannot be rewritten inline')
             return
         self.span_edits.append(_TextSpanEdit.for_node(node, replacement))
 
@@ -455,13 +410,9 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         callee = self._probe.name_id(node.func)
         if callee is not None and callee in self._member_by_leaf:
             if node.args or node.keywords:
-                self._fail(
-                    node.lineno,
-                    f"hollow leaf `{callee}(...)` is instantiated with arguments; use `collapse-hollow-subclasses` instead",
-                )
+                self._fail(node.lineno, f'hollow leaf `{callee}(...)` is instantiated with arguments; use `collapse-hollow-subclasses` instead')
                 return
-            member = self._member_by_leaf[callee]
-            self._record_span(node, f"{self._base_name}.{member}")
+            self._record_span(node, f'{self._base_name}.{self._member_by_leaf[callee]}')
             self.rewritten_leaves.add(callee)
             self.used_zero_arg_call = True
             return
@@ -493,8 +444,7 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         owner = self._probe.name_id(node.value)
         if owner is not None and owner in self._member_by_leaf:
-            member = self._member_by_leaf[owner]
-            self._record_span(node.value, f"{self._base_name}.{member}")
+            self._record_span(node.value, f'{self._base_name}.{self._member_by_leaf[owner]}')
             self.rewritten_leaves.add(owner)
             self.used_bare_class_ref = True
             return
@@ -507,31 +457,19 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._record_span(node, self._base_name)
             self.rewritten_leaves.add(node.id)
             return
-        member = self._member_by_leaf[node.id]
-        self._record_span(node, f"{self._base_name}.{member}")
+        self._record_span(node, f'{self._base_name}.{self._member_by_leaf[node.id]}')
         self.rewritten_leaves.add(node.id)
         self.used_bare_class_ref = True
 
 
-@dataclass(frozen=True, slots=True)
-class _HollowEnumLeafSpec:
-    """One validated stateless hollow leaf class to fold into an `Enum` member."""
-
-    cls_obj: OverlapClass
-    module_name: str
-    simple_name: str
-    member_name: str
-    attr_values: Mapping[str, str]
-    attr_is_tuple: Mapping[str, bool]
+_HollowEnumLeafSpec = declare_record('_HollowEnumLeafSpec', [('cls_obj', 'OverlapClass'), ('module_name', 'str'), ('simple_name', 'str'), ('member_name', 'str'), ('attr_values', 'Mapping[str, str]'), ('attr_is_tuple', 'Mapping[str, bool]')], slots=True)
 
 
 def _extract_affix_keyword(cls_node: ast.ClassDef) -> str:
     """Return literal `affix="..."` class keyword value if present, else empty string."""
     kw_by_name = {kw.arg: kw.value for kw in cls_node.keywords if kw.arg}
-    affix_node = kw_by_name.get("affix")
-    if affix_node is None:
-        return ""
-    return _LiteralValueProbe().string_constant(affix_node) or ""
+    affix_node = kw_by_name.get('affix')
+    return '' if affix_node is None else _LiteralValueProbe().string_constant(affix_node) or ''
 
 
 def _class_keyword_refusal_reason(
@@ -1173,36 +1111,18 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-def is_stateless_hollow_enum_candidate_ast(
-    base_node: ast.ClassDef,
-    base_source: str,
-    leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
-) -> bool:
+def is_stateless_hollow_enum_candidate_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> bool:
     """Fast AST check whether `base_node` + `leaf_nodes_and_sources` form an Enum-collapsible family."""
-    if len(leaf_nodes_and_sources) < 2:
-        return False
-    if base_node.decorator_list or base_node.bases:
-        return False
-    if _class_keyword_refusal_reason(
-        base_node,
-        allow_standard_metaclass=True,
-    ):
+    if len(leaf_nodes_and_sources) < 2 or base_node.decorator_list or base_node.bases or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True):
         return False
     base_body = _ClassBodyAttrExtractor(base_source)
     base_body.inspect_class(base_node)
-    if base_body.unsupported_reason:
-        return False
-    if _ClassmethodOrInitCheck().check_methods(base_body.methods):
+    if base_body.unsupported_reason or _ClassmethodOrInitCheck().check_methods(base_body.methods):
         return False
     schema_attrs: set[str] = set(base_body.attr_order)
     leaf_attr_sets: list[set[str]] = []
     for leaf_node, leaf_source in leaf_nodes_and_sources:
-        if leaf_node.decorator_list or len(leaf_node.bases) != 1:
-            return False
-        if _class_keyword_refusal_reason(
-            leaf_node,
-            allow_standard_metaclass=False,
-        ):
+        if leaf_node.decorator_list or len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False):
             return False
         leaf_body = _ClassBodyAttrExtractor(leaf_source)
         leaf_body.inspect_class(leaf_node)
@@ -1213,10 +1133,8 @@ def is_stateless_hollow_enum_candidate_ast(
                 return False
             schema_attrs.add(attr)
         leaf_attr_sets.append(set(leaf_body.attr_order))
-
     for attr in schema_attrs:
-        base_has_default = attr in base_body.attr_values and base_body.attr_is_pure.get(attr, False)
-        if not base_has_default and not all(attr in aset for aset in leaf_attr_sets):
+        if not (attr in base_body.attr_values and base_body.attr_is_pure.get(attr, False)) and (not all((attr in aset for aset in leaf_attr_sets))):
             return False
     return True
 
@@ -1244,31 +1162,18 @@ class HorizontalSubclassExplosionFindingRecipeSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("horizontal_subclass_explosion")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "horizontal_subclass_explosion synthesis requires source context and base evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('horizontal_subclass_explosion synthesis requires source context and base evidence', (NeededInput.PROOF,))
         primary = finding.evidence[0]
         base_target = SourceRewriteTarget.for_symbol(primary.file_path, primary.symbol)
         enum_op = CollapseHollowHierarchyToEnumOperation(target=base_target)
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{enum_op.operation_key()}",
-                reason=f"Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).",
-            ).with_proved_operation(enum_op, context)
-            return self.executable_evaluation(recipe)
+            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{enum_op.operation_key()}', reason=f'Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).').with_proved_operation(enum_op, context))
         except (NeedsInput, ValueError):
             pass
         param_op = CollapseHollowSubclassesOperation(target=base_target)
-        return self.prove_operation_for_finding(
-            finding, context, param_op, f"Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).", recipe_id=f"{finding.stable_id}-{param_op.operation_key()}"
-        )
+        return self.prove_operation_for_finding(finding, context, param_op, f'Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).', recipe_id=f'{finding.stable_id}-{param_op.operation_key()}')
 
 
 __all__ = (

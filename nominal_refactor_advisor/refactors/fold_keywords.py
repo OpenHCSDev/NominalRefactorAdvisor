@@ -14,13 +14,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanEdit,
-    SourceTextGeometry,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import AttributeAccess, Statement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -63,36 +57,20 @@ class _Construction:
             if keyword.name in self.copied
         )
 
-    def replacement(
-        self,
-        class_text: str,
-        factory: str,
-        source_name: str,
-        bundle: frozenset[str],
-        required: frozenset[str],
-    ) -> str:
+    def replacement(self, class_text: str, factory: str, source_name: str, bundle: frozenset[str], required: frozenset[str]) -> str:
         """`Class.factory(source, required...)`, or `replace(Class.factory(...), rest...)`,
-        each kept keyword spelled as the source spells it."""
-
+                each kept keyword spelled as the source spells it."""
         entries = CallKeywords.of(self.call.keywords).entries
         segments = self.parsed.source_segments
-        spelled = {
-            keyword.names[0] if keyword.names else "": segments.segment_for_node(keyword.node) or keyword.source()
-            for keyword in entries
-        }
+        spelled = {keyword.names[0] if keyword.names else '': segments.segment_for_node(keyword.node) or keyword.source() for keyword in entries}
         arguments = (source_name, *(spelled[name] for name in sorted(required)))
-        rest = [
-            text for name, text in spelled.items() if name not in bundle and name not in required
-        ]
-        call_text = segments.segment_for_node(self.call) or ""
-        if "\n" not in call_text:
+        rest = [text for name, text in spelled.items() if name not in bundle and name not in required]
+        if '\n' not in (segments.segment_for_node(self.call) or ''):
             built = f"{class_text}.{factory}({', '.join(arguments)})"
             return built if not rest else f"replace({built}, {', '.join(rest)})"
         line = segments.lines[self.call.lineno - 1]
-        base = line[: len(line) - len(line.lstrip())]
-        if not rest:
-            return _wrapped(f"{class_text}.{factory}", arguments, base)
-        return _wrapped("replace", (_wrapped(f"{class_text}.{factory}", arguments, base + "    "), *rest), base)
+        base = line[:len(line) - len(line.lstrip())]
+        return _wrapped(f'{class_text}.{factory}', arguments, base) if not rest else _wrapped('replace', (_wrapped(f'{class_text}.{factory}', arguments, base + '    '), *rest), base)
 
     def passes(self) -> frozenset[str]:
         """The fields the construction names by keyword."""
@@ -137,11 +115,8 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
 
     def parameter(self, source_type: str) -> str:
         """The factory's parameter: the source's own name, or, for a receiver such as
-        `self`, the snake-case name of its class."""
-
-        if self.source_name in {kind.receiver for kind in DispatchKind.__subclasses__()}:
-            return snake_case(source_type.rpartition(".")[2].lstrip("_"))
-        return self.source_name
+            `self`, the snake-case name of its class."""
+        return snake_case(source_type.rpartition('.')[2].lstrip('_')) if self.source_name in {kind.receiver for kind in DispatchKind.__subclasses__()} else self.source_name
 
     def factory(self, source_type: str) -> str:
         return self.factory_name or f"from_{self.parameter(source_type)}"

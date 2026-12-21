@@ -8,6 +8,7 @@ once, and each listing asks it.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 from abc import ABC, abstractmethod
@@ -62,33 +63,7 @@ class ResultLimit(ABC):
         return [f"{indent}... +{hidden} more (pass --limit 0 to expand)"] if hidden > 0 else []
 
 
-@dataclass(frozen=True)
-class AllRows(ResultLimit):
-    def take[Row](self, rows: Sequence[Row]) -> Sequence[Row]:
-        return rows
-
-    def full(self, shown: int) -> bool:
-        return False
-
-    def within(self, cap: int) -> ResultLimit:
-        return self
-
-    def or_first(self, rows: int) -> ResultLimit:
-        return FirstRows(rows)
+AllRows = declare_record('AllRows', _bases=(ResultLimit,), namespace={'take': lambda self, rows: rows, 'full': lambda self, shown: False, 'within': lambda self, cap: self, 'or_first': lambda self, rows: FirstRows(rows)})
 
 
-@dataclass(frozen=True)
-class FirstRows(ResultLimit):
-    rows: int
-
-    def take[Row](self, rows: Sequence[Row]) -> Sequence[Row]:
-        return rows[: self.rows]
-
-    def full(self, shown: int) -> bool:
-        return shown >= self.rows
-
-    def within(self, cap: int) -> ResultLimit:
-        return FirstRows(min(self.rows, cap))
-
-    def or_first(self, rows: int) -> ResultLimit:
-        return self
+FirstRows = declare_record('FirstRows', [('rows', 'int')], _bases=(ResultLimit,), namespace={'take': lambda self, rows: rows[:self.rows], 'full': lambda self, shown: shown >= self.rows, 'within': lambda self, cap: FirstRows(min(self.rows, cap)), 'or_first': lambda self, rows: self})

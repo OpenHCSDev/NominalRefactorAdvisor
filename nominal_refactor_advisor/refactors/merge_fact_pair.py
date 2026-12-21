@@ -1,6 +1,7 @@
 """Turn a strict getter and a lenient view of it into one fact with a known/unknown state."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterable, Iterator
@@ -12,11 +13,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.foreign_family import AttributeAccess, BooleanOperation, Expression, ForeignFamily, FunctionDefinition, NestedScope, ReturnStatement
 from nominal_refactor_advisor.name_algebra import ClassNameAlgebra
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -33,14 +30,7 @@ class _OrOperator(ForeignFamily):
     members = (ast.Or,)
 
 
-@dataclass(frozen=True)
-class _Conversion:
-    """The call the lenient view wraps the strict value in; empty when it is the value."""
-
-    callee: str = ""
-
-    def applied(self, value: str) -> str:
-        return f"{self.callee}({value})" if self.callee else value
+_Conversion = declare_record('_Conversion', [('callee', 'str', '')], namespace={'applied': lambda self, value: f'{self.callee}({value})' if self.callee else value})
 
 
 @dataclass(frozen=True)
@@ -132,13 +122,11 @@ class _LenientShape:
 
 def _strict_or(value: ast.expr, strict: str, lenient: str) -> ast.BoolOp | None:
     """`CONV(self.STRICT(...)) or D`: the strict view, or the sentinel when it is falsy."""
-
     either = next(BooleanOperation.within((value,)), None)
     if either is None or next(_OrOperator.within((either.op,)), None) is None:
         return None
     first, *rest = either.values
-    strict_first = len(rest) == 1 and _StrictRead.of(first, strict, lenient) is not None
-    return cast(ast.BoolOp, either) if strict_first else None
+    return cast(ast.BoolOp, either) if len(rest) == 1 and _StrictRead.of(first, strict, lenient) is not None else None
 
 
 def _returns(statements: Iterable[ast.AST]) -> Iterator[ast.Return]:
@@ -172,57 +160,36 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         qualname = self.target.qualname
-        if qualname is None or "." not in qualname:
-            raise NeedsInput("merge_fact_pair needs a Class.lenient_method target", NeededInput.OPERATION)
+        if qualname is None or '.' not in qualname:
+            raise NeedsInput('merge_fact_pair needs a Class.lenient_method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
-        class_name, lenient = qualname.rsplit(".", 1)
+        class_name, lenient = qualname.rsplit('.', 1)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
-        base_lenient = self._declared(base.node, lenient, f"{source_path}:{base.node.lineno} `{class_name}`")
-        base_strict = self._declared(base.node, self.strict, f"{source_path}:{base.node.lineno} `{class_name}`")
-        strict_type, view_type = base_strict.returns, base_lenient.returns
+        base_lenient = self._declared(base.node, lenient, f'{source_path}:{base.node.lineno} `{class_name}`')
+        base_strict = self._declared(base.node, self.strict, f'{source_path}:{base.node.lineno} `{class_name}`')
+        strict_type, view_type = (base_strict.returns, base_lenient.returns)
         if strict_type is None or view_type is None:
-            raise NeedsInput(
-                f"{source_path}:{base.node.lineno} `{self.strict}` and `{lenient}` need return annotations "
-                "to type the fact's `require()` and `view()`",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f"{source_path}:{base.node.lineno} `{self.strict}` and `{lenient}` need return annotations to type the fact's `require()` and `view()`", NeededInput.SOURCE_CHANGE)
         classes = snapshot.required_class_family_index.classes_by_symbol
         declarations = [_LenientShape.of(source_path, base_lenient, self.strict, lenient)]
         for symbol in sorted(snapshot.required_class_family_index.descendant_symbols(base.required_symbol(snapshot))):
             member = classes[symbol]
-            node = ResolvedClassTarget.from_rewrite_target(
-                snapshot, SourceRewriteTarget.for_symbol(member.file_path, member.qualname)
-            ).node
+            node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(member.file_path, member.qualname)).node
             method = next((method for method in _methods(node.body) if method.name == lenient), None)
             if method is not None:
                 declarations.append(_LenientShape.of(member.file_path, method, self.strict, lenient))
-        conversions = {
-            read.conversion
-            for declaration in declarations
-            for known in declaration.known
-            if (read := _StrictRead.of(known, self.strict, lenient)) is not None and not read.inherited
-        }
-        sentinels = {ast.unparse(unknown) for unknown in declarations[0].unknown} or {
-            ast.unparse(unknown) for declaration in declarations[1:] for unknown in declaration.unknown[:1]
-        }
+        conversions = {read.conversion for declaration in declarations for known in declaration.known if (read := _StrictRead.of(known, self.strict, lenient)) is not None and (not read.inherited)}
+        sentinels = {ast.unparse(unknown) for unknown in declarations[0].unknown} or {ast.unparse(unknown) for declaration in declarations[1:] for unknown in declaration.unknown[:1]}
         if len(conversions) > 1:
-            raise NeedsInput(
-                f"`{lenient}` converts `{self.strict}`'s value differently across the family: "
-                f"{sorted(conversion.callee or 'itself' for conversion in conversions)}",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f"`{lenient}` converts `{self.strict}`'s value differently across the family: {sorted((conversion.callee or 'itself' for conversion in conversions))}", NeededInput.SOURCE_CHANGE)
         if len(sentinels) != 1:
-            raise NeedsInput(
-                f"`{lenient}` returns {'no' if not sentinels else 'different'} unknown sentinels "
-                f"({sorted(sentinels)}); with none it is a plain view: `nra codemod inline-forwarder` deletes it",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f"`{lenient}` returns {('no' if not sentinels else 'different')} unknown sentinels ({sorted(sentinels)}); with none it is a plain view: `nra codemod inline-forwarder` deletes it", NeededInput.SOURCE_CHANGE)
         conversion = next(iter(conversions), _Conversion())
         sentinel = next(iter(sentinels))
         for declaration in declarations:
             declaration.require_sentinel(sentinel)
         fact = ClassNameAlgebra.pascal_identifier(self.new_name)
-        names = _FactNames(fact, f"Known{fact}", f"Unknown{fact}", self.new_name)
+        names = _FactNames(fact, f'Known{fact}', f'Unknown{fact}', self.new_name)
         edits: dict[str, list[tuple[int, int, str]]] = {}
         for declaration in declarations:
             self._rewrite_declaration(snapshot, declaration, names, lenient, conversion, edits)
@@ -231,49 +198,19 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         for use in answered.answering_calls():
             if id(use.node) in inside:
                 continue
-            source = snapshot.sources_by_file_path[use.file_path]
-            geometry = SourceTextGeometry(source)
+            geometry = SourceTextGeometry(snapshot.sources_by_file_path[use.file_path])
             _, attribute_end = geometry.required_node_offsets(use.attribute)
             _, call_end = geometry.required_node_offsets(use.node)
-            edits.setdefault(use.file_path, []).extend(
-                ((attribute_end - len(lenient), attribute_end, self.new_name), (call_end, call_end, ".view()"))
-            )
+            edits.setdefault(use.file_path, []).extend(((attribute_end - len(lenient), attribute_end, self.new_name), (call_end, call_end, '.view()')))
         base_source = snapshot.sources_by_file_path[source_path]
         _, class_end = SourceTextGeometry(base_source).required_node_offsets(base.node)
-        line_end = base_source.find("\n", class_end)
+        line_end = base_source.find('\n', class_end)
         insert_at = len(base_source) if line_end == -1 else line_end + 1
-        edits.setdefault(source_path, []).append(
-            (
-                insert_at,
-                insert_at,
-                names.declarations(
-                    ast.get_source_segment(base_source, strict_type) or ast.unparse(strict_type),
-                    ast.get_source_segment(base_source, view_type) or ast.unparse(view_type),
-                    conversion,
-                    sentinel,
-                    self.strict,
-                    lenient,
-                ),
-            )
-        )
-        rationale = self.rationale or f"`{self.strict}` and `{lenient}` answer one fact: state it once as `{fact}`."
-        result: list[NominalSourceEdit] = [
-            SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(
-                file_path=file_path,
-                replacements=tuple(
-                    SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text)
-                    for start, end, text in sorted(set(file_edits))
-                ),
-                rationale=rationale,
-            )
-            for file_path, file_edits in edits.items()
-        ]
-        for import_source in ("from abc import ABC, abstractmethod", "from dataclasses import dataclass"):
-            result.extend(
-                self.required_import_mutations(
-                    source_path, import_source=import_source, default_rationale=f"`{fact}` is a state family."
-                )
-            )
+        edits.setdefault(source_path, []).append((insert_at, insert_at, names.declarations(ast.get_source_segment(base_source, strict_type) or ast.unparse(strict_type), ast.get_source_segment(base_source, view_type) or ast.unparse(view_type), conversion, sentinel, self.strict, lenient)))
+        rationale = self.rationale or f'`{self.strict}` and `{lenient}` answer one fact: state it once as `{fact}`.'
+        result: list[NominalSourceEdit] = [SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in sorted(set(file_edits)))), rationale=rationale) for file_path, file_edits in edits.items()]
+        for import_source in ('from abc import ABC, abstractmethod', 'from dataclasses import dataclass'):
+            result.extend(self.required_import_mutations(source_path, import_source=import_source, default_rationale=f'`{fact}` is a state family.'))
         return tuple(result)
 
     def _rewrite_declaration(
@@ -327,37 +264,4 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         return method
 
 
-@dataclass(frozen=True)
-class _FactNames:
-    family: str
-    known: str
-    unknown: str
-    method: str
-
-    def declarations(
-        self, strict_type: str, view_type: str, conversion: _Conversion, sentinel: str, strict: str, lenient: str
-    ) -> str:
-        viewed = conversion.applied("self.value")
-        return (
-            f"\n\nclass {self.family}(ABC):\n"
-            f'    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n'
-            f'    `{lenient}` answered it with `{sentinel}`."""\n\n'
-            f"    @abstractmethod\n"
-            f"    def require(self) -> {strict_type}:\n"
-            f'        """The value; an unknown fact raises."""\n\n'
-            f"    @abstractmethod\n"
-            f"    def view(self) -> {view_type}:\n"
-            f'        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n'
-            f"@dataclass(frozen=True)\n"
-            f"class {self.known}({self.family}):\n"
-            f"    value: {strict_type}\n\n"
-            f"    def require(self) -> {strict_type}:\n"
-            f"        return self.value\n\n"
-            f"    def view(self) -> {view_type}:\n"
-            f"        return {viewed}\n\n\n"
-            f"class {self.unknown}({self.family}):\n"
-            f"    def require(self) -> {strict_type}:\n"
-            f'        raise LookupError("{self.method} is unknown")\n\n'
-            f"    def view(self) -> {view_type}:\n"
-            f"        return {sentinel}\n"
-        )
+_FactNames = declare_record('_FactNames', [('family', 'str'), ('known', 'str'), ('unknown', 'str'), ('method', 'str')], namespace={'declarations': lambda self, strict_type, view_type, conversion, sentinel, strict, lenient: f'''\n\nclass {self.family}(ABC):\n    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n    `{lenient}` answered it with `{sentinel}`."""\n\n    @abstractmethod\n    def require(self) -> {strict_type}:\n        """The value; an unknown fact raises."""\n\n    @abstractmethod\n    def view(self) -> {view_type}:\n        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n@dataclass(frozen=True)\nclass {self.known}({self.family}):\n    value: {strict_type}\n\n    def require(self) -> {strict_type}:\n        return self.value\n\n    def view(self) -> {view_type}:\n        return {conversion.applied('self.value')}\n\n\nclass {self.unknown}({self.family}):\n    def require(self) -> {strict_type}:\n        raise LookupError("{self.method} is unknown")\n\n    def view(self) -> {view_type}:\n        return {sentinel}\n'''})

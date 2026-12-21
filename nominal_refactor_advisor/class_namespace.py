@@ -1,59 +1,25 @@
 """Source evidence for class namespace bindings and definition-time execution."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-    cast,
-)
+from typing import ClassVar, TYPE_CHECKING, cast
 
-from nominal_refactor_advisor.ast_projection import (
-    NoStatementValue,
-    StatementValue,
-    StatementValueQuestion,
-    SuppliedValue,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ModuleAnnotationEvaluationMode,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
+from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
 from nominal_refactor_advisor.captured_reference import SingleFlowPrefix
-from nominal_refactor_advisor.declaration_dependencies import (
-    DeclarationDependencyUse,
-    ModuleBindingResolutionPhase,
-    _DeclarationDependencyCollector,
-)
-from nominal_refactor_advisor.lexical_scopes import (
-    _LexicalScopeGuard,
-    LexicalNameResolution,
-    LexicalScopeABC,
-)
+from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyUse, ModuleBindingResolutionPhase, _DeclarationDependencyCollector
+from nominal_refactor_advisor.lexical_scopes import _LexicalScopeGuard, LexicalNameResolution, LexicalScopeABC
 from nominal_refactor_advisor.native_compilation import NativeCreationBackend
 from nominal_refactor_advisor.native_call import NativeDecoratorContract
-from nominal_refactor_advisor.product_flow import (
-    CompactCallableReferenceUse,
-    CompactDefinitionTarget,
-    CompactEvaluatedResult,
-    CompactFlowPosition,
-    CompactFunctionCall,
-    CompactMutation,
-    CompactSubscription,
-    CompactValueUse,
-    SourceFlowEvaluation,
-    SourceFlowEvent,
-    SourceFlowOperation,
-    SourceProductFlowProjection,
-)
+from nominal_refactor_advisor.product_flow import CompactCallableReferenceUse, CompactDefinitionTarget, CompactEvaluatedResult, CompactFlowPosition, CompactFunctionCall, CompactMutation, CompactSubscription, CompactValueUse, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
-from nominal_refactor_advisor.value_expression import (
-    LiteralExpressionEffects as LiteralExpressionEffects,
-)
+from nominal_refactor_advisor.value_expression import LiteralExpressionEffects as LiteralExpressionEffects
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 if TYPE_CHECKING:
@@ -288,8 +254,7 @@ class AssignmentSourceEffect(ClassNamespaceEffect):
             raise ValueError("Assignment requires its original evaluated result")
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        del environment
-        raise ValueError("Assignment requires its original evaluation operation")
+        raise ValueError('Assignment requires its original evaluation operation')
 
 
 class AugmentedAssignmentSourceEffect(ClassNamespaceEffect):
@@ -297,26 +262,14 @@ class AugmentedAssignmentSourceEffect(ClassNamespaceEffect):
 
     node: ast.AugAssign
 
-    def application_operations(
-        self,
-        site: SourceEffectSite,
-        source: SourceProductFlowProjection,
-    ) -> tuple[SourceFlowOperation, ...]:
-        del site
-        operations = tuple(
-            operation
-            for operation in source.operations_by_node.get(self.node.target, ())
-            if isinstance(operation.event, CompactMutation)
-        )
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
+        operations = tuple((operation for operation in source.operations_by_node.get(self.node.target, ()) if isinstance(operation.event, CompactMutation)))
         if len(operations) != 1:
-            raise ValueError(
-                "Augmented assignment requires one original target mutation"
-            )
+            raise ValueError('Augmented assignment requires one original target mutation')
         return operations
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
-        del environment
-        raise ValueError("Augmented assignment execution remains unproved")
+        raise ValueError('Augmented assignment execution remains unproved')
 
 
 class AugmentedTargetReadEffect(ClassNamespaceEffect, ABC):
@@ -324,34 +277,17 @@ class AugmentedTargetReadEffect(ClassNamespaceEffect, ABC):
 
     application_event_types = (CompactCallableReferenceUse,)
 
-    def application_operations(
-        self,
-        site: SourceEffectSite,
-        source: SourceProductFlowProjection,
-    ) -> tuple[SourceFlowOperation, ...]:
-        del site
-        operations = tuple(
-            operation
-            for operation in source.operations_by_node.get(self.node, ())
-            if isinstance(operation.event, self.application_event_types)
-        )
+    def application_operations(self, site: SourceEffectSite, source: SourceProductFlowProjection) -> tuple[SourceFlowOperation, ...]:
+        operations = tuple((operation for operation in source.operations_by_node.get(self.node, ()) if isinstance(operation.event, self.application_event_types)))
         if len(operations) != 1:
-            raise ValueError("Augmented target read has no original operation")
+            raise ValueError('Augmented target read has no original operation')
         return operations
 
 
-class AugmentedReferenceAccessEffect(
-    AugmentedTargetReadEffect,
-    ReferenceAccessEffect,
-):
-    """Terminal attribute access in an augmented-assignment target."""
+AugmentedReferenceAccessEffect = declare_member('AugmentedReferenceAccessEffect', (AugmentedTargetReadEffect, ReferenceAccessEffect))
 
 
-class AugmentedSubscriptionEffect(
-    AugmentedTargetReadEffect,
-    SubscriptionClassNamespaceEffect,
-):
-    """Terminal item access in an augmented-assignment target."""
+AugmentedSubscriptionEffect = declare_member('AugmentedSubscriptionEffect', (AugmentedTargetReadEffect, SubscriptionClassNamespaceEffect))
 
 
 class ReturnSourceEffect(ClassNamespaceEffect):
@@ -406,22 +342,12 @@ class DictionaryConstructionEffect(ClassNamespaceEffect):
 
     node: ast.Dict
 
-    def earliest_application(
-        self,
-        source: SourceProductFlowProjection,
-        evaluation: SourceFlowEvaluation,
-    ) -> CompactFlowPosition:
+    def earliest_application(self, source: SourceProductFlowProjection, evaluation: SourceFlowEvaluation) -> CompactFlowPosition:
         """Refine only the earliest possible effect, not native assembly timing."""
         if evaluation.node is not self.node:
-            raise ValueError("Dictionary effect requires its original evaluation")
-        operand = (
-            NativeCreationBackend.current().dictionary_construction_initial_operand(
-                self.node
-            )
-        )
-        if operand is None:
-            return super().earliest_application(source, evaluation)
-        return source.evaluation_operand_entry(evaluation, operand)
+            raise ValueError('Dictionary effect requires its original evaluation')
+        operand = NativeCreationBackend.current().dictionary_construction_initial_operand(self.node)
+        return super().earliest_application(source, evaluation) if operand is None else source.evaluation_operand_entry(evaluation, operand)
 
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
         NativeCreationBackend.current().require_dictionary_construction(self.node)
@@ -445,23 +371,7 @@ class LiteralIterationEffect(ClassNamespaceEffect):
             raise ValueError("Literal iterator acquisition remains unproved") from error
 
 
-@dataclass(frozen=True)
-class SourceEffectSite:
-    """One classifier invocation and its distinct execution obligations.
-
-    The trigger identifies the operation whose effects need closure. Operands
-    remain on individual effects: a decorator reference is captured before the
-    definition trigger applies it. A source consumer must join this trigger to
-    actual operation/interval evidence for each declared effect. Header input
-    consumption belongs at its operand receipt; decorator application belongs
-    at the definition's application event. This relation alone makes no
-    execution-order or activation claim.
-    """
-
-    trigger: ast.AST
-    effects: tuple[ClassNamespaceEffect, ...]
-    scope_path: tuple[LexicalScopeABC, ...]
-    binding_phase: ModuleBindingResolutionPhase
+SourceEffectSite = declare_record('SourceEffectSite', [('trigger', 'ast.AST'), ('effects', 'tuple[ClassNamespaceEffect, ...]'), ('scope_path', 'tuple[LexicalScopeABC, ...]'), ('binding_phase', 'ModuleBindingResolutionPhase')])
 
 
 @dataclass(frozen=True)

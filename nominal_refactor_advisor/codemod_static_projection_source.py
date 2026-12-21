@@ -1,6 +1,7 @@
 """Source edits that move static projection calls onto a declared adapter family."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import sys
@@ -10,35 +11,14 @@ from functools import cache, cached_property
 from typing import Self
 
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
-from nominal_refactor_advisor.ast_tools import (
-    FocusedSiteModuleFamilyMixin,
-    ParsedModule,
-)
-from nominal_refactor_advisor.class_index import (
-    ModuleNominalBindingAuthority,
-    CompactNominalBinding,
-    ModuleNominalBindingSnapshotPolicy,
-)
-from nominal_refactor_advisor.codemod_foreign_adapter_source import (
-    AdapterPropertyBodies,
-)
-from nominal_refactor_advisor.codemod_foreign_family_source import (
-    ForeignFamilyReference,
-    SourceRewriteAuthority,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.ast_tools import FocusedSiteModuleFamilyMixin, ParsedModule
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, CompactNominalBinding, ModuleNominalBindingSnapshotPolicy
+from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterPropertyBodies
+from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyReference, SourceRewriteAuthority
+from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.observation_families import (
-    ShapeFamily,
-    TypeArgumentResolver,
-)
-from nominal_refactor_advisor.observation_shapes import (
-    ForeignFamilySiteModule,
-    StaticProjectionSiteShape,
-)
+from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
+from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, StaticProjectionSiteShape
 
 
 @cache
@@ -149,14 +129,7 @@ def star_imported_modules(parsed_module: ParsedModule) -> tuple[str, ...]:
     )
 
 
-@dataclass(frozen=True)
-class StaticProjectionSite:
-    """`Projector.question(argument)`, one positional argument."""
-
-    call: ast.Call
-    argument: ast.expr
-    question: str
-    name: str
+StaticProjectionSite = declare_record('StaticProjectionSite', [('call', 'ast.Call'), ('argument', 'ast.expr'), ('question', 'str'), ('name', 'str')])
 
 
 @dataclass(frozen=True)
@@ -230,14 +203,8 @@ class StaticProjectionSites:
     @cached_property
     def retired_names(self) -> tuple[str, ...]:
         """Bound names that no read keeps alive once every site is rewritten."""
-
         rewritten = {id(site.call.func.value) for site in self.sites}
-        read = {
-            node.id
-            for node in ast.walk(self.parsed_module.module)
-            if isinstance(node, ast.Name) and id(node) not in rewritten
-        }
-        return tuple(sorted((self.bound_names - read) & self.import_statements.keys()))
+        return tuple(sorted(self.bound_names - {node.id for node in ast.walk(self.parsed_module.module) if isinstance(node, ast.Name) and id(node) not in rewritten} & self.import_statements.keys()))
 
     @cached_property
     def import_statements(self) -> dict[str, ast.ImportFrom]:
@@ -341,17 +308,8 @@ class StaticProjectionAuthority(SourceRewriteAuthority):
             start_offset=start, end_offset=end, replacement_source=text
         )
 
-    def line_context(
-        self, start: int, end: int, candidate: str
-    ) -> tuple[str, str, str]:
-        line_start = self.geometry.line_offsets[
-            self.geometry.line_number_for_offset(start) - 1
-        ]
-        return (
-            self.geometry.source[line_start:start],
-            candidate,
-            self.geometry.source[end:].partition("\n")[0],
-        )
+    def line_context(self, start: int, end: int, candidate: str) -> tuple[str, str, str]:
+        return (self.geometry.source[self.geometry.line_offsets[self.geometry.line_number_for_offset(start) - 1]:start], candidate, self.geometry.source[end:].partition('\n')[0])
 
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         return tuple(self.replacement(site) for site in self.outermost)
@@ -369,25 +327,8 @@ class StaticProjectionAuthority(SourceRewriteAuthority):
     @cached_property
     def imported_from_here(self) -> frozenset[str]:
         """Retired names another module of the source set still imports from this one."""
-
-        qualified = {
-            f"{self.parsed_module.module_name}.{name}": name
-            for name in self.found.retired_names
-        }
-        named = {
-            qualified[binding.qualified_name]
-            for other in self.other_modules
-            for binding in named_bindings(other).values()
-            if binding.qualified_name in qualified
-        }
-        starred = {
-            node.id
-            for other in self.other_modules
-            if self.parsed_module.module_name in star_imported_modules(other)
-            for node in ast.walk(other.module)
-            if isinstance(node, ast.Name) and node.id in self.found.retired_names
-        }
-        return frozenset(named | starred)
+        qualified = {f'{self.parsed_module.module_name}.{name}': name for name in self.found.retired_names}
+        return frozenset({qualified[binding.qualified_name] for other in self.other_modules for binding in named_bindings(other).values() if binding.qualified_name in qualified} | {node.id for other in self.other_modules if self.parsed_module.module_name in star_imported_modules(other) for node in ast.walk(other.module) if isinstance(node, ast.Name) and node.id in self.found.retired_names})
 
     other_modules: tuple[ParsedModule, ...] = ()
 
@@ -475,12 +416,7 @@ class StaticProjectionCallModuleFamily(
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
         projections = cls.loaded_projections(parsed_module)
         if not projections:
-            return [
-                ForeignFamilySiteModule(
-                    module_name=parsed_module.module_name,
-                    sites=(),
-                )
-            ]
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         matched_nodes: list[tuple[ast.Call | ast.ImportFrom, str, str]] = []
         for projection in projections:
             found = StaticProjectionSites(parsed_module, projection)
@@ -491,53 +427,16 @@ class StaticProjectionCallModuleFamily(
             for import_stmt in found.unused_import_statements:
                 matched_nodes.append((import_stmt, family_path, projector_name))
         if not matched_nodes:
-            return [
-                ForeignFamilySiteModule(
-                    module_name=parsed_module.module_name,
-                    sites=(),
-                )
-            ]
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         index = parsed_module.syntax_index
-        node_indices = {
-            statement: node_index
-            for node_index, statement in index.indexed_nodes_of_type(ast.Call)
-        } | {
-            statement: node_index
-            for node_index, statement in index.indexed_nodes_of_type(ast.ImportFrom)
-        }
-        shapes = [
-            StaticProjectionSiteShape(
-                file_path=parsed_module.file_path,
-                lineno=node.lineno,
-                symbol=index.lexical_symbol(node_indices[node]),
-                family=family_path,
-                projector=projector_name,
-            )
-            for node, family_path, projector_name in matched_nodes
-        ]
-        return [
-            ForeignFamilySiteModule(
-                module_name=parsed_module.module_name,
-                sites=tuple(sorted(shapes, key=lambda shape: shape.lineno)),
-            )
-        ]
+        node_indices = {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.Call)} | {statement: node_index for node_index, statement in index.indexed_nodes_of_type(ast.ImportFrom)}
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=tuple(sorted([StaticProjectionSiteShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_indices[node]), family=family_path, projector=projector_name) for node, family_path, projector_name in matched_nodes], key=lambda shape: shape.lineno)))]
 
     @staticmethod
     def loaded_projections(parsed_module: ParsedModule) -> tuple[StaticProjection, ...]:
         """The projections of the classes this module's own bindings reach."""
-
         families = ForeignAdapter.concrete_families()
-        if not families or not _module_may_bind_loaded_projection(
-            parsed_module, families
-        ):
+        if not families or not _module_may_bind_loaded_projection(parsed_module, families):
             return ()
         bindings = named_bindings(parsed_module)
-        projections = {
-            projection.projector: projection
-            for projection in map(
-                StaticProjection.declared_for,
-                sorted({binding.qualified_name for binding in bindings.values()}),
-            )
-            if projection is not None
-        }
-        return tuple(projections.values())
+        return tuple({projection.projector: projection for projection in map(StaticProjection.declared_for, sorted({binding.qualified_name for binding in bindings.values()})) if projection is not None}.values())

@@ -15,18 +15,11 @@ from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-    _listed,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _GLOBAL_SEED_CALLS = frozenset(
@@ -49,16 +42,13 @@ def _takes_cli_namespace(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         annotation = arg.annotation
         if annotation is None:
             continue
-        target = ExpressionReference.decoded(annotation).qualified_name or ""
-        if target in _CLI_ARG_NAMESPACE_ANNOTATIONS:
+        if (ExpressionReference.decoded(annotation).qualified_name or '') in _CLI_ARG_NAMESPACE_ANNOTATIONS:
             return True
     return False
 
 
 def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if fn.name.startswith("test_") or fn.name in _ENTRYPOINT_FUNCTION_NAMES:
-        return True
-    return _takes_cli_namespace(fn)
+    return True if fn.name.startswith('test_') or fn.name in _ENTRYPOINT_FUNCTION_NAMES else _takes_cli_namespace(fn)
 
 
 def _context_target_probe(node: ast.AST):
@@ -70,7 +60,6 @@ def _context_target_probe(node: ast.AST):
         case ast.Name():
             return node.id
         case _:
-            del node
             return ''
 
 
@@ -155,18 +144,8 @@ class AmbientGlobalRngMutationDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: None,
-    ) -> str:
-        del context
-        symbol = sites[0].symbol
-        targets = _listed(site.group for site in sites)
-        return (
-            f"`{symbol}` mutates ambient process-global RNG via {targets} — "
-            "upstream cache hits/misses will shift global RNG cursors and corrupt downstream state."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
+        return f'`{sites[0].symbol}` mutates ambient process-global RNG via {_listed((site.group for site in sites))} — upstream cache hits/misses will shift global RNG cursors and corrupt downstream state.'
 
 
 __all__ = [

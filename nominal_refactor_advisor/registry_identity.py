@@ -1,26 +1,18 @@
 """Shared registry-key derivation for semantic inheritance families."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
-from collections.abc import (
-    Hashable,
-    Mapping,
-)
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-    TypeVar,
-)
+from typing import ClassVar, TYPE_CHECKING, TypeVar
 
 from metaclass_registry import AutoRegisterMeta, DuplicateRegistryKeyError
 
-from nominal_refactor_advisor.assignment_projection import (
-    SingleAssignmentAndValueNameProjection,
-)
+from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.ast_projection import require_explicit_metaclass
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
@@ -63,10 +55,8 @@ def mro_registry_value(
 
 def class_name_registry_key(name: str, cls: type[object]) -> str:
     """Derive a stable snake-case registry key from a concrete class name."""
-
-    del cls
-    tokens = re.findall(r"[A-Z]+(?=[A-Z][a-z0-9]|$)|[A-Z]?[a-z0-9]+", name)
-    return "_".join(token.lower() for token in tokens)
+    tokens = re.findall('[A-Z]+(?=[A-Z][a-z0-9]|$)|[A-Z]?[a-z0-9]+', name)
+    return '_'.join((token.lower() for token in tokens))
 
 
 def suffix_trimmed_class_name_registry_key(name: str, cls: type[object]) -> str:
@@ -202,24 +192,15 @@ class AutoRegisterClassAuthority:
 
     @property
     def declared_registry_shape(self) -> bool:
-        assignment_names = {name for name, _ in self.assignment_pairs}
-        return {
-            REGISTRY_ATTRIBUTE_NAME,
-            REGISTRY_KEY_ATTRIBUTE_NAME,
-        } <= assignment_names
+        return {REGISTRY_ATTRIBUTE_NAME, REGISTRY_KEY_ATTRIBUTE_NAME} <= {name for name, _ in self.assignment_pairs}
 
     @staticmethod
     def decoded(node: ast.ClassDef) -> AutoRegisterClassAuthority:
         """The class's authority, decoded once: a keyed metaclass family when it
-        names a metaclass and a registry key, else only its declared shape."""
-
+            names a metaclass and a registry key, else only its declared shape."""
         declared = AutoRegisterClassAuthority(node)
         key_attribute = declared.registry_key_attribute
-        if key_attribute is None or not any(
-            keyword.arg == "metaclass" for keyword in node.keywords
-        ):
-            return declared
-        return KeyedMetaclassFamily(node, key_attribute)
+        return declared if key_attribute is None or not any((keyword.arg == 'metaclass' for keyword in node.keywords)) else KeyedMetaclassFamily(node, key_attribute)
 
     def keyed_family(self) -> KeyedMetaclassFamily:
         """This class as a keyed metaclass family, which a declared shape is not."""
@@ -264,19 +245,7 @@ class AutoRegisterClassAuthority:
 
     @staticmethod
     def registry_key_value(value: ast.AST) -> str | None:
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            return value.value
-        if isinstance(value, ast.Name) and value.id == "DEFAULT_REGISTRY_KEY_ATTRIBUTE":
-            return DEFAULT_REGISTRY_KEY_ATTRIBUTE
-        return None
+        return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else DEFAULT_REGISTRY_KEY_ATTRIBUTE if isinstance(value, ast.Name) and value.id == 'DEFAULT_REGISTRY_KEY_ATTRIBUTE' else None
 
 
-@dataclass(frozen=True)
-class KeyedMetaclassFamily(AutoRegisterClassAuthority):
-    """A class that names a metaclass and a registry key. Which metaclass is
-    not read from its name: `require_native_metaclass` proves the operand."""
-
-    key_attribute: str
-
-    def keyed_family(self) -> KeyedMetaclassFamily:
-        return self
+KeyedMetaclassFamily = declare_record('KeyedMetaclassFamily', [('key_attribute', 'str')], _bases=(AutoRegisterClassAuthority,), namespace={'keyed_family': lambda self: self})

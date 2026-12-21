@@ -9,13 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from nominal_refactor_advisor.audit.project import Project, StoredFormat
-from nominal_refactor_advisor.audit.gate import (
-    ChangeMeasure,
-    Compared,
-    Counts,
-    MeasureCount,
-    PhaseSiteCount,
-)
+from nominal_refactor_advisor.audit.gate import ChangeMeasure, Compared, Counts, MeasureCount, PhaseSiteCount
 
 
 @dataclass(frozen=True)
@@ -55,17 +49,11 @@ class UncarriedRecordFormat(ChangeMeasure):
         return False
 
     @classmethod
-    def formats(cls, repo: Project, ref: str, root: str,
-                changed: set[str]) -> dict[str, StoredFormat]:
+    def formats(cls, repo: Project, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:
         """Each versioned record in the changed modules that declare one, measured by that
-        revision's own code; the commit fixes every input, its stamp included."""
-        versioned = {path for path, source in repo.sources(ref, changed & repo.python_paths(ref, root))
-                     if cls.declares_version(source)}
-        if not versioned:
-            return {}
-        return repo.memo(
-            partial(repo.stored_formats, ref, root, versioned),
-            cls.__name__, repo.revision(ref), root, *sorted(changed))
+            revision's own code; the commit fixes every input, its stamp included."""
+        versioned = {path for path, source in repo.sources(ref, changed & repo.python_paths(ref, root)) if cls.declares_version(source)}
+        return {} if not versioned else repo.memo(partial(repo.stored_formats, ref, root, versioned), cls.__name__, repo.revision(ref), root, *sorted(changed))
 
     @classmethod
     def counted(cls, repo: Project, base: str, head: str, changed: set[str],
@@ -92,11 +80,8 @@ class DonePhaseBroken(Compared):
     It runs for the source roots that declare the guards."""
 
     @classmethod
-    def parts(cls, repo: Project, base: str, head: str, changed: set[str],
-              root: str) -> tuple[Callable[[], object], ...]:
-        if root not in repo.guard_roots():
-            return ()
-        return tuple(partial(cls.failing, repo, repo.revision(ref)) for ref in (base, head))
+    def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]:
+        return () if root not in repo.guard_roots() else tuple((partial(cls.failing, repo, repo.revision(ref)) for ref in (base, head)))
 
     @classmethod
     def combine(cls, results: list, repo: Project, base: str, head: str, changed: set[str],

@@ -2,6 +2,7 @@
 handed an imported package, finds its members there."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
@@ -9,55 +10,22 @@ from typing import Self
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import module_import_aliases
-from nominal_refactor_advisor.registration_facets import (
-    FamilyWalkRoot,
-    PackageWalkRoot,
-    UnresolvedWalkRoot,
-    registry_config_walk_root,
-    static_module_name,
-)
+from nominal_refactor_advisor.registration_facets import FamilyWalkRoot, PackageWalkRoot, UnresolvedWalkRoot, registry_config_walk_root, static_module_name
 
 WALKS_RECURSIVELY = {"iter_modules": False, "walk_packages": True}
 """The standard library's module walks, by name, and whether each descends into subpackages."""
 
 
-@dataclass(frozen=True)
-class Walker:
-    """A function whose `position`th argument is the package it walks."""
-
-    position: int
-    recursive: bool
+Walker = declare_record('Walker', [('position', 'int'), ('recursive', 'bool')])
 
 
-@dataclass(frozen=True)
-class PackageWalkCall:
-    """`receiver.method(package, ...)`: a call that may walk `package` for `receiver`'s members."""
-
-    receiver: str
-    method: str
-    package: str
+PackageWalkCall = declare_record('PackageWalkCall', [('receiver', 'str'), ('method', 'str'), ('package', 'str')])
 
 
-@dataclass(frozen=True)
-class KeywordWalk:
-    """A metaclass whose `__new__` hands its `keyword` class keyword to
-    `RegistryConfig(discovery_package=...)`: a class naming it there walks that package."""
-
-    keyword: str
-    recursive: bool
+KeywordWalk = declare_record('KeywordWalk', [('keyword', 'str'), ('recursive', 'bool')])
 
 
-@dataclass(frozen=True)
-class ClassKeyword:
-    """One class-header keyword: the package name it spells statically, if it does."""
-
-    package: str | None
-    expression: str
-
-    def _keyword_root(self, recursive):
-        if self.package is None:
-            return UnresolvedWalkRoot(self.expression)
-        return PackageWalkRoot(package=self.package, recursive=recursive)
+ClassKeyword = declare_record('ClassKeyword', [('package', 'str | None'), ('expression', 'str')], namespace={'_keyword_root': lambda self, recursive: UnresolvedWalkRoot(self.expression) if self.package is None else PackageWalkRoot(package=self.package, recursive=recursive)})
 
 
 @dataclass(frozen=True)
@@ -157,29 +125,12 @@ class ModuleWalks(ParsedModuleFact):
         )
 
 
-@dataclass(frozen=True)
-class ModuleWalkCalls(ParsedModuleFact):
-    """Calls in one module handing a method an imported name; derived only when
-    some queried family actually declares a package walker."""
-
-    calls: tuple[PackageWalkCall, ...]
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(calls=_walk_calls(parsed_module))
+ModuleWalkCalls = declare_record('ModuleWalkCalls', [('calls', 'tuple[PackageWalkCall, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(calls=_walk_calls(parsed_module)))})
 
 
-def _class_symbol(
-    module_name: str,
-    local_class_names: frozenset[str],
-    aliases: dict[str, str],
-    name: str,
-) -> str | None:
+def _class_symbol(module_name: str, local_class_names: frozenset[str], aliases: dict[str, str], name: str) -> str | None:
     """The class a module-level name refers to: its own class, or an imported one."""
-
-    if name in local_class_names:
-        return f"{module_name}.{name}"
-    return aliases.get(name)
+    return f'{module_name}.{name}' if name in local_class_names else aliases.get(name)
 
 
 def _keyword_walk(node: ast.ClassDef) -> KeywordWalk | None:

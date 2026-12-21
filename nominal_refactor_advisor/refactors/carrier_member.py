@@ -1,6 +1,7 @@
 """A text field that only carries a family member's declared name becomes the member (BOUND-8)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import copy
@@ -8,32 +9,16 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredField,
-    AnsweredUse,
-    attribute_lookup_callee_name,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredField, AnsweredUse, attribute_lookup_callee_name
 
 class _TextAnnotationProbe(ShallowAstNodeProbe):
     """Classify a `str`, `str | None`, `None | str`, or `Optional[str]` annotation AST."""
@@ -80,17 +65,7 @@ class _TextAnnotationProbe(ShallowAstNodeProbe):
         return probe.optional
 
 
-@dataclass(frozen=True)
-class CarriedMember:
-    """`Member.declared_name`, one value the field carries: the member class
-    expression as written, and the member it resolves to."""
-
-    expression: ast.expr
-    symbol: str
-
-    @property
-    def source(self) -> str:
-        return ast.unparse(self.expression)
+CarriedMember = declare_record('CarriedMember', [('expression', 'ast.expr'), ('symbol', 'str')], namespace={'source': property(lambda self: ast.unparse(self.expression))})
 
 
 @dataclass(frozen=True)
@@ -107,8 +82,7 @@ class CarrierField:
 
     @cached_property
     def members(self) -> frozenset[str]:
-        index = self.snapshot.required_class_family_index
-        return frozenset((self.family_symbol, *index.descendant_symbols(self.family_symbol)))
+        return frozenset((self.family_symbol, *self.snapshot.required_class_family_index.descendant_symbols(self.family_symbol)))
 
     @cached_property
     def optional(self) -> bool:
@@ -278,13 +252,12 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
                     replace(file_path, keyword.value, member.source)
 
     def rewritten_use(self, carrier: CarrierField, use: AnsweredUse, replace) -> None:
-        snapshot = carrier.snapshot
-        parents = snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
+        parents = carrier.snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
         attribute = use.attribute
         if isinstance(attribute.ctx, ast.Store):
             assigned = parents.get(attribute)
             if not isinstance(assigned, (ast.Assign, ast.AnnAssign)) or assigned.value is None:
-                raise ValueError(f"{use.where} writes {carrier.answered.name!r} other than by assignment")
+                raise ValueError(f'{use.where} writes {carrier.answered.name!r} other than by assignment')
             member = carrier.carried(use.file_path, assigned.value, parents, use.where)
             if member is not None:
                 replace(use.file_path, assigned.value, member.source)
@@ -295,7 +268,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
             if rewritten is not None:
                 replace(use.file_path, compare, rewritten)
                 return
-        replace(use.file_path, attribute, f"{ast.unparse(attribute)}.{DECLARED_NAME}")
+        replace(use.file_path, attribute, f'{ast.unparse(attribute)}.{DECLARED_NAME}')
 
     def compared(self, carrier, file_path, compare: ast.Compare, attribute, parents) -> str | None:
         """The comparison asked of the member instead of its spelling, when every
@@ -332,23 +305,11 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
             return None
         return None
 
-    def family_import(
-        self, snapshot: CodemodSourceSnapshot, carrier: CarrierField, source_path: str
-    ) -> tuple[ModuleImportMutation, ...]:
+    def family_import(self, snapshot: CodemodSourceSnapshot, carrier: CarrierField, source_path: str) -> tuple[ModuleImportMutation, ...]:
         """The family's import into the field's module, when it does not bind it."""
-
         family_path = carrier.family.file_path
         name = carrier.family.node.name
         if family_path == source_path:
             return ()
-        module = snapshot.module_nodes_by_file_path[source_path]
-        binding = carrier.answered.named_class(source_path, name, (module,))
-        if binding is not None and binding.symbol == carrier.family_symbol:
-            return ()
-        return self.required_import_mutations(
-            source_path,
-            import_source=snapshot.module_import_graph.required_import_source(
-                importing_file_path=source_path, imported_file_path=family_path, imported_name=name,
-            ),
-            default_rationale=f"The field is typed by {name}.",
-        )
+        binding = carrier.answered.named_class(source_path, name, (snapshot.module_nodes_by_file_path[source_path],))
+        return () if binding is not None and binding.symbol == carrier.family_symbol else self.required_import_mutations(source_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=family_path, imported_name=name), default_rationale=f'The field is typed by {name}.')

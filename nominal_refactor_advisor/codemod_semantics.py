@@ -1,9 +1,7 @@
 """Closed semantic axes for codemod execution and proof."""
 
-from collections.abc import (
-    Callable,
-    Iterable,
-)
+from nominal_refactor_advisor.class_families.declarative import declare_member
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from typing import ClassVar
 
@@ -119,26 +117,10 @@ class FindingRecipePlanningHorizon(str):
     application_block_reason = ConstantProperty[str]('application requires a complete proof across reachable refactor trajectories')
 
 
-class CurrentSnapshotFindingRecipePlanningHorizon(
-    FindingRecipePlanningHorizon
-):
-    """Candidate proved only on the current source snapshot."""
-
-    wire_value = "current_snapshot"
-
-    application_block_reason = ConstantProperty[str]('application requires a proof across reachable refactor trajectories')
+CurrentSnapshotFindingRecipePlanningHorizon = declare_member('CurrentSnapshotFindingRecipePlanningHorizon', (FindingRecipePlanningHorizon,), wire_value='current_snapshot', application_block_reason=ConstantProperty[str]('application requires a proof across reachable refactor trajectories'))
 
 
-class CompleteFindingRecipePlanningHorizon(
-    CurrentSnapshotFindingRecipePlanningHorizon
-):
-    """Planning horizon requiring no additional trajectory proof."""
-
-    wire_value = "none"
-
-    requires_trajectory_proof = ConstantProperty[bool](False)
-
-    application_block_reason = ConstantProperty[str]('')
+CompleteFindingRecipePlanningHorizon = declare_member('CompleteFindingRecipePlanningHorizon', (CurrentSnapshotFindingRecipePlanningHorizon,), wire_value='none', requires_trajectory_proof=ConstantProperty[bool](False), application_block_reason=ConstantProperty[str](''))
 
 
 FindingRecipePlanningHorizon.NONE = CompleteFindingRecipePlanningHorizon()
@@ -226,10 +208,7 @@ class FindingRecipeSynthesisStatus(AttributedStrEnum):
         return self._disposition is FindingRecipeSynthesisDisposition.UNCOUNTED
 
 
-def _passed_preflight_needs(
-    needs: tuple[NeededInput, ...],
-) -> tuple[NeededInput, ...]:
-    del needs
+def _passed_preflight_needs(needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]:
     return ()
 
 

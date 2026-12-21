@@ -1,6 +1,7 @@
 """Bind a parameter every family method takes first into a copy of the receiver."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import sys
@@ -19,36 +20,15 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
-from nominal_refactor_advisor.foreign_family import (
-    AssignStatement,
-    DeleteStatement,
-    Expression,
-    ForeignFamily,
-    FunctionDefinition,
-    ImportFromStatement,
-    NameExpression,
-    StarredArgument,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.foreign_family import AssignStatement, DeleteStatement, Expression, ForeignFamily, FunctionDefinition, ImportFromStatement, NameExpression, StarredArgument
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.product_flow import CompactFunctionBindingKind
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod,
-    AnsweredUse,
-    FamilySuperReads,
-    TypedReceiver,
-)
-from nominal_refactor_advisor.refactors.zero_one_tuple import (
-    _SIGNATURE_PRESERVING_DECORATORS,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse, FamilySuperReads, TypedReceiver
+from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERVING_DECORATORS
 from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
@@ -115,21 +95,13 @@ class _BinderSlot(ABC):
         return _AboveFirstStatement(geometry.line_offsets[Include.start_line(first) - 1], indent)
 
 
-class _AfterDocstring(_BinderSlot):
-    def placed(self, block: str) -> str:
-        return "\n" + block
+_AfterDocstring = declare_member('_AfterDocstring', (_BinderSlot,), placed=lambda self, block: '\n' + block)
 
 
-class _AboveFirstStatement(_BinderSlot):
-    def placed(self, block: str) -> str:
-        return block + "\n"
+_AboveFirstStatement = declare_member('_AboveFirstStatement', (_BinderSlot,), placed=lambda self, block: block + '\n')
 
 
-@dataclass(frozen=True)
-class _Span:
-    start: int
-    end: int
-    text: str
+_Span = declare_record('_Span', [('start', 'int'), ('end', 'int'), ('text', 'str')])
 
 
 @dataclass
@@ -219,8 +191,7 @@ class _BoundMethod:
 
     @property
     def original_receiver_name(self) -> str:
-        positional = (*self.method.args.posonlyargs, *self.method.args.args)
-        return positional[0].arg
+        return (*self.method.args.posonlyargs, *self.method.args.args)[0].arg
 
     receiver_name = AliasProperty[str]('original_receiver_name')
 
@@ -242,52 +213,33 @@ class _BoundMethod:
     @classmethod
     def of(cls, file_path: str, method: Method, name: str) -> _BoundMethod | None:
         """The declaration if it takes `name` right after its receiver; None if it does not
-        (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
-        refusal if a nested scope shadows it."""
-
+                (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
+                refusal if a nested scope shadows it."""
         positional = [*method.args.posonlyargs, *method.args.args]
-        names = [argument.arg for argument in (*positional, *method.args.kwonlyargs)]
-        if name not in names:
-            return None
-        if len(positional) < 2 or positional[1].arg != name:
-            return None
-        if any(
-            ExpressionReference.decoded(decorator).attribute_chain in {("staticmethod",), ("classmethod",)}
-            for decorator in method.decorator_list
-        ):
-            return None
-        return cls.from_parameter(file_path, method, positional[1])
+        return None if name not in [argument.arg for argument in (*positional, *method.args.kwonlyargs)] or len(positional) < 2 or positional[1].arg != name else None if any((ExpressionReference.decoded(decorator).attribute_chain in {('staticmethod',), ('classmethod',)} for decorator in method.decorator_list)) else cls.from_parameter(file_path, method, positional[1])
 
     @classmethod
     def from_parameter(cls, file_path: str, method: Method, parameter: ast.arg) -> Self:
         """Retain body bindings independently of the descriptor's parameter position."""
-
         name = parameter.arg
-        where = f"{file_path}:{method.lineno} `{method.name}`"
+        where = f'{file_path}:{method.lineno} `{method.name}`'
         positional = (*method.args.posonlyargs, *method.args.args)
-        position = positional.index(parameter)
-        if position >= len(positional) - len(method.args.defaults):
-            raise NeedsInput(f"{where} gives `{name}` a default", NeededInput.SOURCE_CHANGE)
+        if positional.index(parameter) >= len(positional) - len(method.args.defaults):
+            raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
         normalizing = first if first is not None and first.single_name == name else None
-        discards = tuple(
-            cast(ast.Delete, statement)
-            for statement in DeleteStatement.within(body)
-            if any(ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets)
-        )
+        discards = tuple((cast(ast.Delete, statement) for statement in DeleteStatement.within(body) if any((ExpressionReference.decoded(target).attribute_chain == (name,) for target in statement.targets))))
         discarded = {target for statement in discards for target in statement.targets}
         scope = ScopeBindingCollector()
         for statement in method.body:
             scope.visit(statement)
         stores = [node for node in scope.binding_nodes.get(name, ()) if node not in discarded]
-        localized = any(normalizing is None or node is not normalizing.targets[0] for node in stores)
-        for parameters in _Parameters.within(node for statement in method.body for node in ast.walk(statement)):
+        localized = any((normalizing is None or node is not normalizing.targets[0] for node in stores))
+        for parameters in _Parameters.within((node for statement in method.body for node in ast.walk(statement))):
             if name in _Parameters.parameter_names(parameters):
-                raise NeedsInput(f"{where} has a nested scope taking its own `{name}`", NeededInput.SOURCE_CHANGE)
-        if localized:
-            return cls(file_path, method, parameter, None, discards, localized=True)
-        return cls(file_path, method, parameter, None if normalizing is None else normalizing.value, discards)
+                raise NeedsInput(f'{where} has a nested scope taking its own `{name}`', NeededInput.SOURCE_CHANGE)
+        return cls(file_path, method, parameter, None, discards, localized=True) if localized else cls(file_path, method, parameter, None if normalizing is None else normalizing.value, discards)
 
     def edit(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         """Edit the signature and its body using the same retained parameter binding."""
@@ -319,25 +271,20 @@ class _BoundMethod:
 
     def edit_body(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         for statement in self.discards:
-            kept = [
-                ast.get_source_segment(edits.source, target) or ast.unparse(target)
-                for target in statement.targets
-                if ExpressionReference.decoded(target).attribute_chain != (self.parameter.arg,)
-            ]
+            kept = [ast.get_source_segment(edits.source, target) or ast.unparse(target) for target in statement.targets if ExpressionReference.decoded(target).attribute_chain != (self.parameter.arg,)]
             statement_start, statement_end = geometry.required_node_offsets(statement)
             if kept:
-                edits.add(statement_start, statement_end, "del " + ", ".join(kept))
+                edits.add(statement_start, statement_end, 'del ' + ', '.join(kept))
             else:
-                line_start = edits.source.rfind("\n", 0, statement_start) + 1
-                line_end = edits.source.find("\n", statement_end)
-                edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, "")
+                line_start = edits.source.rfind('\n', 0, statement_start) + 1
+                line_end = edits.source.find('\n', statement_end)
+                edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, '')
         if self.localized:
             body = [statement for statement in self.method.body if statement not in self.discards]
             first = body[1] if ast.get_docstring(self.method) is not None and len(body) > 1 else body[0]
             first_start, _ = geometry.required_node_offsets(first)
-            line_start = edits.source.rfind("\n", 0, first_start) + 1
-            indent = " " * first.col_offset
-            edits.add(line_start, line_start, f"{indent}{self.parameter.arg} = {self.bound_value}\n")
+            line_start = edits.source.rfind('\n', 0, first_start) + 1
+            edits.add(line_start, line_start, f"{' ' * first.col_offset}{self.parameter.arg} = {self.bound_value}\n")
             return
         reads = ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)
         for node in _names(reads):
@@ -356,76 +303,49 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     binding_kind: ClassVar[CompactFunctionBindingKind]
 
     @classmethod
-    def of_native(
-        cls,
-        file_path: str,
-        method: Method,
-        name: str,
-        descriptor: SourceDefinitionResultABC,
-    ) -> _ConstructorBoundMethod | None:
+    def of_native(cls, file_path: str, method: Method, name: str, descriptor: SourceDefinitionResultABC) -> _ConstructorBoundMethod | None:
         """Select a body editor from the original raw-function descriptor proof.
 
-        This does not admit callers, remove decorators or prove a constructor.
-        """
+            This does not admit callers, remove decorators or prove a constructor.
+            """
         application = descriptor.native_method_descriptor()
         if application.creation.node is not method:
-            raise NeedsInput("Descriptor belongs to another original method", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
         constructor = application.native_descriptor_constructor()
         variant = cls.__registry__.get(constructor)
         if variant is None:
-            raise NeedsInput("Native descriptor method binding remains unproved", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
         positional = (*method.args.posonlyargs, *method.args.args)
         parameter_index = variant.binding_kind.implicit_parameter_count
         if len(positional) <= parameter_index:
             return None
         parameter = positional[parameter_index]
-        if parameter.arg != name:
-            return None
-        return variant.from_parameter(file_path, method, parameter)
+        return None if parameter.arg != name else variant.from_parameter(file_path, method, parameter)
 
 
-    def edit_constructor(
-        self,
-        edits: _FileEdits,
-        geometry: SourceTextGeometry,
-        class_node: ast.ClassDef,
-    ) -> None:
+    def edit_constructor(self, edits: _FileEdits, geometry: SourceTextGeometry, class_node: ast.ClassDef) -> None:
         """Render the new initializer from this original parameter declaration.
 
-        This source edit does not admit allocation, lifetime, other declarations'
-        annotation contracts, or callers. Those belong to namespace admission.
-        """
+            This source edit does not admit allocation, lifetime, other declarations'
+            annotation contracts, or callers. Those belong to namespace admission.
+            """
         if self.method not in class_node.body:
-            raise NeedsInput("Constructor parameter belongs to another class", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('Constructor parameter belongs to another class', NeededInput.SOURCE_CHANGE)
         self.require_free_receiver()
         start, end = geometry.required_node_offsets(self.parameter)
         parameter = edits.source[start:end]
         slot = _BinderSlot.of(edits.source, class_node)
-        block = (
-            f"{slot.indent}def __init__({self.receiver_name}, {parameter}):\n"
-            f"{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n"
-        )
-        edits.add(slot.offset, slot.offset, slot.placed(block))
+        edits.add(slot.offset, slot.offset, slot.placed(f'{slot.indent}def __init__({self.receiver_name}, {parameter}):\n{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n'))
 
-    def edit_native(
-        self,
-        edits: _FileEdits,
-        geometry: SourceTextGeometry,
-        descriptor: SourceDefinitionResultABC,
-        instance_nodes: frozenset[ast.Name],
-    ) -> None:
+    def edit_native(self, edits: _FileEdits, geometry: SourceTextGeometry, descriptor: SourceDefinitionResultABC, instance_nodes: frozenset[ast.Name]) -> None:
         """Remove the proved wrapper and edit its original function, not a name match."""
         application = descriptor.native_method_descriptor()
-        if (
-            application.creation.node is not self.method
-            or application.native_descriptor_constructor() != self.native_constructor
-        ):
-            raise NeedsInput("Descriptor differs from the selected method binding", NeededInput.SOURCE_CHANGE)
-        decorator = application.creation.decorator_nodes[-1 - application.index]
-        start, end = geometry.required_node_offsets(decorator)
-        line_start = edits.source.rfind("\n", 0, start) + 1
-        line_end = edits.source.find("\n", end)
-        edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, "")
+        if application.creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor:
+            raise NeedsInput('Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
+        start, end = geometry.required_node_offsets(application.creation.decorator_nodes[-1 - application.index])
+        line_start = edits.source.rfind('\n', 0, start) + 1
+        line_end = edits.source.find('\n', end)
+        edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, '')
         self.edit(edits, geometry)
         self.edit_receiver_uses(edits, geometry, instance_nodes)
 
@@ -533,26 +453,14 @@ class _AboveTheBase:
         return "".join(f"; add `--root {root}` to read it" for root in roots)
 
     def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
-        classes = self.snapshot.required_class_family_index.classes_by_symbol
-        parsed = self.snapshot.parsed_module_for_source_path(classes[owner].file_path)
-        head = spelled.split("[", 1)[0].split(".", 1)[0]
-        modules = [
-            statement.module
-            for statement in ImportFromStatement.within(parsed.module.body)
-            if statement.module and statement.level == 0
-            for alias in statement.names
-            if (alias.asname or alias.name) == head
-        ] or [spelled.split("[", 1)[0].rpartition(".")[0]]
-        top = modules[0].split(".", 1)[0]
+        parsed = self.snapshot.parsed_module_for_source_path(self.snapshot.required_class_family_index.classes_by_symbol[owner].file_path)
+        head = spelled.split('[', 1)[0].split('.', 1)[0]
+        modules = [statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]]
+        top = modules[0].split('.', 1)[0]
         if not top or top in sys.stdlib_module_names:
             return ()
         checkout = Path.cwd()
-        return tuple(
-            str(package.parent.relative_to(checkout))
-            for pattern in self.SOURCE_LAYOUTS
-            for package in sorted(checkout.glob(pattern.format(package=top)))
-            if (package / "__init__.py").is_file()
-        )[:1]
+        return tuple((str(package.parent.relative_to(checkout)) for pattern in self.SOURCE_LAYOUTS for package in sorted(checkout.glob(pattern.format(package=top))) if (package / '__init__.py').is_file()))[:1]
 
 
 @dataclass(frozen=True)
@@ -833,12 +741,4 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True)
-class _Member:
-    target: ResolvedClassTarget
-    node: ast.ClassDef
-    file_path: str
-
-    @property
-    def node_names(self) -> frozenset[str]:
-        return frozenset(method.name for method in _methods(self.node.body))
+_Member = declare_record('_Member', [('target', 'ResolvedClassTarget'), ('node', 'ast.ClassDef'), ('file_path', 'str')], namespace={'node_names': property(lambda self: frozenset((method.name for method in _methods(self.node.body))))})

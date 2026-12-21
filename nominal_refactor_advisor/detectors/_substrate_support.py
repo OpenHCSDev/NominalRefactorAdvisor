@@ -14,17 +14,9 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    is_docstring_statement,
-    statements_without_docstring,
-    _walk_nodes,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement, statements_without_docstring, _walk_nodes
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    IndexedClass,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA, ClassNameAlgebra
@@ -53,13 +45,7 @@ class _SelectorAttributeProjection(_AstNodeProjection[str | None]):
 
 class _DataclassDecoratorProjection(_AstNodeProjection[bool]):
     def __call__(self, node: ast.AST) -> bool:
-        if isinstance(node, ast.Name):
-            return node.id == "dataclass"
-        if isinstance(node, ast.Call):
-            return self(node.func)
-        if isinstance(node, ast.Attribute):
-            return node.attr == "dataclass"
-        return False
+        return node.id == 'dataclass' if isinstance(node, ast.Name) else self(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False
 
 
 _selector_attribute_name = _SelectorAttributeProjection()
@@ -76,9 +62,7 @@ def _camel_case(value: str) -> str:
 
 
 def _constant_string(node: ast.AST | None) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    return None
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 @dataclass(frozen=True)
@@ -121,13 +105,8 @@ class ClassNodeAuthority:
             )
         )
 
-    def method_named(
-        self, node: ast.ClassDef, method_name: str
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        for statement in self.methods(node):
-            if statement.name == method_name:
-                return statement
-        return None
+    def method_named(self, node: ast.ClassDef, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return next((statement for statement in self.methods(node) if statement.name == method_name), None)
 
     def is_abstract(self, node: ast.ClassDef) -> bool:
         if {"ABC", "ABCMeta"} & set(self.declared_base_names(node)):
@@ -216,15 +195,9 @@ class ClassIndexProjection:
             )
         return tuple(descendants)
 
-    def display_name(
-        self,
-        indexed_class: IndexedClass,
-        class_index: ClassFamilyIndex,
-    ) -> str:
+    def display_name(self, indexed_class: IndexedClass, class_index: ClassFamilyIndex) -> str:
         simple_name = indexed_class.simple_name
-        if len(class_index.symbols_by_simple_name.get(simple_name, ())) <= 1:
-            return simple_name
-        return indexed_class.symbol
+        return simple_name if len(class_index.symbols_by_simple_name.get(simple_name, ())) <= 1 else indexed_class.symbol
 
     def display_names(
         self, indexed_classes: tuple[IndexedClass, ...], class_index: ClassFamilyIndex

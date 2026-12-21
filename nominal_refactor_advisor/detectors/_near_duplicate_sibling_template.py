@@ -9,6 +9,8 @@ Catches:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -18,23 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -78,10 +66,7 @@ class TemplateBlockRecord(FastSlottedState):
         left_set = frozenset(self.clauses)
         right_set = frozenset(other.clauses)
         shared_count = len(left_set & right_set)
-        if shared_count < _MIN_SHARED_CLAUSES:
-            return False
-        containment = shared_count / min(len(left_set), len(right_set))
-        return containment >= _MIN_TEMPLATE_CONTAINMENT or shared_count >= _STRONG_SHARED_CLAUSES
+        return False if shared_count < _MIN_SHARED_CLAUSES else shared_count / min(len(left_set), len(right_set)) >= _MIN_TEMPLATE_CONTAINMENT or shared_count >= _STRONG_SHARED_CLAUSES
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,14 +82,7 @@ class SiblingMethodBodyRecord(FastSlottedState):
         return owner, method
 
 
-@dataclass(frozen=True, slots=True)
-class NearDuplicateTemplateModuleProjection(FastSlottedState):
-    """Single-pass AST-free per-module summary for P164."""
-
-    file_path: str
-    module_name: str
-    template_blocks: tuple[TemplateBlockRecord, ...]
-    sibling_methods: tuple[SiblingMethodBodyRecord, ...]
+NearDuplicateTemplateModuleProjection = declare_record('NearDuplicateTemplateModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('template_blocks', 'tuple[TemplateBlockRecord, ...]'), ('sibling_methods', 'tuple[SiblingMethodBodyRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
 def _normalize_template_clauses(raw_template: str) -> tuple[str, ...]:
@@ -147,15 +125,12 @@ class _UnparseLineBoundCounter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.visit(stmt)
 
     def generic_visit(self, node: ast.AST) -> None:
-        del node
         self.count += 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
         self.count = self._limit
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
         self.count = self._limit
 
     def _visit_loop_or_if(
@@ -264,126 +239,95 @@ def _is_docstring_stmt(stmt: ast.stmt) -> bool:
     return _docstring_expr_probe(stmt)
 
 
-class _TemplateTextRenderer(ShallowAstNodeProbe):
-    """Render `ast.JoinedStr` or multi-clause `ast.Constant` into hole-normalized template text."""
+def _template_text_renderer(node: ast.AST) -> str:
+    (_parts): list[str] = []
 
-    def __init__(self) -> None:
-        self._parts: list[str] = []
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        text = _string_constant(node)
-        if text:
-            self._parts.append(text)
-
-    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
-        del node
-        self._parts.append("<_>")
-
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        for value in node.values:
-            self.visit(value)
-
-    @classmethod
-    def render(cls, node: ast.AST) -> str:
-        renderer = cls()
-        renderer.visit(node)
-        return "".join(renderer._parts)
+    def _visit(_node):
+        match _node:
+            case ast.Constant() as node:
+                text = _string_constant(node)
+                if text:
+                    _parts.append(text)
+            case ast.FormattedValue():
+                _parts.append('<_>')
+            case ast.JoinedStr() as node:
+                for value in node.values:
+                    _visit(value)
+    _visit(node)
+    return ''.join(_parts)
 
 
-class _TemplateModuleCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Single-pass visitor extracting structured template literals and class method bodies."""
+def _template_module_collector(_root, parsed_module: ParsedModule):
+    _module = parsed_module
+    (_class_stack): list[str] = []
+    (_func_stack): list[str] = []
+    (_docstring_expr_ids): set[int] = set()
+    (template_blocks): list[TemplateBlockRecord] = []
+    (sibling_methods): list[SiblingMethodBodyRecord] = []
 
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._module = parsed_module
-        self._class_stack: list[str] = []
-        self._func_stack: list[str] = []
-        self._docstring_expr_ids: set[int] = set()
-        self.template_blocks: list[TemplateBlockRecord] = []
-        self.sibling_methods: list[SiblingMethodBodyRecord] = []
+    def _current_class_symbol() -> str:
+        return '' if not _class_stack else f"{_module.module_name}.{'.'.join(_class_stack)}"
 
-    def _current_class_symbol(self) -> str:
-        if not self._class_stack:
-            return ""
-        return f"{self._module.module_name}.{'.'.join(self._class_stack)}"
+    def _current_symbol() -> str:
+        parts = (*_class_stack, *_func_stack)
+        return _module.module_name if not parts else f"{_module.module_name}.{'.'.join(parts)}"
 
-    def _current_symbol(self) -> str:
-        parts = (*self._class_stack, *self._func_stack)
-        if not parts:
-            return self._module.module_name
-        return f"{self._module.module_name}.{'.'.join(parts)}"
-
-    def _mark_docstring(self, body: Sequence[ast.stmt]) -> None:
+    def _mark_docstring(body: Sequence[ast.stmt]) -> None:
         if body and _is_docstring_stmt(body[0]):
-            self._docstring_expr_ids.add(id(body[0]))
+            _docstring_expr_ids.add(id(body[0]))
 
-    def _record_template_text(self, node: ast.expr, rendered: str) -> None:
+    def _record_template_text(node: ast.expr, rendered: str) -> None:
         clauses = _normalize_template_clauses(rendered)
         if len(clauses) < _MIN_TEMPLATE_CLAUSES:
             return
-        self.template_blocks.append(
-            TemplateBlockRecord(
-                location=SourceLocation(
-                    self._module.file_path, node.lineno, self._current_symbol()
-                ),
-                clauses=clauses,
-            )
-        )
+        template_blocks.append(TemplateBlockRecord(location=SourceLocation(_module.file_path, node.lineno, _current_symbol()), clauses=clauses))
 
-    def _record_template_node(self, node: ast.expr) -> None:
-        if not self._func_stack:
+    def _record_template_node(node: ast.expr) -> None:
+        if not _func_stack:
             return
-        self._record_template_text(node, _TemplateTextRenderer.render(node))
+        _record_template_text(node, _template_text_renderer(node))
 
-    def visit_Module(self, node: ast.Module) -> None:
-        self._mark_docstring(node.body)
-        self.generic_visit(node)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._mark_docstring(node.body)
-        self._class_stack.append(node.name)
-        self.generic_visit(node)
-        self._class_stack.pop()
-
-    def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._mark_docstring(node.body)
-        is_direct_method = bool(self._class_stack) and not self._func_stack
-        is_dunder = node.name.startswith("__") and node.name.endswith("__")
-        if is_direct_method and not is_dunder:
+    def _visit_func(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        _mark_docstring(node.body)
+        is_direct_method = bool(_class_stack) and (not _func_stack)
+        is_dunder = node.name.startswith('__') and node.name.endswith('__')
+        if is_direct_method and (not is_dunder):
             norm_lines = _normalize_body_lines(node.body)
             if len(norm_lines) >= _MIN_SIBLING_BODY_LINES:
-                self.sibling_methods.append(
-                    SiblingMethodBodyRecord(
-                        location=SourceLocation(
-                            self._module.file_path,
-                            node.lineno,
-                            f"{self._current_class_symbol()}.{node.name}",
-                        ),
-                        normalized_lines=norm_lines,
-                    )
-                )
-        self._func_stack.append(node.name)
-        self.generic_visit(node)
-        self._func_stack.pop()
+                sibling_methods.append(SiblingMethodBodyRecord(location=SourceLocation(_module.file_path, node.lineno, f'{_current_class_symbol()}.{node.name}'), normalized_lines=norm_lines))
+        _func_stack.append(node.name)
+        visit_children(node, _visit)
+        _func_stack.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if id(node) in self._docstring_expr_ids:
-            return
-        self.generic_visit(node)
-
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        self._record_template_node(node)
-        # Do not descend into child Constant chunks of this JoinedStr
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if not self._func_stack:
-            return
-        text = _string_constant(node)
-        if text is None or len(text) < _MIN_TEMPLATE_RAW_LEN:
-            return
-        self._record_template_text(node, text)
+    def _visit(_node):
+        match _node:
+            case ast.Module() as node:
+                _mark_docstring(node.body)
+                visit_children(node, _visit)
+            case ast.ClassDef() as node:
+                _mark_docstring(node.body)
+                _class_stack.append(node.name)
+                visit_children(node, _visit)
+                _class_stack.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                _visit_func(node)
+            case ast.Expr() as node:
+                if id(node) in _docstring_expr_ids:
+                    return
+                visit_children(node, _visit)
+            case ast.JoinedStr() as node:
+                _record_template_node(node)
+            case ast.Constant() as node:
+                if not _func_stack:
+                    return
+                text = _string_constant(node)
+                if text is None or len(text) < _MIN_TEMPLATE_RAW_LEN:
+                    return
+                _record_template_text(node, text)
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (template_blocks, sibling_methods)
 
 
 class NearDuplicateTemplateModuleFamily(
@@ -394,50 +338,32 @@ class NearDuplicateTemplateModuleFamily(
     item_type = NearDuplicateTemplateModuleProjection
 
     @classmethod
-    def collect(
-        cls, parsed_module: ParsedModule
-    ) -> list[NearDuplicateTemplateModuleProjection]:
+    def collect(cls, parsed_module: ParsedModule) -> list[NearDuplicateTemplateModuleProjection]:
         if is_test_module_path(parsed_module.file_path):
             return []
-        collector = _TemplateModuleCollector(parsed_module)
-        collector.visit(parsed_module.module)
-        if not collector.template_blocks and not collector.sibling_methods:
-            return []
-        return [
-            NearDuplicateTemplateModuleProjection(
-                file_path=parsed_module.file_path,
-                module_name=parsed_module.module_name,
-                template_blocks=tuple(collector.template_blocks),
-                sibling_methods=tuple(collector.sibling_methods),
-            )
-        ]
+        _collector_template_blocks, _collector_sibling_methods = _template_module_collector(parsed_module.module, parsed_module)
+        return [] if not _collector_template_blocks and (not _collector_sibling_methods) else [NearDuplicateTemplateModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, template_blocks=tuple(_collector_template_blocks), sibling_methods=tuple(_collector_sibling_methods))]
 
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:
     return not in_scope_paths or file_path in in_scope_paths
 
 
-def _match_template_duplicates(
-    all_blocks: Sequence[TemplateBlockRecord],
-    in_scope_paths: frozenset[str],
-) -> tuple[list[tuple[str, tuple[SourceLocation, ...]]], set[tuple[str, str]]]:
+def _match_template_duplicates(all_blocks: Sequence[TemplateBlockRecord], in_scope_paths: frozenset[str]) -> tuple[list[tuple[str, tuple[SourceLocation, ...]]], set[tuple[str, str]]]:
     """Find in-scope template blocks sharing >= 4 structural clauses with another method/class."""
     clause_to_indices: dict[str, list[int]] = defaultdict(list)
     block_sets: list[frozenset[str]] = [frozenset(b.clauses) for b in all_blocks]
     for idx, cset in enumerate(block_sets):
         for clause in cset:
             clause_to_indices[clause].append(idx)
-
     matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
     flagged_methods: set[tuple[str, str]] = set()
-
     for idx, block in enumerate(all_blocks):
         if not _in_scope(block.location.file_path, in_scope_paths):
             continue
         owner_key = (block.location.file_path, block.location.symbol)
         if owner_key in flagged_methods:
             continue
-
         candidate_hits: dict[int, int] = defaultdict(int)
         for clause in block_sets[idx]:
             posting = clause_to_indices[clause]
@@ -446,13 +372,11 @@ def _match_template_duplicates(
             for other_idx in posting:
                 if other_idx != idx:
                     candidate_hits[other_idx] += 1
-
         best_peers: list[tuple[int, float, int, tuple[str, ...]]] = []
         for other_idx, raw_shared in candidate_hits.items():
             if raw_shared < _MIN_SHARED_CLAUSES:
                 continue
-            other = all_blocks[other_idx]
-            if other.location.symbol == block.location.symbol:
+            if all_blocks[other_idx].location.symbol == block.location.symbol:
                 continue
             shared = block_sets[idx] & block_sets[other_idx]
             shared_count = len(shared)
@@ -462,59 +386,37 @@ def _match_template_duplicates(
             if containment < _MIN_TEMPLATE_CONTAINMENT and shared_count < _STRONG_SHARED_CLAUSES:
                 continue
             best_peers.append((shared_count, containment, other_idx, tuple(sorted(shared))))
-
         if not best_peers:
             continue
         best_peers.sort(key=lambda item: (-item[0], -item[1], all_blocks[item[2]].location.symbol))
         top_shared, top_containment, top_idx, shared_clauses = best_peers[0]
         top_peer = all_blocks[top_idx]
-        peer_names = ", ".join(
-            f"`{all_blocks[p_idx].location.symbol}`" for _, _, p_idx, _ in best_peers[:3]
-        )
-        sample = "; ".join(shared_clauses[:2])
+        peer_names = ', '.join((f'`{all_blocks[p_idx].location.symbol}`' for _, _, p_idx, _ in best_peers[:3]))
+        sample = '; '.join(shared_clauses[:2])
         if len(sample) > 110:
-            sample = sample[:107] + "..."
-        summary = (
-            f"`{block.location.symbol}` duplicates a multi-clause template block with "
-            f"{peer_names} ({top_shared} shared structural clause(s), "
-            f"{top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized "
-            "template helper onto the shared owner/renderer and call it everywhere."
-        )
-        evidence = (block.location, top_peer.location)
-        matches.append((summary, evidence))
+            sample = sample[:107] + '...'
+        matches.append((f'`{block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_shared} shared structural clause(s), {top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (block.location, top_peer.location)))
         flagged_methods.add(owner_key)
+    return (matches, flagged_methods)
 
-    return matches, flagged_methods
 
-
-def _match_sibling_body_duplicates(
-    class_index: CompactClassFamilyIndex,
-    all_methods: Sequence[SiblingMethodBodyRecord],
-    in_scope_paths: frozenset[str],
-    already_flagged: set[tuple[str, str]],
-) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+def _match_sibling_body_duplicates(class_index: CompactClassFamilyIndex, all_methods: Sequence[SiblingMethodBodyRecord], in_scope_paths: frozenset[str], already_flagged: set[tuple[str, str]]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
     """Find concrete siblings under one repo base duplicating the same method body."""
     by_base_and_name: dict[tuple[str, str], list[SiblingMethodBodyRecord]] = defaultdict(list)
     for rec in all_methods:
         class_symbol, method_name = rec.owner_and_method
         for anc_sym in class_index.ancestor_symbols(class_symbol):
             if anc_sym in class_index.classes_by_symbol:
-                by_base_and_name[(anc_sym, method_name)].append(rec)
-
+                by_base_and_name[anc_sym, method_name].append(rec)
     matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
     seen_method_keys: set[tuple[str, str]] = set(already_flagged)
-
-    for (base_sym, method_name), recs in sorted(
-        by_base_and_name.items(), key=lambda item: (len(item[1]), item[0])
-    ):
+    for (base_sym, method_name), recs in sorted(by_base_and_name.items(), key=lambda item: (len(item[1]), item[0])):
         if len(recs) < 2 or len(recs) > _MAX_SIBLING_PAIR_SCAN:
             continue
-        if in_scope_paths and not any(
-            rec.location.file_path in in_scope_paths for rec in recs
-        ):
+        if in_scope_paths and (not any((rec.location.file_path in in_scope_paths for rec in recs))):
             continue
         base_cls = class_index.classes_by_symbol.get(base_sym)
-        base_label = base_cls.simple_name if base_cls else base_sym.rsplit(".", 1)[-1]
+        base_label = base_cls.simple_name if base_cls else base_sym.rsplit('.', 1)[-1]
         line_sets = [frozenset(r.normalized_lines) for r in recs]
         line_lens = [len(s) for s in line_sets]
         for idx, rec in enumerate(recs):
@@ -535,9 +437,7 @@ def _match_sibling_body_duplicates(
                 other_len = line_lens[other_idx]
                 if other_len == 0:
                     continue
-                min_len = rec_len if rec_len < other_len else other_len
-                max_len = other_len if rec_len < other_len else rec_len
-                if min_len < _MIN_SIBLING_BODY_JACCARD * max_len:
+                if (rec_len if rec_len < other_len else other_len) < _MIN_SIBLING_BODY_JACCARD * (other_len if rec_len < other_len else rec_len):
                     continue
                 union_len = len(line_sets[idx] | line_sets[other_idx])
                 if union_len == 0:
@@ -549,15 +449,9 @@ def _match_sibling_body_duplicates(
                 continue
             peer_scores.sort(key=lambda item: (-item[0], item[1].location.symbol))
             best_jaccard, best_peer = peer_scores[0]
-            summary = (
-                f"`{rec.location.symbol}` duplicates sibling method `{best_peer.location.symbol}` "
-                f"under `{base_label}` ({best_jaccard:.0%} normalized body overlap across "
-                f"{len(rec.normalized_lines)} line(s)): hoist `{method_name}` onto `{base_label}` "
-                "and parameterize only the per-subclass difference."
-            )
+            summary = f'`{rec.location.symbol}` duplicates sibling method `{best_peer.location.symbol}` under `{base_label}` ({best_jaccard:.0%} normalized body overlap across {len(rec.normalized_lines)} line(s)): hoist `{method_name}` onto `{base_label}` and parameterize only the per-subclass difference.'
             matches.append((summary, (rec.location, best_peer.location)))
             seen_method_keys.add(mkey)
-
     return matches
 
 
@@ -609,82 +503,34 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
             for summary, evidence in (*template_matches, *sibling_matches)
         ]
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        projections = NearDuplicateTemplateModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, projections, frozenset())
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._build_all(CompactClassFamilyIndex.require(context), NearDuplicateTemplateModuleFamily.modules_in(projections_by_family), frozenset())
 
     @classmethod
-    def focused_prewarm_plan(
-        cls,
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-    ) -> tuple[ParsedModuleSet, tuple[type[NearDuplicateTemplateModuleFamily], ...]] | None:
-        in_scope = tuple(
-            module
-            for module in modules.modules
-            if includes_path(module.path) and not is_test_module_path(module.file_path)
-        )
-        if not in_scope:
-            return None
-        return (ParsedModuleSet.of(in_scope), (NearDuplicateTemplateModuleFamily,))
+    def focused_prewarm_plan(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> tuple[ParsedModuleSet, tuple[type[NearDuplicateTemplateModuleFamily], ...]] | None:
+        in_scope = tuple((module for module in modules.modules if includes_path(module.path) and (not is_test_module_path(module.file_path))))
+        return None if not in_scope else (ParsedModuleSet.of(in_scope), (NearDuplicateTemplateModuleFamily,))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_modules = tuple(
-            module
-            for module in modules.modules
-            if includes_path(module.path) and not is_test_module_path(module.file_path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        in_scope_modules = tuple((module for module in modules.modules if includes_path(module.path) and (not is_test_module_path(module.file_path))))
         if not in_scope_modules:
             return []
-        in_scope_paths = frozenset(module.file_path for module in in_scope_modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            in_scope_modules,
-            NearDuplicateTemplateModuleFamily,
-        )
-        in_scope_projections = tuple(
-            projection
-            for module in in_scope_modules
-            for projection in collect_family_items(
-                module, NearDuplicateTemplateModuleFamily
-            )
-        )
-        has_in_scope_blocks = any(
-            projection.template_blocks for projection in in_scope_projections
-        )
-        in_scope_methods = tuple(
-            method
-            for projection in in_scope_projections
-            for method in projection.sibling_methods
-        )
-        if not has_in_scope_blocks and not in_scope_methods:
+        in_scope_paths = frozenset((module.file_path for module in in_scope_modules))
+        CollectedFamilyCacheContext.preload_family_batches(in_scope_modules, NearDuplicateTemplateModuleFamily)
+        in_scope_projections = tuple((projection for module in in_scope_modules for projection in collect_family_items(module, NearDuplicateTemplateModuleFamily)))
+        has_in_scope_blocks = any((projection.template_blocks for projection in in_scope_projections))
+        in_scope_methods = tuple((method for projection in in_scope_projections for method in projection.sibling_methods))
+        if not has_in_scope_blocks and (not in_scope_methods):
             return []
-
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         needed_peer_paths: set[str] = set()
         if has_in_scope_blocks:
             for module in modules.modules:
-                if (
-                    module.file_path in in_scope_paths
-                    or is_test_module_path(module.file_path)
-                ):
+                if module.file_path in in_scope_paths or is_test_module_path(module.file_path):
                     continue
                 src = module.source
                 if len(src) >= _MIN_TEMPLATE_RAW_LEN and ('"' in src or "'" in src):
                     needed_peer_paths.add(module.file_path)
-
         if in_scope_methods:
             wanted_methods_by_anc: dict[str, set[str]] = defaultdict(set)
             for rec in in_scope_methods:
@@ -705,24 +551,10 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
                     if not wanted_methods.isdisjoint(desc_cls.method_names):
                         needed_peer_paths.add(peer_path)
                         visited_peer_paths.add(peer_path)
-
-        peer_modules = tuple(
-            module
-            for module in modules.modules
-            if module.file_path in needed_peer_paths
-        )
+        peer_modules = tuple((module for module in modules.modules if module.file_path in needed_peer_paths))
         if peer_modules:
-            CollectedFamilyCacheContext.preload_family_batches(
-                peer_modules,
-                NearDuplicateTemplateModuleFamily,
-            )
-            peer_projections = tuple(
-                projection
-                for module in peer_modules
-                for projection in collect_family_items(
-                    module, NearDuplicateTemplateModuleFamily
-                )
-            )
+            CollectedFamilyCacheContext.preload_family_batches(peer_modules, NearDuplicateTemplateModuleFamily)
+            peer_projections = tuple((projection for module in peer_modules for projection in collect_family_items(module, NearDuplicateTemplateModuleFamily)))
             all_projections = (*in_scope_projections, *peer_projections)
         else:
             all_projections = in_scope_projections

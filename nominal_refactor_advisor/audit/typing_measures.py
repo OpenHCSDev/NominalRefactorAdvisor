@@ -1,6 +1,7 @@
 """Measures read through the module's own typing bindings: raw string subscripts, written
 ``typing.Any`` and names imported only for the type checker."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import typing
@@ -13,11 +14,7 @@ from metaclass_registry.mro_dispatch import MroDispatch, handles
 
 from nominal_refactor_advisor.audit.measures import Headline, WholeModule
 from nominal_refactor_advisor.audit.project import Project
-from nominal_refactor_advisor.audit.gate import (
-    LocatedSource,
-    OccurrenceMeasure,
-    PerFileMeasure,
-)
+from nominal_refactor_advisor.audit.gate import LocatedSource, OccurrenceMeasure, PerFileMeasure
 
 class Untyped:
     """What a name stands for when it is bound to no typing declaration; TypingImports.declares
@@ -107,11 +104,7 @@ class TypingImports(MroDispatch):
         imports = cls(set(tree.body))
         for node in ast.walk(tree):
             imports.dispatch_sync(node)
-        if "*" in imports.values:
-            return {}  # A star import can replace any otherwise known binding.
-        return {
-            name: value for name, value in imports.values.items() if name not in imports.shadowed
-        }
+        return {} if '*' in imports.values else {name: value for name, value in imports.values.items() if name not in imports.shadowed}
 
     @classmethod
     def at_any_depth(cls, tree: ast.Module) -> dict[str, object]:
@@ -186,12 +179,7 @@ class StringSubscript(WholeModule, OccurrenceMeasure, Headline):
         return len(cls.module_lines(module))
 
 
-class AnyReference(TypingReference):
-    """A reference AnyName asks one question of: does it resolve to ``typing.Any``."""
-
-    @property
-    def is_any(self) -> bool:
-        return self.value is typing.Any
+AnyReference = declare_member('AnyReference', (TypingReference,), is_any=property(lambda self: self.value is typing.Any))
 
 
 class AnyInTypeExpression(MroDispatch):
@@ -226,11 +214,9 @@ class AnyInTypeExpression(MroDispatch):
     @handles(ast.Subscript)
     def parameterised(self, node: ast.Subscript) -> None:
         origin = self.resolved(node.value)
-        members = [node.slice]
-        if origin is typing.Literal:
-            members = []  # Literal members are values, not types.
+        members = [] if origin is typing.Literal else [node.slice]
         if origin is Annotated:
-            match node.slice:  # The rest is metadata.
+            match node.slice:
                 case ast.Tuple(elts=[declared, *_]):
                     members = [declared]
         for member in members:
@@ -257,13 +243,7 @@ class AnyInTypeExpression(MroDispatch):
         self.dispatch_sync(quoted.body)
 
 
-@dataclass(frozen=True)
-class AnyUse:
-    """One written ``typing.Any`` and the declaration or reference owning it."""
-
-    line: int
-    site: str
-    owner: str
+AnyUse = declare_record('AnyUse', [('line', 'int'), ('site', 'str'), ('owner', 'str')])
 
 
 class DeclaredTypeSites(MroDispatch):
@@ -333,9 +313,8 @@ class DeclaredTypeSites(MroDispatch):
     @handles(ast.AnnAssign)
     def annotated(self, node: ast.AnnAssign, scope: Enclosing) -> None:
         self.declare(self.assignment_site(scope), node.annotation, scope)
-        alias = AnyInTypeExpression(self.imports, quoted=True).resolved(node.annotation)
-        if alias is typing.TypeAlias:
-            self.declare("alias", node.value, scope)
+        if AnyInTypeExpression(self.imports, quoted=True).resolved(node.annotation) is typing.TypeAlias:
+            self.declare('alias', node.value, scope)
 
     @handles(ast.Assign)
     def alias(self, node: ast.Assign, scope: Enclosing) -> None:

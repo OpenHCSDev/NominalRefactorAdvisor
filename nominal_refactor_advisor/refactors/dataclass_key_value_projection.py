@@ -1,51 +1,21 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    FunctionReturnProjectionTarget,
-    ReturnKeyValueSequenceProjectionTarget,
-    from_function_location,
-    from_return_node,
-    return_key_value_sequence_projection_target_authority_field_value,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityMappingRecipeBuilder,
-    DataclassKeyValueElementRunProjection,
-    DataclassPayloadAuthorityTarget,
-    DataclassProjectionBoundary,
-    DataclassesModuleReference,
-    SourceDerivedDataclassProjection,
-    SourceDerivedDataclassProjectionOperation,
-    SourceDerivedDataclassProjectionRecipeParts,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ReturnKeyValueSequenceProjectionTarget, from_function_location, from_return_node, return_key_value_sequence_projection_target_authority_field_value
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassKeyValueElementRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextReplacement,
-    SourceTextSpan,
-)
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 
-@dataclass(frozen=True)
-class DataclassKeyValueSequenceProjectionCandidate:
-    """One exhaustive return-pair projection proved against a dataclass."""
-
-    projection: ReturnKeyValueSequenceProjectionTarget
-    element_run: DataclassKeyValueElementRunProjection
-    dataclasses_reference: DataclassesModuleReference
-    source_replacement: SourceTextReplacement
+DataclassKeyValueSequenceProjectionCandidate = declare_record('DataclassKeyValueSequenceProjectionCandidate', [('projection', 'ReturnKeyValueSequenceProjectionTarget'), ('element_run', 'DataclassKeyValueElementRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
 
 
 @dataclass(frozen=True)
@@ -105,143 +75,59 @@ class DataclassKeyValueSequenceProjectionDerivation(
         )
 
     @classmethod
-    def candidate_from_return(
-        cls,
-        context: CodemodSelectorContext,
-        boundary: DataclassProjectionBoundary,
-        return_node: ast.Return,
-    ) -> DataclassKeyValueSequenceProjectionCandidate | None:
-        projection = from_return_node(
-            boundary.function,
-            return_node,
-            boundary.authority.field_names,
-        )
+    def candidate_from_return(cls, context: CodemodSelectorContext, boundary: DataclassProjectionBoundary, return_node: ast.Return) -> DataclassKeyValueSequenceProjectionCandidate | None:
+        projection = from_return_node(boundary.function, return_node, boundary.authority.field_names)
         if projection is None:
             return None
-        element_run = DataclassKeyValueElementRunProjection.from_targets(
-            boundary.authority,
-            projection,
-        )
-        dataclasses_reference = DataclassesModuleReference.from_projection(
-            context,
-            projection,
-        )
-        if (
-            element_run is None
-            or dataclasses_reference is None
-            or not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)
-        ):
+        element_run = DataclassKeyValueElementRunProjection.from_targets(boundary.authority, projection)
+        dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
+        if element_run is None or dataclasses_reference is None or (not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)):
             return None
-        source_replacement = cls._key_value_replacement(
-            context,
-            boundary.authority,
-            projection,
-            element_run,
-            dataclasses_reference,
-        )
-        if source_replacement is None:
-            return None
-        return DataclassKeyValueSequenceProjectionCandidate(
-            projection=projection,
-            element_run=element_run,
-            dataclasses_reference=dataclasses_reference,
-            source_replacement=source_replacement,
-        )
+        source_replacement = cls._key_value_replacement(context, boundary.authority, projection, element_run, dataclasses_reference)
+        return None if source_replacement is None else DataclassKeyValueSequenceProjectionCandidate(projection=projection, element_run=element_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
 
     @staticmethod
-    def _key_value_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnKeyValueSequenceProjectionTarget,
-        element_run: DataclassKeyValueElementRunProjection,
-        dataclasses_reference: DataclassesModuleReference,
-    ) -> SourceTextReplacement | None:
+    def _key_value_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ReturnKeyValueSequenceProjectionTarget, element_run: DataclassKeyValueElementRunProjection, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         first_offsets = geometry.node_offsets(element_run.first_element_node)
         last_offsets = geometry.node_offsets(element_run.last_element_node)
         sequence_offsets = geometry.node_offsets(projection.sequence_node)
         owner_source = geometry.segment_for_node(element_run.instance.owner_node)
-        if first_offsets is None or last_offsets is None:
+        if first_offsets is None or last_offsets is None or sequence_offsets is None or (owner_source is None):
             return None
-        if sequence_offsets is None or owner_source is None:
-            return None
-        replacement_span = SourceTextSpan(
-            start_offset=first_offsets[0],
-            end_offset=last_offsets[1],
-        )
+        replacement_span = SourceTextSpan(start_offset=first_offsets[0], end_offset=last_offsets[1])
         if replacement_span.contains_comment(source):
             return None
-        has_trailing_comma = (
-            source[last_offsets[1] : sequence_offsets[1]].lstrip().startswith(",")
-        )
-        indentation = " " * element_run.first_element_node.col_offset
-        continuation_indentation = f"{indentation}    "
-        nested_indentation = f"{continuation_indentation}    "
-        value_indentation = f"{nested_indentation}    "
-        replacement_source = (
-            "*(\n"
-            f"{continuation_indentation}(\n"
-            f"{nested_indentation}field.name,\n"
-            f"{nested_indentation}getattr(\n"
-            f"{value_indentation}{owner_source},\n"
-            f"{value_indentation}field.name,\n"
-            f"{nested_indentation})\n"
-            f"{continuation_indentation})\n"
-            f"{continuation_indentation}for field in "
-            f"{dataclasses_reference.expression}.fields(\n"
-            f"{nested_indentation}{authority.name}\n"
-            f"{continuation_indentation})\n"
-            f"{indentation})"
-            f"{'' if has_trailing_comma else ','}"
-        )
-        return replacement_span.replacement(source, replacement_source)
+        has_trailing_comma = source[last_offsets[1]:sequence_offsets[1]].lstrip().startswith(',')
+        indentation = ' ' * element_run.first_element_node.col_offset
+        continuation_indentation = f'{indentation}    '
+        nested_indentation = f'{continuation_indentation}    '
+        value_indentation = f'{nested_indentation}    '
+        return replacement_span.replacement(source, f"*(\n{continuation_indentation}(\n{nested_indentation}field.name,\n{nested_indentation}getattr(\n{value_indentation}{owner_source},\n{value_indentation}field.name,\n{nested_indentation})\n{continuation_indentation})\n{continuation_indentation}for field in {dataclasses_reference.expression}.fields(\n{nested_indentation}{authority.name}\n{continuation_indentation})\n{indentation}){('' if has_trailing_comma else ',')}")
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeriveDataclassKeyValueSequenceProjectionOperation(
-    SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget]
-):
-    """Derive one exhaustive return-pair sequence from a dataclass authority."""
-
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceDerivedDataclassProjection[ReturnKeyValueSequenceProjectionTarget]:
-        return DataclassKeyValueSequenceProjectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+DeriveDataclassKeyValueSequenceProjectionOperation = declare_record('DeriveDataclassKeyValueSequenceProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassKeyValueSequenceProjectionDerivation})
 
 
 @dataclass(frozen=True, kw_only=True)
 class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
     DataclassAuthorityMappingRecipeBuilder[
         ReturnKeyValueSequenceProjectionTarget,
-        SourceDerivedDataclassProjectionRecipeParts[
-            ReturnKeyValueSequenceProjectionTarget
-        ],
+        SourceDerivedDataclassProjectionRecipeParts[ReturnKeyValueSequenceProjectionTarget],
     ],
     DataclassPayloadProjectionConcept,
 ):
     """Derive returned ``("field", value)`` items from a dataclass authority."""
 
     finding: RefactorFinding
-
-    def rejection_reason(self) -> str:
-        if not isinstance(self.finding.metrics, MappingMetrics):
-            return "dataclass key/value sequence projection requires mapping metrics"
-        if self.parts is not None:
-            return (
-                "dataclass key/value sequence projection has an executable "
-                "instance-field recipe"
-            )
-        return (
-            "dataclass key/value sequence projection requires one contiguous, "
-            "exhaustive, declaration-ordered run of direct pair values read from "
-            "a nominally typed authority instance"
-        )
+    projection_label = "dataclass key/value sequence projection"
+    executable_recipe_label = "executable instance-field recipe"
+    rejection_requirement = (
+        "one contiguous, exhaustive, declaration-ordered run of direct pair values "
+        "read from a nominally typed authority instance"
+    )
+    operation_cls = DeriveDataclassKeyValueSequenceProjectionOperation
 
     def projection_shape_is_applicable(
         self,
@@ -279,26 +165,4 @@ class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
             function_qualname=seed.projection.subject_symbol,
             line=seed.projection.line,
             field_names=self.finding.metrics.plan_field_names,
-        )
-
-    def recipe_parts(
-        self,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: ReturnKeyValueSequenceProjectionTarget,
-    ) -> (
-        SourceDerivedDataclassProjectionRecipeParts[
-            ReturnKeyValueSequenceProjectionTarget
-        ]
-        | None
-    ):
-        operation = DeriveDataclassKeyValueSequenceProjectionOperation(
-            target=SourceRewriteTarget(target_id=authority.target_id),
-            projection_target=SourceRewriteTarget(
-                target_id=projection.target.target_id
-            ),
-        )
-        return SourceDerivedDataclassProjectionRecipeParts.from_proven_operation(
-            self,
-            authority=authority,
-            operation=operation,
         )

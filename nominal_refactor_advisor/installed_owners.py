@@ -26,6 +26,7 @@ with the digest of the source that judged them.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import hashlib
@@ -43,11 +44,7 @@ from nominal_refactor_advisor.cache_paths import AdvisorCacheLayout
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.owner_candidates import (
-    OwnerCandidate,
-    OwnerCost,
-    OwnerReceiptKind,
-)
+from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.receipts import Receipt
@@ -118,26 +115,14 @@ def _allocates_per_class_mapping(func: ast.FunctionDef | ast.AsyncFunctionDef) -
 def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
     """True when a registering metaclass is a reusable per-family owner rather than
     a closed domain metaclass writing into a single hardcoded global registry."""
-
     if not _has_only_framework_bases(node, _FRAMEWORK_METACLASS_BASES):
         return False
     for stmt in node.body:
         match stmt:
-            case ast.FunctionDef(
-                name="__new__" | "__init__",
-                args=ast.arguments(kwarg=ast.arg()),
-            ) | ast.AsyncFunctionDef(
-                name="__new__" | "__init__",
-                args=ast.arguments(kwarg=ast.arg()),
-            ):
+            case ast.FunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())):
                 return True
-            case ast.FunctionDef(name="__new__" | "__init__", args=args) | ast.AsyncFunctionDef(
-                name="__new__" | "__init__", args=args
-            ):
-                pos_count = len(args.posonlyargs) + len(args.args)
-                if pos_count > 4 or args.kwonlyargs:
-                    return True
-                if _allocates_per_class_mapping(stmt):
+            case ast.FunctionDef(name='__new__' | '__init__', args=args) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=args):
+                if len(args.posonlyargs) + len(args.args) > 4 or args.kwonlyargs or _allocates_per_class_mapping(stmt):
                     return True
     return False
 
@@ -155,30 +140,19 @@ def _has_class_or_static_decorator(func: ast.FunctionDef | ast.AsyncFunctionDef)
 def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
     """True when an `__init_subclass__` base is a reusable per-family registration
     owner rather than a closed domain family storing all subclasses in one shared dict."""
-
     if not _has_only_framework_bases(node, _FRAMEWORK_CLASS_BASES):
         return False
     hook: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     for stmt in node.body:
         match stmt:
-            case ast.FunctionDef(name="__init_subclass__") | ast.AsyncFunctionDef(
-                name="__init_subclass__"
-            ):
+            case ast.FunctionDef(name='__init_subclass__') | ast.AsyncFunctionDef(name='__init_subclass__'):
                 hook = stmt
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if (
-                not (name.startswith("__") and name.endswith("__"))
-                and not _has_class_or_static_decorator(stmt)
-            ):
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if not (name.startswith('__') and name.endswith('__')) and (not _has_class_or_static_decorator(stmt)):
                 return False
     if hook is None:
         return False
     args = hook.args
-    extra_pos = max(len(args.posonlyargs) + len(args.args) - 1, 0)
-    if extra_pos > len(args.defaults):
-        return False
-    if any(default is None for default in args.kw_defaults):
-        return False
-    return _allocates_per_class_mapping(hook)
+    return False if max(len(args.posonlyargs) + len(args.args) - 1, 0) > len(args.defaults) or any((default is None for default in args.kw_defaults)) else _allocates_per_class_mapping(hook)
 
 
 class RegistrationRole(AttributedStrEnum):
@@ -254,70 +228,20 @@ class OwnerPackagesDeclaration:
     @cache
     def read(pyproject: Path, modified_ns: int, size: int) -> OwnerPackagesDeclaration:
         """The declaration in one version of the file; a rewrite is read again."""
-
-        del modified_ns, size
         content = pyproject.read_bytes()
         match tomllib.loads(content.decode()):
-            case {"tool": {"nominal-refactor-advisor": {"owner-packages": list(names)}}}:
-                return DeclaredOwnerPackages(
-                    tuple(sorted({str(name) for name in names})),
-                    str(pyproject),
-                    hashlib.sha256(content).hexdigest(),
-                )
+            case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}:
+                return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
 
 
-@dataclass(frozen=True)
-class DeclaredOwnerPackages(OwnerPackagesDeclaration):
-    """Owner packages a pyproject declares, recorded with the file's sha256 so a
-    changed declaration is a different premise."""
-
-    pyproject: str = ""
-    digest: str = ""
-
-    @property
-    def premise(self) -> str:
-        return (
-            f"owner-packages {list(self.packages)} declared in "
-            f"{self.pyproject} (sha256 {self.digest[:12]})"
-        )
+DeclaredOwnerPackages = declare_record('DeclaredOwnerPackages', [('pyproject', 'str', ''), ('digest', 'str', '')], _bases=(OwnerPackagesDeclaration,), namespace={'premise': property(lambda self: f'owner-packages {list(self.packages)} declared in {self.pyproject} (sha256 {self.digest[:12]})')})
 
 
-@dataclass(frozen=True)
-class InstalledRegistrationOwner:
-    """One installed class that registers its family's classes, with its receipt."""
-
-    distribution: str
-    version: str
-    record_digest: str
-    symbol: str
-    file_path: str
-    line: int
-    role: RegistrationRole
-
-    @property
-    def receipt(self) -> str:
-        return (
-            f"`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 "
-            f"{self.record_digest[:12]}) {self.role.receipt_text}, read from "
-            f"{self.file_path}:{self.line}"
-        )
+InstalledRegistrationOwner = declare_record('InstalledRegistrationOwner', [('distribution', 'str'), ('version', 'str'), ('record_digest', 'str'), ('symbol', 'str'), ('file_path', 'str'), ('line', 'int'), ('role', 'RegistrationRole')], namespace={'receipt': property(lambda self: f'`{self.symbol}` ({self.distribution} {self.version}, RECORD sha256 {self.record_digest[:12]}) {self.role.receipt_text}, read from {self.file_path}:{self.line}')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class InstalledOwner(OwnerCandidate):
-    """An installed class that already registers its family, as the owner a
-    hand-rolled registration would inherit or compose instead (#71). It is
-    ranked with the same receipts and softmax as every other owner candidate."""
-
-    installed: InstalledRegistrationOwner
-
-    @property
-    def subject(self) -> tuple[str, ...]:
-        return (self.installed.symbol,)
-
-    def describe(self) -> str:
-        return f"inherit or compose installed {self.installed.receipt}"
+InstalledOwner = declare_record('InstalledOwner', [('installed', 'InstalledRegistrationOwner')], _bases=(OwnerCandidate,), kw_only=True, namespace={'subject': property(lambda self: (self.installed.symbol,)), 'describe': lambda self: f'inherit or compose installed {self.installed.receipt}'})
 
 
 @dataclass(frozen=True)

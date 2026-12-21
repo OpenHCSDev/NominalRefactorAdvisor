@@ -7,6 +7,7 @@ module reads those records for the declarations a query names in the primary rep
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterable, Sequence
@@ -54,23 +55,15 @@ class ForeignTarget:
         )
 
     @classmethod
-    def for_class(
-        cls,
-        index: RepositoryQueryIndex,
-        class_fqn: str,
-        member: str = "",
-    ) -> ForeignTarget:
-        family = frozenset(
-            (class_fqn, *(sub.fqn for sub in index.all_subclasses(class_fqn)))
-        )
-        return cls(class_fqn, member, family_fqns=family)
+    def for_class(cls, index: RepositoryQueryIndex, class_fqn: str, member: str='') -> ForeignTarget:
+        return cls(class_fqn, member, family_fqns=frozenset((class_fqn, *(sub.fqn for sub in index.all_subclasses(class_fqn)))))
 
     @classmethod
     def resolve(cls, index: RepositoryQueryIndex, token: str) -> ForeignTarget | None:
         classes = index.find_classes(token)
         if len(classes) == 1:
             return cls.for_class(index, classes[0].fqn)
-        head, sep, member = token.rpartition(".")
+        head, sep, member = token.rpartition('.')
         if sep and head:
             owners = index.find_classes(head)
             if len(owners) == 1:
@@ -78,10 +71,8 @@ class ForeignTarget:
         symbols = index.find_symbols(token)
         if len(symbols) == 1:
             sym_fqn = symbols[0].fqn
-            owner_fqn, sym_sep, sym_member = sym_fqn.rpartition(".")
-            if sym_sep and owner_fqn in index.classes_by_fqn:
-                return cls.for_class(index, owner_fqn, sym_member)
-            return cls(sym_fqn, "")
+            owner_fqn, sym_sep, sym_member = sym_fqn.rpartition('.')
+            return cls.for_class(index, owner_fqn, sym_member) if sym_sep and owner_fqn in index.classes_by_fqn else cls(sym_fqn, '')
         return None
 
     @property
@@ -102,15 +93,7 @@ class ForeignTarget:
 
     def names_family_member(self, foreign_fqn: str) -> bool:
         """Whether `foreign_fqn` names this class or any primary-repo subclass (exact or re-exported)."""
-
-        if foreign_fqn in self.family_fqns or foreign_fqn == self.declaration_fqn:
-            return True
-        if "." not in foreign_fqn:
-            return False
-        return (
-            foreign_fqn.split(".", 1)[0],
-            foreign_fqn.rsplit(".", 1)[-1],
-        ) in self._family_pkg_names
+        return True if foreign_fqn in self.family_fqns or foreign_fqn == self.declaration_fqn else False if '.' not in foreign_fqn else (foreign_fqn.split('.', 1)[0], foreign_fqn.rsplit('.', 1)[-1]) in self._family_pkg_names
 
     def names_target(self, foreign_fqn: str) -> bool:
         if not self.member:
@@ -119,16 +102,7 @@ class ForeignTarget:
         return bool(sep) and member == self.member and self.names_family_member(owner)
 
 
-@dataclass(frozen=True)
-class SiblingUse(CallSiteRow):
-    """One use of a primary-repo declaration inside a sibling repository."""
-
-    repo: str
-    target: str
-    kind: str
-
-    def line_text(self) -> str:
-        return f"    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}"
+SiblingUse = declare_record('SiblingUse', [('repo', 'str'), ('target', 'str'), ('kind', 'str')], _bases=(CallSiteRow,), namespace={'line_text': lambda self: f'    [{self.kind}] {self.repo}:{self.location}  in {self.scope}  :: {self.expr}'})
 
 
 def sibling_uses_repo(sibling: RepositoryQueryIndex) -> str:
@@ -136,19 +110,11 @@ def sibling_uses_repo(sibling: RepositoryQueryIndex) -> str:
 
 
 def sibling_uses_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]:
-    rows = [
-        *_sibling_uses_subclass_rows(sibling, targets),
-        *_sibling_uses_reference_rows(sibling, targets),
-        *_sibling_uses_typed_receiver_rows(sibling, targets),
-        *_sibling_uses_super_call_rows(sibling, targets),
-        *_sibling_uses_keyword_rows(sibling, targets),
-    ]
-    return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
+    return tuple(sorted(set([*_sibling_uses_subclass_rows(sibling, targets), *_sibling_uses_reference_rows(sibling, targets), *_sibling_uses_typed_receiver_rows(sibling, targets), *_sibling_uses_super_call_rows(sibling, targets), *_sibling_uses_keyword_rows(sibling, targets)]), key=lambda row: (row.target, row.location, row.kind)))
 
 
 def sibling_uses_untyped_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> tuple[SiblingUse, ...]:
-    rows = list(_sibling_uses_untyped_receiver_rows(sibling, targets))
-    return tuple(sorted(set(rows), key=lambda row: (row.target, row.location, row.kind)))
+    return tuple(sorted(set(list(_sibling_uses_untyped_receiver_rows(sibling, targets))), key=lambda row: (row.target, row.location, row.kind)))
 
 
 def _sibling_uses_row(sibling: RepositoryQueryIndex, *, location: str, target: ForeignTarget, kind: str, scope: str, expr: str) -> SiblingUse:
@@ -343,21 +309,12 @@ def with_sibling_uses(
     return result.extended(lines, **extra_payload)
 
 
-def with_sibling_field_uses(
-    result: QueryResult,
-    index: RepositoryQueryIndex,
-    siblings: Sequence[RepositoryQueryIndex],
-    field_names: Sequence[str],
-    *,
-    receiver: str = "",
-) -> QueryResult:
+def with_sibling_field_uses(result: QueryResult, index: RepositoryQueryIndex, siblings: Sequence[RepositoryQueryIndex], field_names: Sequence[str], *, receiver: str='') -> QueryResult:
     """Append each sibling repository's reads/writes of `field_names` (optionally scoped to `receiver`)."""
-
     if not siblings:
         return result
     if receiver:
-        tokens = tuple(f"{receiver}.{field_name}" for field_name in field_names)
-        return with_sibling_uses(result, index, siblings, tokens)
+        return with_sibling_uses(result, index, siblings, tuple((f'{receiver}.{field_name}' for field_name in field_names)))
     lines: list[str] = []
     payload: list[dict[str, object]] = []
     untyped_payload: list[dict[str, object]] = []
@@ -366,54 +323,30 @@ def with_sibling_field_uses(
         typed_uses: list[SiblingUse] = []
         untyped_uses: list[SiblingUse] = []
         for field_name in field_names:
-            for src_path, line, scope, mode, owner_hint, _depth, recv in (
-                sibling.accesses_by_name(UseAccess).get(field_name, ())
-            ):
-                use = SiblingUse(
-                    location=f"{sibling.relpath(src_path)}:{line}",
-                    repo=sibling.root.name,
-                    target=field_name,
-                    kind=f"{'typed' if recv else 'untyped'} {mode}",
-                    scope=scope,
-                    expr=f"{owner_hint}.{field_name}" + (f"  [{recv}]" if recv else ""),
-                )
+            for src_path, line, scope, mode, owner_hint, _depth, recv in sibling.accesses_by_name(UseAccess).get(field_name, ()):
+                use = SiblingUse(location=f'{sibling.relpath(src_path)}:{line}', repo=sibling.root.name, target=field_name, kind=f"{('typed' if recv else 'untyped')} {mode}", scope=scope, expr=f'{owner_hint}.{field_name}' + (f'  [{recv}]' if recv else ''))
                 if recv:
                     typed_uses.append(use)
                 else:
                     untyped_uses.append(use)
-        typed_sorted = tuple(
-            sorted(set(typed_uses), key=lambda row: (row.target, row.location, row.kind))
-        )
-        untyped_sorted = tuple(
-            sorted(set(untyped_uses), key=lambda row: (row.target, row.location, row.kind))
-        )
-        lines.append("")
-        untyped_note = (
-            f"; untyped name-only: {len(untyped_sorted)}" if untyped_sorted else ""
-        )
-        lines.append(
-            f"SIBLING FIELD USES in {sibling.root} ({len(typed_sorted)} typed{untyped_note}) of "
-            f"{', '.join(field_names)}:"
-        )
-        lines.extend(use.line_text() for use in typed_sorted[:preview_cap])
+        typed_sorted = tuple(sorted(set(typed_uses), key=lambda row: (row.target, row.location, row.kind)))
+        untyped_sorted = tuple(sorted(set(untyped_uses), key=lambda row: (row.target, row.location, row.kind)))
+        lines.append('')
+        untyped_note = f'; untyped name-only: {len(untyped_sorted)}' if untyped_sorted else ''
+        lines.append(f"SIBLING FIELD USES in {sibling.root} ({len(typed_sorted)} typed{untyped_note}) of {', '.join(field_names)}:")
+        lines.extend((use.line_text() for use in typed_sorted[:preview_cap]))
         if len(typed_sorted) > preview_cap:
-            lines.append(f"    ... (+{len(typed_sorted) - preview_cap} more typed field uses)")
+            lines.append(f'    ... (+{len(typed_sorted) - preview_cap} more typed field uses)')
         if untyped_sorted:
-            lines.append(
-                f"  untyped / name-only attribute refs ({len(untyped_sorted)}; receiver type unresolved):"
-            )
-            lines.extend(use.line_text() for use in untyped_sorted[:preview_cap])
+            lines.append(f'  untyped / name-only attribute refs ({len(untyped_sorted)}; receiver type unresolved):')
+            lines.extend((use.line_text() for use in untyped_sorted[:preview_cap]))
             if len(untyped_sorted) > preview_cap:
-                lines.append(
-                    f"    ... (+{len(untyped_sorted) - preview_cap} more untyped name-only refs)"
-                )
-        payload.extend({**use.to_payload(), "root": str(sibling.root)} for use in typed_sorted)
-        untyped_payload.extend(
-            {**use.to_payload(), "root": str(sibling.root)} for use in untyped_sorted
-        )
-    extra_payload: dict[str, object] = {"sibling_uses": payload}
+                lines.append(f'    ... (+{len(untyped_sorted) - preview_cap} more untyped name-only refs)')
+        payload.extend(({**use.to_payload(), 'root': str(sibling.root)} for use in typed_sorted))
+        untyped_payload.extend(({**use.to_payload(), 'root': str(sibling.root)} for use in untyped_sorted))
+    extra_payload: dict[str, object] = {'sibling_uses': payload}
     if untyped_payload:
-        extra_payload["sibling_untyped_uses"] = untyped_payload
+        extra_payload['sibling_untyped_uses'] = untyped_payload
     return result.extended(lines, **extra_payload)
 
 

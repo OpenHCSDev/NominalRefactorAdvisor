@@ -61,24 +61,16 @@ class CheckoutRoot:
     def relative_text(self, candidate_posix: str) -> str | None:
         """Fast POSIX prefix match avoiding `Path.relative_to` allocations."""
         if self.is_file:
-            return "." if candidate_posix == self.posix_text else None
+            return '.' if candidate_posix == self.posix_text else None
         prefix = self.posix_prefix
-        if candidate_posix.startswith(prefix):
-            return candidate_posix[len(prefix) :]
-        if candidate_posix == self.posix_text:
-            return "."
-        return None
+        return candidate_posix[len(prefix):] if candidate_posix.startswith(prefix) else '.' if candidate_posix == self.posix_text else None
 
     def resolved_relative_text(self, resolved_candidate_posix: str) -> str | None:
         """Fallback POSIX prefix match after symlink resolution of roots or parent directories."""
         if self.is_file:
-            return "." if resolved_candidate_posix == self.resolved_posix_text else None
+            return '.' if resolved_candidate_posix == self.resolved_posix_text else None
         prefix = self.resolved_posix_prefix
-        if resolved_candidate_posix.startswith(prefix):
-            return resolved_candidate_posix[len(prefix) :]
-        if resolved_candidate_posix == self.resolved_posix_text:
-            return "."
-        return None
+        return resolved_candidate_posix[len(prefix):] if resolved_candidate_posix.startswith(prefix) else '.' if resolved_candidate_posix == self.resolved_posix_text else None
 
 
 def _resolved_candidate_forms(
@@ -123,17 +115,11 @@ _NON_SIMPLE_REL_RE = re.compile(r"//|\\|\.\.|/\./|^\./|/\.$")
 
 
 def _is_canonical_simple_relative(text: str) -> bool:
-    if text[0] == "/" or text[-1] == "/":
-        return False
-    return _NON_SIMPLE_REL_RE.search(text) is None
+    return False if text[0] == '/' or text[-1] == '/' else _NON_SIMPLE_REL_RE.search(text) is None
 
 
 def _is_clean_absolute_posix(raw: str) -> bool:
-    if "\\" in raw or "//" in raw:
-        return False
-    if "/./" in raw or "/../" in raw:
-        return False
-    return not raw.endswith(("/.", "/.."))
+    return False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..'))
 
 
 @ScanCache.cached
@@ -202,54 +188,32 @@ def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
 
 def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
     """Infer one presentation root for APIs that are not given scan roots."""
-
     if not paths:
         return ()
-    lexical_parents = tuple(str(lexical_absolute_path(path).parent) for path in paths)
-    common_parent = Path(os.path.commonpath(lexical_parents))
-    return (common_parent,)
+    lexical_parents = tuple((str(lexical_absolute_path(path).parent) for path in paths))
+    return (Path(os.path.commonpath(lexical_parents)),)
 
 
-def _checkout_relative_with_roots(
-    path: Path | str,
-    observed_roots: tuple[CheckoutRoot, ...],
-) -> str:
+def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
     raw = os.fspath(path)
     if os.path.isabs(raw):
         if _is_clean_absolute_posix(raw):
-            cleaned = raw.rstrip("/") if raw != "/" else "/"
-            return _admitted_checkout_text(cleaned, observed_roots)
+            return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
         lexical_path = lexical_absolute_path(raw)
         return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
     candidate_path = Path(raw)
     _validate_relative_text(candidate_path.as_posix())
     if len(observed_roots) != 1:
-        raise CacheCheckoutPathError(
-            f"relative path {candidate_path} is ambiguous across {len(observed_roots)} roots"
-        )
-    (root,) = observed_roots
+        raise CacheCheckoutPathError(f'relative path {candidate_path} is ambiguous across {len(observed_roots)} roots')
+    root, = observed_roots
     cwd_lexical = lexical_absolute_path(candidate_path)
-    lexical_path = (
-        root.path
-        if root.is_file
-        and (
-            candidate_path == Path(root.path.name)
-            or cwd_lexical == root.path
-        )
-        else cwd_lexical
-        if not root.is_file and root.relative_path(cwd_lexical) is not None
-        else lexical_absolute_path(root.path / candidate_path)
-    )
+    lexical_path = root.path if root.is_file and (candidate_path == Path(root.path.name) or cwd_lexical == root.path) else cwd_lexical if not root.is_file and root.relative_path(cwd_lexical) is not None else lexical_absolute_path(root.path / candidate_path)
     return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
 
 
-def checkout_relative_path(
-    path: Path | str,
-    roots: tuple[Path | str, ...],
-) -> str:
+def checkout_relative_path(path: Path | str, roots: tuple[Path | str, ...]) -> str:
     """Encode a path under the current complete root set, preserving lexical links."""
-    observed_roots = tuple(CheckoutRoot.capture(root) for root in roots)
-    return _checkout_relative_with_roots(path, observed_roots)
+    return _checkout_relative_with_roots(path, tuple((CheckoutRoot.capture(root) for root in roots)))
 
 
 def checkout_relative_paths(
@@ -291,21 +255,12 @@ def absolute_checkout_path(
     return str(lexical_path)
 
 
-def rebase_checkout_path(
-    path: Path | str,
-    source_roots: tuple[Path | str, ...],
-    target_roots: tuple[Path | str, ...],
-) -> str:
+def rebase_checkout_path(path: Path | str, source_roots: tuple[Path | str, ...], target_roots: tuple[Path | str, ...]) -> str:
     """Rebase an admitted source path onto equivalent ordered target roots."""
-
     if len(source_roots) != len(target_roots):
-        raise CacheCheckoutPathError(
-            "cached and requested checkout root counts do not match"
-        )
+        raise CacheCheckoutPathError('cached and requested checkout root counts do not match')
     logical_path = checkout_relative_path(path, source_roots)
-    if presentation_root_texts(source_roots) == presentation_root_texts(target_roots):
-        return str(path)
-    return absolute_checkout_path(logical_path, target_roots)
+    return str(path) if presentation_root_texts(source_roots) == presentation_root_texts(target_roots) else absolute_checkout_path(logical_path, target_roots)
 
 
 def _parse_logical_path(logical_path: str) -> tuple[int, str]:
@@ -366,31 +321,19 @@ class CheckoutRelocation:
         return f"checkout:{lexical_absolute_path(path).relative_to(self.root).as_posix()}"
 
     def relocate_text(self, text: str) -> str | None:
-        for root in self.root_texts:
-            if text.startswith(root) and (
-                len(text) == len(root) or text[len(root)] == "/"
-            ):
-                return f"checkout:{text[len(root):]}"
-        return None
+        return next((f'checkout:{text[len(root):]}' for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
 
     def restore_text(self, text: str) -> str:
-        if text.startswith("checkout:"):
-            return f"{self.root_texts[0]}{text[9:]}"
-        return text
+        return f'{self.root_texts[0]}{text[9:]}' if text.startswith('checkout:') else text
 
     def relative_id(self, value: object) -> tuple[object, ...] | None:
         if type(value) is str:
-            text, kind = value, None
+            text, kind = (value, None)
         elif isinstance(value, PurePath):
-            text, kind = str(value), type(value)
+            text, kind = (str(value), type(value))
         else:
             return None
-        for root in self.root_texts:
-            if text.startswith(root) and (
-                len(text) == len(root) or text[len(root)] == "/"
-            ):
-                return ("checkout", kind, text[len(root) :])
-        return None
+        return next((('checkout', kind, text[len(root):]) for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
 
     def restored(self, relative_id: tuple[object, ...]) -> object:
         marker, kind, suffix = relative_id
@@ -404,16 +347,13 @@ class CheckoutRelocation:
 
     def portable_dumps(self, value: object) -> tuple[bytes, bool]:
         """The relocated pickle, or the plain one when relocation leaves the root."""
-
         raw = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
-        if not self.is_mentioned_in(raw) and b"pathlib" not in raw:
-            return raw, True
+        if not self.is_mentioned_in(raw) and b'pathlib' not in raw:
+            return (raw, True)
         buffer = io.BytesIO()
         _RelocatingPickler(buffer, self).dump(value)
         data = buffer.getvalue()
-        if not self.is_mentioned_in(data):
-            return data, True
-        return raw, False
+        return (data, True) if not self.is_mentioned_in(data) else (raw, False)
 
     _CHECKOUT_PERSISTENT_TAG: bytes = b"\x8c\x08checkout"
 
@@ -492,9 +432,7 @@ class CheckoutRelocation:
     def load_bytes(self, data: bytes) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
         try:
-            if not self.stream_needs_relocation(data):
-                return pickle.loads(data)
-            return _RelocatingUnpickler(io.BytesIO(data), self).load()
+            return pickle.loads(data) if not self.stream_needs_relocation(data) else _RelocatingUnpickler(io.BytesIO(data), self).load()
         finally:
             _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
 
@@ -556,17 +494,14 @@ class _RelocatingPickler(pickle.Pickler):
     def persistent_id(self, obj: object) -> tuple[object, ...] | None:
         match obj:
             case str() if type(obj) is str:
-                root0 = self._root0
-                if obj.startswith(root0):
+                if obj.startswith(self._root0):
                     root0_len = self._root0_len
-                    if len(obj) == root0_len or obj[root0_len] == "/":
-                        return ("checkout", None, obj[root0_len:])
+                    if len(obj) == root0_len or obj[root0_len] == '/':
+                        return ('checkout', None, obj[root0_len:])
                 if self._extra_roots:
                     for root in self._extra_roots:
-                        if obj.startswith(root) and (
-                            len(obj) == len(root) or obj[len(root)] == "/"
-                        ):
-                            return ("checkout", None, obj[len(root) :])
+                        if obj.startswith(root) and (len(obj) == len(root) or obj[len(root)] == '/'):
+                            return ('checkout', None, obj[len(root):])
                 return None
             case PurePath():
                 return self._relocation.relative_id(obj)
@@ -602,9 +537,6 @@ def _checkout_containing(directory_text: str) -> CheckoutRelocation | None:
     directory = Path(directory_text)
     ancestors = (directory, *directory.parents)
     for candidate in ancestors:
-        if (candidate / ".git").exists():
+        if (candidate / '.git').exists():
             return CheckoutRelocation(candidate)
-    for candidate in ancestors:
-        if any((candidate / marker).exists() for marker in _PROJECT_ROOT_MARKERS):
-            return CheckoutRelocation(candidate)
-    return None
+    return next((CheckoutRelocation(candidate) for candidate in ancestors if any(((candidate / marker).exists() for marker in _PROJECT_ROOT_MARKERS))), None)

@@ -9,41 +9,16 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-    ModuleClassTypingProjection,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    FocusedCompactScopeContext,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily, ModuleClassTypingProjection
+from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactors.false_distinctions import CollapseIdenticalArmsOperation, FoldEnumMembersOperation, RedirectEmptySubclassOperation, MergeTypeTestArmsOperation
-from nominal_refactor_advisor.false_distinction_observations import (
-    EmptySubclassIndex,
-    EnumMemberIndex,
-    EnumUseSiteFamily,
-    EmptySubclassSiteFamily,
-    IdenticalArmsSiteFamily,
-    UndistinguishedTypeArmsSiteFamily,
-)
+from nominal_refactor_advisor.false_distinction_observations import EmptySubclassIndex, EnumMemberIndex, EnumUseSiteFamily, EmptySubclassSiteFamily, IdenticalArmsSiteFamily, UndistinguishedTypeArmsSiteFamily
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.taxonomy import ObservationTag
-from nominal_refactor_advisor.detectors._restated_facts import (
-    JoinedRestatedFactDetector,
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-    _listed,
-)
+from nominal_refactor_advisor.detectors._restated_facts import JoinedRestatedFactDetector, RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.false_distinctions import EnumFoldProof
@@ -77,11 +52,7 @@ class IdenticalArmsDetector(
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        branches = _listed(
-            f"line {site.lineno} on {' / '.join(f'`{test}`' for test in site.detail)}"
-            for site in sites
-        )
-        return f"`{sites[0].symbol}` branches with identical arms: {branches}."
+        return f"""`{sites[0].symbol}` branches with identical arms: {_listed((f"line {site.lineno} on {' / '.join((f'`{test}`' for test in site.detail))}" for site in sites))}."""
 
 
 class UndistinguishedTypeTestDetector(
@@ -112,11 +83,7 @@ class UndistinguishedTypeTestDetector(
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        groups = _listed(
-            f"line {site.lineno} on {', '.join(f'`{name}`' for name in site.detail)}"
-            for site in sites
-        )
-        return f"`{sites[0].symbol}` tests classes whose arms run the same code: {groups}."
+        return f"""`{sites[0].symbol}` tests classes whose arms run the same code: {_listed((f"line {site.lineno} on {', '.join((f'`{name}`' for name in site.detail))}" for site in sites))}."""
 
 
 class _FocusedNamedSiteDetectorMixin:
@@ -184,20 +151,10 @@ class NameOnlySubclassDetector(
     def describe(self, sites: Sequence[RestatingSite], context: EmptySubclassIndex) -> str:
         symbol, base = sites[0].detail
         siblings = context.siblings(symbol)
-        named = ", ".join(f"`{name}`" for name in siblings)
-        alongside = {
-            0: "",
-            1: f"; its sibling {named} differs the same way",
-        }.get(len(siblings), f"; its siblings {named} differ the same way")
-        return (
-            f"`{sites[0].symbol}` differs from its base `{base}` only by name: "
-            f"every spelling of it constructs or raises it{alongside}."
-        )
+        named = ', '.join((f'`{name}`' for name in siblings))
+        return f"`{sites[0].symbol}` differs from its base `{base}` only by name: every spelling of it constructs or raises it{ {0: '', 1: f'; its sibling {named} differs the same way'}.get(len(siblings), f'; its siblings {named} differ the same way')}."
 
-    def operation_for(
-        self, target: SourceRewriteTarget, context: CodemodSelectorContext
-    ) -> RefactorRecipeOperation:
-        del context
+    def operation_for(self, target: SourceRewriteTarget, context: CodemodSelectorContext) -> RefactorRecipeOperation:
         return RedirectEmptySubclassOperation(target=target)
 
 
@@ -233,11 +190,7 @@ class UndistinguishedEnumMembersDetector(
         return sites[0].detail[0] in context.folds
 
     def describe(self, sites: Sequence[RestatingSite], context: EnumMemberIndex) -> str:
-        folds = "; ".join(
-            ", ".join(f"`{sites[0].symbol}.{member}`" for member in members)
-            for members in context.folds[sites[0].detail[0]]
-        )
-        return f"`{sites[0].symbol}` has members that every spelling names together: {folds}."
+        return f"`{sites[0].symbol}` has members that every spelling names together: {'; '.join((', '.join((f'`{sites[0].symbol}.{member}`' for member in members)) for members in context.folds[sites[0].detail[0]]))}."
 
     def operation_for(
         self, target: SourceRewriteTarget, context: CodemodSelectorContext

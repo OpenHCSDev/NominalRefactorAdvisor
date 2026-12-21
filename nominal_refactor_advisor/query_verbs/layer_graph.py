@@ -9,11 +9,7 @@ from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 from nominal_refactor_advisor.stratum_contract import StratumGraph
-from nominal_refactor_advisor.subgraph_leverage import (
-    compute_clean_siblings,
-    compute_layer_import_edges,
-    compute_transitive_taint,
-)
+from nominal_refactor_advisor.subgraph_leverage import compute_clean_siblings, compute_layer_import_edges, compute_transitive_taint
 
 
 def _resolve_prefix_tokens(

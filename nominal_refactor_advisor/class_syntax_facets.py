@@ -1,52 +1,22 @@
 """What a class's own syntax declares: its bases, members, keyed tables and projection surfaces, read once per class."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import (
-    dataclass,
-    field,
-)
+from dataclasses import dataclass, field
 from functools import cached_property
 from heapq import merge
-from typing import (
-    ClassVar,
-    Iterable,
-    NamedTuple,
-    Self,
-    cast,
-)
+from typing import ClassVar, Iterable, NamedTuple, Self, cast
 
-from nominal_refactor_advisor.annotation_semantics import (
-    CLASSVAR_ANNOTATION_AUTHORITY,
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-    TypeWrapper,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    StatementValue,
-    StatementValues,
-    single_name_targets,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.annotation_semantics import CLASSVAR_ANNOTATION_AUTHORITY, NOMINAL_ANNOTATION_SOURCE_AUTHORITY, TypeWrapper
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValue, StatementValues, single_name_targets
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, PythonSourcePathPolicy
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
-from nominal_refactor_advisor.class_symbols import (
-    ClassSymbolResolutionAuthority,
-    referenced_bases,
-    _terminal_reference_name,
-    iter_class_definitions,
-)
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, referenced_bases, _terminal_reference_name, iter_class_definitions
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -119,16 +89,7 @@ class CompactClassMemberDeclaration(NamedTuple):
     @property
     def is_proved_non_callable_binding(self) -> bool:
         """Whether this class-body binding is proved to hold a non-callable value."""
-
-        if self.expression is not None and _is_lambda_source(self.expression):
-            return False
-        if self.annotation_expression is not None:
-            return not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(
-                self.annotation_expression
-            )
-        if self.constructor_name is not None or self.expression is None:
-            return False
-        return _is_non_callable_literal_source(self.expression)
+        return False if self.expression is not None and _is_lambda_source(self.expression) else not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(self.annotation_expression) if self.annotation_expression is not None else False if self.constructor_name is not None or self.expression is None else _is_non_callable_literal_source(self.expression)
 
     def for_member_public_boolean_class_member(self, node, module, caller) -> bool | None:
         """Handle member presence for SourceProductFlowRepository.public_boolean_class_member."""
@@ -139,11 +100,7 @@ class CompactClassMemberDeclaration(NamedTuple):
             return False
         class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         wrapper = caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)
-        if wrapper is None:
-            return None
-        if wrapper.qualified_name != 'typing.ClassVar':
-            return False
-        return caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
+        return None if wrapper is None else False if wrapper.qualified_name != 'typing.ClassVar' else caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
 
 
 def _is_lambda_ast(node: ast.AST) -> bool:
@@ -161,12 +118,10 @@ def _is_lambda_source(expression_source: str) -> bool:
 def _is_non_callable_literal_ast(node: ast.AST) -> bool:
     match node:
         case ast.Tuple() | ast.List() | ast.Dict() | ast.Set() | ast.Constant() | ast.JoinedStr():
-            del node
             return True
         case ast.UnaryOp():
             return _is_non_callable_literal_ast(node.operand)
         case _:
-            del node
             return False
 
 
@@ -178,90 +133,34 @@ def _is_non_callable_literal_source(expression_source: str) -> bool:
     return _is_non_callable_literal_ast(node)
 
 
-@dataclass(frozen=True)
-class CompactClassSyntaxFacets:
-    """Class-family views derived together from the shared module traversal."""
-
-    closed_axis_branch_functions: tuple[CompactClosedAxisBranchFunction, ...] = ()
-    exact_type_guards: tuple[CompactExactTypeGuard, ...] = ()
-    autoregister_reference_index: CompactAutoRegisterReferenceIndex | None = None
+CompactClassSyntaxFacets = declare_record('CompactClassSyntaxFacets', [('closed_axis_branch_functions', 'tuple[CompactClosedAxisBranchFunction, ...]', ()), ('exact_type_guards', 'tuple[CompactExactTypeGuard, ...]', ()), ('autoregister_reference_index', 'CompactAutoRegisterReferenceIndex | None', None)])
 
 
-@dataclass(frozen=True)
-class CompactNamedProjectionSurface:
-    """Top-level tuple/list/dict references used by registry projections."""
-
-    file_path: str
-    surface_name: str
-    line: int
-    sequence_references: tuple[tuple[str, str | None], ...] = ()
-    dict_key_references: tuple[tuple[str, str | None], ...] = ()
-    dict_value_references: tuple[tuple[str, str | None], ...] = ()
+CompactNamedProjectionSurface = declare_record('CompactNamedProjectionSurface', [('file_path', 'str'), ('surface_name', 'str'), ('line', 'int'), ('sequence_references', 'tuple[tuple[str, str | None], ...]', ()), ('dict_key_references', 'tuple[tuple[str, str | None], ...]', ()), ('dict_value_references', 'tuple[tuple[str, str | None], ...]', ())])
 
 
-@dataclass(frozen=True)
-class CompactSourceLocation:
-    """Source position shared by compact structural observations."""
-
-    file_path: str
-    line: int
+CompactSourceLocation = declare_record('CompactSourceLocation', [('file_path', 'str'), ('line', 'int')])
 
 
-@dataclass(frozen=True)
-class CompactAutoRegisterReferenceIndex:
-    """Interned receiver-attribute edges for registry consumer resolution."""
-
-    function_qualnames: tuple[str, ...]
-    receiver_names: tuple[str, ...]
-    attribute_names: tuple[str, ...]
-    encoded_edges: str
+CompactAutoRegisterReferenceIndex = declare_record('CompactAutoRegisterReferenceIndex', [('function_qualnames', 'tuple[str, ...]'), ('receiver_names', 'tuple[str, ...]'), ('attribute_names', 'tuple[str, ...]'), ('encoded_edges', 'str')])
 
 
-@dataclass(frozen=True)
-class CompactSortedKeyCall(CompactSourceLocation):
-    """One sorted call and the semantic attributes used by its key."""
-
-    registry_owner_names: tuple[str, ...]
-    key_attribute_names: tuple[str, ...]
+CompactSortedKeyCall = declare_record('CompactSortedKeyCall', [('registry_owner_names', 'tuple[str, ...]'), ('key_attribute_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
 
 
-@dataclass(frozen=True)
-class CompactKeyedTableAxis(CompactSourceLocation):
-    """AST-free module-level dictionary keyed by one enum-like axis."""
-
-    table_name: str
-    key_type_name: str
-    case_names: tuple[str, ...]
-    value_shape_name: str | None
+CompactKeyedTableAxis = declare_record('CompactKeyedTableAxis', [('table_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]'), ('value_shape_name', 'str | None')], _bases=(CompactSourceLocation,))
 
 
-@dataclass(frozen=True)
-class CompactClosedAxisBranchFact:
-    key_type_name: str
-    branch_site_count: int
-    case_names: tuple[str, ...]
+CompactClosedAxisBranchFact = declare_record('CompactClosedAxisBranchFact', [('key_type_name', 'str'), ('branch_site_count', 'int'), ('case_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class CompactReceiverFieldBranchRead:
-    """``receiver.field_name.attribute`` reads in one method's branch tests."""
-
-    field_name: str
-    branch_site_count: int
-    attribute_names: tuple[str, ...]
+CompactReceiverFieldBranchRead = declare_record('CompactReceiverFieldBranchRead', [('field_name', 'str'), ('branch_site_count', 'int'), ('attribute_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class CompactQualifiedSourceLocation(CompactSourceLocation):
-    """Qualified source position shared by compact structural observations."""
-
-    qualname: str
+CompactQualifiedSourceLocation = declare_record('CompactQualifiedSourceLocation', [('qualname', 'str')], _bases=(CompactSourceLocation,))
 
 
-@dataclass(frozen=True)
-class CompactClosedAxisBranchFunction(CompactQualifiedSourceLocation):
-    axes: tuple[CompactClosedAxisBranchFact, ...]
-    receiver_field_reads: tuple[CompactReceiverFieldBranchRead, ...]
+CompactClosedAxisBranchFunction = declare_record('CompactClosedAxisBranchFunction', [('axes', 'tuple[CompactClosedAxisBranchFact, ...]'), ('receiver_field_reads', 'tuple[CompactReceiverFieldBranchRead, ...]')], _bases=(CompactQualifiedSourceLocation,))
 
 
 @dataclass(frozen=True)
@@ -343,14 +242,7 @@ def _class_reference_root_names(class_node: ast.ClassDef) -> frozenset[str]:
 
 
 def _trim_leading_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        return body[1:]
-    return body
+    return body[1:] if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str) else body
 
 
 def _compact_named_projection_surfaces(
@@ -407,18 +299,14 @@ def _compact_named_projection_surfaces(
     return tuple(surfaces)
 
 
-def _compact_projection_reference(
-    node: ast.AST,
-) -> tuple[str, str | None] | None:
+def _compact_projection_reference(node: ast.AST) -> tuple[str, str | None] | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value, None
+        return (node.value, None)
     if isinstance(node, ast.Name):
-        return node.id, node.id
+        return (node.id, node.id)
     if isinstance(node, ast.Attribute):
         parts = ExpressionReference.decoded(node).attribute_chain
-        if parts is None:
-            return ast.unparse(node), None
-        return ".".join(parts), parts[0]
+        return (ast.unparse(node), None) if parts is None else ('.'.join(parts), parts[0])
     return None
 
 
@@ -426,25 +314,19 @@ def annotation_type_names(node: ast.AST) -> tuple[str, ...]:
     if CompactValueExpression.project(cast(ast.expr, node)).value_is_none_literal:
         return ()
     if isinstance(node, ast.Name):
-        return () if node.id == "None" else (node.id,)
+        return () if node.id == 'None' else (node.id,)
     if isinstance(node, ast.Attribute):
         return (node.attr,)
     if isinstance(node, ast.Tuple):
-        return sorted_tuple(
-            {name for element in node.elts for name in annotation_type_names(element)}
-        )
+        return sorted_tuple({name for element in node.elts for name in annotation_type_names(element)})
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return sorted_tuple(
-            {*annotation_type_names(node.left), *annotation_type_names(node.right)}
-        )
+        return sorted_tuple({*annotation_type_names(node.left), *annotation_type_names(node.right)})
     if isinstance(node, ast.Subscript):
         base_name = _terminal_reference_name(node.value)
         if TypeWrapper.wraps(base_name):
             return annotation_type_names(node.slice)
-        if base_name == "Annotated":
-            if isinstance(node.slice, ast.Tuple) and node.slice.elts:
-                return annotation_type_names(node.slice.elts[0])
-            return annotation_type_names(node.slice)
+        if base_name == 'Annotated':
+            return annotation_type_names(node.slice.elts[0]) if isinstance(node.slice, ast.Tuple) and node.slice.elts else annotation_type_names(node.slice)
     return ()
 
 
@@ -715,12 +597,8 @@ class _EnumMemberBranchTally(_BranchReferenceTally):
             self.site_counts[function_id][key] += 1
             self.names[function_id][key].update(names)
 
-    def reference(
-        self, parts: tuple[str, ...], receiver: str | None
-    ) -> tuple[str, str] | None:
-        if len(parts) < 2:
-            return None
-        return parts[-2], f"{parts[-2]}.{parts[-1]}"
+    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None:
+        return None if len(parts) < 2 else (parts[-2], f'{parts[-2]}.{parts[-1]}')
 
 
 class _ReceiverFieldBranchTally(_BranchReferenceTally):
@@ -767,12 +645,8 @@ class _ReceiverFieldBranchTally(_BranchReferenceTally):
             self.site_counts[function_id][key] += 1
             self.names[function_id][key].update(names)
 
-    def reference(
-        self, parts: tuple[str, ...], receiver: str | None
-    ) -> tuple[str, str] | None:
-        if len(parts) != 3 or parts[0] != receiver:
-            return None
-        return parts[1], parts[2]
+    def reference(self, parts: tuple[str, ...], receiver: str | None) -> tuple[str, str] | None:
+        return None if len(parts) != 3 or parts[0] != receiver else (parts[1], parts[2])
 
 
 def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
@@ -787,10 +661,7 @@ def _method_receiver(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | 
     return positional[0].arg if positional else None
 
 
-@dataclass
-class _CompactAutoRegisterFunctionReferenceBuilder:
-    qualname: str
-    receiver_attribute_refs: set[tuple[str, str]]
+_CompactAutoRegisterFunctionReferenceBuilder = declare_record('_CompactAutoRegisterFunctionReferenceBuilder', [('qualname', 'str'), ('receiver_attribute_refs', 'set[tuple[str, str]]')], frozen=False)
 
 
 def _compact_autoregister_reference_projection(
@@ -882,77 +753,26 @@ class ModuleFunctionScopeBindings(ParsedModuleFact):
         return False
 
 
-@dataclass(frozen=True)
-class ModuleClassSyntaxFacets(ParsedModuleFact):
-    """One module's class syntax facets, autoregister references included."""
-
-    collects_autoregister: ClassVar[bool] = True
-    facets: CompactClassSyntaxFacets
-
-    @classmethod
-    def derive(cls, parsed_module: ParsedModule) -> Self:
-        return cls(
-            _compact_class_syntax_facets(
-                parsed_module, collect_autoregister=cls.collects_autoregister
-            )
-        )
+ModuleClassSyntaxFacets = declare_record('ModuleClassSyntaxFacets', [('collects_autoregister', 'ClassVar[bool]', True), ('facets', 'CompactClassSyntaxFacets')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(_compact_class_syntax_facets(parsed_module, collect_autoregister=cls.collects_autoregister)))})
 
 
-@dataclass(frozen=True)
-class ModuleClassSyntaxFacetsWithoutAutoregister(ModuleClassSyntaxFacets):
-    """One module's class syntax facets, for a demand without autoregister."""
-
-    collects_autoregister: ClassVar[bool] = False
+ModuleClassSyntaxFacetsWithoutAutoregister = declare_record('ModuleClassSyntaxFacetsWithoutAutoregister', [('collects_autoregister', 'ClassVar[bool]', False)], _bases=(ModuleClassSyntaxFacets,))
 
 
-def _compact_class_syntax_facets(
-    parsed_module: ParsedModule,
-    *,
-    collect_autoregister: bool = True,
-) -> CompactClassSyntaxFacets:
+def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoregister: bool=True) -> CompactClassSyntaxFacets:
     syntax_index = parsed_module.syntax_index
     file_path = parsed_module.file_path
     is_test_module = PythonSourcePathPolicy.is_test_path(parsed_module.path)
-    collect_autoregister = collect_autoregister and not is_test_module
-    builders_by_function_id = (
-        {
-            id(function): _CompactAutoRegisterFunctionReferenceBuilder(
-                qualname=qualname,
-                receiver_attribute_refs=set(),
-            )
-            for qualname, function in syntax_index.named_functions
-        }
-        if collect_autoregister
-        else {}
-    )
-    active_function_ids_by_scope = tuple(
-        tuple(
-            id(syntax_index.depth_first_nodes[function_index])
-            for function_index in scope.function_node_indices
-        )
-        for scope in syntax_index.scopes
-    )
-    active_builders_by_scope = tuple(
-        (
-            tuple(
-                builders_by_function_id[function_id]
-                for function_id in active_function_ids
-            )
-            if builders_by_function_id
-            else ()
-        )
-        for active_function_ids in active_function_ids_by_scope
-    )
-    scope_qualnames = tuple(".".join(scope.names) for scope in syntax_index.scopes)
+    collect_autoregister = collect_autoregister and (not is_test_module)
+    builders_by_function_id = {id(function): _CompactAutoRegisterFunctionReferenceBuilder(qualname=qualname, receiver_attribute_refs=set()) for qualname, function in syntax_index.named_functions} if collect_autoregister else {}
+    active_function_ids_by_scope = tuple((tuple((id(syntax_index.depth_first_nodes[function_index]) for function_index in scope.function_node_indices)) for scope in syntax_index.scopes))
+    active_builders_by_scope = tuple((tuple((builders_by_function_id[function_id] for function_id in active_function_ids)) if builders_by_function_id else () for active_function_ids in active_function_ids_by_scope))
+    scope_qualnames = tuple(('.'.join(scope.names) for scope in syntax_index.scopes))
     enum_member_tally = _EnumMemberBranchTally()
     receiver_field_tally = _ReceiverFieldBranchTally()
-    receivers_by_function_id = {
-        id(function): _method_receiver(function)
-        for _qualname, function in syntax_index.named_functions
-    }
+    receivers_by_function_id = {id(function): _method_receiver(function) for _qualname, function in syntax_index.named_functions}
     exact_type_guards: list[CompactExactTypeGuard] = []
     indices_by_type = syntax_index.node_indices_by_type
-
     if builders_by_function_id:
         for node_index in indices_by_type.get(ast.Attribute, ()):
             node = syntax_index.depth_first_nodes[node_index]
@@ -961,51 +781,24 @@ def _compact_class_syntax_facets(
             receiver_reference = (node.value.id, node.attr)
             for builder in active_builders_by_scope[syntax_index.scope_ids[node_index]]:
                 builder.receiver_attribute_refs.add(receiver_reference)
-
     for node_index in indices_by_type.get(ast.If, ()):
-        active_function_ids = active_function_ids_by_scope[
-            syntax_index.scope_ids[node_index]
-        ]
+        active_function_ids = active_function_ids_by_scope[syntax_index.scope_ids[node_index]]
         if not active_function_ids:
             continue
         active_function_id = active_function_ids[-1]
         node = syntax_index.depth_first_nodes[node_index]
         for tally in (enum_member_tally, receiver_field_tally):
-            tally.add(
-                active_function_id,
-                (node.test,),
-                receivers_by_function_id[active_function_id],
-            )
-
+            tally.add(active_function_id, (node.test,), receivers_by_function_id[active_function_id])
     for node_index in indices_by_type.get(ast.Match, ()):
-        active_function_ids = active_function_ids_by_scope[
-            syntax_index.scope_ids[node_index]
-        ]
+        active_function_ids = active_function_ids_by_scope[syntax_index.scope_ids[node_index]]
         if not active_function_ids:
             continue
         active_function_id = active_function_ids[-1]
         node = syntax_index.depth_first_nodes[node_index]
-        branch = tuple(
-            part
-            for case in node.cases
-            for part in (case.pattern, case.guard)
-            if part is not None
-        )
+        branch = tuple((part for case in node.cases for part in (case.pattern, case.guard) if part is not None))
         for tally in (enum_member_tally, receiver_field_tally):
-            tally.add(
-                active_function_id,
-                branch,
-                receivers_by_function_id[active_function_id],
-            )
-
-    guard_node_indices = (
-        indices_by_type.get(ast.If, ())
-        if is_test_module
-        else merge(
-            indices_by_type.get(ast.If, ()),
-            indices_by_type.get(ast.Assert, ()),
-        )
-    )
+            tally.add(active_function_id, branch, receivers_by_function_id[active_function_id])
+    guard_node_indices = indices_by_type.get(ast.If, ()) if is_test_module else merge(indices_by_type.get(ast.If, ()), indices_by_type.get(ast.Assert, ()))
     for node_index in guard_node_indices:
         scope_id = syntax_index.scope_ids[node_index]
         if not active_function_ids_by_scope[scope_id]:
@@ -1016,63 +809,27 @@ def _compact_class_syntax_facets(
             continue
         if isinstance(node, ast.If):
             matches_exact_type_when_true = predicate[2]
-            rejects_descendants = (
-                not matches_exact_type_when_true and _fail_loud_block(node.body)
-            ) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))
-            if not rejects_descendants:
+            if not (not matches_exact_type_when_true and _fail_loud_block(node.body) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))):
                 continue
         elif not predicate[2]:
             continue
-        if parsed_module.fact(ModuleFunctionScopeBindings).binds_name(
-            "type", active_function_ids_by_scope[scope_id]
-        ):
+        if parsed_module.fact(ModuleFunctionScopeBindings).binds_name('type', active_function_ids_by_scope[scope_id]):
             continue
         subject, type_reference, matches_exact_type_when_true, expression = predicate
         reference_node = ClassSymbolResolutionAuthority.reference_node(type_reference)
         parts = ExpressionReference.decoded(reference_node).attribute_chain
         if parts is None:
             continue
-        exact_type_guards.append(
-            CompactExactTypeGuard(
-                file_path=file_path,
-                line=node.lineno,
-                qualname=scope_qualnames[scope_id],
-                subject_expression=ast.unparse(subject),
-                type_reference_expression=ast.unparse(type_reference),
-                type_reference_parts=parts,
-                matches_exact_type_when_true=matches_exact_type_when_true,
-                expression=expression,
-            )
-        )
-
-    builders = (
-        tuple(
-            builders_by_function_id[id(function)]
-            for _qualname, function in syntax_index.named_functions
-        )
-        if collect_autoregister
-        else ()
-    )
+        exact_type_guards.append(CompactExactTypeGuard(file_path=file_path, line=node.lineno, qualname=scope_qualnames[scope_id], subject_expression=ast.unparse(subject), type_reference_expression=ast.unparse(type_reference), type_reference_parts=parts, matches_exact_type_when_true=matches_exact_type_when_true, expression=expression))
+    builders = tuple((builders_by_function_id[id(function)] for _qualname, function in syntax_index.named_functions)) if collect_autoregister else ()
     autoregister_index = _compact_autoregister_reference_projection(builders)
     closed_axis_functions: list[CompactClosedAxisBranchFunction] = []
     for qualname, function in syntax_index.named_functions:
         axes = enum_member_tally.facts(id(function))
         receiver_field_reads = receiver_field_tally.facts(id(function))
         if axes or receiver_field_reads:
-            closed_axis_functions.append(
-                CompactClosedAxisBranchFunction(
-                    file_path=file_path,
-                    line=function.lineno,
-                    qualname=qualname,
-                    axes=axes,
-                    receiver_field_reads=receiver_field_reads,
-                )
-            )
-    return CompactClassSyntaxFacets(
-        autoregister_reference_index=autoregister_index,
-        closed_axis_branch_functions=tuple(closed_axis_functions),
-        exact_type_guards=tuple(exact_type_guards),
-    )
+            closed_axis_functions.append(CompactClosedAxisBranchFunction(file_path=file_path, line=function.lineno, qualname=qualname, axes=axes, receiver_field_reads=receiver_field_reads))
+    return CompactClassSyntaxFacets(autoregister_reference_index=autoregister_index, closed_axis_branch_functions=tuple(closed_axis_functions), exact_type_guards=tuple(exact_type_guards))
 
 
 def _compact_class_member_declarations(

@@ -7,6 +7,7 @@ CompactClassFamilyIndex, and SymbolDependencyGraph:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from nominal_refactor_advisor.report_text import HeadlineReport
 
@@ -35,28 +36,20 @@ _SEAM_BASE_NAMES = frozenset({"Protocol", "ABC", "ABCMeta"})
 _SEAM_SUFFIXES = ("Adapter", "Hook", "Bridge", "Port", "Protocol", "Proxy", "Shim", "Wrapper")
 
 
-def _package_of_module(mod_name: str, rel_path: str = "") -> str:
-    if rel_path.endswith("/__init__.py") or rel_path == "__init__.py":
-        return mod_name
-    if "." not in mod_name:
-        return mod_name
-    return mod_name.rsplit(".", 1)[0]
+def _package_of_module(mod_name: str, rel_path: str='') -> str:
+    return mod_name if rel_path.endswith('/__init__.py') or rel_path == '__init__.py' else mod_name if '.' not in mod_name else mod_name.rsplit('.', 1)[0]
 
 
-def _graph_maps(
-    graph: SourceModuleImportGraph,
-    repo_root: Path,
-) -> tuple[dict[str, str], dict[str, str], dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+def _graph_maps(graph: SourceModuleImportGraph, repo_root: Path) -> tuple[dict[str, str], dict[str, str], dict[str, frozenset[str]], dict[str, frozenset[str]]]:
     """Project SourceModuleImportGraph into (mod->rel_path, rel_path->mod, fwd, rev)."""
-
     resolved_root = repo_root.resolve()
-    root_prefix = resolved_root.as_posix().rstrip("/") + "/"
+    root_prefix = resolved_root.as_posix().rstrip('/') + '/'
     root_prefix_len = len(root_prefix)
     mod_to_path: dict[str, str] = {}
     path_to_mod: dict[str, str] = {}
     for sf in graph.source_index.files:
         raw = sf.file_path
-        if raw.startswith(root_prefix) and ".." not in raw:
+        if raw.startswith(root_prefix) and '..' not in raw:
             rel = raw[root_prefix_len:]
         else:
             p = Path(raw)
@@ -66,15 +59,13 @@ def _graph_maps(
                 rel = raw
         mod_to_path[sf.module_name] = rel
         path_to_mod[rel] = sf.module_name
-
     fwd = graph.import_edges_by_module
     rev_sets: dict[str, set[str]] = {m: set() for m in mod_to_path}
     for src, targets in fwd.items():
         for dst in targets:
             if dst != src and dst in rev_sets:
                 rev_sets[dst].add(src)
-    rev = {m: frozenset(callers) for m, callers in rev_sets.items()}
-    return mod_to_path, path_to_mod, fwd, rev
+    return (mod_to_path, path_to_mod, fwd, {m: frozenset(callers) for m, callers in rev_sets.items()})
 
 
 # ---------------------------------------------------------------------------
@@ -82,23 +73,7 @@ def _graph_maps(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class CoRelocationCluster(DataclassJsonReport, HeadlineReport):
-    """Closed sibling cluster left behind in source_package after moving modules to target_package."""
-
-    source_package: str
-    target_package: str
-    moved_count: int
-    sibling_paths: tuple[str, ...]
-    total_cluster_size: int
-
-    def headline(self) -> str:
-        return (
-            f"Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving "
-            f"{len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend "
-            f"on `{self.target_package}/` with 0 remaining external/lower callers — "
-            f"relocate the whole {self.total_cluster_size}-module cluster."
-        )
+CoRelocationCluster = declare_record('CoRelocationCluster', [('source_package', 'str'), ('target_package', 'str'), ('moved_count', 'int'), ('sibling_paths', 'tuple[str, ...]'), ('total_cluster_size', 'int')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f'Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving {len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend on `{self.target_package}/` with 0 remaining external/lower callers — relocate the whole {self.total_cluster_size}-module cluster.'})
 
 
 def compute_co_relocation_clusters(
@@ -231,30 +206,7 @@ def parse_layer_rule(raw: str) -> tuple[str, str]:
     )
 
 
-@dataclass(frozen=True)
-class LayerHubRank:
-    """A violating lower-stratum hub ranked by total downstream edges it collapses."""
-
-    hub_module: str
-    file_path: str
-    lower_label: str
-    upper_label: str
-    direct_violation_count: int
-    downstream_module_count: int
-    collapsed_edges: int
-    downstream_packages: tuple[str, ...]
-    direct_targets: tuple[str, ...]
-
-    def headline(self) -> str:
-        pkg_text = (
-            f" across {', '.join(f'{p}/' for p in self.downstream_packages[:4])}"
-            if self.downstream_packages
-            else ""
-        )
-        return (
-            f"moving `{self.file_path}` collapses {self.collapsed_edges} downstream edge(s){pkg_text} "
-            f"({self.direct_violation_count} direct {self.lower_label} -> {self.upper_label} import(s))"
-        )
+LayerHubRank = declare_record('LayerHubRank', [('hub_module', 'str'), ('file_path', 'str'), ('lower_label', 'str'), ('upper_label', 'str'), ('direct_violation_count', 'int'), ('downstream_module_count', 'int'), ('collapsed_edges', 'int'), ('downstream_packages', 'tuple[str, ...]'), ('direct_targets', 'tuple[str, ...]')], namespace={'headline': lambda self: f"""moving `{self.file_path}` collapses {self.collapsed_edges} downstream edge(s){(f" across {', '.join((f'{p}/' for p in self.downstream_packages[:4]))}" if self.downstream_packages else '')} ({self.direct_violation_count} direct {self.lower_label} -> {self.upper_label} import(s))"""})
 
 
 def _matches_any_prefix(module_name: str, prefixes: Sequence[str]) -> bool:
@@ -415,9 +367,7 @@ def _single_forwarding_call(body: Sequence[ast.stmt]) -> tuple[ast.Call, ...]:
         if chk.is_docstring:
             continue
         non_doc.append(chk)
-    if len(non_doc) != 1:
-        return ()
-    return tuple(non_doc[0].call_nodes)
+    return () if len(non_doc) != 1 else tuple(non_doc[0].call_nodes)
 
 
 def _is_owner_state_projection(
@@ -458,8 +408,7 @@ class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._candidate_method_seams: list[tuple[str, str]] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        base_names = {_extract_base_name(b) for b in node.bases}
-        if (base_names & _SEAM_BASE_NAMES) or node.name.endswith(_SEAM_SUFFIXES):
+        if {_extract_base_name(b) for b in node.bases} & _SEAM_BASE_NAMES or node.name.endswith(_SEAM_SUFFIXES):
             self.class_seams.add(node.name)
         self._class_stack.append(node.name)
         for item in node.body:
@@ -501,43 +450,13 @@ def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
     return collector.finalized_seams()
 
 
-@dataclass(frozen=True)
-class SeamGrowthComparison(DataclassJsonReport, HeadlineReport):
-    """Flags diffs that cut import edges by adding indirection seams instead of relocating."""
-
-    caller_path: str
-    cut_edge_count: int
-    cut_targets: tuple[str, ...]
-    added_seam_count: int
-    added_seam_names: tuple[str, ...]
-
-    def headline(self) -> str:
-        seams = ", ".join(self.added_seam_names[:4])
-        extra = (
-            f" (+{len(self.added_seam_names) - 4} more)"
-            if len(self.added_seam_names) > 4
-            else ""
-        )
-        return (
-            f"Cut {self.cut_edge_count} import edge(s) by adding {self.added_seam_count} "
-            f"indirection seam(s) ({seams}{extra}); relocating `{self.caller_path}` "
-            "removes the edge(s) with 0 new seams."
-        )
+SeamGrowthComparison = declare_record('SeamGrowthComparison', [('caller_path', 'str'), ('cut_edge_count', 'int'), ('cut_targets', 'tuple[str, ...]'), ('added_seam_count', 'int'), ('added_seam_names', 'tuple[str, ...]')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f"Cut {self.cut_edge_count} import edge(s) by adding {self.added_seam_count} indirection seam(s) ({', '.join(self.added_seam_names[:4])}{(f' (+{len(self.added_seam_names) - 4} more)' if len(self.added_seam_names) > 4 else '')}); relocating `{self.caller_path}` removes the edge(s) with 0 new seams."})
 
 
-def compute_seam_growth_comparisons(
-    *,
-    head_modules: Iterable[ParsedModule],
-    base_modules: Iterable[ParsedModule],
-    head_import_graph: SourceModuleImportGraph,
-    base_import_graph: SourceModuleImportGraph,
-    repo_root: Path,
-    changed_files: Sequence[str],
-) -> tuple[SeamGrowthComparison, ...]:
+def compute_seam_growth_comparisons(*, head_modules: Iterable[ParsedModule], base_modules: Iterable[ParsedModule], head_import_graph: SourceModuleImportGraph, base_import_graph: SourceModuleImportGraph, repo_root: Path, changed_files: Sequence[str]) -> tuple[SeamGrowthComparison, ...]:
     """Compare cut cross-package import edges against newly added indirection seams."""
-
     resolved_root = repo_root.resolve()
-    root_prefix = resolved_root.as_posix().rstrip("/") + "/"
+    root_prefix = resolved_root.as_posix().rstrip('/') + '/'
     root_prefix_len = len(root_prefix)
 
     def _mod_rel(mod: ParsedModule) -> str:
@@ -548,13 +467,10 @@ def compute_seam_growth_comparisons(
             return Path(resolved_text).relative_to(resolved_root).as_posix()
         except ValueError:
             return mod.file_path
-
     _head_m2p, head_p2m, head_fwd, _head_rev = _graph_maps(head_import_graph, repo_root)
     _base_m2p, _base_p2m, base_fwd, _base_rev = _graph_maps(base_import_graph, repo_root)
-
     head_by_rel = {_mod_rel(m): m for m in head_modules}
     base_by_rel = {_mod_rel(m): m for m in base_modules}
-
     added_seams_by_file: dict[str, set[str]] = {}
     all_added_class_seams: set[str] = set()
     for rel in changed_files:
@@ -566,44 +482,27 @@ def compute_seam_growth_comparisons(
         if base_mod is not None:
             base_class_seams, base_func_seams = _collect_indirection_seams(base_mod.module)
         else:
-            base_class_seams, base_func_seams = set(), set()
+            base_class_seams, base_func_seams = (set(), set())
         new_class_seams = head_class_seams - base_class_seams
-        new_func_seams = head_func_seams - base_func_seams
-        new_seams = new_class_seams | new_func_seams
+        new_seams = new_class_seams | head_func_seams - base_func_seams
         if new_seams:
             added_seams_by_file[rel] = new_seams
         all_added_class_seams.update(new_class_seams)
-
     if not added_seams_by_file:
         return ()
-
     comparisons: list[SeamGrowthComparison] = []
     for rel in sorted(set(changed_files)):
         mod_name = head_p2m.get(rel)
         if mod_name is None or mod_name not in base_fwd:
             continue
         src_pkg = _package_of_module(mod_name)
-        cut_deps = sorted(
-            dep
-            for dep in (base_fwd[mod_name] - head_fwd.get(mod_name, frozenset()))
-            if not (_base_m2p.get(dep, "").endswith("/__init__.py") or _base_m2p.get(dep, "") == "__init__.py")
-            and _package_of_module(dep, _base_m2p.get(dep, "")) != src_pkg
-        )
+        cut_deps = sorted((dep for dep in base_fwd[mod_name] - head_fwd.get(mod_name, frozenset()) if not (_base_m2p.get(dep, '').endswith('/__init__.py') or _base_m2p.get(dep, '') == '__init__.py') and _package_of_module(dep, _base_m2p.get(dep, '')) != src_pkg))
         if not cut_deps:
             continue
         local_seams = sorted(added_seams_by_file.get(rel, set()) | all_added_class_seams)
         if not local_seams:
             continue
-        comparisons.append(
-            SeamGrowthComparison(
-                caller_path=rel,
-                cut_edge_count=len(cut_deps),
-                cut_targets=tuple(cut_deps),
-                added_seam_count=len(local_seams),
-                added_seam_names=tuple(local_seams),
-            )
-        )
-
+        comparisons.append(SeamGrowthComparison(caller_path=rel, cut_edge_count=len(cut_deps), cut_targets=tuple(cut_deps), added_seam_count=len(local_seams), added_seam_names=tuple(local_seams)))
     comparisons.sort(key=lambda c: (-c.added_seam_count, -c.cut_edge_count, c.caller_path))
     return tuple(comparisons)
 
@@ -767,18 +666,7 @@ def partition_partial_class_survivors(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class LayerImportEdge:
-    """One direct or transitive import path from a source prefix to a target prefix."""
-
-    source_module: str
-    target_module: str
-    via_path: tuple[str, ...]
-
-    def render_edge_line(self) -> str:
-        if len(self.via_path) <= 2:
-            return f"{self.source_module} -> {self.target_module}"
-        return " -> ".join(self.via_path)
+LayerImportEdge = declare_record('LayerImportEdge', [('source_module', 'str'), ('target_module', 'str'), ('via_path', 'tuple[str, ...]')], namespace={'render_edge_line': lambda self: f'{self.source_module} -> {self.target_module}' if len(self.via_path) <= 2 else ' -> '.join(self.via_path)})
 
 
 def _reverse_adjacency(
@@ -887,13 +775,8 @@ class TransitiveTaintHub(DataclassJsonReport):
     sample_targets: tuple[str, ...] = ()
 
     def render_hub_line(self, rank: int) -> str:
-        targets = ", ".join(self.sample_targets[:3])
-        target_note = f" -> [{targets}]" if targets else ""
-        return (
-            f"#{rank} `{self.hub_module}` — cutting clears {self.exclusive_clear_count}/"
-            f"{self.total_tainted_sources} tainted file(s) "
-            f"(on paths for {self.passing_source_count}){target_note}"
-        )
+        targets = ', '.join(self.sample_targets[:3])
+        return f"#{rank} `{self.hub_module}` — cutting clears {self.exclusive_clear_count}/{self.total_tainted_sources} tainted file(s) (on paths for {self.passing_source_count}){(f' -> [{targets}]' if targets else '')}"
 
 
 @dataclass(frozen=True)
@@ -909,33 +792,12 @@ class TransitiveTaintReport(DataclassJsonReport):
     def render_taint_summary(self) -> str:
         tainted_n = len(self.tainted_sources)
         hub_n = len(self.hubs)
-        cleared_total = sum(h.exclusive_clear_count for h in self.hubs)
-        if hub_n == 0 or tainted_n == 0:
-            return (
-                f"TRANSITIVE TAINT: 0 files in `{self.from_label}` transitively depend on "
-                f"`{self.to_label}` (out of {self.total_from_modules})."
-            )
-        if cleared_total >= tainted_n:
-            return (
-                f"TRANSITIVE TAINT: These {hub_n} hub(s) are the ONLY reason {tainted_n} "
-                f"file(s) in `{self.from_label}` transitively depend on `{self.to_label}` "
-                f"— fix those {hub_n} instead of touching `{self.from_label}`."
-            )
-        return (
-            f"TRANSITIVE TAINT: Top {hub_n} hub(s) clear {cleared_total}/{tainted_n} "
-            f"tainted file(s) in `{self.from_label}` that transitively depend on `{self.to_label}`."
-        )
+        cleared_total = sum((h.exclusive_clear_count for h in self.hubs))
+        return f'TRANSITIVE TAINT: 0 files in `{self.from_label}` transitively depend on `{self.to_label}` (out of {self.total_from_modules}).' if hub_n == 0 or tainted_n == 0 else f'TRANSITIVE TAINT: These {hub_n} hub(s) are the ONLY reason {tainted_n} file(s) in `{self.from_label}` transitively depend on `{self.to_label}` — fix those {hub_n} instead of touching `{self.from_label}`.' if cleared_total >= tainted_n else f'TRANSITIVE TAINT: Top {hub_n} hub(s) clear {cleared_total}/{tainted_n} tainted file(s) in `{self.from_label}` that transitively depend on `{self.to_label}`.'
 
 
-def _beats_best_hub(
-    score: tuple[int, int, int],
-    cand: str,
-    best_score: tuple[int, int, int],
-    best_node: str,
-) -> bool:
-    if score != best_score:
-        return score > best_score
-    return cand < best_node
+def _beats_best_hub(score: tuple[int, int, int], cand: str, best_score: tuple[int, int, int], best_node: str) -> bool:
+    return score > best_score if score != best_score else cand < best_node
 
 
 def compute_transitive_taint(
@@ -1073,50 +935,25 @@ class CleanSiblingCluster(DataclassJsonReport):
         )
 
     def suggested_move_command(self) -> str:
-        pkg_path = self.package_prefix.replace(".", "/")
+        pkg_path = self.package_prefix.replace('.', '/')
         if not self.tainted_sibling_modules and self.clean_sibling_modules:
-            dest = f"<target_pkg>/{pkg_path.rsplit('/', 1)[-1]}"
-            return f"nra move-package {pkg_path} {dest}"
-        sample = self.clean_sibling_modules[0].replace(".", "/") + ".py"
+            return f"""nra move-package {pkg_path} {f"<target_pkg>/{pkg_path.rsplit('/', 1)[-1]}"}"""
+        sample = self.clean_sibling_modules[0].replace('.', '/') + '.py'
         return f"nra move {sample} <target_pkg>/{sample.rsplit('/', 1)[-1]}"
 
 
-def compute_clean_siblings(
-    upstream: Mapping[str, Sequence[str] | frozenset[str]],
-    *,
-    package_prefixes: Sequence[str],
-    avoid_prefixes: Sequence[str],
-    avoid_label: str,
-    target_stratum: str = "",
-    touched_modules: Sequence[str] = (),
-) -> CleanSiblingCluster:
+def compute_clean_siblings(upstream: Mapping[str, Sequence[str] | frozenset[str]], *, package_prefixes: Sequence[str], avoid_prefixes: Sequence[str], avoid_label: str, target_stratum: str='', touched_modules: Sequence[str]=()) -> CleanSiblingCluster:
     """Partition modules under `package_prefixes` into clean (0 transitive `avoid` edges) vs tainted."""
-
     all_modules = sorted(upstream.keys())
-    avoid_nodes = frozenset(m for m in all_modules if _matches_any_prefix(m, avoid_prefixes))
+    avoid_nodes = frozenset((m for m in all_modules if _matches_any_prefix(m, avoid_prefixes)))
     rev = _reverse_adjacency(upstream)
     tainted_all = _reverse_reachable(rev, avoid_nodes) if avoid_nodes else set()
     touched_set = frozenset(touched_modules)
-
-    pkg_roots = frozenset(p.rstrip(".") for p in package_prefixes)
-    pkg_modules = [
-        m for m in all_modules
-        if _matches_any_prefix(m, package_prefixes)
-        and m not in avoid_nodes
-        and m not in pkg_roots
-        and not m.endswith(".__init__")
-    ]
-    clean = tuple(m for m in pkg_modules if m not in tainted_all and m not in touched_set)
-    tainted = tuple(m for m in pkg_modules if m in tainted_all)
-    label = package_prefixes[0] if package_prefixes else ""
-    return CleanSiblingCluster(
-        package_prefix=label,
-        avoid_label=avoid_label,
-        target_stratum=target_stratum,
-        touched_modules=tuple(sorted(touched_set)),
-        clean_sibling_modules=clean,
-        tainted_sibling_modules=tainted,
-    )
+    pkg_roots = frozenset((p.rstrip('.') for p in package_prefixes))
+    pkg_modules = [m for m in all_modules if _matches_any_prefix(m, package_prefixes) and m not in avoid_nodes and (m not in pkg_roots) and (not m.endswith('.__init__'))]
+    clean = tuple((m for m in pkg_modules if m not in tainted_all and m not in touched_set))
+    tainted = tuple((m for m in pkg_modules if m in tainted_all))
+    return CleanSiblingCluster(package_prefix=package_prefixes[0] if package_prefixes else '', avoid_label=avoid_label, target_stratum=target_stratum, touched_modules=tuple(sorted(touched_set)), clean_sibling_modules=clean, tainted_sibling_modules=tainted)
 
 
 def compute_proactive_stratum_nudges(

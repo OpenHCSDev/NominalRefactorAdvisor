@@ -31,25 +31,8 @@ def _dataclass_values_getter(cls: type) -> Callable[[object], tuple[object, ...]
     return attrgetter(*names)
 
 
-def _children(
-    value: object,
-    include_field: Callable[[Field[Any]], bool],
-    inherits_operation: Callable[[type], bool],
-    root: object,
-) -> tuple[object, ...] | None:
-    if type(value) is tuple:
-        return value
-    if isinstance(value, DataclassGraphValue) and (
-        value is root or inherits_operation(type(value))
-    ):
-        return tuple(
-            (
-                getattr(value, declaration.name)
-                for declaration in fields(value)
-                if include_field(declaration)
-            )
-        )
-    return None
+def _children(value: object, include_field: Callable[[Field[Any]], bool], inherits_operation: Callable[[type], bool], root: object) -> tuple[object, ...] | None:
+    return value if type(value) is tuple else tuple((getattr(value, declaration.name) for declaration in fields(value) if include_field(declaration))) if isinstance(value, DataclassGraphValue) and (value is root or inherits_operation(type(value))) else None
 
 
 class _HashValue:
@@ -97,8 +80,7 @@ class StoredDataclassState(DeclaredPickleState):
             cls.__setstate__ = cls.__setstate__  # type: ignore[method-assign]
 
     def __getstate__(self) -> dict[str, object]:
-        names = _dataclass_field_names(type(self))
-        return dict(zip(names, _dataclass_values_getter(type(self))(self), strict=True))
+        return dict(zip(_dataclass_field_names(type(self)), _dataclass_values_getter(type(self))(self), strict=True))
 
     def __setstate__(self, state: dict[str, object]) -> None:
         for name, value in state.items():

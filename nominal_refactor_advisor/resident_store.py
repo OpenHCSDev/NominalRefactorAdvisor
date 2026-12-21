@@ -61,9 +61,7 @@ class ExecutionWorkingDirectory:
     @classmethod
     def resolve(cls, path: Path | str) -> Path:
         candidate = Path(path)
-        if candidate.is_absolute():
-            return candidate
-        return cls.current() / candidate
+        return candidate if candidate.is_absolute() else cls.current() / candidate
 
     @classmethod
     @contextmanager
@@ -90,9 +88,7 @@ class ExecutionArgv:
     @classmethod
     def subcommand_tail(cls, command: str) -> tuple[str, ...] | None:
         argv = cls.current()
-        if argv and argv[0] == command:
-            return argv[1:]
-        return None
+        return argv[1:] if argv and argv[0] == command else None
 
     @classmethod
     @contextmanager
@@ -460,9 +456,7 @@ class ResidentRepoStore:
 
     @classmethod
     def get_semantic_hash(cls, module_name: str, source_signature: str) -> str | None:
-        if not cls._enabled:
-            return None
-        return cls._semantic_hashes.get((module_name, source_signature))
+        return None if not cls._enabled else cls._semantic_hashes.get((module_name, source_signature))
 
     @classmethod
     def put_semantic_hash(
@@ -533,28 +527,12 @@ class ResidentRepoStore:
         cls._external_members.put((module_name, mtime_ns, size), members)
 
     @classmethod
-    def get_family_token(
-        cls,
-        identity_path: str,
-        module_name: str,
-        source_signature: str,
-        family: object,
-        demand_signature: str = "",
-    ) -> str | None:
-        if not cls._enabled:
-            return None
-        return cls._family_tokens.get(
-            (identity_path, module_name, source_signature, family, demand_signature)
-        )
+    def get_family_token(cls, identity_path: str, module_name: str, source_signature: str, family: object, demand_signature: str='') -> str | None:
+        return None if not cls._enabled else cls._family_tokens.get((identity_path, module_name, source_signature, family, demand_signature))
 
     @classmethod
-    def get_family_tokens_many(
-        cls,
-        keys: Sequence[tuple[str, str, str, object, str]],
-    ) -> dict[tuple[str, str, str, object, str], str]:
-        if not cls._enabled:
-            return {}
-        return cls._family_tokens.get_many(keys)
+    def get_family_tokens_many(cls, keys: Sequence[tuple[str, str, str, object, str]]) -> dict[tuple[str, str, str, object, str], str]:
+        return {} if not cls._enabled else cls._family_tokens.get_many(keys)
 
     @classmethod
     def put_family_tokens(
@@ -566,20 +544,12 @@ class ResidentRepoStore:
         cls._family_tokens.put_many(pairs)
 
     @classmethod
-    def get_family_batch(
-        cls, token: str, checkout_key: str
-    ) -> ResidentWeightedValue | None:
-        if not cls._enabled:
-            return None
-        return cls._family_batches.get((token, checkout_key))
+    def get_family_batch(cls, token: str, checkout_key: str) -> ResidentWeightedValue | None:
+        return None if not cls._enabled else cls._family_batches.get((token, checkout_key))
 
     @classmethod
-    def get_family_batches_many(
-        cls, keys: Sequence[tuple[str, str]]
-    ) -> dict[tuple[str, str], ResidentWeightedValue]:
-        if not cls._enabled:
-            return {}
-        return cls._family_batches.get_many(keys)
+    def get_family_batches_many(cls, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], ResidentWeightedValue]:
+        return {} if not cls._enabled else cls._family_batches.get_many(keys)
 
     @classmethod
     def put_family_batch(
@@ -599,15 +569,11 @@ class ResidentRepoStore:
 
     @classmethod
     def get_family_signature(cls, token: str) -> str | None:
-        if not cls._enabled:
-            return None
-        return cls._family_signatures.get(token)
+        return None if not cls._enabled else cls._family_signatures.get(token)
 
     @classmethod
     def get_family_signatures_many(cls, tokens: Sequence[str]) -> dict[str, str]:
-        if not cls._enabled:
-            return {}
-        return cls._family_signatures.get_many(tokens)
+        return {} if not cls._enabled else cls._family_signatures.get_many(tokens)
 
     @classmethod
     def put_family_signature(cls, token: str, signature: str) -> None:
@@ -659,21 +625,12 @@ class ResidentRepoStore:
                 entries.popitem(last=False)
 
     @classmethod
-    def get_class_family_index(
-        cls,
-        key: tuple[int, ...],
-    ) -> tuple[tuple[object, ...], frozenset[int], object] | None:
-        if not cls._enabled:
-            return None
-        return cls._class_family_indexes.get(key)
+    def get_class_family_index(cls, key: tuple[int, ...]) -> tuple[tuple[object, ...], frozenset[int], object] | None:
+        return None if not cls._enabled else cls._class_family_indexes.get(key)
 
     @classmethod
-    def iter_class_family_indexes(
-        cls,
-    ) -> tuple[tuple[tuple[object, ...], frozenset[int], object], ...]:
-        if not cls._enabled:
-            return ()
-        return cls._class_family_indexes.values_snapshot()
+    def iter_class_family_indexes(cls) -> tuple[tuple[tuple[object, ...], frozenset[int], object], ...]:
+        return () if not cls._enabled else cls._class_family_indexes.values_snapshot()
 
     @classmethod
     def put_class_family_index(
@@ -702,12 +659,8 @@ class ResidentRepoStore:
         cls._module_class_headers.put((tag, digest), value)
 
     @classmethod
-    def get_query_shard_digest(
-        cls, tag: str, path_key: str, source_digest: str
-    ) -> bytes | None:
-        if not cls._enabled:
-            return None
-        return cls._query_shard_digests.get((tag, path_key, source_digest))
+    def get_query_shard_digest(cls, tag: str, path_key: str, source_digest: str) -> bytes | None:
+        return None if not cls._enabled else cls._query_shard_digests.get((tag, path_key, source_digest))
 
     @classmethod
     def put_query_shard_digest(

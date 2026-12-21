@@ -6,38 +6,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactMultiModuleProjectionDetectorMixin,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
+from nominal_refactor_advisor.detectors._base import CompactMultiModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
-from nominal_refactor_advisor.models import (
-    FindingMetrics,
-    ImpactDelta,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SourceDesignLeadRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.string_families import (
-    StringFamily,
-    StringKeySiteFamily,
-)
+from nominal_refactor_advisor.string_families import StringFamily, StringKeySiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 LISTED = 6
@@ -132,26 +109,14 @@ class StringKeyedFamilyDetector(
         (ObservationTag.STRING_DISPATCH,),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: DeclaredIdentities,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        families = StringFamily.joined(
-            site
-            for module in StringKeySiteFamily.modules_in(projections_by_family)
-            for site in module.sites
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: DeclaredIdentities, config: DetectorConfig) -> list[RefactorFinding]:
+        families = StringFamily.joined((site for module in StringKeySiteFamily.modules_in(projections_by_family) for site in module.sites))
         found = []
         for family in sorted(families, key=lambda family: -family.weight):
             declared = context.members.get(family.key)
-            extended = (
-                () if declared is None else declared.families_spelling(family.literals)
-            )
+            extended = () if declared is None else declared.families_spelling(family.literals)
             spelled = {value for _base, group in extended for value, _location in group}
-            if self.admits(family) and not set(family.literals) <= spelled:
+            if self.admits(family) and (not set(family.literals) <= spelled):
                 found.append(self._finding(family, extended, spelled))
         return found
 

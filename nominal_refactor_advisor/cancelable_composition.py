@@ -7,6 +7,7 @@ morphisms can be cancelled before a codemod materialises a rewrite.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -20,66 +21,14 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.semantic_match import Maybe
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeIndex,
-    SourceIndex,
-    SourceTargetSpan,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-@dataclass(frozen=True, kw_only=True)
-class ProductForwardIdentity:
-    """Product carrier/source/field identity shared by forward projections."""
-
-    carrier_name: str
-    source_name: str
-    field_names: tuple[str, ...]
+ProductForwardIdentity = declare_record('ProductForwardIdentity', [('carrier_name', 'str'), ('source_name', 'str'), ('field_names', 'tuple[str, ...]')], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ProductForward(ProductForwardIdentity):
-    """AST-local product-forward projection fact."""
-
-    @classmethod
-    def from_fields(
-        cls,
-        *,
-        carrier_name: str,
-        source_name: str,
-        field_names: tuple[str, ...],
-    ) -> _ProductForward | None:
-        """Construct one meaningful product projection from unique fields."""
-
-        return (
-            Maybe.of(sorted_tuple(set(field_names)))
-            .filter(lambda unique_fields: len(unique_fields) >= 2)
-            .map(
-                lambda unique_fields: cls(
-                    carrier_name=carrier_name,
-                    source_name=source_name,
-                    field_names=unique_fields,
-                )
-            )
-            .unwrap_or_none()
-        )
-
-    @classmethod
-    def from_intersection(
-        cls,
-        packed: _ProductForward,
-        unpacked: ProductForwardFieldProjection,
-    ) -> _ProductForward | None:
-        """Retain only fields preserved by both sides of a composition."""
-
-        return cls.from_fields(
-            carrier_name=packed.carrier_name,
-            source_name=packed.source_name,
-            field_names=tuple(
-                set(packed.field_names) & set(unpacked.product_fields)
-            ),
-        )
+_ProductForward = declare_record('_ProductForward', _bases=(ProductForwardIdentity,), kw_only=True, namespace={'from_fields': classmethod(lambda cls, *, carrier_name, source_name, field_names: Maybe.of(sorted_tuple(set(field_names))).filter(lambda unique_fields: len(unique_fields) >= 2).map(lambda unique_fields: cls(carrier_name=carrier_name, source_name=source_name, field_names=unique_fields)).unwrap_or_none()), 'from_intersection': classmethod(lambda cls, packed, unpacked: cls.from_fields(carrier_name=packed.carrier_name, source_name=packed.source_name, field_names=tuple(set(packed.field_names) & set(unpacked.product_fields))))})
 
 
 class _CancelableCompositionProjectionABC(ABC):
@@ -180,32 +129,7 @@ class CancelableCompositionKind(AttributedStrEnum):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class CancelableCompositionSignal(SourceTargetSpan, ProductForwardIdentity):
-    """Generic factorable morphism over product carrier fields."""
-
-    composition_kind: CancelableCompositionKind
-    covered_finding_ids: tuple[str, ...] = ()
-
-    @property
-    def field_count(self) -> int:
-        return len(self.field_names)
-
-    @property
-    def covered_finding_count(self) -> int:
-        return len(self.covered_finding_ids)
-
-    @property
-    def load_bearing_score(self) -> int:
-        return (
-            self.field_count * 50
-            + self.covered_finding_count * 100
-            + self.composition_kind.load_bearing_bonus
-        )
-
-    @property
-    def target_ids(self) -> tuple[str, ...]:
-        return (self.target_id,)
+CancelableCompositionSignal = declare_record('CancelableCompositionSignal', [('composition_kind', 'CancelableCompositionKind'), ('covered_finding_ids', 'tuple[str, ...]', ())], _bases=(SourceTargetSpan, ProductForwardIdentity), kw_only=True, namespace={'field_count': property(lambda self: len(self.field_names)), 'covered_finding_count': property(lambda self: len(self.covered_finding_ids)), 'load_bearing_score': property(lambda self: self.field_count * 50 + self.covered_finding_count * 100 + self.composition_kind.load_bearing_bonus), 'target_ids': property(lambda self: (self.target_id,))})
 
 
 def detect_cancelable_composition_signals(
@@ -241,42 +165,7 @@ def detect_cancelable_composition_signals(
     )
 
 
-@dataclass(frozen=True)
-class CancelableCompositionSignalTargetAuthority:
-    """Build cancelable-composition signals for one function target."""
-
-    source_index: SourceIndex
-    target: AstTargetDigest
-    node: FunctionDefinitionNode
-
-    def signal(self) -> CancelableCompositionSignal | None:
-        return next(
-            filter(
-                lambda signal: signal is not None,
-                (kind.signal_for(self) for kind in CancelableCompositionKind),
-            ),
-            None,
-        )
-
-    def cancelable_signal(
-        self,
-        composition_kind: CancelableCompositionKind,
-        product_forward: _ProductForward,
-    ) -> CancelableCompositionSignal:
-        return CancelableCompositionSignal(
-            target_id=self.target.target_id,
-            file_path=self.target.file_path,
-            qualname=self.target.qualname,
-            line=self.target.line,
-            end_line=self.target.end_line,
-            composition_kind=composition_kind,
-            carrier_name=product_forward.carrier_name,
-            source_name=product_forward.source_name,
-            field_names=product_forward.field_names,
-            covered_finding_ids=self.source_index.finding_ids_for_target_id(
-                self.target.target_id
-            ),
-        )
+CancelableCompositionSignalTargetAuthority = declare_record('CancelableCompositionSignalTargetAuthority', [('source_index', 'SourceIndex'), ('target', 'AstTargetDigest'), ('node', 'FunctionDefinitionNode')], namespace={'signal': lambda self: next(filter(lambda signal: signal is not None, (kind.signal_for(self) for kind in CancelableCompositionKind)), None), 'cancelable_signal': lambda self, composition_kind, product_forward: CancelableCompositionSignal(target_id=self.target.target_id, file_path=self.target.file_path, qualname=self.target.qualname, line=self.target.line, end_line=self.target.end_line, composition_kind=composition_kind, carrier_name=product_forward.carrier_name, source_name=product_forward.source_name, field_names=product_forward.field_names, covered_finding_ids=self.source_index.finding_ids_for_target_id(self.target.target_id))})
 
 
 @dataclass(frozen=True)
@@ -405,26 +294,4 @@ class ProductForwardFieldProjection:
         )
 
 
-@dataclass(frozen=True)
-class ProductForwardCallAuthority:
-    """Project product-carrier construction calls into cancelable forward facts."""
-
-    call: ast.Call
-
-    def product_forward(self) -> _ProductForward | None:
-        return (
-            Maybe.of(ExpressionReference.decoded(self.call.func).qualified_name)
-            .combine(
-                lambda carrier_name: self.field_projection(),
-                lambda carrier_name, projection: projection.product_forward(
-                    carrier_name
-                ),
-            )
-            .unwrap_or_none()
-        )
-
-    def field_projection(self) -> ProductForwardFieldProjection | None:
-        return ProductForwardFieldProjection.from_arguments(
-            self.call.args,
-            self.call.keywords,
-        )
+ProductForwardCallAuthority = declare_record('ProductForwardCallAuthority', [('call', 'ast.Call')], namespace={'product_forward': lambda self: Maybe.of(ExpressionReference.decoded(self.call.func).qualified_name).combine(lambda carrier_name: self.field_projection(), lambda carrier_name, projection: projection.product_forward(carrier_name)).unwrap_or_none(), 'field_projection': lambda self: ProductForwardFieldProjection.from_arguments(self.call.args, self.call.keywords)})

@@ -20,6 +20,7 @@ Each site counts as this diff's when its line's text is absent from the base cop
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import builtins
@@ -31,21 +32,11 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowPosition,
-    CompactFunctionFlow,
-    CompactMutation,
-    CompactMutationKind,
-    CompactValueDestinationKind,
-)
+from nominal_refactor_advisor.product_flow import CompactFlowPosition, CompactFunctionFlow, CompactMutation, CompactMutationKind, CompactValueDestinationKind
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -63,9 +54,7 @@ def _call_root_name(expr: ast.expr) -> str | None:
     current: ast.expr = expr
     while isinstance(current, ast.Attribute):
         current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    return None
+    return current.id if isinstance(current, ast.Name) else None
 
 
 def _module_import_bindings(
@@ -102,16 +91,7 @@ def _module_import_bindings(
     return frozenset(defined), by_alias, frozenset(by_alias)
 
 
-@dataclass(frozen=True)
-class TextSite:
-    """One source line a rule points at, with the line's text."""
-
-    path: str
-    line: int
-    text: str
-
-    def location(self, symbol: str) -> SourceLocation:
-        return SourceLocation(self.path, self.line, symbol)
+TextSite = declare_record('TextSite', [('path', 'str'), ('line', 'int'), ('text', 'str')], namespace={'location': lambda self, symbol: SourceLocation(self.path, self.line, symbol)})
 
 
 class ReturnedKeyProjection(ABC):
@@ -143,43 +123,19 @@ class PairKeyProjection(ReturnedKeyProjection):
         return frozenset() if key is None else frozenset((key,))
 
 
-class IteratedKeyProjection(ReturnedKeyProjection):
-    @classmethod
-    def permits_source(
-        cls, flow: CompactFunctionFlow, name: str,
-        mutation: CompactMutation, position: CompactFlowPosition,
-    ) -> bool:
-        return flow.iteration_source_for(name, position) is mutation
+IteratedKeyProjection = declare_member('IteratedKeyProjection', (ReturnedKeyProjection,), permits_source=classmethod(lambda cls, flow, name, mutation, position: flow.iteration_source_for(name, position) is mutation))
 
 
-class IteratedPairKeyProjection(IteratedKeyProjection):
-    @classmethod
-    def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
-        return value.iterated_pair_keys
+IteratedPairKeyProjection = declare_member('IteratedPairKeyProjection', (IteratedKeyProjection,), keys=classmethod(lambda cls, value: value.iterated_pair_keys))
 
 
-class IteratedMappingKeyProjection(IteratedKeyProjection):
-    @classmethod
-    def keys(cls, value: ValueExpressionShapeABC) -> frozenset[str]:
-        return value.iterated_mapping_keys
+IteratedMappingKeyProjection = declare_member('IteratedMappingKeyProjection', (IteratedKeyProjection,), keys=classmethod(lambda cls, value: value.iterated_mapping_keys))
 
 
-@dataclass(frozen=True)
-class ReturnedKeyBinding:
-    """Source shape of an unpack, joined later to its selected flow write."""
-
-    name: str
-    line: int
-    call_span: SourceByteSpan
-    projection: type[ReturnedKeyProjection]
+ReturnedKeyBinding = declare_record('ReturnedKeyBinding', [('name', 'str'), ('line', 'int'), ('call_span', 'SourceByteSpan'), ('projection', 'type[ReturnedKeyProjection]')])
 
 
-@dataclass(frozen=True)
-class ComparedKeySite:
-    literal: str
-    site: TextSite
-    name: str
-    operand_span: SourceByteSpan
+ComparedKeySite = declare_record('ComparedKeySite', [('literal', 'str'), ('site', 'TextSite'), ('name', 'str'), ('operand_span', 'SourceByteSpan')])
 
 
 class _FlattenedName(ast.NodeVisitor):
@@ -203,22 +159,10 @@ class _FlattenedName(ast.NodeVisitor):
         return bool(self.names) and self.literal_text
 
 
-@dataclass(frozen=True)
-class KeyedValueSite:
-    """A literal-key write, retaining its RHS location without guessing its type."""
-
-    key: str
-    site: TextSite
-    span: SourceByteSpan
-    call_root: str | None = None
+KeyedValueSite = declare_record('KeyedValueSite', [('key', 'str'), ('site', 'TextSite'), ('span', 'SourceByteSpan'), ('call_root', 'str | None', None)])
 
 
-@dataclass(frozen=True)
-class NominalKeyedValue:
-    """A keyed write whose selected call declares a nominal instance result."""
-
-    value: KeyedValueSite
-    value_class: str
+NominalKeyedValue = declare_record('NominalKeyedValue', [('value', 'KeyedValueSite'), ('value_class', 'str')])
 
 
 @dataclass
@@ -455,95 +399,19 @@ class TextSiteFinding(DiffGateFinding):
         return (self.site.location(self.detector_id),)
 
 
-@dataclass(frozen=True)
-class DeclaredNameFlattenedToText(TextSiteFinding):
-    site: TextSite
-    name: str
-
-    pattern_id = PatternId.DECLARED_NAME_FLATTENED_TO_TEXT
-    detector_id = "declared_name_flattened_to_text"
-    title = "Diff writes a declared member's identity into composite text"
-    why = (
-        "A class's own name joined with other text is a key every consumer must split to "
-        "recover the class (BOUND-8; Paper1 Thm 3.2)."
-    )
-    capability_gap = "carry the member itself (or a record holding it) instead of its name in a string"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.name}` is written into a string with other text: `{self.site.text}`. Every "
-            "reader recovers the member by parsing the string; carry the member or a typed record."
-        )
+DeclaredNameFlattenedToText = declare_record('DeclaredNameFlattenedToText', [('site', 'TextSite'), ('name', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.DECLARED_NAME_FLATTENED_TO_TEXT, 'detector_id': 'declared_name_flattened_to_text', 'title': "Diff writes a declared member's identity into composite text", 'why': "A class's own name joined with other text is a key every consumer must split to recover the class (BOUND-8; Paper1 Thm 3.2).", 'capability_gap': 'carry the member itself (or a record holding it) instead of its name in a string', 'summary': property(lambda self: f'`{self.name}` is written into a string with other text: `{self.site.text}`. Every reader recovers the member by parsing the string; carry the member or a typed record.')})
 
 
-@dataclass(frozen=True)
-class LiteralKeyedFamily(TextSiteFinding):
-    site: TextSite
-    value_class: str
-    key: str
-    keys: tuple[str, ...]
-    modules: tuple[str, ...]
-
-    pattern_id = PatternId.LITERAL_KEYED_FAMILY
-    detector_id = "literal_keyed_family"
-    title = "Diff adds a literal key to a family spelled as dict keys across modules"
-    why = (
-        "One kind of value stored under literal keys in several modules is a family no class "
-        "declares: each module spells its members, and nothing lists them (MEMB-4; Paper1 Thm 3.2)."
-    )
-    capability_gap = "declare the family (one class per key) and let each member build its value"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`[\"{self.key}\"]` holds declared `{self.value_class}` instances: "
-            f"{len(self.keys)} literal keys in {len(self.modules)} modules "
-            f"({', '.join(f'`{key}`' for key in self.keys[:6])}). Declare the family."
-        )
+LiteralKeyedFamily = declare_record('LiteralKeyedFamily', [('site', 'TextSite'), ('value_class', 'str'), ('key', 'str'), ('keys', 'tuple[str, ...]'), ('modules', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.LITERAL_KEYED_FAMILY, 'detector_id': 'literal_keyed_family', 'title': 'Diff adds a literal key to a family spelled as dict keys across modules', 'why': 'One kind of value stored under literal keys in several modules is a family no class declares: each module spells its members, and nothing lists them (MEMB-4; Paper1 Thm 3.2).', 'capability_gap': 'declare the family (one class per key) and let each member build its value', 'summary': property(lambda self: f'''`["{self.key}"]` holds declared `{self.value_class}` instances: {len(self.keys)} literal keys in {len(self.modules)} modules ({', '.join((f'`{key}`' for key in self.keys[:6]))}). Declare the family.''')})
 
 
-@dataclass(frozen=True)
-class ComparesReturnedKey(TextSiteFinding):
-    site: TextSite
-    literal: str
-    returners: tuple[str, ...]
-
-    pattern_id = PatternId.COMPARES_RETURNED_KEY
-    detector_id = "compares_returned_key"
-    title = "Diff compares against a key another function returns"
-    why = (
-        "A string a function hands out as a key, tested with `==` elsewhere, is a member's "
-        "identity restated as text: rename the key and the test silently stops matching (IDEN-3)."
-    )
-    capability_gap = "give the member a type and ask it, instead of comparing its key"
-
-    @property
-    def summary(self) -> str:
-        return (
-            f"`{self.site.text}` tests `\"{self.literal}\"`, a key returned by "
-            f"{', '.join(self.returners[:3])}. Ask the member instead of comparing its key."
-        )
+ComparesReturnedKey = declare_record('ComparesReturnedKey', [('site', 'TextSite'), ('literal', 'str'), ('returners', 'tuple[str, ...]')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.COMPARES_RETURNED_KEY, 'detector_id': 'compares_returned_key', 'title': 'Diff compares against a key another function returns', 'why': "A string a function hands out as a key, tested with `==` elsewhere, is a member's identity restated as text: rename the key and the test silently stops matching (IDEN-3).", 'capability_gap': 'give the member a type and ask it, instead of comparing its key', 'summary': property(lambda self: f'''`{self.site.text}` tests `"{self.literal}"`, a key returned by {', '.join(self.returners[:3])}. Ask the member instead of comparing its key.''')})
 
 
-@dataclass(frozen=True)
-class StringIdentityModuleFacts:
-    """Disk-cached per-module keyed call writes."""
-
-    keyed: tuple[KeyedValueSite, ...]
+StringIdentityModuleFacts = declare_record('StringIdentityModuleFacts', [('keyed', 'tuple[KeyedValueSite, ...]')])
 
 
-class StringIdentityModuleFamily(CollectedFamily[StringIdentityModuleFacts]):
-    """Disk-cached per-module string-identity facts (0 AST wakes on unchanged modules)."""
-
-    item_type = StringIdentityModuleFacts
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[StringIdentityModuleFacts]:
-        sites = StringIdentitySites.of(parsed_module.module_name, parsed_module)
-        return [
-            StringIdentityModuleFacts(keyed=tuple(sites.keyed))
-        ]
+StringIdentityModuleFamily = declare_member('StringIdentityModuleFamily', (CollectedFamily[StringIdentityModuleFacts],), item_type=StringIdentityModuleFacts, collect=classmethod(lambda cls, parsed_module: [StringIdentityModuleFacts(keyed=tuple(StringIdentitySites.of(parsed_module.module_name, parsed_module).keyed))]))
 
 
 def _cached_module_facts(

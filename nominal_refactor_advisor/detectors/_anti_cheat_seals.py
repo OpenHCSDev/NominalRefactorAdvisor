@@ -1,6 +1,7 @@
 """Generic anti-cheat detectors sealing common NRA evasion patterns (P148-P152)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import abstractmethod
@@ -11,52 +12,23 @@ from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    fast_ast_nodes,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items, fast_ast_nodes
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import (
-    FreeFunctionReceiverClusterDetector,
-)
-from nominal_refactor_advisor.detectors._slop_factories import (
-    SlopFactoryModuleFamily,
-    SlopFactoryModuleProjection,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import FreeFunctionReceiverClusterDetector
+from nominal_refactor_advisor.detectors._slop_factories import SlopFactoryModuleFamily, SlopFactoryModuleProjection
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
-    evaluate_inline_delegating_wrapper_finding,
-    evaluate_move_free_functions_finding,
-)
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import evaluate_inline_delegating_wrapper_finding, evaluate_move_free_functions_finding
 from nominal_refactor_advisor.detectors._slop_factories import CeremonyBoundWrapperDetector
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
-    evaluate_inline_delegating_wrapper_finding,
-    evaluate_move_free_functions_finding,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import evaluate_inline_delegating_wrapper_finding, evaluate_move_free_functions_finding
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -197,83 +169,25 @@ _NOOP_LIFECYCLE_METHODS = frozenset(
 )
 
 
-@dataclass(frozen=True, slots=True)
-class FacadeCandidateRecord(FastSlottedState):
-    """Structural summary of a candidate single-owner pass-through facade class."""
-
-    class_symbol: str
-    simple_name: str
-    location: SourceLocation
-    owner_field_name: str
-    owner_type_name: str
-    field_count: int
-    is_frozen_slotted_two_field: bool
-    non_dunder_method_count: int
-    delegating_method_count: int
-    has_independent_mutable_state: bool
-    is_excluded_hierarchy: bool
-    other_state_fields: tuple[str, ...] = ()
+FacadeCandidateRecord = declare_record('FacadeCandidateRecord', [('class_symbol', 'str'), ('simple_name', 'str'), ('location', 'SourceLocation'), ('owner_field_name', 'str'), ('owner_type_name', 'str'), ('field_count', 'int'), ('is_frozen_slotted_two_field', 'bool'), ('non_dunder_method_count', 'int'), ('delegating_method_count', 'int'), ('has_independent_mutable_state', 'bool'), ('is_excluded_hierarchy', 'bool'), ('other_state_fields', 'tuple[str, ...]', ())], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class PrivateAttrFreeFuncRecord(FastSlottedState):
-    """Top-level function taking a typed repo class as arg 1 and reading/writing its private attrs."""
-
-    func_name: str
-    location: SourceLocation
-    first_param_type: str
-    private_attrs: tuple[str, ...]
+PrivateAttrFreeFuncRecord = declare_record('PrivateAttrFreeFuncRecord', [('func_name', 'str'), ('location', 'SourceLocation'), ('first_param_type', 'str'), ('private_attrs', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ReflectionEscapeSiteRecord(FastSlottedState):
-    """Literal-attribute getattr/hasattr/setattr call on a statically typed target."""
-
-    builtin_name: str
-    target_type_name: str
-    attr_literal: str
-    location: SourceLocation
+ReflectionEscapeSiteRecord = declare_record('ReflectionEscapeSiteRecord', [('builtin_name', 'str'), ('target_type_name', 'str'), ('attr_literal', 'str'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class SilentExceptSiteRecord(FastSlottedState):
-    """Silent except handler swallowing broad or nominal-decoder errors into a trivial fallback."""
-
-    caught_names: tuple[str, ...]
-    fallback_kind: str
-    wraps_nominal_decoder: bool
-    location: SourceLocation
+SilentExceptSiteRecord = declare_record('SilentExceptSiteRecord', [('caught_names', 'tuple[str, ...]'), ('fallback_kind', 'str'), ('wraps_nominal_decoder', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ClassVarTagRecord(FastSlottedState):
-    """Non-boolean ClassVar literal/enum tag declared on a class."""
-
-    class_symbol: str
-    attr_name: str
-    value_repr: str
-    is_explicit_classvar: bool
-    location: SourceLocation
+ClassVarTagRecord = declare_record('ClassVarTagRecord', [('class_symbol', 'str'), ('attr_name', 'str'), ('value_repr', 'str'), ('is_explicit_classvar', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class ClassMethodBodyRecord(FastSlottedState):
-    """Summary of a concrete method body on a class for detecting silent no-op overrides."""
-
-    class_symbol: str
-    method_name: str
-    is_noop: bool
-    is_abstract_or_protocol: bool
-    location: SourceLocation
+ClassMethodBodyRecord = declare_record('ClassMethodBodyRecord', [('class_symbol', 'str'), ('method_name', 'str'), ('is_noop', 'bool'), ('is_abstract_or_protocol', 'bool'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class AttrBranchSiteRecord(FastSlottedState):
-    """Consumer branch comparing a named attribute against a literal or enum value."""
-
-    attr_name: str
-    compared_values: tuple[str, ...]
-    location: SourceLocation
+AttrBranchSiteRecord = declare_record('AttrBranchSiteRecord', [('attr_name', 'str'), ('compared_values', 'tuple[str, ...]'), ('location', 'SourceLocation')], _bases=(FastSlottedState,), slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,36 +215,22 @@ def _annotation_simple_name(node: ast.expr | None) -> str | None:
         return node.attr
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         raw = node.value.strip()
-        if "|" in raw:
-            parts = [p.strip() for p in raw.split("|") if p.strip() != "None"]
-            if len(parts) == 1:
-                return parts[0].rsplit(".", 1)[-1].split("[", 1)[0]
-            return None
-        return raw.rsplit(".", 1)[-1].split("[", 1)[0]
+        if '|' in raw:
+            parts = [p.strip() for p in raw.split('|') if p.strip() != 'None']
+            return parts[0].rsplit('.', 1)[-1].split('[', 1)[0] if len(parts) == 1 else None
+        return raw.rsplit('.', 1)[-1].split('[', 1)[0]
     if isinstance(node, ast.Subscript):
         base = _annotation_simple_name(node.value)
-        if base in {"Optional", "Annotated", "Final", "ClassVar"}:
-            if isinstance(node.slice, ast.Tuple) and node.slice.elts:
-                return _annotation_simple_name(node.slice.elts[0])
-            return _annotation_simple_name(node.slice)
-        return base
+        return (_annotation_simple_name(node.slice.elts[0]) if isinstance(node.slice, ast.Tuple) and node.slice.elts else _annotation_simple_name(node.slice)) if base in {'Optional', 'Annotated', 'Final', 'ClassVar'} else base
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
         left = _annotation_simple_name(node.left)
         right = _annotation_simple_name(node.right)
-        if left == "None":
-            return right
-        if right == "None":
-            return left
-        return None
+        return right if left == 'None' else left if right == 'None' else None
     return None
 
 
 def _is_bool_annotation(node: ast.expr | None) -> bool:
-    if node is None:
-        return False
-    if isinstance(node, ast.Subscript) and _annotation_simple_name(node.value) == "ClassVar":
-        return _is_bool_annotation(node.slice)
-    return _annotation_simple_name(node) == "bool"
+    return False if node is None else _is_bool_annotation(node.slice) if isinstance(node, ast.Subscript) and _annotation_simple_name(node.value) == 'ClassVar' else _annotation_simple_name(node) == 'bool'
 
 
 def _non_bool_constant_repr(node: ast.expr | None) -> str | None:
@@ -338,36 +238,26 @@ def _non_bool_constant_repr(node: ast.expr | None) -> str | None:
     if node is None:
         return None
     if isinstance(node, ast.Constant):
-        if isinstance(node.value, bool) or node.value is None:
-            return None
-        if isinstance(node.value, (str, int)):
-            return repr(node.value)
-        return None
+        return None if isinstance(node.value, bool) or node.value is None else repr(node.value) if isinstance(node.value, (str, int)) else None
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        if node.value.id and node.value.id[0].isupper() and not node.attr.startswith("_"):
-            return f"{node.value.id}.{node.attr}"
+        if node.value.id and node.value.id[0].isupper() and (not node.attr.startswith('_')):
+            return f'{node.value.id}.{node.attr}'
     return None
 
 
 def _is_frozen_slotted_dataclass(stmt: ast.ClassDef) -> bool:
     for dec in stmt.decorator_list:
         if isinstance(dec, ast.Call):
-            name = _annotation_simple_name(dec.func)
-            if name == "dataclass":
-                kw = {
-                    k.arg: isinstance(k.value, ast.Constant) and k.value.value is True
-                    for k in dec.keywords
-                    if k.arg is not None
-                }
-                if kw.get("frozen") and kw.get("slots"):
+            if _annotation_simple_name(dec.func) == 'dataclass':
+                kw = {k.arg: isinstance(k.value, ast.Constant) and k.value.value is True for k in dec.keywords if k.arg is not None}
+                if kw.get('frozen') and kw.get('slots'):
                     return True
     return False
 
 
 def _class_has_excluded_base(stmt: ast.ClassDef) -> bool:
     for base in stmt.bases:
-        bname = _annotation_simple_name(base)
-        if bname in _EXCLUDED_BASE_MARKERS:
+        if _annotation_simple_name(base) in _EXCLUDED_BASE_MARKERS:
             return True
     return False
 
@@ -384,20 +274,12 @@ def _unwrap_call_or_await_target(expr: ast.AST | None) -> ast.AST | None:
     return expr
 
 
-def _method_delegates_to_owner(
-    method: ast.FunctionDef | ast.AsyncFunctionDef, owner_field: str
-) -> bool:
+def _method_delegates_to_owner(method: ast.FunctionDef | ast.AsyncFunctionDef, owner_field: str) -> bool:
     stmts = _strip_leading_docstring(method.body)
     if len(stmts) != 1:
         return False
     stmt = stmts[0]
-    if isinstance(stmt, (ast.Expr, ast.Return)):
-        return _is_owner_member(_unwrap_call_or_await_target(stmt.value), owner_field)
-    if isinstance(stmt, ast.Assign):
-        return len(stmt.targets) == 1 and _is_owner_member(stmt.targets[0], owner_field)
-    if isinstance(stmt, ast.AugAssign):
-        return _is_owner_member(stmt.target, owner_field)
-    return False
+    return _is_owner_member(_unwrap_call_or_await_target(stmt.value), owner_field) if isinstance(stmt, (ast.Expr, ast.Return)) else len(stmt.targets) == 1 and _is_owner_member(stmt.targets[0], owner_field) if isinstance(stmt, ast.Assign) else _is_owner_member(stmt.target, owner_field) if isinstance(stmt, ast.AugAssign) else False
 
 
 def _method_mutates_other_self_attr(
@@ -426,135 +308,61 @@ def _method_mutates_other_self_attr(
     return False
 
 
-def _extract_facade_candidate(
-    stmt: ast.ClassDef,
-    *,
-    class_symbol: str,
-    file_path: str,
-) -> FacadeCandidateRecord | None:
+def _extract_facade_candidate(stmt: ast.ClassDef, *, class_symbol: str, file_path: str) -> FacadeCandidateRecord | None:
     if _class_has_excluded_base(stmt):
         return None
-
     fields: dict[str, str | None] = {}
     init_fn: ast.FunctionDef | None = None
     non_dunder_methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-
     for item in stmt.body:
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
             if _is_classvar_annotation(item.annotation):
                 continue
             fields[item.target.id] = _annotation_simple_name(item.annotation)
-        elif isinstance(item, ast.FunctionDef) and item.name == "__init__":
+        elif isinstance(item, ast.FunctionDef) and item.name == '__init__':
             init_fn = item
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not (item.name.startswith("__") and item.name.endswith("__")):
+            if not (item.name.startswith('__') and item.name.endswith('__')):
                 non_dunder_methods.append(item)
-
     if init_fn is not None:
-        param_types: dict[str, str | None] = {}
-        for arg in init_fn.args.args[1:] + init_fn.args.kwonlyargs:
-            param_types[arg.arg] = _annotation_simple_name(arg.annotation)
+        param_types: dict[str, str | None] = {arg.arg: _annotation_simple_name(arg.annotation) for arg in init_fn.args.args[1:] + init_fn.args.kwonlyargs}
         for node in ast.walk(init_fn):
             if isinstance(node, ast.Assign):
-                val_type = (
-                    param_types.get(node.value.id)
-                    if isinstance(node.value, ast.Name)
-                    else None
-                )
+                val_type = param_types.get(node.value.id) if isinstance(node.value, ast.Name) else None
                 for t in node.targets:
-                    if (
-                        isinstance(t, ast.Attribute)
-                        and isinstance(t.value, ast.Name)
-                        and t.value.id == "self"
-                    ):
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and (t.value.id == 'self'):
                         fields.setdefault(t.attr, val_type)
             elif isinstance(node, ast.AnnAssign):
                 t = node.target
-                if (
-                    isinstance(t, ast.Attribute)
-                    and isinstance(t.value, ast.Name)
-                    and t.value.id == "self"
-                ):
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and (t.value.id == 'self'):
                     ann_type = _annotation_simple_name(node.annotation)
                     if ann_type is None and isinstance(node.value, ast.Name):
                         ann_type = param_types.get(node.value.id)
                     fields.setdefault(t.attr, ann_type)
-
-    if not (1 <= len(fields) <= _MAX_FACADE_FIELDS):
+    if not 1 <= len(fields) <= _MAX_FACADE_FIELDS or not non_dunder_methods:
         return None
-    if not non_dunder_methods:
-        return None
-
-    typed_fields = [
-        (fname, ftype)
-        for fname, ftype in fields.items()
-        if ftype is not None and ftype[0].isupper()
-    ]
+    typed_fields = [(fname, ftype) for fname, ftype in fields.items() if ftype is not None and ftype[0].isupper()]
     if not typed_fields:
         return None
-
     best_owner: tuple[str, str, int] | None = None
     for fname, ftype in typed_fields:
-        count = sum(1 for m in non_dunder_methods if _method_delegates_to_owner(m, fname))
+        count = sum((1 for m in non_dunder_methods if _method_delegates_to_owner(m, fname)))
         if best_owner is None or count > best_owner[2]:
             best_owner = (fname, ftype, count)
-
     if best_owner is None or best_owner[2] == 0:
         return None
-
     owner_field, owner_type, delegating_count = best_owner
-    has_independent_state = any(
-        _method_mutates_other_self_attr(m, owner_field) for m in non_dunder_methods
-    )
+    has_independent_state = any((_method_mutates_other_self_attr(m, owner_field) for m in non_dunder_methods))
     is_frozen_slotted_two = len(fields) == 2 and _is_frozen_slotted_dataclass(stmt)
-
-    return FacadeCandidateRecord(
-        class_symbol=class_symbol,
-        simple_name=stmt.name,
-        location=SourceLocation(file_path, stmt.lineno, stmt.name),
-        owner_field_name=owner_field,
-        owner_type_name=owner_type,
-        field_count=len(fields),
-        is_frozen_slotted_two_field=is_frozen_slotted_two,
-        non_dunder_method_count=len(non_dunder_methods),
-        delegating_method_count=delegating_count,
-        has_independent_mutable_state=has_independent_state,
-        is_excluded_hierarchy=False,
-        other_state_fields=tuple(name for name in fields if name != owner_field),
-    )
+    return FacadeCandidateRecord(class_symbol=class_symbol, simple_name=stmt.name, location=SourceLocation(file_path, stmt.lineno, stmt.name), owner_field_name=owner_field, owner_type_name=owner_type, field_count=len(fields), is_frozen_slotted_two_field=is_frozen_slotted_two, non_dunder_method_count=len(non_dunder_methods), delegating_method_count=delegating_count, has_independent_mutable_state=has_independent_state, is_excluded_hierarchy=False, other_state_fields=tuple((name for name in fields if name != owner_field)))
 
 
 def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        return tuple(body[1:])
-    return tuple(body)
+    return tuple(body[1:]) if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str) else tuple(body)
 
 
 def _is_trivial_literal(node: ast.expr | None) -> str | None:
-    if node is None:
-        return "None"
-    if isinstance(node, ast.Constant):
-        if node.value is None:
-            return "None"
-        if node.value is False:
-            return "False"
-        if node.value == 0 and not isinstance(node.value, bool):
-            return "0"
-        if node.value == "":
-            return '""'
-        return None
-    if isinstance(node, ast.Tuple) and not node.elts:
-        return "()"
-    if isinstance(node, ast.List) and not node.elts:
-        return "[]"
-    if isinstance(node, ast.Dict) and not node.keys:
-        return "{}"
-    return None
+    return 'None' if node is None else ('None' if node.value is None else 'False' if node.value is False else '0' if node.value == 0 and (not isinstance(node.value, bool)) else '""' if node.value == '' else None) if isinstance(node, ast.Constant) else '()' if isinstance(node, ast.Tuple) and (not node.elts) else '[]' if isinstance(node, ast.List) and (not node.elts) else '{}' if isinstance(node, ast.Dict) and (not node.keys) else None
 
 
 def _is_noop_method_body(body: Sequence[ast.stmt]) -> bool:
@@ -564,24 +372,11 @@ def _is_noop_method_body(body: Sequence[ast.stmt]) -> bool:
     if len(stmts) != 1:
         return False
     only = stmts[0]
-    if isinstance(only, ast.Pass):
-        return True
-    if (
-        isinstance(only, ast.Expr)
-        and isinstance(only.value, ast.Constant)
-        and only.value.value is Ellipsis
-    ):
-        return True
-    if isinstance(only, ast.Return):
-        return only.value is None
-    return False
+    return True if isinstance(only, ast.Pass) or (isinstance(only, ast.Expr) and isinstance(only.value, ast.Constant) and (only.value.value is Ellipsis)) else only.value is None if isinstance(only, ast.Return) else False
 
 
 def _has_abstract_decorator(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for dec in fn.decorator_list:
-        if _annotation_simple_name(dec) in {"abstractmethod", "overload"}:
-            return True
-    return False
+    return any((_annotation_simple_name(dec) in {'abstractmethod', 'overload'} for dec in fn.decorator_list))
 
 
 def _body_has_cleanup_call(body: Sequence[ast.stmt]) -> bool:
@@ -986,9 +781,7 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
         ]
 
 
-def _is_repo_nominal_class(
-    simple_name: str, class_index: CompactClassFamilyIndex
-) -> CompactIndexedClass | None:
+def _is_repo_nominal_class(simple_name: str, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
     symbols = class_index.symbols_by_simple_name.get(simple_name, ())
     if not symbols:
         return None
@@ -996,24 +789,20 @@ def _is_repo_nominal_class(
         cls = class_index.classes_by_symbol.get(sym)
         if cls is None:
             continue
-        bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
-        if Protocol.__name__ in bases:
+        if Protocol.__name__ in {b.rsplit('.', 1)[-1] for b in cls.declared_base_names}:
             continue
         return cls
     return None
 
 
-def _is_excluded_hierarchy_class(
-    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
-) -> bool:
-    own_bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
-    if own_bases & _EXCLUDED_BASE_MARKERS:
+def _is_excluded_hierarchy_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
+    if {b.rsplit('.', 1)[-1] for b in cls.declared_base_names} & _EXCLUDED_BASE_MARKERS:
         return True
     for anc_sym in class_index.ancestor_symbols(cls.symbol):
         anc = class_index.classes_by_symbol.get(anc_sym)
         if anc is None:
             continue
-        if {b.rsplit(".", 1)[-1] for b in anc.declared_base_names} & _EXCLUDED_BASE_MARKERS:
+        if {b.rsplit('.', 1)[-1] for b in anc.declared_base_names} & _EXCLUDED_BASE_MARKERS:
             return True
     return False
 
@@ -1021,27 +810,20 @@ def _is_excluded_hierarchy_class(
 _AST_VISITOR_BASE_MARKERS = frozenset({"NodeVisitor", "NodeTransformer"})
 
 
-def _is_ast_visitor_class(
-    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
-) -> bool:
-    own_bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
-    if own_bases & _AST_VISITOR_BASE_MARKERS:
+def _is_ast_visitor_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
+    if {b.rsplit('.', 1)[-1] for b in cls.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
         return True
     for anc_sym in class_index.ancestor_symbols(cls.symbol):
         anc = class_index.classes_by_symbol.get(anc_sym)
         if anc is None:
             continue
-        if {b.rsplit(".", 1)[-1] for b in anc.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
+        if {b.rsplit('.', 1)[-1] for b in anc.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
             return True
     return False
 
 
-def _path_outside_scope(
-    paths: Sequence[str], in_scope_paths: frozenset[str]
-) -> bool:
-    if not in_scope_paths:
-        return False
-    return not any(p in in_scope_paths for p in paths)
+def _path_outside_scope(paths: Sequence[str], in_scope_paths: frozenset[str]) -> bool:
+    return False if not in_scope_paths else not any((p in in_scope_paths for p in paths))
 
 
 class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
@@ -1077,50 +859,17 @@ class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
             )
         ]
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        seal_mods = AntiCheatSealsModuleFamily.modules_in(projections_by_family)
-        slop_mods = SlopFactoryModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, seal_mods, slop_mods, frozenset())
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._build_all(CompactClassFamilyIndex.require(context), AntiCheatSealsModuleFamily.modules_in(projections_by_family), SlopFactoryModuleFamily.modules_in(projections_by_family), frozenset())
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            AntiCheatSealsModuleFamily,
-        )
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            SlopFactoryModuleFamily,
-        )
-        seal_mods = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, AntiCheatSealsModuleFamily)
-        )
-        slop_mods = tuple(
-            projection
-            for module in modules.modules
-            for projection in collect_family_items(module, SlopFactoryModuleFamily)
-        )
-        return self._build_all(class_index, seal_mods, slop_mods, in_scope_paths)
+        CollectedFamilyCacheContext.preload_family_batches(modules.modules, AntiCheatSealsModuleFamily)
+        CollectedFamilyCacheContext.preload_family_batches(modules.modules, SlopFactoryModuleFamily)
+        return self._build_all(class_index, tuple((projection for module in modules.modules for projection in collect_family_items(module, AntiCheatSealsModuleFamily))), tuple((projection for module in modules.modules for projection in collect_family_items(module, SlopFactoryModuleFamily))), in_scope_paths)
 
 
 class SingleOwnerPassthroughFacadeDetector(
@@ -1148,21 +897,12 @@ class SingleOwnerPassthroughFacadeDetector(
         (ObservationTag.CLASS_FAMILY, ObservationTag.INTERFACE_IDENTITY),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        seal_mods: Sequence[AntiCheatSealsModuleProjection],
-        slop_mods: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         inst_by_name: dict[str, list[SourceLocation]] = defaultdict(list)
         for sm in slop_mods:
             for inst in sm.instantiations:
                 inst_by_name[inst.called_name].append(inst.location)
-
-        eligible: list[
-            tuple[FacadeCandidateRecord, CompactIndexedClass, float, tuple[str, ...]]
-        ] = []
+        eligible: list[tuple[FacadeCandidateRecord, CompactIndexedClass, float, tuple[str, ...]]] = []
         facade_owner_by_symbol: dict[str, tuple[str, str]] = {}
         for mod in seal_mods:
             for cand in mod.facade_candidates:
@@ -1193,7 +933,6 @@ class SingleOwnerPassthroughFacadeDetector(
                     continue
                 facade_owner_by_symbol[cand.class_symbol] = (cand.simple_name, owner_cls.symbol)
                 eligible.append((cand, owner_cls, ratio, tuple(extra_fields)))
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for cand, owner_cls, ratio, extra_state_fields in eligible:
             hop_chain: list[str] = [cand.simple_name, owner_cls.simple_name]
@@ -1209,51 +948,23 @@ class SingleOwnerPassthroughFacadeDetector(
                     break
                 hop_chain.append(next_cls.simple_name)
                 cur_sym = next_sym
-
             is_multi_hop = len(hop_chain) >= 3
-            is_high_forwarder_host = (
-                cand.delegating_method_count >= _HIGH_FORWARDER_HOST_MIN_METHODS
-                and ratio >= _HIGH_FORWARDER_HOST_MIN_RATIO
-            )
+            is_high_forwarder_host = cand.delegating_method_count >= _HIGH_FORWARDER_HOST_MIN_METHODS and ratio >= _HIGH_FORWARDER_HOST_MIN_RATIO
             call_sites = inst_by_name.get(cand.simple_name, [])
-            exempt_from_call_limit = is_multi_hop or is_high_forwarder_host
-            if not exempt_from_call_limit and len(call_sites) > _MAX_FACADE_CALL_SITES:
+            if not (is_multi_hop or is_high_forwarder_host) and len(call_sites) > _MAX_FACADE_CALL_SITES:
                 continue
-            involved = (
-                cand.location.file_path,
-                *(loc.file_path for loc in call_sites),
-            )
-            if _path_outside_scope(involved, in_scope_paths):
+            if _path_outside_scope((cand.location.file_path, *(loc.file_path for loc in call_sites)), in_scope_paths):
                 continue
             if extra_state_fields:
-                extra_list = ", ".join(f"`{name}`" for name in extra_state_fields)
-                state_clause = f"alongside independent state field(s) ({extra_list})"
+                extra_list = ', '.join((f'`{name}`' for name in extra_state_fields))
+                state_clause = f'alongside independent state field(s) ({extra_list})'
             else:
-                state_clause = "with no independent state"
+                state_clause = 'with no independent state'
             if is_multi_hop:
-                chain_str = " -> ".join(hop_chain)
-                summary = (
-                    f"Multi-hop pass-through chain `{chain_str}`: `{cand.simple_name}` holds "
-                    f"`{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} "
-                    f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
-                    f"{len(call_sites)} call site(s)): collapse intermediate pass-through hop(s) "
-                    "directly onto the underlying authority."
-                )
-            elif is_high_forwarder_host and len(call_sites) > _MAX_FACADE_CALL_SITES:
-                summary = (
-                    f"High-forwarder-ratio pass-through host `{cand.simple_name}` holds "
-                    f"`{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} "
-                    f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
-                    f"{len(call_sites)} call site(s)): fold forwarding methods onto the owner or "
-                    "expose the owner directly."
-                )
+                chain_str = ' -> '.join(hop_chain)
+                summary = f'Multi-hop pass-through chain `{chain_str}`: `{cand.simple_name}` holds `{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): collapse intermediate pass-through hop(s) directly onto the underlying authority.'
             else:
-                summary = (
-                    f"Pass-through facade `{cand.simple_name}` holds `{cand.owner_field_name}: "
-                    f"{cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/"
-                    f"{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): "
-                    "fold these methods onto the owner or extract a real stateful collaborator."
-                )
+                summary = f'High-forwarder-ratio pass-through host `{cand.simple_name}` holds `{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): fold forwarding methods onto the owner or expose the owner directly.' if is_high_forwarder_host and len(call_sites) > _MAX_FACADE_CALL_SITES else f'Pass-through facade `{cand.simple_name}` holds `{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): fold these methods onto the owner or extract a real stateful collaborator.'
             evidence = (cand.location, *call_sites[:2])
             matches.append((summary, evidence))
         return matches
@@ -1277,38 +988,23 @@ class PrivateAttrFreeFunctionDumpDetector(_AntiCheatSealDetector):
         (ObservationTag.INTERFACE_IDENTITY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        seal_mods: Sequence[AntiCheatSealsModuleProjection],
-        slop_mods: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del slop_mods
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for mod in seal_mods:
             if in_scope_paths and mod.file_path not in in_scope_paths:
                 continue
             by_owner: dict[str, list[PrivateAttrFreeFuncRecord]] = defaultdict(list)
             for rec in mod.private_attr_free_funcs:
-                owner_cls = _is_repo_nominal_class(rec.first_param_type, class_index)
-                if owner_cls is None:
+                if _is_repo_nominal_class(rec.first_param_type, class_index) is None:
                     continue
                 by_owner[rec.first_param_type].append(rec)
-
             for owner_type, recs in sorted(by_owner.items()):
                 if len(recs) < _MIN_FREE_FUNC_PRIVATE_CLUSTER:
                     continue
-                sample_attrs = sorted(
-                    {attr for r in recs for attr in r.private_attrs}
-                )[:4]
-                attr_str = ", ".join(f"`{a}`" for a in sample_attrs)
-                summary = (
-                    f"{len(recs)} top-level free functions in `{mod.module_name}` take "
-                    f"`{owner_type}` as arg 1 and reach into private attributes ({attr_str}): "
-                    "move this behavior onto the owning class or an explicit composed collaborator."
-                )
-                evidence = tuple(r.location for r in recs[:4])
+                sample_attrs = sorted({attr for r in recs for attr in r.private_attrs})[:4]
+                attr_str = ', '.join((f'`{a}`' for a in sample_attrs))
+                summary = f'{len(recs)} top-level free functions in `{mod.module_name}` take `{owner_type}` as arg 1 and reach into private attributes ({attr_str}): move this behavior onto the owning class or an explicit composed collaborator.'
+                evidence = tuple((r.location for r in recs[:4]))
                 matches.append((summary, evidence))
         return matches
 
@@ -1331,28 +1027,15 @@ class NominalReflectionEscapeDetector(_AntiCheatSealDetector):
         (ObservationTag.INTERFACE_IDENTITY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        seal_mods: Sequence[AntiCheatSealsModuleProjection],
-        slop_mods: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del slop_mods
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for mod in seal_mods:
             if in_scope_paths and mod.file_path not in in_scope_paths:
                 continue
             for site in mod.reflection_sites:
-                owner_cls = _is_repo_nominal_class(site.target_type_name, class_index)
-                if owner_cls is None:
+                if _is_repo_nominal_class(site.target_type_name, class_index) is None:
                     continue
-                summary = (
-                    f"`{site.builtin_name}(..., {site.attr_literal!r})` on repo nominal type "
-                    f"`{site.target_type_name}` bypasses static typing: replace with direct "
-                    "typed attribute access, a `Protocol`, or explicit subtype dispatch."
-                )
-                matches.append((summary, (site.location,)))
+                matches.append((f'`{site.builtin_name}(..., {site.attr_literal!r})` on repo nominal type `{site.target_type_name}` bypasses static typing: replace with direct typed attribute access, a `Protocol`, or explicit subtype dispatch.', (site.location,)))
         return matches
 
 
@@ -1373,29 +1056,15 @@ class SilentExceptFallbackSwallowDetector(_AntiCheatSealDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        seal_mods: Sequence[AntiCheatSealsModuleProjection],
-        slop_mods: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del class_index, slop_mods
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for mod in seal_mods:
             if in_scope_paths and mod.file_path not in in_scope_paths:
                 continue
             for site in mod.silent_except_sites:
-                caught_str = ", ".join(site.caught_names)
-                decoder_note = (
-                    " around a nominal lookup/decoder" if site.wraps_nominal_decoder else ""
-                )
-                summary = (
-                    f"Silent `except ({caught_str})`{decoder_note} swallows failure via "
-                    f"`{site.fallback_kind}` without logging or re-raising: propagate the "
-                    "error or return an explicit typed error/result."
-                )
-                matches.append((summary, (site.location,)))
+                caught_str = ', '.join(site.caught_names)
+                decoder_note = ' around a nominal lookup/decoder' if site.wraps_nominal_decoder else ''
+                matches.append((f'Silent `except ({caught_str})`{decoder_note} swallows failure via `{site.fallback_kind}` without logging or re-raising: propagate the error or return an explicit typed error/result.', (site.location,)))
         return matches
 
 
@@ -1416,29 +1085,20 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        seal_mods: Sequence[AntiCheatSealsModuleProjection],
-        slop_mods: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        del slop_mods
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         tags_by_class: dict[str, dict[str, ClassVarTagRecord]] = defaultdict(dict)
         methods_by_class: dict[str, dict[str, ClassMethodBodyRecord]] = defaultdict(dict)
         noop_methods_by_class: dict[str, dict[str, ClassMethodBodyRecord]] = defaultdict(dict)
         branches_by_attr: dict[str, list[AttrBranchSiteRecord]] = defaultdict(list)
-
         for mod in seal_mods:
             for tag in mod.classvar_tags:
                 tags_by_class[tag.class_symbol][tag.attr_name] = tag
             for meth in mod.class_methods:
                 methods_by_class[meth.class_symbol][meth.method_name] = meth
-                if meth.is_noop and not meth.is_abstract_or_protocol:
+                if meth.is_noop and (not meth.is_abstract_or_protocol):
                     noop_methods_by_class[meth.class_symbol][meth.method_name] = meth
             for br in mod.attr_branch_sites:
                 branches_by_attr[br.attr_name].append(br)
-
         excluded_cache: dict[str, bool] = {}
 
         def _is_excluded(sym: str) -> bool:
@@ -1449,9 +1109,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
             val = cls_decl is None or _is_excluded_hierarchy_class(cls_decl, class_index)
             excluded_cache[sym] = val
             return val
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-
         for base_sym, base_tags in sorted(tags_by_class.items()):
             if _is_excluded(base_sym):
                 continue
@@ -1462,45 +1120,21 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
             for attr_name, base_tag in sorted(base_tags.items()):
                 if not base_tag.is_explicit_classvar:
                     continue
-                flipped = [
-                    tags_by_class[d][attr_name]
-                    for d in sorted(descendants)
-                    if attr_name in tags_by_class.get(d, {})
-                    and tags_by_class[d][attr_name].value_repr != base_tag.value_repr
-                ]
+                flipped = [tags_by_class[d][attr_name] for d in sorted(descendants) if attr_name in tags_by_class.get(d, {}) and tags_by_class[d][attr_name].value_repr != base_tag.value_repr]
                 if not flipped:
                     continue
                 declared_vals = {base_tag.value_repr, *(f.value_repr for f in flipped)}
-                branch_locs = [
-                    br.location
-                    for br in branches_by_attr.get(attr_name, ())
-                    if declared_vals.intersection(br.compared_values)
-                ]
+                branch_locs = [br.location for br in branches_by_attr.get(attr_name, ()) if declared_vals.intersection(br.compared_values)]
                 if not branch_locs:
                     continue
-                involved = (
-                    base_tag.location.file_path,
-                    *(f.location.file_path for f in flipped),
-                    *(loc.file_path for loc in branch_locs[:2]),
-                )
+                involved = (base_tag.location.file_path, *(f.location.file_path for f in flipped), *(loc.file_path for loc in branch_locs[:2]))
                 if _path_outside_scope(involved, in_scope_paths):
                     continue
-                summary = (
-                    f"Base `{base_cls.simple_name}` declares non-boolean `ClassVar` discriminant "
-                    f"`{attr_name}` (default {base_tag.value_repr}, overridden in {len(flipped)} "
-                    f"subclass(es) and branched on at {len(branch_locs)} site(s)): split into "
-                    "distinct nominal subtypes or a capability protocol."
-                )
+                summary = f'Base `{base_cls.simple_name}` declares non-boolean `ClassVar` discriminant `{attr_name}` (default {base_tag.value_repr}, overridden in {len(flipped)} subclass(es) and branched on at {len(branch_locs)} site(s)): split into distinct nominal subtypes or a capability protocol.'
                 matches.append((summary, (base_tag.location, flipped[0].location, branch_locs[0])))
-
-        leaf_noop_classes = {
-            desc_sym: noop_map
-            for desc_sym, noop_map in noop_methods_by_class.items()
-            if not _is_excluded(desc_sym) and not class_index.descendant_symbols(desc_sym)
-        }
+        leaf_noop_classes = {desc_sym: noop_map for desc_sym, noop_map in noop_methods_by_class.items() if not _is_excluded(desc_sym) and (not class_index.descendant_symbols(desc_sym))}
         if not leaf_noop_classes:
             return matches
-
         for base_sym, base_methods in sorted(methods_by_class.items()):
             if _is_excluded(base_sym):
                 continue
@@ -1508,18 +1142,11 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
             descendants = class_index.descendant_symbols(base_sym)
             if not descendants:
                 continue
-            noop_descendants = sorted(
-                desc_sym for desc_sym in descendants if desc_sym in leaf_noop_classes
-            )
+            noop_descendants = sorted((desc_sym for desc_sym in descendants if desc_sym in leaf_noop_classes))
             if not noop_descendants:
                 continue
-            base_in_scope = not in_scope_paths or base_cls.file_path in in_scope_paths
-            if not base_in_scope:
-                noop_descendants = [
-                    desc_sym
-                    for desc_sym in noop_descendants
-                    if class_index.classes_by_symbol[desc_sym].file_path in in_scope_paths
-                ]
+            if not (not in_scope_paths or base_cls.file_path in in_scope_paths):
+                noop_descendants = [desc_sym for desc_sym in noop_descendants if class_index.classes_by_symbol[desc_sym].file_path in in_scope_paths]
                 if not noop_descendants:
                     continue
             for mname, base_m in sorted(base_methods.items()):
@@ -1527,7 +1154,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     continue
                 if mname in _NOOP_LIFECYCLE_METHODS:
                     continue
-                if mname.startswith("visit_") and _is_ast_visitor_class(base_cls, class_index):
+                if mname.startswith('visit_') and _is_ast_visitor_class(base_cls, class_index):
                     continue
                 for desc_sym in noop_descendants:
                     desc_m = leaf_noop_classes[desc_sym].get(mname)
@@ -1536,14 +1163,8 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     involved = (base_m.location.file_path, desc_m.location.file_path)
                     if _path_outside_scope(involved, in_scope_paths):
                         continue
-                    desc_cls = class_index.classes_by_symbol[desc_sym]
-                    summary = (
-                        f"Concrete subclass `{desc_cls.simple_name}.{mname}` overrides non-empty "
-                        f"base method `{base_cls.simple_name}.{mname}` with a silent no-op: "
-                        "remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL)."
-                    )
+                    summary = f'Concrete subclass `{class_index.classes_by_symbol[desc_sym].simple_name}.{mname}` overrides non-empty base method `{base_cls.simple_name}.{mname}` with a silent no-op: remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL).'
                     matches.append((summary, (desc_m.location, base_m.location)))
-
         return matches
 
 
@@ -1565,55 +1186,7 @@ __all__ = (
 )
 
 
-class InlineDelegatingWrapperFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P143 and P148 delegating wrappers."""
-
-    @classmethod
-    def target_detector_types(
-        cls,
-    ) -> tuple[type[CeremonyBoundWrapperDetector] | type[SingleOwnerPassthroughFacadeDetector], ...]:
-        return (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "inlining a delegating wrapper requires source context",
-                (NeededInput.PROOF,),
-            )
-        return evaluate_inline_delegating_wrapper_finding(self, finding, context)
+InlineDelegatingWrapperFindingRecipeSynthesizer = declare_member('InlineDelegatingWrapperFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (CeremonyBoundWrapperDetector, SingleOwnerPassthroughFacadeDetector)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('inlining a delegating wrapper requires source context', (NeededInput.PROOF,)) if context is None else evaluate_inline_delegating_wrapper_finding(self, finding, context))
 
 
-class PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer(
-    PrimaryEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-):
-    """Standalone proof-bearing synthesizer for P149 & P170 free-function clusters."""
-
-    @classmethod
-    def target_detector_types(
-        cls,
-    ) -> tuple[
-        type[PrivateAttrFreeFunctionDumpDetector]
-        | type[FreeFunctionReceiverClusterDetector],
-        ...,
-    ]:
-        return (PrivateAttrFreeFunctionDumpDetector, FreeFunctionReceiverClusterDetector)
-
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "moving free functions onto their owner class requires source context",
-                (NeededInput.PROOF,),
-            )
-        return evaluate_move_free_functions_finding(self, finding, context)
+PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer = declare_member('PrivateAttrFreeFunctionDumpFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (PrivateAttrFreeFunctionDumpDetector, FreeFunctionReceiverClusterDetector)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('moving free functions onto their owner class requires source context', (NeededInput.PROOF,)) if context is None else evaluate_move_free_functions_finding(self, finding, context))

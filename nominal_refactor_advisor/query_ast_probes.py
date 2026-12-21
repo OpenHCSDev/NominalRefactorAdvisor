@@ -1,6 +1,7 @@
 """Leaf AST probes and constant/expression decoders for `nra query`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -11,11 +12,7 @@ from functools import cached_property
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 
@@ -62,13 +59,7 @@ class _FallbackConstantAdapter(_ConstantValueAdapter):
     adapts = object
 
 
-@dataclass(frozen=True)
-class _IntConstantAdapter(_ConstantValueAdapter):
-    adapts = int
-    value: int
-
-    def is_revision_literal(self) -> bool:
-        return True
+_IntConstantAdapter = declare_record('_IntConstantAdapter', [('value', 'int')], _bases=(_ConstantValueAdapter,), namespace={'adapts': int, 'is_revision_literal': lambda self: True})
 
 
 @dataclass(frozen=True)
@@ -131,16 +122,11 @@ def argparse_dest(call: ast.Call) -> str:
     """The `argparse.Namespace` attribute an `add_argument(...)` call declares, as argparse
     derives it: `dest=`, else the first long option (`--a-b` is `a_b`), else the first short
     option, else the positional name; "" when no option is a literal string."""
-
     for keyword in call.keywords:
-        if keyword.arg == "dest":
-            return next(iter(_constant_str_values(keyword.value)), "")
+        if keyword.arg == 'dest':
+            return next(iter(_constant_str_values(keyword.value)), '')
     options = [text for argument in call.args for text in _constant_str_values(argument)]
-    chosen = next(
-        (text for text in options if text.startswith("--")),
-        next(iter(options), ""),
-    )
-    return chosen.lstrip("-").replace("-", "_")
+    return next((text for text in options if text.startswith('--')), next(iter(options), '')).lstrip('-').replace('-', '_')
 
 
 def _dotted_name_step_probe_fn(_target: ast.AST, parts: list[str]):
@@ -197,15 +183,12 @@ class _CompactExprLabelProbe(ShallowAstNodeProbe):
         self.label = " ".join(ast.unparse(node).split())
 
 
-def _compact_expr_label(expr: ast.expr, *, max_len: int = 48) -> str:
+def _compact_expr_label(expr: ast.expr, *, max_len: int=48) -> str:
     """Compact single-line receiver label for arbitrary expressions (calls, subscripts, ops)."""
-
     probe = _CompactExprLabelProbe(max_len)
     probe.visit(expr)
     label = probe.label
-    if len(label) <= max_len:
-        return label
-    return f"{label[: max_len - 3]}..."
+    return label if len(label) <= max_len else f'{label[:max_len - 3]}...'
 
 
 class _CallFuncUnwrapProbe(ShallowAstNodeProbe):
@@ -229,8 +212,7 @@ def _property_decorator_probe_fn(_target: ast.AST):
 
 
 def _is_property_decorator(decorator: ast.expr) -> bool:
-    _probe_is_property = _property_decorator_probe_fn(decorator)
-    return _probe_is_property
+    return _property_decorator_probe_fn(decorator)
 
 
 class _DeclaredNameKwProbe(ShallowAstNodeProbe):
@@ -276,15 +258,12 @@ class _CtxModeProbe(ShallowAstNodeProbe):
         self.is_write = False
 
     def visit_Load(self, node: ast.Load) -> None:
-        del node
         self.is_load = True
 
     def visit_Store(self, node: ast.Store) -> None:
-        del node
         self.is_write = True
 
     def visit_Del(self, node: ast.Del) -> None:
-        del node
         self.is_write = True
 
 
@@ -313,7 +292,6 @@ class _BitOrOpProbe(ShallowAstNodeProbe):
         self.is_bitor = False
 
     def visit_BitOr(self, node: ast.BitOr) -> None:
-        del node
         self.is_bitor = True
 
 
@@ -343,11 +321,9 @@ class _DottedOwnerProbe(ShallowAstNodeProbe):
         self.is_dotted_owner = False
 
     def visit_Name(self, node: ast.Name) -> None:
-        del node
         self.is_dotted_owner = True
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        del node
         self.is_dotted_owner = True
 
 
@@ -429,10 +405,7 @@ def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
 
 def _passes_literal(call: ast.Call) -> bool:
     """Whether any argument the call passes is a literal constant (`step=0`, `None`, `True`)."""
-    for arg in (*call.args, *(keyword.value for keyword in call.keywords)):
-        if is_ast(arg, ast.Constant):
-            return True
-    return False
+    return any((is_ast(arg, ast.Constant) for arg in (*call.args, *(keyword.value for keyword in call.keywords))))
 
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
@@ -472,7 +445,6 @@ def _statement_call_probe(node: ast.AST) -> ast.Call | None:
         case ast.Await():
             return as_ast(node.value, ast.Call)
         case _:
-            del node
             return None
 
 
@@ -552,21 +524,12 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             self._syntax_weight(target), set()
         ).add(self.label(target))
 
-    def _note(
-        self, node: ast.expr, rank: int, member: str = "", call: ast.Call | None = None
-    ) -> None:
-        # Equal unparsed expressions from parsed source have the same shape.
-        # Weight each original subtree once: formatting every growing attribute
-        # prefix would otherwise make an unrelated long chain quadratic again.
+    def _note(self, node: ast.expr, rank: int, member: str='', call: ast.Call | None=None) -> None:
         wanted = self._wanted.get(type(node))
         if wanted is None:
             return
         labels: set[str] | None
-        if _bare_name_id(node):
-            # Parsed names differ in spelling/context, never in subtree size.
-            labels = next(iter(wanted.values()))
-        else:
-            labels = wanted.get(self._syntax_weight(node))
+        labels = next(iter(wanted.values())) if _bare_name_id(node) else wanted.get(self._syntax_weight(node))
         if labels is None:
             return
         bound = self.label(node)
@@ -574,14 +537,8 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             return
         uses = self._uses.setdefault(bound, {})
         position = (node.lineno, node.col_offset)
-        if rank > uses.get(position, (-1, "", False, 0, 0))[0]:
-            uses[position] = (
-                rank,
-                member,
-                call is not None and _passes_literal(call),
-                self._fn_depth,
-                self._loop_depth,
-            )
+        if rank > uses.get(position, (-1, '', False, 0, 0))[0]:
+            uses[position] = (rank, member, call is not None and _passes_literal(call), self._fn_depth, self._loop_depth)
 
     def _visit_fn_scope(self, node: ast.AST) -> None:
         self._fn_depth += 1
@@ -640,32 +597,24 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
     def visit_Name(self, node: ast.Name) -> None:
         self._note(node, 0)
 
-    def for_suffix(
-        self, block: Sequence[ast.stmt], position: int, target: ast.expr
-    ) -> tuple[str, bool, bool]:
+    def for_suffix(self, block: Sequence[ast.stmt], position: int, target: ast.expr) -> tuple[str, bool, bool]:
         """First use strictly in the subsequent sibling statements, not the assignment."""
         bound = self.label(target)
         positions = self._positions.get(bound, ())
         if position + 1 < len(block) and positions:
             ctor = block[position]
             ctor_fn, ctor_loop = self._stmt_depths.get((ctor.lineno, ctor.col_offset), (0, 0))
-            first, last = block[position + 1], block[-1]
+            first, last = (block[position + 1], block[-1])
             if last.end_lineno is None or last.end_col_offset is None:
-                raise ValueError("First-use indexing requires positioned parsed statements")
+                raise ValueError('First-use indexing requires positioned parsed statements')
             start = (statement_start_line(first), first.col_offset)
             end = (last.end_lineno, last.end_col_offset)
             offset = bisect_left(positions, start)
             if offset < len(positions) and positions[offset] < end:
                 rank, member, literal, use_fn, use_loop = self._uses[bound][positions[offset]]
                 deferred = use_fn > ctor_fn or use_loop > ctor_loop
-                if rank == 3:
-                    return member, literal, deferred
-                if rank == 2:
-                    return member, literal, True
-                if rank == 1:
-                    return "", False, deferred
-                return "", False, True
-        return "", False, not _bare_name_id(target)
+                return (member, literal, deferred) if rank == 3 else (member, literal, True) if rank == 2 else ('', False, deferred) if rank == 1 else ('', False, True)
+        return ('', False, not _bare_name_id(target))
 
 def _self_call(node: ast.expr, leading: str) -> str:
     """The method `node` calls on `self`/`cls` with `leading` as its first argument, or ""."""
@@ -701,7 +650,6 @@ def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
                 _result = (inner, f'its result converted by `{convert}`') if inner else ('', '')
             return _result
         case _:
-            del node, leading
             return ('', '')
 
 
@@ -725,7 +673,6 @@ def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
                 _result = (_self_call(returned, leading), 'default on exception')
             return _result
         case _:
-            del node, leading
             return ('', '')
 
 
@@ -761,12 +708,9 @@ def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
     """(the sibling method a function body answers from, how it falls back) when the whole body,
     docstring aside, returns that method's result on the function's own leading argument. A bare
     forward to a private helper is implementation sharing, not a second name for one fact."""
-
     docstring: set[int] = set()
     if body:
         _DocstringConstantIdProbe(docstring).visit(body[0])
     leading_docstring = bool(docstring)
     statements = body[1:] if leading_docstring else body
-    if len(statements) != 1:
-        return "", ""
-    return _answering_statement_probe(statements[0], leading)
+    return ('', '') if len(statements) != 1 else _answering_statement_probe(statements[0], leading)

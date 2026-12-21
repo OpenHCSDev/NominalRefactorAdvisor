@@ -1,42 +1,22 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 from metaclass_registry import AutoRegisterMeta
-from typing import (
-    ClassVar,
-)
+from typing import ClassVar
 
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
-from nominal_refactor_advisor.codemod_payload import (
-    ClassNamedDiscriminatorMixin,
-    DiscriminatedPayloadRecord,
-    OptionalStringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import ClassNamedDiscriminatorMixin, DiscriminatedPayloadRecord, OptionalStringArrayPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import (
-    CallSiteDigest,
-    CodemodTargetSelection,
-    NodeKindArrayPayloadValueCodec,
-    RegexPatternSet,
-    SourceRewriteTarget,
-)
+from nominal_refactor_advisor.codemod_selector_models import CallSiteDigest, CodemodTargetSelection, NodeKindArrayPayloadValueCodec, RegexPatternSet, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTargetEditor
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeKind,
-    SourceIndex,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex
 
 
 @dataclass(frozen=True)
@@ -60,23 +40,7 @@ class CodemodTargetSelector(
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class FindingEvidenceTargetSelector(CodemodTargetSelector):
-    """Select source-index targets connected to advisor finding evidence."""
-
-    finding_ids: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec()
-    )
-
-    @classmethod
-    def from_findings(
-        cls,
-        findings: Iterable[RefactorFinding],
-    ) -> FindingEvidenceTargetSelector:
-        return cls(tuple(finding.stable_id for finding in findings))
-
-    def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
-        return context.source_index.target_ids_for_finding_ids(self.finding_ids)
+FindingEvidenceTargetSelector = declare_record('FindingEvidenceTargetSelector', [('finding_ids', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'from_findings': classmethod(lambda cls, findings: cls(tuple((finding.stable_id for finding in findings)))), 'target_ids': lambda self, context: context.source_index.target_ids_for_finding_ids(self.finding_ids)})
 
 
 @dataclass(frozen=True)
@@ -265,22 +229,7 @@ class CallSiteSelector:
         )
 
 
-@dataclass(frozen=True)
-class CallSiteTargetSelector(CodemodTargetSelector):
-    """Select source-index targets that enclose matching call sites."""
-
-    callee_names: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec()
-    )
-
-    def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
-        return sorted_tuple(
-            {
-                site.enclosing_target_id
-                for site in CallSiteSelector(self.callee_names).call_sites(context)
-                if site.enclosing_target_id is not None
-            }
-        )
+CallSiteTargetSelector = declare_record('CallSiteTargetSelector', [('callee_names', 'tuple[str, ...]', codemod_payload_field(OptionalStringArrayPayloadValueCodec()))], _bases=(CodemodTargetSelector,), namespace={'target_ids': lambda self, context: sorted_tuple({site.enclosing_target_id for site in CallSiteSelector(self.callee_names).call_sites(context) if site.enclosing_target_id is not None})})
 
 
 @dataclass(frozen=True)
@@ -297,28 +246,9 @@ class CodemodSelectorResolutionReport(DataclassJsonReport):
         return len(self.selected_targets)
 
     @classmethod
-    def from_selector_context(
-        cls,
-        selector: CodemodTargetSelector,
-        context: CodemodSelectorContext,
-    ) -> CodemodSelectorResolutionReport:
+    def from_selector_context(cls, selector: CodemodTargetSelector, context: CodemodSelectorContext) -> CodemodSelectorResolutionReport:
         selected_target_ids = selector.target_ids(context)
-        selected_targets = tuple(
-            context.source_index.target_by_id[target_id]
-            for target_id in selected_target_ids
-            if target_id in context.source_index.target_by_id
-        )
-        missing_target_ids = tuple(
-            target_id
-            for target_id in selected_target_ids
-            if target_id not in context.source_index.target_by_id
-        )
-        return cls(
-            selector=selector,
-            selected_target_ids=selected_target_ids,
-            selected_targets=selected_targets,
-            missing_target_ids=missing_target_ids,
-        )
+        return cls(selector=selector, selected_target_ids=selected_target_ids, selected_targets=tuple((context.source_index.target_by_id[target_id] for target_id in selected_target_ids if target_id in context.source_index.target_by_id)), missing_target_ids=tuple((target_id for target_id in selected_target_ids if target_id not in context.source_index.target_by_id)))
 
 
 @dataclass(frozen=True)
@@ -419,19 +349,8 @@ class _CallSiteSelectorVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def enclosing_target_id(self, line: int) -> str | None:
-        candidates = [
-            target
-            for target in self.source_index.ast_targets
-            if target.file_path == self.file_path
-            and target.contains_line(line)
-            and not target.node_kind.is_module
-        ]
-        if not candidates:
-            return None
-        return min(
-            candidates,
-            key=lambda target: (target.end_line - target.line, target.line),
-        ).target_id
+        candidates = [target for target in self.source_index.ast_targets if target.file_path == self.file_path and target.contains_line(line) and (not target.node_kind.is_module)]
+        return None if not candidates else min(candidates, key=lambda target: (target.end_line - target.line, target.line)).target_id
 
     @staticmethod
     def call_symbol(node: ast.Call) -> str:
@@ -443,7 +362,5 @@ def _call_surface_name(node: ast.AST) -> str:
         return node.id
     if isinstance(node, ast.Attribute):
         parent = _call_surface_name(node.value)
-        if not parent:
-            return node.attr
-        return f"{parent}.{node.attr}"
-    return ""
+        return node.attr if not parent else f'{parent}.{node.attr}'
+    return ''

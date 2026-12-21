@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable
@@ -7,51 +8,23 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Self, cast
 
-from nominal_refactor_advisor.assignment_projection import (
-    SingleAssignmentAndValueNameProjection,
-)
+from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    IndexedClass,
-    ModuleClassReferenceResolver,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    RegistrationSemanticMirrorRecipeBuilder,
-    SemanticMirrorOperationTargets,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
+from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorOperationTargets
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
-from nominal_refactor_advisor.refactors.authority_extraction import (
-    SourceDerivedAuthorityProjectionOperation,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceLineSpan,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.semantic_match import single_item
-from nominal_refactor_advisor.models import (
-    DeclaredBasePick,
-    RefactorFinding,
-    RegistrationMetrics,
-)
+from nominal_refactor_advisor.models import DeclaredBasePick, RefactorFinding, RegistrationMetrics
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
@@ -72,99 +45,45 @@ class ClassFamilyCollectionFactory(AttributedStrEnum):
 
         return self.value in unavailable_builtin_names
 
-    def elements(
-        self,
-        value: ast.AST,
-        unavailable_builtin_names: frozenset[str],
-    ) -> tuple[ast.expr, ...] | None:
-        if self._literal_node_type is not None and isinstance(
-            value, self._literal_node_type
-        ):
-            return tuple(value.elts)
-        if (
-            not isinstance(value, ast.Call)
-            or not isinstance(value.func, ast.Name)
-            or value.func.id != self.value
-            or self.is_shadowed(unavailable_builtin_names)
-            or len(value.args) != 1
-            or value.keywords
-            or not isinstance(value.args[0], ast.Tuple | ast.List | ast.Set)
-        ):
-            return None
-        return tuple(value.args[0].elts)
+    def elements(self, value: ast.AST, unavailable_builtin_names: frozenset[str]) -> tuple[ast.expr, ...] | None:
+        return tuple(value.elts) if self._literal_node_type is not None and isinstance(value, self._literal_node_type) else None if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name) or value.func.id != self.value or self.is_shadowed(unavailable_builtin_names) or (len(value.args) != 1) or value.keywords or (not isinstance(value.args[0], ast.Tuple | ast.List | ast.Set)) else tuple(value.args[0].elts)
 
-    def preserves_member_sequence(
-        self,
-        observed: tuple[str, ...],
-        expected: tuple[str, ...],
-    ) -> bool:
-        if len(observed) != len(expected):
-            return False
-        if self._preserves_order:
-            return observed == expected
-        return frozenset(observed) == frozenset(expected)
+    def preserves_member_sequence(self, observed: tuple[str, ...], expected: tuple[str, ...]) -> bool:
+        return False if len(observed) != len(expected) else observed == expected if self._preserves_order else frozenset(observed) == frozenset(expected)
 
-    def runtime_member_sequence(
-        self,
-        member_symbols: tuple[str, ...],
-        class_index: ClassFamilyIndex,
-    ) -> tuple[str, ...] | None:
+    def runtime_member_sequence(self, member_symbols: tuple[str, ...], class_index: ClassFamilyIndex) -> tuple[str, ...] | None:
         if not self._preserves_order:
             return member_symbols
-        members = tuple(class_index.class_for(symbol) for symbol in member_symbols)
-        if any(member is None for member in members):
+        members = tuple((class_index.class_for(symbol) for symbol in member_symbols))
+        if any((member is None for member in members)):
             return None
         indexed_members = cast(tuple[IndexedClass, ...], members)
-        if len({member.file_path for member in indexed_members}) != 1:
-            return None
-        return tuple(
-            member.symbol
-            for member in sorted(indexed_members, key=lambda member: member.line)
-        )
+        return None if len({member.file_path for member in indexed_members}) != 1 else tuple((member.symbol for member in sorted(indexed_members, key=lambda member: member.line)))
 
 
-def _class_object_family_symbols(
-    elements: tuple[ast.expr, ...],
-    resolver: ModuleClassReferenceResolver,
-    family_symbols: tuple[str, ...],
-) -> tuple[str, ...] | None:
+def _class_object_family_symbols(elements: tuple[ast.expr, ...], resolver: ModuleClassReferenceResolver, family_symbols: tuple[str, ...]) -> tuple[str, ...] | None:
     """Each element as the class it names. A call constructs an instance, so a
     collection of `Member(...)` values is a collection of instances, each its own
     fact; its class-object view would change the value (zero-argument instance
     views are `AutoregisterInstanceView`'s)."""
-
-    del family_symbols
-    if not all(isinstance(element, (ast.Name, ast.Attribute)) for element in elements):
+    if not all((isinstance(element, (ast.Name, ast.Attribute)) for element in elements)):
         return None
-    symbols = tuple(resolver.symbol_for_reference(element) for element in elements)
-    if any(symbol is None for symbol in symbols):
-        return None
-    return cast(tuple[str, ...], symbols)
+    symbols = tuple((resolver.symbol_for_reference(element) for element in elements))
+    return None if any((symbol is None for symbol in symbols)) else cast(tuple[str, ...], symbols)
 
 
-def _class_name_family_symbols(
-    elements: tuple[ast.expr, ...],
-    resolver: ModuleClassReferenceResolver,
-    family_symbols: tuple[str, ...],
-) -> tuple[str, ...] | None:
-    del resolver
+def _class_name_family_symbols(elements: tuple[ast.expr, ...], resolver: ModuleClassReferenceResolver, family_symbols: tuple[str, ...]) -> tuple[str, ...] | None:
     symbols_by_name: dict[str, str] = {}
     for symbol in family_symbols:
-        name = symbol.rsplit(".", 1)[-1]
+        name = symbol.rsplit('.', 1)[-1]
         if name in symbols_by_name:
             return None
         symbols_by_name[name] = symbol
-    names = tuple(
-        element.value
-        for element in elements
-        if isinstance(element, ast.Constant) and isinstance(element.value, str)
-    )
+    names = tuple((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)))
     if len(names) != len(elements):
         return None
-    symbols = tuple(symbols_by_name.get(name) for name in names)
-    if any(symbol is None for symbol in symbols):
-        return None
-    return cast(tuple[str, ...], symbols)
+    symbols = tuple((symbols_by_name.get(name) for name in names))
+    return None if any((symbol is None for symbol in symbols)) else cast(tuple[str, ...], symbols)
 
 
 class ClassFamilyCollectionElementProjection(AttributedStrEnum):
@@ -307,17 +226,7 @@ class ClassFamilyCollectionProjection:
         )
 
 
-@dataclass(frozen=True)
-class ClassFamilyCollectionCandidate:
-    """One source projection proven equal to a complete nominal class family."""
-
-    statement: ast.Assign | ast.AnnAssign
-    collection: ClassFamilyCollectionProjection
-    membership: ClassFamilyCollectionMembershipProjection
-
-    @property
-    def assignment_name(self) -> str:
-        return SingleAssignmentAndValueNameProjection(self.statement).required_name
+ClassFamilyCollectionCandidate = declare_record('ClassFamilyCollectionCandidate', [('statement', 'ast.Assign | ast.AnnAssign'), ('collection', 'ClassFamilyCollectionProjection'), ('membership', 'ClassFamilyCollectionMembershipProjection')], namespace={'assignment_name': property(lambda self: SingleAssignmentAndValueNameProjection(self.statement).required_name)})
 
 
 @dataclass(frozen=True)
@@ -357,25 +266,9 @@ class ClassFamilyCollectionAuthorityProof:
     def without_holder(self, symbols: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(symbol for symbol in symbols if symbol != self.holder_symbol)
 
-    def outcomes_for_statement(
-        self,
-        statement: ast.stmt,
-    ) -> tuple[ClassFamilyCollectionCandidate | ClassFamilyCollectionMiss, ...]:
+    def outcomes_for_statement(self, statement: ast.stmt) -> tuple[ClassFamilyCollectionCandidate | ClassFamilyCollectionMiss, ...]:
         pair = SingleAssignmentAndValueNameProjection(statement).pair
-        if pair is None or pair[0] == "__all__":
-            return ()
-        return tuple(
-            self.candidate_for_projection(
-                cast(ast.Assign | ast.AnnAssign, statement),
-                collection,
-            )
-            for collection in ClassFamilyCollectionProjection.from_value(
-                pair[1],
-                self.reference.unavailable_builtin_names,
-                self.reference.resolver,
-                self.descendant_symbols,
-            )
-        )
+        return () if pair is None or pair[0] == '__all__' else tuple((self.candidate_for_projection(cast(ast.Assign | ast.AnnAssign, statement), collection) for collection in ClassFamilyCollectionProjection.from_value(pair[1], self.reference.unavailable_builtin_names, self.reference.resolver, self.descendant_symbols)))
 
     def candidate_for_statement(
         self,
@@ -400,100 +293,21 @@ class ClassFamilyCollectionAuthorityProof:
     def authority_name(self) -> str:
         return self.authority_symbol.rsplit(".", 1)[-1]
 
-    def membership_miss(
-        self,
-        assignment_name: str,
-        projected_symbols: tuple[str, ...],
-    ) -> ClassFamilyCollectionMiss:
-        members = frozenset(
-            self.without_holder(
-                self.descendant_symbols
-                if self.authority_declaration.declares_autoregister_meta
-                else self.class_index.children_by_symbol.get(self.authority_symbol, ())
-            )
-        )
+    def membership_miss(self, assignment_name: str, projected_symbols: tuple[str, ...]) -> ClassFamilyCollectionMiss:
+        members = frozenset(self.without_holder(self.descendant_symbols if self.authority_declaration.declares_autoregister_meta else self.class_index.children_by_symbol.get(self.authority_symbol, ())))
         named = frozenset(projected_symbols)
-        below = frozenset(
-            symbol for symbol in members if not self.declared_before_holder((symbol,))
-        )
-        if below and named == members - below:
-            return ClassFamilyCollectionMiss(
-                assignment_name,
-                f"names every `{self.authority_name}` member its body can see, but "
-                + ", ".join(f"`{symbol.rsplit('.', 1)[-1]}`" for symbol in sorted(below))
-                + " is declared below it: move that member above to derive the family, "
-                "or pick a base for the ones it names",
-                (NeededInput.SOURCE_CHANGE, NeededInput.OWNER_PICK),
-            )
-        if named < members:
-            return ClassFamilyCollectionMiss(
-                assignment_name,
-                f"names {len(named)} of the {len(members)} `{self.authority_name}` members: "
-                f"deriving it needs a declared base between `{self.authority_name}` and those "
-                f"{len(named)}, whose class name and one-line docstring a pick supplies",
-                (NeededInput.OWNER_PICK,),
-            )
-        return ClassFamilyCollectionMiss(
-            assignment_name,
-            f"names `{self.authority_name}` descendants below its direct members, which "
-            f"`{self.authority_name}.__subclasses__()` does not hold",
-        )
+        below = frozenset((symbol for symbol in members if not self.declared_before_holder((symbol,))))
+        return ClassFamilyCollectionMiss(assignment_name, f'names every `{self.authority_name}` member its body can see, but ' + ', '.join((f"`{symbol.rsplit('.', 1)[-1]}`" for symbol in sorted(below))) + ' is declared below it: move that member above to derive the family, or pick a base for the ones it names', (NeededInput.SOURCE_CHANGE, NeededInput.OWNER_PICK)) if below and named == members - below else ClassFamilyCollectionMiss(assignment_name, f'names {len(named)} of the {len(members)} `{self.authority_name}` members: deriving it needs a declared base between `{self.authority_name}` and those {len(named)}, whose class name and one-line docstring a pick supplies', (NeededInput.OWNER_PICK,)) if named < members else ClassFamilyCollectionMiss(assignment_name, f'names `{self.authority_name}` descendants below its direct members, which `{self.authority_name}.__subclasses__()` does not hold')
 
-    def candidate_for_projection(
-        self,
-        statement: ast.Assign | ast.AnnAssign,
-        collection: ClassFamilyCollectionProjection,
-    ) -> ClassFamilyCollectionCandidate | ClassFamilyCollectionMiss:
-        membership = (
-            ClassFamilyCollectionMembershipProjection.for_authority_declaration(
-                self.authority_declaration.declares_autoregister_meta,
-                self.same_members(
-                    collection.projected_symbols,
-                    self.without_holder(self.descendant_symbols),
-                ),
-                self.same_members(
-                    collection.projected_symbols,
-                    self.without_holder(
-                        self.class_index.children_by_symbol.get(self.authority_symbol, ())
-                    ),
-                ),
-            )
-        )
+    def candidate_for_projection(self, statement: ast.Assign | ast.AnnAssign, collection: ClassFamilyCollectionProjection) -> ClassFamilyCollectionCandidate | ClassFamilyCollectionMiss:
+        membership = ClassFamilyCollectionMembershipProjection.for_authority_declaration(self.authority_declaration.declares_autoregister_meta, self.same_members(collection.projected_symbols, self.without_holder(self.descendant_symbols)), self.same_members(collection.projected_symbols, self.without_holder(self.class_index.children_by_symbol.get(self.authority_symbol, ()))))
         assignment_name = SingleAssignmentAndValueNameProjection(statement).required_name
         if membership is None:
             return self.membership_miss(assignment_name, collection.projected_symbols)
         if not self.declared_before_holder(collection.projected_symbols):
-            return ClassFamilyCollectionMiss(
-                assignment_name,
-                "names a member declared below the class that holds it: that body runs "
-                "before the member exists, so the family it sees does not hold it",
-            )
-        runtime_symbols = collection.factory.runtime_member_sequence(
-            self.without_holder(
-                membership.member_symbols(self.class_index, self.authority_symbol)
-            ),
-            self.class_index,
-        )
-        if runtime_symbols is None:
-            return ClassFamilyCollectionMiss(
-                assignment_name,
-                f"is an ordered {collection.factory.value} of members declared in more than one "
-                "module, so declaration gives no one order to derive",
-            )
-        if not collection.factory.preserves_member_sequence(
-            collection.projected_symbols,
-            runtime_symbols,
-        ):
-            return ClassFamilyCollectionMiss(
-                assignment_name,
-                f"lists the members out of declaration order, and a {collection.factory.value} "
-                "keeps that order: the order is its own fact",
-            )
-        return ClassFamilyCollectionCandidate(
-            statement=statement,
-            collection=collection,
-            membership=membership,
-        )
+            return ClassFamilyCollectionMiss(assignment_name, 'names a member declared below the class that holds it: that body runs before the member exists, so the family it sees does not hold it')
+        runtime_symbols = collection.factory.runtime_member_sequence(self.without_holder(membership.member_symbols(self.class_index, self.authority_symbol)), self.class_index)
+        return ClassFamilyCollectionMiss(assignment_name, f'is an ordered {collection.factory.value} of members declared in more than one module, so declaration gives no one order to derive') if runtime_symbols is None else ClassFamilyCollectionMiss(assignment_name, f'lists the members out of declaration order, and a {collection.factory.value} keeps that order: the order is its own fact') if not collection.factory.preserves_member_sequence(collection.projected_symbols, runtime_symbols) else ClassFamilyCollectionCandidate(statement=statement, collection=collection, membership=membership)
 
     @staticmethod
     def same_members(
@@ -652,17 +466,9 @@ class ClassFamilyCollectionDerivation(SemanticMirrorOperationTargets):
 
     def replacement_source(self) -> str:
         candidate = self.candidate
-        value_source = candidate.collection.value_source(
-            self.authority.name,
-            candidate.membership,
-        )
-        indentation = " " * candidate.statement.col_offset
-        if isinstance(candidate.statement, ast.AnnAssign):
-            return (
-                f"{indentation}{candidate.assignment_name}: "
-                f"{ast.unparse(candidate.statement.annotation)} = {value_source}"
-            )
-        return f"{indentation}{candidate.assignment_name} = {value_source}"
+        value_source = candidate.collection.value_source(self.authority.name, candidate.membership)
+        indentation = ' ' * candidate.statement.col_offset
+        return f'{indentation}{candidate.assignment_name}: {ast.unparse(candidate.statement.annotation)} = {value_source}' if isinstance(candidate.statement, ast.AnnAssign) else f'{indentation}{candidate.assignment_name} = {value_source}'
 
     def append_authority_import_edits(self, edits, owner):
         """Append the class-family authority import edits when an import is required."""
@@ -737,16 +543,9 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
         return metrics.base_pick if isinstance(metrics, RegistrationMetrics) else None
 
     @classmethod
-    def for_finding(
-        cls,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> Self | None:
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
         """A picked base is the other reading of the roster, and its own builder's."""
-
-        if cls._base_pick_for(finding) is not None:
-            return None
-        return cls._from_context(finding, context)
+        return None if cls._base_pick_for(finding) is not None else cls._from_context(finding, context)
 
     @property
     def base_pick(self) -> DeclaredBasePick | None:
@@ -758,14 +557,7 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
 
     @cached_property
     def candidate_operation(self) -> DeriveClassFamilyCollectionOperation | None:
-        if self.targets is None:
-            return None
-        return DeriveClassFamilyCollectionOperation(
-            target=SourceRewriteTarget(
-                target_id=self.targets.authority.target_id
-            ),
-            projection_target=SourceRewriteTarget(target_id=self.projection_target_id),
-        )
+        return None if self.targets is None else DeriveClassFamilyCollectionOperation(target=SourceRewriteTarget(target_id=self.targets.authority.target_id), projection_target=SourceRewriteTarget(target_id=self.projection_target_id))
 
     @cached_property
     def projection_target_id(self) -> str:
@@ -807,21 +599,7 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
 
     def recipe(self) -> RefactorRecipe | None:
         operation = self.proven_operation
-        if operation is None or self.targets is None:
-            return None
-        return (
-            RefactorRecipe(
-                recipe_id=(f"{self.finding.stable_id}-derive-class-family-collection"),
-                reason="Derive subclass collection from the class-family authority.",
-            )
-            .with_authority_claim(
-                ast_target_authority_claim_from_target(
-                    self.targets.authority,
-                    authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-                )
-            )
-            .with_operation(operation)
-        )
+        return None if operation is None or self.targets is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-class-family-collection', reason='Derive subclass collection from the class-family authority.').with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
 
     @cached_property
     def refusal(self) -> ValueError | None:

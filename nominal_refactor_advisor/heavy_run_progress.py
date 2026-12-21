@@ -1,6 +1,7 @@
 """Admission phases carried from the zygote to the existing operation receipt and stream."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import os
 import sys
@@ -13,11 +14,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    HeavyAuditLane,
-    ResidentDiffLane,
-)
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane, ResidentDiffLane
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
@@ -141,27 +138,13 @@ class HeavyRunProgress:
 
 
 
-@dataclass(frozen=True)
-class StructuralProgress(HeavyRunProgress):
-    step: str
-    started_at: float = field(default_factory=time.time)
-    label = 'STRUCTURE'
-
-    description = AliasProperty[str]('step')
+StructuralProgress = declare_record('StructuralProgress', [('step', 'str'), ('started_at', 'float', field(default_factory=time.time))], _bases=(HeavyRunProgress,), namespace={'label': 'STRUCTURE', 'description': AliasProperty[str]('step')})
 
 
-@dataclass(frozen=True)
-class CodemodStageProgress(StructuralProgress):
-    """Live codemod phase streamed to the waiting client through the host server."""
-
-    label = 'CODEMOD'
+CodemodStageProgress = declare_record('CodemodStageProgress', _bases=(StructuralProgress,), namespace={'label': 'CODEMOD'})
 
 
-@dataclass(frozen=True)
-class QueuedProgress(HeavyRunProgress):
-    label = 'QUEUED'
-
-    description = ConstantProperty[str]('Waiting for repository and host memory capacity')
+QueuedProgress = declare_record('QueuedProgress', _bases=(HeavyRunProgress,), namespace={'label': 'QUEUED', 'description': ConstantProperty[str]('Waiting for repository and host memory capacity')})
 
 
 class ResidentQueueBlocker(ABC):
@@ -189,93 +172,19 @@ class ResidentQueueBlocker(ABC):
         return result
 
 
-@dataclass(frozen=True)
-class ResidentAdmissionUnavailableBlocker(ResidentQueueBlocker):
-    """The host memory or reservation observation failed before admission."""
-
-    blocker_kind: ClassVar[str] = "admission_unavailable"
-
-    error: str
-
-    @property
-    def display_key(self) -> object:
-        return self
-
-    def describe(self) -> str:
-        return f"host admission evidence unavailable: {self.error}"
+ResidentAdmissionUnavailableBlocker = declare_record('ResidentAdmissionUnavailableBlocker', [('blocker_kind', 'ClassVar[str]', 'admission_unavailable'), ('error', 'str')], _bases=(ResidentQueueBlocker,), namespace={'display_key': property(lambda self: self), 'describe': lambda self: f'host admission evidence unavailable: {self.error}'})
 
 
-@dataclass(frozen=True)
-class ResidentSlotsBusyBlocker(ResidentQueueBlocker):
-    """Every resident worker slot is occupied by an active or reclaiming job."""
-
-    blocker_kind: ClassVar[str] = "slots_busy"
-
-    def describe(self) -> str:
-        return "all resident slots busy"
+ResidentSlotsBusyBlocker = declare_record('ResidentSlotsBusyBlocker', [('blocker_kind', 'ClassVar[str]', 'slots_busy')], _bases=(ResidentQueueBlocker,), namespace={'describe': lambda self: 'all resident slots busy'})
 
 
-@dataclass(frozen=True)
-class ResidentSecondSlotMemoryBlocker(ResidentQueueBlocker):
-    """An idle slot exists, but host available RAM is below the second-slot floor."""
-
-    blocker_kind: ClassVar[str] = "second_slot_memory_floor"
-
-    available_kib: int
-    min_available_kib: int
-
-    def describe(self) -> str:
-        return (
-            f"host available memory {self.available_kib} KiB "
-            f"below second-slot floor {self.min_available_kib} KiB"
-        )
+ResidentSecondSlotMemoryBlocker = declare_record('ResidentSecondSlotMemoryBlocker', [('blocker_kind', 'ClassVar[str]', 'second_slot_memory_floor'), ('available_kib', 'int'), ('min_available_kib', 'int')], _bases=(ResidentQueueBlocker,), namespace={'describe': lambda self: f'host available memory {self.available_kib} KiB below second-slot floor {self.min_available_kib} KiB'})
 
 
-@dataclass(frozen=True)
-class ResidentReserveMemoryBlocker(ResidentQueueBlocker):
-    """An idle warm slot exists, but host available RAM is below the lane reserve."""
-
-    blocker_kind: ClassVar[str] = "memory_reserve"
-
-    available_kib: int
-    reserve_kib: int
-    slot_pss_kib: int
-
-    def describe(self) -> str:
-        return (
-            f"host available memory {self.available_kib} KiB "
-            f"below reserve {self.reserve_kib} KiB "
-            f"(warm slot PSS {self.slot_pss_kib} KiB)"
-        )
+ResidentReserveMemoryBlocker = declare_record('ResidentReserveMemoryBlocker', [('blocker_kind', 'ClassVar[str]', 'memory_reserve'), ('available_kib', 'int'), ('reserve_kib', 'int'), ('slot_pss_kib', 'int')], _bases=(ResidentQueueBlocker,), namespace={'describe': lambda self: f'host available memory {self.available_kib} KiB below reserve {self.reserve_kib} KiB (warm slot PSS {self.slot_pss_kib} KiB)'})
 
 
-@dataclass(frozen=True)
-class ResidentBudgetMemoryBlocker(ResidentQueueBlocker):
-    """An idle slot exists, but expected growth exceeds remaining host budget."""
-
-    blocker_kind: ClassVar[str] = "memory_budget"
-
-    expected_growth_kib: int
-    host_budget_kib: int
-    reserved_growth_kib: int
-
-    @property
-    def shortfall_kib(self) -> int:
-        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
-        return max(0, self.expected_growth_kib - remaining_kib)
-
-    def describe(self) -> str:
-        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
-        return (
-            f"expected growth {self.expected_growth_kib} KiB exceeds remaining "
-            f"host budget {remaining_kib} KiB "
-            f"(budget {self.host_budget_kib} KiB, "
-            f"reservations {self.reserved_growth_kib} KiB, "
-            f"shortfall {self.shortfall_kib} KiB)"
-        )
-
-    def _extra_summary_fields(self) -> dict[str, object]:
-        return {"shortfall_kib": self.shortfall_kib}
+ResidentBudgetMemoryBlocker = declare_record('ResidentBudgetMemoryBlocker', [('blocker_kind', 'ClassVar[str]', 'memory_budget'), ('expected_growth_kib', 'int'), ('host_budget_kib', 'int'), ('reserved_growth_kib', 'int')], _bases=(ResidentQueueBlocker,), namespace={'shortfall_kib': property(lambda self: max(0, self.expected_growth_kib - (self.host_budget_kib - self.reserved_growth_kib))), 'describe': lambda self: f'expected growth {self.expected_growth_kib} KiB exceeds remaining host budget {self.host_budget_kib - self.reserved_growth_kib} KiB (budget {self.host_budget_kib} KiB, reservations {self.reserved_growth_kib} KiB, shortfall {self.shortfall_kib} KiB)', '_extra_summary_fields': lambda self: {'shortfall_kib': self.shortfall_kib}})
 
 
 @dataclass(frozen=True)
@@ -375,46 +284,16 @@ class QueuedMemoryProgress(QueuedProgress):
         return {**super().summary(), 'lane': self.lane.lane_name}
 
 
-@dataclass(frozen=True)
-class RunningProgress(HeavyRunProgress):
-    label = 'RUNNING'
-
-    description = ConstantProperty[str]('The admitted worker is running')
+RunningProgress = declare_record('RunningProgress', _bases=(HeavyRunProgress,), namespace={'label': 'RUNNING', 'description': ConstantProperty[str]('The admitted worker is running')})
 
 
-@dataclass(frozen=True)
-class WaitingOnSeedProgress(HeavyRunProgress):
-    fork_point: str
-    label = 'WAITING_ON_SEED'
-
-    @property
-    def description(self) -> str:
-        return f'Waiting for baseline {self.fork_point[:8]} within admitted job capacity'
+WaitingOnSeedProgress = declare_record('WaitingOnSeedProgress', [('fork_point', 'str')], _bases=(HeavyRunProgress,), namespace={'label': 'WAITING_ON_SEED', 'description': property(lambda self: f'Waiting for baseline {self.fork_point[:8]} within admitted job capacity')})
 
 
-@dataclass(frozen=True)
-class BuildingSeedProgress(WaitingOnSeedProgress):
-    pid: int
-    label = 'BUILDING_SEED'
-
-    @property
-    def description(self) -> str:
-        return f'Building baseline {self.fork_point[:8]} in seed worker {self.pid}'
+BuildingSeedProgress = declare_record('BuildingSeedProgress', [('pid', 'int')], _bases=(WaitingOnSeedProgress,), namespace={'label': 'BUILDING_SEED', 'description': property(lambda self: f'Building baseline {self.fork_point[:8]} in seed worker {self.pid}')})
 
 
-@dataclass(frozen=True)
-class FailedSeedProgress(WaitingOnSeedProgress):
-    detail: str
-    label = 'SEED_FAILED'
-
-    @property
-    def description(self) -> str:
-        return f'Baseline {self.fork_point[:8]} failed: {self.detail}'
+FailedSeedProgress = declare_record('FailedSeedProgress', [('detail', 'str')], _bases=(WaitingOnSeedProgress,), namespace={'label': 'SEED_FAILED', 'description': property(lambda self: f'Baseline {self.fork_point[:8]} failed: {self.detail}')})
 
 
-class ReadySeedProgress(WaitingOnSeedProgress):
-    label = 'SEED_READY'
-
-    @property
-    def description(self) -> str:
-        return f'Baseline {self.fork_point[:8]} is ready; comparing head diagnostics'
+ReadySeedProgress = declare_member('ReadySeedProgress', (WaitingOnSeedProgress,), label='SEED_READY', description=property(lambda self: f'Baseline {self.fork_point[:8]} is ready; comparing head diagnostics'))

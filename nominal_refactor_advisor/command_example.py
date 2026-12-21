@@ -35,9 +35,7 @@ class CommandExamples(ABC):
 
 
 def _parser_command_words(value: CommandValue) -> list[str]:
-    if isinstance(value, (str, int, bool)):
-        return [str(value)]
-    return list(value)
+    return [str(value)] if isinstance(value, (str, int, bool)) else list(value)
 
 
 def parser_command_render(parser: argparse.ArgumentParser, values: Mapping[str, CommandValue]) -> str:

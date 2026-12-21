@@ -1,6 +1,7 @@
 """Repository proof for collapsing one redundant class authority."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import builtins
@@ -8,26 +9,12 @@ from dataclasses import dataclass, field
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    IndexedClass,
-    ModuleClassReferenceResolver,
-)
-from nominal_refactor_advisor.class_index import (
-    ClassBodyModuleScope,
-    ClassBodyNormalForm,
-    ModuleNominalBindingSnapshot,
-    module_star_import_origins,
-)
-from nominal_refactor_advisor.class_method_facets import (
-    ClassMethodPromotionSafetyProfile,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
+from nominal_refactor_advisor.class_index import ClassBodyModuleScope, ClassBodyNormalForm, ModuleNominalBindingSnapshot, module_star_import_origins
+from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ImportBoundNameProjection,
-)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _NESTED_METHOD_SCOPES = (
@@ -42,33 +29,7 @@ _NESTED_METHOD_SCOPES = (
 )
 
 
-@dataclass(frozen=True)
-class ClassBehaviorProofContext:
-    """Class-local proof inputs derived once for all behavior comparisons."""
-
-    owner: IndexedClass
-    class_bound_names: frozenset[str]
-    source_lines: tuple[str, ...]
-    scope: ClassBodyModuleScope
-
-    binding_snapshot = AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration')
-
-    @classmethod
-    def from_declaration(
-        cls,
-        parsed_module: ParsedModule,
-        owner: IndexedClass,
-    ) -> ClassBehaviorProofContext:
-        return cls(
-            owner=owner,
-            class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-                owner.node.body
-            ),
-            source_lines=tuple(parsed_module.source.splitlines(keepends=True)),
-            scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[
-                owner.line
-            ],
-        )
+ClassBehaviorProofContext = declare_record('ClassBehaviorProofContext', [('owner', 'IndexedClass'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('scope', 'ClassBodyModuleScope')], namespace={'binding_snapshot': AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration'), 'from_declaration': classmethod(lambda cls, parsed_module, owner: cls(owner=owner, class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.node.body), source_lines=tuple(parsed_module.source.splitlines(keepends=True)), scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[owner.line]))})
 
 
 @dataclass(frozen=True)
@@ -127,12 +88,7 @@ class ClassMethodBehaviorAuthority:
                 )
 
 
-@dataclass(frozen=True)
-class ObsoleteClassAuthorityImport:
-    """One from-import binding used only by a displaced class declaration."""
-
-    module_name: str
-    imported_name: str
+ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [('module_name', 'str'), ('imported_name', 'str')])
 
 
 @dataclass(frozen=True)
@@ -344,51 +300,31 @@ class ClassAuthorityCollapseProofContext:
 
     def obsolete_imports(self) -> tuple[ObsoleteClassAuthorityImport, ...]:
         parsed_module = self.required_module(self.displaced)
-        displaced = self.displaced
-        displaced_nodes = tuple(ast.walk(displaced.node))
+        displaced_nodes = tuple(ast.walk(self.displaced.node))
         displaced_node_ids = {id(node) for node in displaced_nodes}
-        displaced_loaded_names = frozenset(
-            node.id
-            for node in displaced_nodes
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-        )
-        remaining_loaded_names = frozenset(
-            node.id
-            for node in ast.walk(parsed_module.module)
-            if id(node) not in displaced_node_ids
-            and isinstance(node, ast.Name)
-            and isinstance(node.ctx, ast.Load)
-        )
+        displaced_loaded_names = frozenset((node.id for node in displaced_nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
+        remaining_loaded_names = frozenset((node.id for node in ast.walk(parsed_module.module) if id(node) not in displaced_node_ids and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
         deleted_only_names = displaced_loaded_names - remaining_loaded_names
         local_names_by_import: dict[tuple[str, str], list[str]] = {}
         for statement in parsed_module.module.body:
             if isinstance(statement, ast.Import):
-                bound_names = set(ImportBoundNameProjection(statement).names())
-                if bound_names & deleted_only_names:
-                    raise ValueError(
-                        "Class-authority collapse cannot clean an obsolete module "
-                        "import"
-                    )
+                if set(ImportBoundNameProjection(statement).names()) & deleted_only_names:
+                    raise ValueError('Class-authority collapse cannot clean an obsolete module import')
                 continue
             if not isinstance(statement, ast.ImportFrom):
                 continue
             module_name = f"{'.' * statement.level}{statement.module or ''}"
             for alias in statement.names:
-                if alias.name == "*":
+                if alias.name == '*':
                     continue
-                local_names_by_import.setdefault((module_name, alias.name), []).append(
-                    ImportBoundNameProjection(statement).alias_bound_name(alias)
-                )
+                local_names_by_import.setdefault((module_name, alias.name), []).append(ImportBoundNameProjection(statement).alias_bound_name(alias))
         obsolete: list[ObsoleteClassAuthorityImport] = []
         for (module_name, imported_name), local_names in local_names_by_import.items():
             removed_local_names = deleted_only_names.intersection(local_names)
             if not removed_local_names:
                 continue
             if len(removed_local_names) != len(local_names):
-                raise ValueError(
-                    "Class-authority collapse cannot partially clean a shared "
-                    "import binding"
-                )
+                raise ValueError('Class-authority collapse cannot partially clean a shared import binding')
             obsolete.append(ObsoleteClassAuthorityImport(module_name, imported_name))
         return tuple(obsolete)
 
@@ -400,114 +336,44 @@ class RedundantClassAuthorityCollapseProof:
     obsolete_imports: tuple[ObsoleteClassAuthorityImport, ...]
 
     @classmethod
-    def require(
-        cls,
-        parsed_modules: tuple[ParsedModule, ...],
-        class_index: ClassFamilyIndex,
-        *,
-        displaced_symbol: str,
-        replacement_symbol: str,
-    ) -> RedundantClassAuthorityCollapseProof:
-        context = ClassAuthorityCollapseProofContext.require(
-            parsed_modules,
-            class_index,
-            displaced_symbol=displaced_symbol,
-            replacement_symbol=replacement_symbol,
-        )
+    def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> RedundantClassAuthorityCollapseProof:
+        context = ClassAuthorityCollapseProofContext.require(parsed_modules, class_index, displaced_symbol=displaced_symbol, replacement_symbol=replacement_symbol)
         displaced = context.displaced
         replacement = context.replacement
-        related_symbols = frozenset(
-            (
-                *class_index.ancestor_symbols(displaced_symbol),
-                *class_index.descendant_symbols(displaced_symbol),
-            )
-        )
-        if replacement_symbol in related_symbols:
-            raise ValueError(
-                "Replacement and displaced class authorities are already related"
-            )
+        if replacement_symbol in frozenset((*class_index.ancestor_symbols(displaced_symbol), *class_index.descendant_symbols(displaced_symbol))):
+            raise ValueError('Replacement and displaced class authorities are already related')
         displaced_module = context.required_module(displaced)
         replacement_module = context.required_module(replacement)
         cls._require_standalone_authority(displaced)
         cls._require_standalone_authority(replacement)
-        displaced_context = ClassBehaviorProofContext.from_declaration(
-            displaced_module,
-            displaced,
-        )
-        replacement_context = ClassBehaviorProofContext.from_declaration(
-            replacement_module,
-            replacement,
-        )
-        if ClassBaseBehaviorAuthority.from_declaration(
-            displaced_context
-        ) != ClassBaseBehaviorAuthority.from_declaration(replacement_context):
-            raise ValueError("Class authorities do not have equivalent base mechanics")
-        cls._require_equivalent_methods(
-            displaced_context,
-            replacement_context,
-        )
+        displaced_context = ClassBehaviorProofContext.from_declaration(displaced_module, displaced)
+        replacement_context = ClassBehaviorProofContext.from_declaration(replacement_module, replacement)
+        if ClassBaseBehaviorAuthority.from_declaration(displaced_context) != ClassBaseBehaviorAuthority.from_declaration(replacement_context):
+            raise ValueError('Class authorities do not have equivalent base mechanics')
+        cls._require_equivalent_methods(displaced_context, replacement_context)
         return cls(obsolete_imports=context.obsolete_imports())
 
     @staticmethod
     def _require_standalone_authority(indexed_class: IndexedClass) -> None:
         node = indexed_class.node
-        if len(indexed_class.declared_base_names) != len(node.bases) or any(
-            ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)
-            for base_name in indexed_class.declared_base_names
-        ):
-            raise ValueError(
-                f"Class authority {indexed_class.qualname!r} is not standalone"
-            )
+        if len(indexed_class.declared_base_names) != len(node.bases) or any((ClassSymbolResolutionAuthority.establishes_nominal_family(base_name) for base_name in indexed_class.declared_base_names)):
+            raise ValueError(f'Class authority {indexed_class.qualname!r} is not standalone')
         if node.decorator_list or node.keywords:
-            raise ValueError(
-                f"Class authority {indexed_class.qualname!r} has class-creation "
-                "semantics"
-            )
-        unsupported_statements = tuple(
-            statement
-            for statement in node.body
-            if not isinstance(
-                statement,
-                (ast.AsyncFunctionDef, ast.Expr, ast.FunctionDef, ast.Pass),
-            )
-            or (
-                isinstance(statement, ast.Expr)
-                and not (
-                    isinstance(statement.value, ast.Constant)
-                    and isinstance(statement.value.value, str)
-                )
-            )
-        )
-        if unsupported_statements:
-            raise ValueError(
-                f"Class authority {indexed_class.qualname!r} has non-method state"
-            )
+            raise ValueError(f'Class authority {indexed_class.qualname!r} has class-creation semantics')
+        if tuple((statement for statement in node.body if not isinstance(statement, (ast.AsyncFunctionDef, ast.Expr, ast.FunctionDef, ast.Pass)) or (isinstance(statement, ast.Expr) and (not (isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)))))):
+            raise ValueError(f'Class authority {indexed_class.qualname!r} has non-method state')
 
     @classmethod
-    def _require_equivalent_methods(
-        cls,
-        displaced_context: ClassBehaviorProofContext,
-        replacement_context: ClassBehaviorProofContext,
-    ) -> None:
+    def _require_equivalent_methods(cls, displaced_context: ClassBehaviorProofContext, replacement_context: ClassBehaviorProofContext) -> None:
         displaced = displaced_context.owner
         replacement = replacement_context.owner
         displaced_methods = cls._methods_by_name(displaced)
         replacement_methods = cls._methods_by_name(replacement)
         if displaced_methods.keys() != replacement_methods.keys():
-            raise ValueError("Class authorities do not declare the same method set")
+            raise ValueError('Class authorities do not declare the same method set')
         for method_name in displaced_methods:
-            displaced_behavior = ClassMethodBehaviorAuthority.from_declaration(
-                displaced_context,
-                displaced_methods[method_name],
-            )
-            replacement_behavior = ClassMethodBehaviorAuthority.from_declaration(
-                replacement_context,
-                replacement_methods[method_name],
-            )
-            if displaced_behavior != replacement_behavior:
-                raise ValueError(
-                    f"Class method {method_name!r} does not have equivalent behavior"
-                )
+            if ClassMethodBehaviorAuthority.from_declaration(displaced_context, displaced_methods[method_name]) != ClassMethodBehaviorAuthority.from_declaration(replacement_context, replacement_methods[method_name]):
+                raise ValueError(f'Class method {method_name!r} does not have equivalent behavior')
 
     @staticmethod
     def _methods_by_name(
@@ -532,72 +398,23 @@ class IntermediateClassAuthorityCollapseProof:
     obsolete_imports: tuple[ObsoleteClassAuthorityImport, ...]
 
     @classmethod
-    def require(
-        cls,
-        parsed_modules: tuple[ParsedModule, ...],
-        class_index: ClassFamilyIndex,
-        *,
-        displaced_symbol: str,
-        replacement_symbol: str,
-    ) -> IntermediateClassAuthorityCollapseProof:
-        context = ClassAuthorityCollapseProofContext.require(
-            parsed_modules,
-            class_index,
-            displaced_symbol=displaced_symbol,
-            replacement_symbol=replacement_symbol,
-        )
+    def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> IntermediateClassAuthorityCollapseProof:
+        context = ClassAuthorityCollapseProofContext.require(parsed_modules, class_index, displaced_symbol=displaced_symbol, replacement_symbol=replacement_symbol)
         displaced = context.displaced
-        replacement = context.replacement
-        if displaced.file_path != replacement.file_path:
-            raise ValueError(
-                "Intermediate class-authority collapse requires one source module"
-            )
+        if displaced.file_path != context.replacement.file_path:
+            raise ValueError('Intermediate class-authority collapse requires one source module')
         if replacement_symbol not in displaced.resolved_base_symbols:
-            raise ValueError(
-                "Intermediate class-authority replacement must be a direct ancestor"
-            )
+            raise ValueError('Intermediate class-authority replacement must be a direct ancestor')
         if tuple(displaced.resolved_base_symbols) != (replacement_symbol,):
-            raise ValueError(
-                "Intermediate class authority has additional nominal base mechanics"
-            )
+            raise ValueError('Intermediate class authority has additional nominal base mechanics')
         if displaced.node.decorator_list or displaced.node.keywords:
-            raise ValueError(
-                f"Intermediate class authority {displaced.qualname!r} has "
-                "class-creation semantics"
-            )
-        executable_statements = tuple(
-            statement
-            for statement in displaced.node.body
-            if not isinstance(statement, ast.Pass)
-            and not (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-                and isinstance(statement.value.value, str)
-            )
-        )
-        if executable_statements:
-            raise ValueError(
-                f"Intermediate class authority {displaced.qualname!r} still owns "
-                "behavior or state"
-            )
-        displaced_context = ClassBehaviorProofContext.from_declaration(
-            context.required_module(displaced),
-            displaced,
-        )
-        base_authorities = ClassBaseBehaviorAuthority.from_declaration(
-            displaced_context
-        )
-        permitted_base_symbols = frozenset(
-            (replacement_symbol, "abc.ABC", "builtins.object")
-        )
-        unsupported_bases = tuple(
-            authority.qualified_name
-            for authority in base_authorities
-            if authority.qualified_name not in permitted_base_symbols
-        )
+            raise ValueError(f'Intermediate class authority {displaced.qualname!r} has class-creation semantics')
+        if tuple((statement for statement in displaced.node.body if not isinstance(statement, ast.Pass) and (not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str))))):
+            raise ValueError(f'Intermediate class authority {displaced.qualname!r} still owns behavior or state')
+        displaced_context = ClassBehaviorProofContext.from_declaration(context.required_module(displaced), displaced)
+        base_authorities = ClassBaseBehaviorAuthority.from_declaration(displaced_context)
+        permitted_base_symbols = frozenset((replacement_symbol, 'abc.ABC', 'builtins.object'))
+        unsupported_bases = tuple((authority.qualified_name for authority in base_authorities if authority.qualified_name not in permitted_base_symbols))
         if unsupported_bases:
-            raise ValueError(
-                "Intermediate class authority has non-neutral external bases "
-                f"{unsupported_bases!r}"
-            )
+            raise ValueError(f'Intermediate class authority has non-neutral external bases {unsupported_bases!r}')
         return cls(obsolete_imports=context.obsolete_imports())

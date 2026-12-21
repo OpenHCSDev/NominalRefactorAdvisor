@@ -15,6 +15,7 @@ Three signals, each read from the query index:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 from collections import defaultdict
@@ -33,16 +34,7 @@ _DEFAULT_MIN_CALL_SITES = 3
 """Distinct call sites that must thread the leading parameter before binding earns its wrapper."""
 
 
-@dataclass(frozen=True)
-class DerivedPair:
-    """One family method answering from another on the same argument."""
-
-    answering: str
-    answered_from: str
-
-    @property
-    def text(self) -> str:
-        return f"{self.answering} answers from {self.answered_from}"
+DerivedPair = declare_record('DerivedPair', [('answering', 'str'), ('answered_from', 'str')], namespace={'text': property(lambda self: f'{self.answering} answers from {self.answered_from}')})
 
 
 @dataclass(frozen=True)
@@ -56,45 +48,7 @@ class WrapperPair(DerivedPair):
         return f"{super().text}: {self.fallback}"
 
 
-@dataclass(frozen=True)
-class BoundArgumentFamily(TextReportRow):
-    """One class whose introduced methods share a leading parameter."""
-
-    owner: str
-    parameter: str
-    methods: tuple[str, ...]
-    introducers: tuple[str, ...]
-    co_calls: tuple[str, ...]
-    derived_pairs: tuple[DerivedPair, ...]
-    wrapper_pairs: tuple[WrapperPair, ...]
-    codemod_hint: str
-
-    @property
-    def strength(self) -> tuple[int, int, int, int]:
-        return len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods)
-
-    def lines(self) -> list[str]:
-        short = self.owner.rsplit(".", 1)[-1]
-        return [
-            f"  {short} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` "
-            f"first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived "
-            f"pair(s), {len(self.wrapper_pairs)} wrapper pair(s)",
-            f"    methods: {', '.join(self.methods)}",
-            *(
-                [f"    introduced across: {', '.join(self.introducers)}"]
-                if len(self.introducers) > 1
-                else []
-            ),
-            *(f"    co-call  {co_call}" for co_call in self.co_calls),
-            *(f"    wrapper  {pair.text}" for pair in self.wrapper_pairs),
-            *(
-                f"    derived  {pair.text}"
-                for pair in self.derived_pairs
-                if DerivedPair(pair.answering, pair.answered_from)
-                not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}
-            ),
-            f"    Next: {self.codemod_hint}",
-        ]
+BoundArgumentFamily = declare_record('BoundArgumentFamily', [('owner', 'str'), ('parameter', 'str'), ('methods', 'tuple[str, ...]'), ('introducers', 'tuple[str, ...]'), ('co_calls', 'tuple[str, ...]'), ('derived_pairs', 'tuple[DerivedPair, ...]'), ('wrapper_pairs', 'tuple[WrapperPair, ...]'), ('codemod_hint', 'str')], _bases=(TextReportRow,), namespace={'strength': property(lambda self: (len(self.wrapper_pairs), len(self.co_calls), len(self.derived_pairs), len(self.methods))), 'lines': lambda self: [f"  {self.owner.rsplit('.', 1)[-1]} [{self.location}]: {len(self.methods)} methods take `{self.parameter}` first; {len(self.co_calls)} co-call scope(s), {len(self.derived_pairs)} derived pair(s), {len(self.wrapper_pairs)} wrapper pair(s)", f"    methods: {', '.join(self.methods)}", *([f"    introduced across: {', '.join(self.introducers)}"] if len(self.introducers) > 1 else []), *(f'    co-call  {co_call}' for co_call in self.co_calls), *(f'    wrapper  {pair.text}' for pair in self.wrapper_pairs), *(f'    derived  {pair.text}' for pair in self.derived_pairs if DerivedPair(pair.answering, pair.answered_from) not in {DerivedPair(w.answering, w.answered_from) for w in self.wrapper_pairs}), f'    Next: {self.codemod_hint}']})
 
 
 def _answers_another_fact(caller: str, callee: str) -> bool:
@@ -141,15 +95,7 @@ def _bound_argument_families_groups(index: RepositoryQueryIndex, min_methods: in
 def _bound_argument_families_wrapper_pairs(index: RepositoryQueryIndex, methods: dict[str, tuple[str, str]]) -> tuple[WrapperPair, ...]:
     """Methods whose whole body is a sibling family method on the same argument, with the
         fallback each adds: one fact answered by two names (a lenient getter over a strict one)."""
-    pairs = (
-        WrapperPair(name, sibling, fallback)
-        for name, (introducer, _annotation) in methods.items()
-        for sibling, fallback in [
-            index.answered_from.get(f"{introducer}.{name}", ("", ""))
-        ]
-        if sibling in methods and sibling != name
-    )
-    return tuple(sorted(pairs, key=str))
+    return tuple(sorted((WrapperPair(name, sibling, fallback) for name, (introducer, _annotation) in methods.items() for sibling, fallback in [index.answered_from.get(f'{introducer}.{name}', ('', ''))] if sibling in methods and sibling != name), key=str))
 
 
 def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[BoundArgumentFamily]:
@@ -237,23 +183,6 @@ class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         min_call_sites = int(args.min_call_sites)
-        families = [
-            family
-            for family in bound_argument_families_families(index, int(args.min_methods))
-            if len(family.co_calls) >= min_call_sites
-            if cls.in_scope(args, family.location)
-        ]
+        families = [family for family in bound_argument_families_families(index, int(args.min_methods)) if len(family.co_calls) >= min_call_sites if cls.in_scope(args, family.location)]
         shown = args.limit.take(families)
-        lines = [
-            cls.heading(index, args),
-            f"  summary: families={len(families)} (with co-calls or derived pairs)",
-            *(line for family in shown for line in family.lines()),
-        ]
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "in_subtrees": list(args.in_subtrees),
-                "families": [family.to_payload() for family in families],
-            },
-        )
+        return QueryResult.from_lines([cls.heading(index, args), f'  summary: families={len(families)} (with co-calls or derived pairs)', *(line for family in shown for line in family.lines())], {'root': str(index.root), 'in_subtrees': list(args.in_subtrees), 'families': [family.to_payload() for family in families]})

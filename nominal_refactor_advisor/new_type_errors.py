@@ -14,6 +14,7 @@ mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
@@ -28,11 +29,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInpu
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.type_checker_session import _LINE_IN_MESSAGE
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.fork_point_types import (
-    ForkPointKey,
-    ForkPointTypes,
-    PendingTypeComparison,
-)
+from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes, PendingTypeComparison
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -50,35 +47,7 @@ types as `Any`, and mypy then checks the class keywords against `object.__init_s
 it on every class."""
 
 
-@dataclass(frozen=True)
-class TypeErrorsWritten(DiffGateFinding):
-    """The type errors a diff introduces on one line."""
-
-    path: str
-    line: int
-    errors: tuple[CheckerSite, ...]
-
-    pattern_id: ClassVar[PatternId] = PatternId.NEW_TYPE_ERROR_WRITTEN
-    detector_id = "new_type_error_written"
-    title = "Diff introduces a type error"
-    why = (
-        "A call that omits a required field or passes the wrong type imports cleanly and passes "
-        "every test that never builds it; the first run that does crashes or mislabels "
-        "(Paper1 Cor 4.10; FAIL-LOUD)."
-    )
-    capability_gap = "pass what the declaration requires, or change the declaration"
-    capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
-    observation_tags = (ObservationTag.PARTIAL_VIEW,)
-
-    relation = ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message')
-
-    @property
-    def summary(self) -> str:
-        return "; ".join(error.message for error in self.errors)
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (SourceLocation(self.path, self.line, self.errors[0].message),)
+TypeErrorsWritten = declare_record('TypeErrorsWritten', [('path', 'str'), ('line', 'int'), ('errors', 'tuple[CheckerSite, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.NEW_TYPE_ERROR_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'new_type_error_written', 'title': 'Diff introduces a type error', 'why': 'A call that omits a required field or passes the wrong type imports cleanly and passes every test that never builds it; the first run that does crashes or mislabels (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'pass what the declaration requires, or change the declaration', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('mypy errors in the head build that the base build lacks, matched by file and message'), 'summary': property(lambda self: '; '.join((error.message for error in self.errors))), 'evidence': property(lambda self: (SourceLocation(self.path, self.line, self.errors[0].message),))})
 
 
 @dataclass(frozen=True)
@@ -90,11 +59,7 @@ class TypeErrorsReadyProgress(HeavyRunProgress):
 
     @property
     def description(self) -> str:
-        count = sum(len(finding.errors) for finding in self.findings)
-        return '\n'.join((
-            f'Fresh type diagnostics ready: {count} introduced errors; structural analysis pending',
-            *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings),
-        ))
+        return '\n'.join((f'Fresh type diagnostics ready: {sum((len(finding.errors) for finding in self.findings))} introduced errors; structural analysis pending', *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings)))
 
     def publish(self) -> None:
         """Retain already-computed diagnostics even when remaining work is cancelled."""
@@ -200,27 +165,9 @@ class PendingTypeErrorsWritten:
         self.pending.terminate()
 
 
-def start_type_errors_written(
-    head_modules: ParsedModuleSet,
-    base_modules: ParsedModuleSet,
-    repo_root: Path,
-    renamed: Mapping[str, str],
-    fork_point: ForkPointKey,
-    *,
-    baseline_inputs: PythonModuleInputs | None = None,
-    relocated_symbols: Mapping[str, str] | None = None,
-) -> PendingTypeErrorsWritten:
+def start_type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> PendingTypeErrorsWritten:
     """Start `type_errors_written` in an isolated child so structural analysis overlaps it."""
-
-    pending = ForkPointTypes.start_compared(
-        fork_point,
-        SourceTexts(tuple(head_modules)),
-        SourceTexts(tuple(base_modules)),
-        baseline_inputs=baseline_inputs,
-    )
-    return PendingTypeErrorsWritten(
-        pending, repo_root, renamed, dict(relocated_symbols or {})
-    )
+    return PendingTypeErrorsWritten(ForkPointTypes.start_compared(fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)), baseline_inputs=baseline_inputs), repo_root, renamed, dict(relocated_symbols or {}))
 
 
 def type_errors_written(

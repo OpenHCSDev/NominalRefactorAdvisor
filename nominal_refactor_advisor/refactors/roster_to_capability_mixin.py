@@ -17,6 +17,7 @@ This module owns both:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -24,40 +25,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.class_family_collection import (
-    ClassFamilyCollectionFactory,
-)
+from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionFactory
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.class_index import ClassDeclarationIndex
 
 
 
 
-@dataclass(frozen=True)
-class ModuleDottedRoster:
-    """One module-level or class-level string collection naming dotted class paths."""
-
-    file_path: str
-    statement: ast.Assign | ast.AnnAssign
-    name: str
-    qualname: str
-    entries: tuple[str, ...]
-    line: int
+ModuleDottedRoster = declare_record('ModuleDottedRoster', [('file_path', 'str'), ('statement', 'ast.Assign | ast.AnnAssign'), ('name', 'str'), ('qualname', 'str'), ('entries', 'tuple[str, ...]'), ('line', 'int')])
 
 
 def is_dotted_class_string(value: object) -> bool:
@@ -94,22 +76,8 @@ def extract_dotted_string_roster(
     return None
 
 
-def _assignment_name_and_value(
-    statement: ast.stmt,
-) -> tuple[str, ast.expr] | None:
-    if (
-        isinstance(statement, ast.Assign)
-        and len(statement.targets) == 1
-        and isinstance(statement.targets[0], ast.Name)
-    ):
-        return statement.targets[0].id, statement.value
-    if (
-        isinstance(statement, ast.AnnAssign)
-        and isinstance(statement.target, ast.Name)
-        and statement.value is not None
-    ):
-        return statement.target.id, statement.value
-    return None
+def _assignment_name_and_value(statement: ast.stmt) -> tuple[str, ast.expr] | None:
+    return (statement.targets[0].id, statement.value) if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) else (statement.target.id, statement.value) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.value is not None) else None
 
 
 def extract_dotted_class_rosters(
@@ -163,36 +131,11 @@ _CLASS_NAME_ATTRS = frozenset({"__name__", "__qualname__"})
 def dotted_name_format_subject(expr: ast.AST) -> ast.expr | None:
     """Match `f"{x.__module__}.{x.__name__}"`, `f"{x.__module__}.{x.__qualname__}"`,
     or `x.__module__ + "." + x.__name__` and return the class expression `x`."""
-
     if isinstance(expr, ast.JoinedStr) and len(expr.values) == 3:
         first, middle, last = expr.values
-        if (
-            isinstance(first, ast.FormattedValue)
-            and isinstance(middle, ast.Constant)
-            and middle.value == "."
-            and isinstance(last, ast.FormattedValue)
-            and isinstance(first.value, ast.Attribute)
-            and first.value.attr == "__module__"
-            and isinstance(last.value, ast.Attribute)
-            and last.value.attr in _CLASS_NAME_ATTRS
-            and ast.dump(first.value.value) == ast.dump(last.value.value)
-        ):
+        if isinstance(first, ast.FormattedValue) and isinstance(middle, ast.Constant) and (middle.value == '.') and isinstance(last, ast.FormattedValue) and isinstance(first.value, ast.Attribute) and (first.value.attr == '__module__') and isinstance(last.value, ast.Attribute) and (last.value.attr in _CLASS_NAME_ATTRS) and (ast.dump(first.value.value) == ast.dump(last.value.value)):
             return first.value.value
-    if (
-        isinstance(expr, ast.BinOp)
-        and isinstance(expr.op, ast.Add)
-        and isinstance(expr.left, ast.BinOp)
-        and isinstance(expr.left.op, ast.Add)
-        and isinstance(expr.left.right, ast.Constant)
-        and expr.left.right.value == "."
-        and isinstance(expr.left.left, ast.Attribute)
-        and expr.left.left.attr == "__module__"
-        and isinstance(expr.right, ast.Attribute)
-        and expr.right.attr in _CLASS_NAME_ATTRS
-        and ast.dump(expr.left.left.value) == ast.dump(expr.right.value)
-    ):
-        return expr.left.left.value
-    return None
+    return expr.left.left.value if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add) and isinstance(expr.left, ast.BinOp) and isinstance(expr.left.op, ast.Add) and isinstance(expr.left.right, ast.Constant) and (expr.left.right.value == '.') and isinstance(expr.left.left, ast.Attribute) and (expr.left.left.attr == '__module__') and isinstance(expr.right, ast.Attribute) and (expr.right.attr in _CLASS_NAME_ATTRS) and (ast.dump(expr.left.left.value) == ast.dump(expr.right.value)) else None
 
 
 def module_compares_roster_against_dotted_names(
@@ -230,12 +173,8 @@ def module_compares_roster_against_dotted_names(
     return False
 
 
-def most_specific_common_ancestor(
-    class_index: ClassDeclarationIndex,
-    symbols: Sequence[str],
-) -> str | None:
+def most_specific_common_ancestor(class_index: ClassDeclarationIndex, symbols: Sequence[str]) -> str | None:
     """Return the most-specific indexed ancestor shared by every symbol, if any."""
-
     if not symbols:
         return None
     common = set(class_index.ancestor_symbols(symbols[0]))
@@ -243,21 +182,8 @@ def most_specific_common_ancestor(
         common &= set(class_index.ancestor_symbols(symbol))
         if not common:
             return None
-    # Most specific = no other common ancestor descends from it.
-    specific = [
-        anc
-        for anc in common
-        if not any(
-            other != anc and anc in class_index.ancestor_symbols(other)
-            for other in common
-        )
-    ]
-    if not specific:
-        return None
-    return sorted(
-        specific,
-        key=lambda sym: (len(class_index.descendant_symbols(sym)), sym),
-    )[0]
+    specific = [anc for anc in common if not any((other != anc and anc in class_index.ancestor_symbols(other) for other in common))]
+    return None if not specific else sorted(specific, key=lambda sym: (len(class_index.descendant_symbols(sym)), sym))[0]
 
 
 def minimal_sound_ancestor_cover(
@@ -413,52 +339,28 @@ def _exact_min_set_cover(
 
 def _qualname_set_comp_source(expr: ast.AST) -> tuple[str, ast.expr] | None:
     """Match `{f"{k.__module__}.{k.__name__}" for k in <iter>}` -> `(var_name, iter_expr)`."""
-
     if not isinstance(expr, ast.SetComp) or len(expr.generators) != 1:
         return None
     gen = expr.generators[0]
-    if gen.ifs or gen.is_async or not isinstance(gen.target, ast.Name):
+    if gen.ifs or gen.is_async or (not isinstance(gen.target, ast.Name)):
         return None
     subject = dotted_name_format_subject(expr.elt)
-    if isinstance(subject, ast.Name) and subject.id == gen.target.id:
-        return gen.target.id, gen.iter
-    return None
+    return (gen.target.id, gen.iter) if isinstance(subject, ast.Name) and subject.id == gen.target.id else None
 
 
-def _subclass_or_instance_check(
-    subject: ast.expr,
-    mixin_name: str,
-    *,
-    negated: bool,
-) -> str:
-    if (
-        isinstance(subject, ast.Call)
-        and isinstance(subject.func, ast.Name)
-        and subject.func.id == "type"
-        and len(subject.args) == 1
-        and not subject.keywords
-    ):
-        expr = f"isinstance({ast.unparse(subject.args[0])}, {mixin_name})"
-    else:
-        expr = f"issubclass({ast.unparse(subject)}, {mixin_name})"
-    return f"not {expr}" if negated else expr
+def _subclass_or_instance_check(subject: ast.expr, mixin_name: str, *, negated: bool) -> str:
+    expr = f'isinstance({ast.unparse(subject.args[0])}, {mixin_name})' if isinstance(subject, ast.Call) and isinstance(subject.func, ast.Name) and (subject.func.id == 'type') and (len(subject.args) == 1) and (not subject.keywords) else f'issubclass({ast.unparse(subject)}, {mixin_name})'
+    return f'not {expr}' if negated else expr
 
 
-def _statement_line_offsets(
-    source: str,
-    statement: ast.stmt,
-    *,
-    consume_trailing_blank_lines: bool = False,
-) -> tuple[int, int]:
+def _statement_line_offsets(source: str, statement: ast.stmt, *, consume_trailing_blank_lines: bool=False) -> tuple[int, int]:
     lines = source.splitlines(keepends=True)
     start_line = statement.lineno
     end_line = statement.end_lineno or statement.lineno
     if consume_trailing_blank_lines:
-        while end_line < len(lines) and not lines[end_line].strip():
+        while end_line < len(lines) and (not lines[end_line].strip()):
             end_line += 1
-    start = sum(len(line) for line in lines[: start_line - 1])
-    end = sum(len(line) for line in lines[:end_line])
-    return start, end
+    return (sum((len(line) for line in lines[:start_line - 1])), sum((len(line) for line in lines[:end_line])))
 
 
 def _resolve_snapshot_file_path(
@@ -488,8 +390,7 @@ def _resolve_snapshot_file_path(
 
 
 def _quoted_docstring(docstring: str) -> str:
-    escaped = docstring.strip().replace('"""', r"\"\"\"")
-    return f'"""{escaped}"""'
+    return f'''"""{docstring.strip().replace('"""', '\\"\\"\\"')}"""'''
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -695,32 +596,18 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         file_path = self.target.file_path
         qualname = self.target.qualname
         if self.target.target_id is not None:
-            indexed_target = snapshot.source_index.target_by_id.get(
-                self.target.target_id
-            )
+            indexed_target = snapshot.source_index.target_by_id.get(self.target.target_id)
             if indexed_target is not None:
                 file_path = indexed_target.file_path
                 qualname = indexed_target.qualname
         if file_path is None:
-            raise ValueError(
-                "roster_to_capability_mixin requires target file_path or target_id"
-            )
+            raise ValueError('roster_to_capability_mixin requires target file_path or target_id')
         resolved_path = _resolve_snapshot_file_path(snapshot, file_path)
         module = snapshot.parsed_module_for_source_path(resolved_path)
         rosters = extract_dotted_class_rosters(module)
-        if qualname is not None:
-            matched = tuple(
-                r for r in rosters if r.qualname == qualname or r.name == qualname
-            )
-        elif self.target.line is not None:
-            matched = tuple(r for r in rosters if r.line == self.target.line)
-        else:
-            matched = rosters
+        matched = tuple((r for r in rosters if r.qualname == qualname or r.name == qualname)) if qualname is not None else tuple((r for r in rosters if r.line == self.target.line)) if self.target.line is not None else rosters
         if len(matched) != 1:
-            raise ValueError(
-                f"expected exactly one dotted class roster matching {self.target!r} in "
-                f"{resolved_path}; found {len(matched)}"
-            )
+            raise ValueError(f'expected exactly one dotted class roster matching {self.target!r} in {resolved_path}; found {len(matched)}')
         return matched[0]
 
     def _rewrite_roster_module(

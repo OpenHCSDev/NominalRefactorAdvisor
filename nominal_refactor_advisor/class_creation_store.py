@@ -23,6 +23,7 @@ a store NRA cannot read is not claimed.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Mapping
@@ -116,12 +117,7 @@ def _parameters(function: FunctionNode) -> list[str]:
     ]
 
 
-@dataclass(frozen=True)
-class CreationCallee:
-    """A function creation code calls, and whether its first parameter is a receiver."""
-
-    function: FunctionNode
-    binds_receiver: bool
+CreationCallee = declare_record('CreationCallee', [('function', 'FunctionNode'), ('binds_receiver', 'bool')])
 
 
 @dataclass(frozen=True)
@@ -369,8 +365,7 @@ class CreatedClassStore:
 
     @staticmethod
     def _receiver(function: FunctionNode) -> frozenset[str]:
-        parameters = _parameters(function)
-        return frozenset(parameters[:1])
+        return frozenset(_parameters(function)[:1])
 
     @staticmethod
     def _calls_of(function: FunctionNode, method: str) -> Iterator[ast.Call]:
@@ -500,19 +495,7 @@ class CreatedClassStore:
         return isinstance(expression, ast.Name) and expression.id in tracked
 
     def _call_stores(self, call: ast.Call, tracked: frozenset[str]) -> bool:
-        if not isinstance(call.func, ast.Attribute):
-            return False
-        if call.func.attr in _NAMESPACE_KEY_SETTERS:
-            return len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked)
-        if call.func.attr == "update":
-            return any(
-                isinstance(argument, ast.Dict)
-                and any(self._is_tracked(value, tracked) for value in argument.values)
-                for argument in call.args
-            ) or any(
-                self._is_tracked(keyword.value, tracked) for keyword in call.keywords
-            )
-        return False
+        return False if not isinstance(call.func, ast.Attribute) else len(call.args) >= 2 and self._is_tracked(call.args[-1], tracked) if call.func.attr in _NAMESPACE_KEY_SETTERS else any((isinstance(argument, ast.Dict) and any((self._is_tracked(value, tracked) for value in argument.values)) for argument in call.args)) or any((self._is_tracked(keyword.value, tracked) for keyword in call.keywords)) if call.func.attr == 'update' else False
 
     def _callee(self, func: ast.expr, receiver: str | None) -> CreationCallee | None:
         match func:

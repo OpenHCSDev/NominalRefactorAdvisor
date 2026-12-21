@@ -4,6 +4,7 @@ Each finding class owns its detection, its identity (for comparing against a bas
 as upstream), and its rendering. Findings shown in detail declare the ``Listed`` capability.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import collections
@@ -19,11 +20,7 @@ from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.audit.checkers import GodClassExcess
-from nominal_refactor_advisor.audit.dispatch import (
-    DispatchMeasure,
-    StringDispatch as LiteralDispatch,
-    TypeSwitch,
-)
+from nominal_refactor_advisor.audit.dispatch import DispatchMeasure, StringDispatch as LiteralDispatch, TypeSwitch
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.measures import AttributeByName, LongFunction
 from nominal_refactor_advisor.audit.repository import Repository
@@ -141,13 +138,7 @@ class LiteralTerm(TermKind):
         return False
 
 
-class RuleTerm(TermKind):
-    pattern = "IMPL-14"
-    clean_form = "a rule family; the failed rule names itself"
-
-    @classmethod
-    def matches(cls, term: ast.expr) -> bool:
-        return True
+RuleTerm = declare_member('RuleTerm', (TermKind,), pattern='IMPL-14', clean_form='a rule family; the failed rule names itself', matches=classmethod(lambda cls, term: True))
 
 
 @dataclass(frozen=True)
@@ -313,10 +304,7 @@ class Package:
 
 # ---------------------------------------------------------------- origins against a baseline
 
-@dataclass(frozen=True)
-class Baseline:
-    identities: frozenset[tuple]
-    sizes: dict[str, int]
+Baseline = declare_record('Baseline', [('identities', 'frozenset[tuple]'), ('sizes', 'dict[str, int]')])
 
 
 class Origin(ABC):
@@ -333,12 +321,7 @@ class Origin(ABC):
 
 
 
-@dataclass(frozen=True)
-class Grown(Origin):
-    before: int
-
-    def tag(self) -> str:
-        return f"(base {self.before:>5}) "
+Grown = declare_record('Grown', [('before', 'int')], _bases=(Origin,), namespace={'tag': lambda self: f'(base {self.before:>5}) '})
 
 
 
@@ -410,44 +393,10 @@ class DecidedFinding(PerFunctionFinding):
             yield cls.found(facts, subject, cases)
 
 
-@dataclass(frozen=True)
-class StringDispatch(DecidedFinding):
-    title = "STRING DISPATCH: one subject compared against several literals"
-    values: tuple[str, ...]
-
-    @classmethod
-    def measure(cls) -> type[DispatchMeasure]:
-        return LiteralDispatch
-
-    @classmethod
-    def found(cls, facts: FunctionFacts, subject: ast.AST, cases: frozenset[str]) -> Self:
-        return cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))
-
-    def rank(self) -> int:
-        return len(self.values)
-
-    def line(self) -> str:
-        return f"{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}"
+StringDispatch = declare_record('StringDispatch', [('values', 'tuple[str, ...]')], _bases=(DecidedFinding,), namespace={'title': 'STRING DISPATCH: one subject compared against several literals', 'measure': classmethod(lambda cls: LiteralDispatch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))), 'rank': lambda self: len(self.values), 'line': lambda self: f'{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}'})
 
 
-@dataclass(frozen=True)
-class IsinstanceSwitch(DecidedFinding):
-    title = "TYPE SWITCHES: several type tests on one subject"
-    checks: int
-
-    @classmethod
-    def measure(cls) -> type[DispatchMeasure]:
-        return TypeSwitch
-
-    @classmethod
-    def found(cls, facts: FunctionFacts, subject: ast.AST, cases: frozenset[str]) -> Self:
-        return cls(facts.qualname, ast.unparse(subject)[:30], len(cases))
-
-    def rank(self) -> int:
-        return self.checks
-
-    def line(self) -> str:
-        return f"{self.checks:>3}  {self.function}  on {self.subject}"
+IsinstanceSwitch = declare_record('IsinstanceSwitch', [('checks', 'int')], _bases=(DecidedFinding,), namespace={'title': 'TYPE SWITCHES: several type tests on one subject', 'measure': classmethod(lambda cls: TypeSwitch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:30], len(cases))), 'rank': lambda self: self.checks, 'line': lambda self: f'{self.checks:>3}  {self.function}  on {self.subject}'})
 
 
 class ShapeModel(ABC):
@@ -466,38 +415,13 @@ class ShapeModel(ABC):
         return 0
 
 
-@dataclass(frozen=True)
-class ModeledBy(ShapeModel):
-    model: str
-    bypasses = True
-
-    def describe(self) -> str:
-        return f"MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere"
-
-    def bypass_count(self):
-        return 1
+ModeledBy = declare_record('ModeledBy', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': True, 'describe': lambda self: f'MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere', 'bypass_count': lambda self: 1})
 
 
-@dataclass(frozen=True)
-class HandMapped(ShapeModel):
-    """The function builds this class from the keys it reads: a second copy of the shape, not a bypass."""
-    model: str
-    bypasses = False
-    hand_mapped = True
-
-    def describe(self) -> str:
-        return f"HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)"
-
-    def hand_mapped_count(self):
-        return 1
+HandMapped = declare_record('HandMapped', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': False, 'hand_mapped': True, 'describe': lambda self: f'HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)', 'hand_mapped_count': lambda self: 1})
 
 
-@dataclass(frozen=True)
-class Unmodeled(ShapeModel):
-    bypasses = False
-
-    def describe(self) -> str:
-        return "unmodeled"
+Unmodeled = declare_record('Unmodeled', _bases=(ShapeModel,), namespace={'bypasses': False, 'describe': lambda self: 'unmodeled'})
 
 
 @dataclass(frozen=True)
@@ -518,11 +442,7 @@ class RawShape(PerFunctionFinding):
     def model_for(keys: frozenset[str], facts: FunctionFacts, package: Package) -> ShapeModel:
         fields = package.class_fields
         best = max(fields, key=lambda name: len(fields[name] & keys), default=None)
-        if best is None or len(fields[best] & keys) < min(3, 0.6 * len(keys)):
-            return Unmodeled()
-        if best.rpartition("::")[2] in facts.constructed:
-            return HandMapped(best)
-        return ModeledBy(best)
+        return Unmodeled() if best is None or len(fields[best] & keys) < min(3, 0.6 * len(keys)) else HandMapped(best) if best.rpartition('::')[2] in facts.constructed else ModeledBy(best)
 
     def rank(self) -> int:
         return len(self.keys)
@@ -655,24 +575,10 @@ class GodObject(PerNodeFinding, Listed):
         return Origin(tag="(new)        ") if before is None else Grown(before)
 
 
-@dataclass(frozen=True)
-class GodClass(GodObject):
-    title = f"GOD CLASSES (over {GodClassExcess.threshold} lines)"
-    node_types = ClassDefinition.members
-
-    @classmethod
-    def threshold(cls) -> int:
-        return GodClassExcess.threshold
+GodClass = declare_record('GodClass', _bases=(GodObject,), namespace={'title': f'GOD CLASSES (over {GodClassExcess.threshold} lines)', 'node_types': ClassDefinition.members, 'threshold': classmethod(lambda cls: GodClassExcess.threshold)})
 
 
-@dataclass(frozen=True)
-class GodFunction(GodObject):
-    title = f"GOD FUNCTIONS (over {LongFunction.lines} lines)"
-    node_types = (ast.FunctionDef, ast.AsyncFunctionDef)
-
-    @classmethod
-    def threshold(cls) -> int:
-        return LongFunction.lines
+GodFunction = declare_record('GodFunction', _bases=(GodObject,), namespace={'title': f'GOD FUNCTIONS (over {LongFunction.lines} lines)', 'node_types': (ast.FunctionDef, ast.AsyncFunctionDef), 'threshold': classmethod(lambda cls: LongFunction.lines)})
 
 
 @dataclass(frozen=True)
@@ -696,22 +602,13 @@ class PerLineFinding(LocatedTextFinding):
 PerLineFinding.__abstractmethods__ = frozenset({"pattern"})
 
 
-@dataclass(frozen=True)
-class LegacyMarker(PerLineFinding):
-    title = "LEGACY MARKERS"
-    pattern = re.compile(r"legacy|compat\w*|deprecat\w*|backward|fallback|shim", re.I)
+LegacyMarker = declare_record('LegacyMarker', _bases=(PerLineFinding,), namespace={'title': 'LEGACY MARKERS', 'pattern': re.compile('legacy|compat\\w*|deprecat\\w*|backward|fallback|shim', re.I)})
 
 
-@dataclass(frozen=True)
-class PositionalInsert(PerLineFinding):
-    title = "POSITIONAL INSERTS (column order implied)"
-    pattern = re.compile(r"INSERT(?:\s+OR\s+\w+)?\s+INTO\s+\w+\s+VALUES", re.I)
+PositionalInsert = declare_record('PositionalInsert', _bases=(PerLineFinding,), namespace={'title': 'POSITIONAL INSERTS (column order implied)', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s+VALUES', re.I)})
 
 
-@dataclass(frozen=True)
-class ColumnInsert(PerLineFinding):
-    title = "INSERTS WITH COLUMN LISTS"
-    pattern = re.compile(r"INSERT(?:\s+OR\s+\w+)?\s+INTO\s+\w+\s*\(", re.I)
+ColumnInsert = declare_record('ColumnInsert', _bases=(PerLineFinding,), namespace={'title': 'INSERTS WITH COLUMN LISTS', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s*\\(', re.I)})
 
 
 @dataclass(frozen=True)
@@ -793,8 +690,7 @@ class DeadModule(Finding, Listed):
         return (self.family_name, self.path)
 
     def line(self) -> str:
-        note = "  named in a string: check it is not launched by name" if self.named_in_strings else ""
-        return f"{self.lines:>5}  {self.path}{note}"
+        return f"{self.lines:>5}  {self.path}{('  named in a string: check it is not launched by name' if self.named_in_strings else '')}"
 
 
 # ---------------------------------------------------------------- the overlay

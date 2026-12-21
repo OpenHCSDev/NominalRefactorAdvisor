@@ -1,6 +1,7 @@
 """Detect repeated constant-key writes into a dict-backed deferred-callback store."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -10,18 +11,8 @@ from dataclasses import dataclass
 from functools import singledispatch
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -59,9 +50,7 @@ def _name_id(_node: ast.AST) -> str | None:
 def _self_attr_name(node: ast.AST) -> str | None:
     match node:
         case ast.Attribute():
-            if _name_id(node.value) == 'self':
-                return node.attr
-            return None
+            return node.attr if _name_id(node.value) == 'self' else None
     return None
 
 
@@ -74,9 +63,7 @@ def _subscript_parts(node: ast.AST) -> tuple[str, str] | None:
         case ast.Subscript():
             dict_attr = _self_attr_name(node.value)
             key_name = _name_id(node.slice)
-            if dict_attr is None or key_name is None:
-                return None
-            return (dict_attr, key_name)
+            return None if dict_attr is None or key_name is None else (dict_attr, key_name)
     return None
 
 
@@ -105,13 +92,10 @@ def _nested_self_attr(node: ast.AST) -> str | None:
 def _dict_values_attr_and_line(node: ast.AST) -> tuple[str, int] | None:
     match node:
         case ast.Call():
-            method = _attr_name(node.func)
-            if method not in ('values', 'items'):
+            if _attr_name(node.func) not in ('values', 'items'):
                 return None
             attr = _nested_self_attr(node.func)
-            if attr is None:
-                return None
-            return (attr, node.lineno)
+            return None if attr is None else (attr, node.lineno)
     return None
 
 
@@ -147,9 +131,7 @@ def _for_loop_invokes_target(node: ast.AST) -> bool:
     return False
 
 
-def _method_drains_dict_attr(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> list[tuple[str, int]]:
+def _method_drains_dict_attr(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[str, int]]:
     drained_attrs: dict[str, int] = {}
     has_invoking_loop = False
     for child in ast.walk(func):
@@ -158,18 +140,12 @@ def _method_drains_dict_attr(
             drained_attrs[found[0]] = found[1]
         if _for_loop_invokes_target(child):
             has_invoking_loop = True
-    if not has_invoking_loop:
-        return []
-    return list(drained_attrs.items())
+    return [] if not has_invoking_loop else list(drained_attrs.items())
 
 
-def _method_param_indices(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> dict[str, int]:
+def _method_param_indices(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, int]:
     all_args = [*func.args.posonlyargs, *func.args.args]
-    if not all_args or all_args[0].arg != "self":
-        return {}
-    return {arg.arg: idx for idx, arg in enumerate(all_args[1:])}
+    return {} if not all_args or all_args[0].arg != 'self' else {arg.arg: idx for idx, arg in enumerate(all_args[1:])}
 
 
 def _collect_class_method_drains(stmt: ast.AST, class_name: str, file_path: str, drains: list[_DrainSite]) -> None:
@@ -261,12 +237,7 @@ def _iter_class_defs_in_stmts(stmts: list[ast.stmt]) -> list[ast.ClassDef]:
 
 
 def _arg_for_param(call: ast.Call, arg_idx: int, param_name: str) -> ast.expr | None:
-    if arg_idx < len(call.args):
-        return call.args[arg_idx]
-    for kw in call.keywords:
-        if kw.arg == param_name:
-            return kw.value
-    return None
+    return call.args[arg_idx] if arg_idx < len(call.args) else next((kw.value for kw in call.keywords if kw.arg == param_name), None)
 
 
 def _collect_producer_calls(node: ast.AST, enclosing: str, file_path: str, stores_by_method: dict[str, tuple[_StoreSpec, ...]], out: list[_ProducerSite]) -> None:
@@ -315,12 +286,7 @@ _DRAIN_CALL_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\.\s*(?:values|items)
 _STORE_SUBSCRIPT_RE = re.compile(r"\bself\s*\.\s*[A-Za-z_]\w*\s*\[")
 
 
-@dataclass(frozen=True, slots=True)
-class DeferredCallbackModuleSummary:
-    """Compact per-module drain and candidate store specs for deferred callback dicts."""
-
-    drains: tuple[tuple[str, int, str], ...]
-    stores: tuple[_StoreSpec, ...]
+DeferredCallbackModuleSummary = declare_record('DeferredCallbackModuleSummary', [('drains', 'tuple[tuple[str, int, str], ...]'), ('stores', 'tuple[_StoreSpec, ...]')], slots=True)
 
 
 class DeferredCallbackKeyCollisionModuleFamily(
@@ -331,18 +297,15 @@ class DeferredCallbackKeyCollisionModuleFamily(
     item_type = DeferredCallbackModuleSummary
 
     @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[DeferredCallbackModuleSummary]:
+    def collect(cls, parsed_module: ParsedModule) -> list[DeferredCallbackModuleSummary]:
         source = parsed_module.source
-        if "class " not in source:
+        if 'class ' not in source:
             return []
         has_drain = _DRAIN_CALL_RE.search(source) is not None
         has_store = _STORE_SUBSCRIPT_RE.search(source) is not None
-        if not has_drain and not has_store:
+        if not has_drain and (not has_store):
             return []
-        was_parsed = "module" in parsed_module.__dict__
+        was_parsed = 'module' in parsed_module.__dict__
         file_path = str(parsed_module.path)
         drains: list[_DrainSite] = []
         stores: list[_StoreSpec] = []
@@ -354,14 +317,7 @@ class DeferredCallbackKeyCollisionModuleFamily(
                     _collect_class_method_stores(stmt, stores)
         if not was_parsed:
             parsed_module.release_transient_ast_caches()
-        if not drains and not stores:
-            return []
-        return [
-            DeferredCallbackModuleSummary(
-                drains=tuple((attr, loc.line, loc.symbol) for attr, loc in drains),
-                stores=tuple(stores),
-            ),
-        ]
+        return [] if not drains and (not stores) else [DeferredCallbackModuleSummary(drains=tuple(((attr, loc.line, loc.symbol) for attr, loc in drains)), stores=tuple(stores))]
 
 
 def _collect_collisions(
@@ -462,46 +418,10 @@ class ConstantKeyDeferredCallbackOverwriteDetector(IssueDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _build_collision_finding(
-        self,
-        method_name: str,
-        key_literal: str,
-        dict_attr: str,
-        producer_locs: tuple[SourceLocation, ...],
-        drain_locs: tuple[SourceLocation, ...],
-    ) -> RefactorFinding:
+    def _build_collision_finding(self, method_name: str, key_literal: str, dict_attr: str, producer_locs: tuple[SourceLocation, ...], drain_locs: tuple[SourceLocation, ...]) -> RefactorFinding:
         drain = drain_locs[0]
-        producer_summary = ", ".join(
-            f"{Path(loc.file_path).name}:{loc.line} ({loc.symbol or '<module>'})"
-            for loc in producer_locs
-        )
-        summary = (
-            f"{len(producer_locs)} distinct producer sites call "
-            f"`{method_name}({key_literal!r}, ...)` into "
-            f"single-slot deferred callback dict `self.{dict_attr}` "
-            f"(drained at `{Path(drain.file_path).name}:{drain.line}` in "
-            f"`{drain.symbol}`). "
-            f"Producers: {producer_summary}. Confirm whether {key_literal!r} "
-            f"is a latest-state snapshot (last-write-wins) or distinct occurrences that "
-            f"need a unique per-call token so queued callbacks are not silently overwritten."
-        )
-        return self.build_finding(summary, (*producer_locs, *drain_locs))
+        producer_summary = ', '.join((f"{Path(loc.file_path).name}:{loc.line} ({loc.symbol or '<module>'})" for loc in producer_locs))
+        return self.build_finding(f'{len(producer_locs)} distinct producer sites call `{method_name}({key_literal!r}, ...)` into single-slot deferred callback dict `self.{dict_attr}` (drained at `{Path(drain.file_path).name}:{drain.line}` in `{drain.symbol}`). Producers: {producer_summary}. Confirm whether {key_literal!r} is a latest-state snapshot (last-write-wins) or distinct occurrences that need a unique per-call token so queued callbacks are not silently overwritten.', (*producer_locs, *drain_locs))
 
-    def _collect_findings(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        return [
-            self._build_collision_finding(
-                method_name,
-                key_literal,
-                dict_attr,
-                producer_locs,
-                drain_locs,
-            )
-            for method_name, key_literal, dict_attr, producer_locs, drain_locs in _collect_collisions(
-                modules
-            )
-        ]
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        return [self._build_collision_finding(method_name, key_literal, dict_attr, producer_locs, drain_locs) for method_name, key_literal, dict_attr, producer_locs, drain_locs in _collect_collisions(modules)]

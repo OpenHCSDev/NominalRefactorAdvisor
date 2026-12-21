@@ -6,6 +6,7 @@ a `*_tensor`/`*_deferred` sibling exists starves the GPU and pegs CPU (IMPL-13).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -13,32 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    NonNestedScopeVisitor,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    FocusedCompactScopeContext,
-)
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    FileScopedEscapeDetector,
-    is_test_module_path,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, NonNestedScopeVisitor, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -47,11 +31,7 @@ _DIRECT_SYNC_ATTRS = frozenset({"item", "tolist", "cpu", "numpy"})
 _DEFERRED_SUFFIXES = ("_tensor", "_tensors", "_deferred")
 
 
-@dataclass(frozen=True)
-class SyncSiblingFacts:
-    """Method names in one module whose declaring class also provides a `*_tensor`/`*_deferred` sibling."""
-
-    sibling_map: tuple[tuple[str, str], ...]
+SyncSiblingFacts = declare_record('SyncSiblingFacts', [('sibling_map', 'tuple[tuple[str, str], ...]')])
 
 
 def _attr_receiver_probe(node: ast.AST):
@@ -200,11 +180,7 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> SyncSiblingFacts:
         source = parsed_module.source
-        if "class " not in source or not any(
-            suffix in source for suffix in _DEFERRED_SUFFIXES
-        ):
-            return SyncSiblingFacts(())
-        return SyncSiblingFacts(tuple(sorted(_sync_sibling_collector(parsed_module.module))))
+        return SyncSiblingFacts(()) if 'class ' not in source or not any((suffix in source for suffix in _DEFERRED_SUFFIXES)) else SyncSiblingFacts(tuple(sorted(_sync_sibling_collector(parsed_module.module))))
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:

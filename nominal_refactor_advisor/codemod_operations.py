@@ -1,40 +1,25 @@
 """Core declarations for composable codemod operations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from dataclasses import dataclass
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-)
+from typing import ClassVar, TYPE_CHECKING
 
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    DiscriminatedPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
 from nominal_refactor_advisor.codemod_semantics import CodemodSourceDependencyScope
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceEditOrigin,
-    SourceFileCreation,
-    SourceFileDeletion,
-    TextFileChange,
-)
-from nominal_refactor_advisor.registry_identity import (
-    suffix_trimmed_class_name_registry_key,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceEditOrigin, SourceFileCreation, SourceFileDeletion, TextFileChange
+from nominal_refactor_advisor.registry_identity import suffix_trimmed_class_name_registry_key
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNode,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode
 
 
 if TYPE_CHECKING:
@@ -70,12 +55,8 @@ class RefactorRecipeOperation(
         CodemodSourceDependencyScope.EXPLICIT_TARGETS
     )
 
-    def resolve_for_context(
-        self,
-        context: CodemodSelectorContext,
-    ) -> RefactorRecipeOperation:
+    def resolve_for_context(self, context: CodemodSelectorContext) -> RefactorRecipeOperation:
         """Bind automatic choices to this stage's source state before planning edits."""
-        del context
         return self
 
     def simulation_reports(
@@ -122,34 +103,17 @@ class RefactorRecipeOperation(
             ) from error
         return tuple(edit.with_origin(origin) for edit in edits)
 
-    def preflight_reports(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        del context
+    def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         return ()
 
-    def source_file_creations(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileCreation, ...]:
-        del context
+    def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         return ()
 
-    def source_file_deletions(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileDeletion, ...]:
-        del context
+    def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
         return ()
 
-    def text_file_changes(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[TextFileChange, ...]:
+    def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
         """Edits of files outside the Python source index this operation keeps true."""
-
-        del context
         return ()
 
     def created_source_paths(
@@ -160,22 +124,12 @@ class RefactorRecipeOperation(
             creation.file_path for creation in self.source_file_creations(context)
         )
 
-    def declared_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
+    def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         """Derive authority claims established by this operation."""
-
-        del context
         return ()
 
-    def declared_architecture_guard_rules(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ArchitectureGuardRule, ...]:
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
         """Derive post-refactor invariants established by this operation."""
-
-        del context
         return ()
 
     def required_source_path(
@@ -227,8 +181,4 @@ class RefactorRecipeOperation(
         return ()
 
 
-@dataclass(frozen=True, kw_only=True)
-class SourcePayloadOperation(RefactorRecipeOperation):
-    """Recipe operation whose declaration owns required Python source text."""
-
-    source: str
+SourcePayloadOperation = declare_record('SourcePayloadOperation', [('source', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True)

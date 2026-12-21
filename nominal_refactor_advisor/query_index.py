@@ -1,6 +1,7 @@
 """Stat-validated incremental repository index, C3 MRO, and cross-module receiver resolution."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from nominal_refactor_advisor.query_compilation import ModuleSummaryPreparation
 
@@ -23,64 +24,22 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    PythonModuleInputs,
-    SourceModule,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, PythonModuleInputs, SourceModule, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowContext,
-    CompactProductFlowModuleProjectionFamily,
-)
+from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactProductFlowModuleProjectionFamily
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import member_source_spans
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
-from nominal_refactor_advisor.query_records import (
-    AccessMode,
-    WriteAccess,
-    CallSiteTuple,
-    ClassMemberTuple,
-    FieldAccessTuple,
-    QueryClassRecord,
-    QueryModuleRecord,
-    QuerySymbolRecord,
-    ReferenceSiteTuple,
-    ResolvedFieldAccessTuple,
-    SELF_TYPE_SENTINEL,
-    _CALLABLE_MEMBER_KINDS,
-    iterated_type,
-    mapping_value_type,
-    _CLASS_FACTORY_METHOD_PREFIXES,
-    _EXTERNAL_BASE_SKIP_NAMES,
-    _FAMILY_ITER_METHOD_NAMES,
-    _declared_words,
-    _suggest_close_names,
-)
-from nominal_refactor_advisor.query_summary_cache import (
-    CapturedSourceQuerySource,
-    _CachedModuleSummaries,
-    _CapturedQuerySource,
-    _CapturedSourceTextBase,
-    _DiskQuerySource,
-    _ModuleSummaries,
-    _QuerySource,
-    _RecordedQuerySource,
-)
+from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, iterated_type, mapping_value_type, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
+from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
 from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSnapshot
-from nominal_refactor_advisor.source_identity import (
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-    SourceRoot,
-)
+from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     """A receiver-chain step through a container whose recorded element type is `elem`."""
@@ -96,32 +55,13 @@ class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
         """The (value type, element type) the step leaves."""
 
 
-class _IndexHop(_ContainerHop):
-    token = "[]"
-
-    @staticmethod
-    def through(elem: str) -> tuple[str, str]:
-        return mapping_value_type(elem), ""
+_IndexHop = declare_member('_IndexHop', (_ContainerHop,), token='[]', through=staticmethod(lambda elem: (mapping_value_type(elem), '')))
 
 
-class _IterateHop(_ContainerHop):
-    """Iterating a mapping yields its keys, which carry no recorded type."""
-
-    token = "*"
-
-    @staticmethod
-    def through(elem: str) -> tuple[str, str]:
-        return iterated_type(elem), ""
+_IterateHop = declare_member('_IterateHop', (_ContainerHop,), token='*', through=staticmethod(lambda elem: (iterated_type(elem), '')))
 
 
-class _ValuesViewHop(_ContainerHop):
-    """`.values()` / `.items()`: a sequence of the mapping's values."""
-
-    token = "values"
-
-    @staticmethod
-    def through(elem: str) -> tuple[str, str]:
-        return "", mapping_value_type(elem)
+_ValuesViewHop = declare_member('_ValuesViewHop', (_ContainerHop,), token='values', through=staticmethod(lambda elem: ('', mapping_value_type(elem))))
 
 
 def _class_level_untyped(member: ClassMemberTuple) -> bool:
@@ -305,108 +245,37 @@ class _ReceiverClassification(ABC):
     ) -> None: ...
 
     @classmethod
-    def record_external_site(
-        cls,
-        *,
-        src_path: str,
-        lineno: int,
-        scope: str,
-        mode: str,
-        owner_hint: str,
-        receiver_type: str,
-        m_name: str,
-        ext_base_short: str,
-        index: RepositoryQueryIndex,
-        seen_sites: set[tuple[str, int, str]],
-        call_expr_by_site: Mapping[tuple[str, int], str],
-        sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]],
-        excluded_counter: list[int],
-    ) -> None:
-        del excluded_counter
+    def record_external_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, receiver_type: str, m_name: str, ext_base_short: str, index: RepositoryQueryIndex, seen_sites: set[tuple[str, int, str]], call_expr_by_site: Mapping[tuple[str, int], str], sites_by_family: dict[str, list[tuple[str, int, str, str, str, str]]], excluded_counter: list[int]) -> None:
         site_key = (src_path, lineno, owner_hint)
         if site_key in seen_sites:
             return
         seen_sites.add(site_key)
-        expr = call_expr_by_site.get((src_path, lineno), f"{owner_hint}.{m_name}")
-        family_key = index.root_family_for_receiver(
-            receiver_type, ext_base_short=ext_base_short
-        )
-        sites_by_family[family_key].append(
-            (src_path, lineno, scope, mode, expr, receiver_type)
-        )
+        expr = call_expr_by_site.get((src_path, lineno), f'{owner_hint}.{m_name}')
+        family_key = index.root_family_for_receiver(receiver_type, ext_base_short=ext_base_short)
+        sites_by_family[family_key].append((src_path, lineno, scope, mode, expr, receiver_type))
 
 
 class _TypedMatchReceiver(_ReceiverClassification):
     match_label = "typed_match"
 
     @classmethod
-    def record_member_ref(
-        cls,
-        item: tuple[str, int, str, str, str, str],
-        *,
-        typed_refs: list[tuple[str, int, str, str, str, str]],
-        untyped_refs: list[tuple[str, int, str, str, str, str]],
-        other_typed_refs: list[tuple[str, int, str, str, str, str]],
-        other_receiver_counts: Counter[str],
-    ) -> None:
-        del untyped_refs, other_typed_refs, other_receiver_counts
+    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
         typed_refs.append(item)
 
     @classmethod
-    def record_field_site(
-        cls,
-        *,
-        src_path: str,
-        lineno: int,
-        scope: str,
-        mode: str,
-        owner_hint: str,
-        loop_depth: int,
-        receiver_type: str,
-        recv_short: str,
-        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]],
-        untyped_sites: list[tuple[str, int, str, str, str, int]],
-        other_receiver_counts: Counter[str],
-    ) -> None:
-        del recv_short, untyped_sites, other_receiver_counts
-        by_mode[mode].append(
-            (src_path, lineno, scope, owner_hint, loop_depth, receiver_type)
-        )
+    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None:
+        by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type))
 
 
 class _UntypedReceiver(_ReceiverClassification):
     match_label = "untyped"
 
     @classmethod
-    def record_member_ref(
-        cls,
-        item: tuple[str, int, str, str, str, str],
-        *,
-        typed_refs: list[tuple[str, int, str, str, str, str]],
-        untyped_refs: list[tuple[str, int, str, str, str, str]],
-        other_typed_refs: list[tuple[str, int, str, str, str, str]],
-        other_receiver_counts: Counter[str],
-    ) -> None:
-        del typed_refs, other_typed_refs, other_receiver_counts
+    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
         untyped_refs.append(item)
 
     @classmethod
-    def record_field_site(
-        cls,
-        *,
-        src_path: str,
-        lineno: int,
-        scope: str,
-        mode: str,
-        owner_hint: str,
-        loop_depth: int,
-        receiver_type: str,
-        recv_short: str,
-        by_mode: dict[str, list[tuple[str, int, str, str, int, str]]],
-        untyped_sites: list[tuple[str, int, str, str, str, int]],
-        other_receiver_counts: Counter[str],
-    ) -> None:
-        del receiver_type, recv_short, by_mode, other_receiver_counts
+    def record_field_site(cls, *, src_path: str, lineno: int, scope: str, mode: str, owner_hint: str, loop_depth: int, receiver_type: str, recv_short: str, by_mode: dict[str, list[tuple[str, int, str, str, int, str]]], untyped_sites: list[tuple[str, int, str, str, str, int]], other_receiver_counts: Counter[str]) -> None:
         untyped_sites.append((src_path, lineno, scope, mode, owner_hint, loop_depth))
 
 
@@ -414,18 +283,9 @@ class _OtherTypedReceiver(_ReceiverClassification):
     match_label = "other_typed"
 
     @classmethod
-    def record_member_ref(
-        cls,
-        item: tuple[str, int, str, str, str, str],
-        *,
-        typed_refs: list[tuple[str, int, str, str, str, str]],
-        untyped_refs: list[tuple[str, int, str, str, str, str]],
-        other_typed_refs: list[tuple[str, int, str, str, str, str]],
-        other_receiver_counts: Counter[str],
-    ) -> None:
-        del typed_refs, untyped_refs
+    def record_member_ref(cls, item: tuple[str, int, str, str, str, str], *, typed_refs: list[tuple[str, int, str, str, str, str]], untyped_refs: list[tuple[str, int, str, str, str, str]], other_typed_refs: list[tuple[str, int, str, str, str, str]], other_receiver_counts: Counter[str]) -> None:
         other_typed_refs.append(item)
-        other_receiver_counts[item[5].rsplit(".", 1)[-1]] += 1
+        other_receiver_counts[item[5].rsplit('.', 1)[-1]] += 1
 
     @classmethod
     def record_field_site(
@@ -491,23 +351,19 @@ class _OtherTypedReceiver(_ReceiverClassification):
         excluded_counter[0] += 1
 
 
-def _c3_merge_checked(
-    sequences: list[list[str]],
-) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+def _c3_merge_checked(sequences: list[list[str]]) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     """Standard C3 linearization merge; returns `(mro, ())` or `(None, stuck_heads)`."""
-
     result: list[str] = []
     seqs = [list(s) for s in sequences if s]
     while seqs:
         chosen: str | None = None
         for seq in seqs:
             candidate = seq[0]
-            if all(candidate not in other[1:] for other in seqs):
+            if all((candidate not in other[1:] for other in seqs)):
                 chosen = candidate
                 break
         if not chosen:
-            stuck = tuple(dict.fromkeys(seq[0] for seq in seqs))
-            return None, stuck
+            return (None, tuple(dict.fromkeys((seq[0] for seq in seqs))))
         result.append(chosen)
         next_seqs: list[list[str]] = []
         for seq in seqs:
@@ -518,7 +374,7 @@ def _c3_merge_checked(
             else:
                 next_seqs.append(seq)
         seqs = next_seqs
-    return tuple(result), ()
+    return (tuple(result), ())
 
 
 def _tarjan_sccs(
@@ -566,12 +422,7 @@ def _tarjan_sccs(
     return sccs
 
 
-@dataclass(frozen=True)
-class _QueryIndexScope:
-    """Shared scope fields of a captured query index and its frozen reader identity."""
-
-    root: Path
-    include_tests: bool
+_QueryIndexScope = declare_record('_QueryIndexScope', [('root', 'Path'), ('include_tests', 'bool')])
 
 
 _STDLIB_NO_INIT_BASES: frozenset[str] = frozenset(
@@ -592,49 +443,13 @@ _DATACLASS_FIELD_PREFIXES: tuple[str, ...] = (
 
 def _dataclass_field_init_spec(default_summary: str) -> tuple[bool, bool, bool | None]:
     """Return `(in_init, has_default, kw_only_override)` from a recorded field default summary."""
-    if not default_summary or default_summary == "field(...)":
-        return (True, False, None)
-    if default_summary.startswith(_DATACLASS_FIELD_PREFIXES):
-        in_init = "init=False" not in default_summary
-        has_default = ("default=" in default_summary) or ("default_factory=" in default_summary)
-        kw_only_override: bool | None = (
-            True
-            if "kw_only=True" in default_summary
-            else (False if "kw_only=False" in default_summary else None)
-        )
-        return (in_init, has_default, kw_only_override)
-    return (True, True, None)
+    return (True, False, None) if not default_summary or default_summary == 'field(...)' else ('init=False' not in default_summary, 'default=' in default_summary or 'default_factory=' in default_summary, True if 'kw_only=True' in default_summary else False if 'kw_only=False' in default_summary else None) if default_summary.startswith(_DATACLASS_FIELD_PREFIXES) else (True, True, None)
 
 
-@dataclass(frozen=True)
-class DataclassInitSignature:
-    """Effective generated `__init__` parameter contract for an indexed dataclass."""
-
-    owner_fqn: str
-    accepted_keywords: frozenset[str]
-    required_params: tuple[tuple[str, bool, int | None], ...]
-
-    def unsatisfied_required(
-        self,
-        required: Sequence[tuple[str, bool, int | None]],
-        keywords: frozenset[str],
-        positional_count: int,
-    ) -> tuple[str, ...]:
-        """Required parameter names not satisfied by `keywords` or `positional_count`."""
-        return tuple(
-            param_name
-            for param_name, _is_kw_only, pos_index in required
-            if param_name not in keywords
-            and not (pos_index is not None and pos_index < positional_count)
-        )
+DataclassInitSignature = declare_record('DataclassInitSignature', [('owner_fqn', 'str'), ('accepted_keywords', 'frozenset[str]'), ('required_params', 'tuple[tuple[str, bool, int | None], ...]')], namespace={'unsatisfied_required': lambda self, required, keywords, positional_count: tuple((param_name for param_name, _is_kw_only, pos_index in required if param_name not in keywords and (not (pos_index is not None and pos_index < positional_count))))})
 
 
-@dataclass(frozen=True)
-class QueryIndexIdentity(_QueryIndexScope):
-    """Compact digest of every recorded module and reader shard of one query index."""
-
-    modules_digest: str
-    readers_digest: str
+QueryIndexIdentity = declare_record('QueryIndexIdentity', [('modules_digest', 'str'), ('readers_digest', 'str')], _bases=(_QueryIndexScope,))
 
 
 @dataclass(frozen=True)
@@ -645,39 +460,14 @@ class QueryRetentionPolicy:
     deleted_member_names: frozenset[str] = frozenset()
     removed_keywords: frozenset[str] = frozenset()
 
-    def retain_bound(
-        self,
-        record: QueryModuleRecord,
-        summary: ModuleSummary,
-    ) -> tuple[QueryModuleRecord, ModuleSummary]:
+    def retain_bound(self, record: QueryModuleRecord, summary: ModuleSummary) -> tuple[QueryModuleRecord, ModuleSummary]:
         if record.source_path in self.full_paths:
-            return record, summary
+            return (record, summary)
         write_labels = _admitted_access_labels((WriteAccess,))
         deleted_names = self.deleted_member_names
-        if deleted_names:
-            kept_accesses = tuple(
-                site
-                for site in summary.field_accesses
-                if site[3] in write_labels or site[0] in deleted_names
-            )
-        else:
-            kept_accesses = tuple(
-                site for site in summary.field_accesses if site[3] in write_labels
-            )
-        trimmed_summary = replace(
-            summary,
-            source_text=QuerySourceText.digest_only(summary.source_text.digest),
-            references=(),
-            field_accesses=kept_accesses,
-            call_sites=(),
-        )
-        keep_shapes = bool(
-            self.removed_keywords
-            and not record.call_keyword_names.isdisjoint(self.removed_keywords)
-        )
-        if keep_shapes or not record.call_shapes:
-            return record, trimmed_summary
-        return replace(record, call_shapes=()), trimmed_summary
+        kept_accesses = tuple((site for site in summary.field_accesses if site[3] in write_labels or site[0] in deleted_names)) if deleted_names else tuple((site for site in summary.field_accesses if site[3] in write_labels))
+        trimmed_summary = replace(summary, source_text=QuerySourceText.digest_only(summary.source_text.digest), references=(), field_accesses=kept_accesses, call_sites=())
+        return (record, trimmed_summary) if bool(self.removed_keywords and (not record.call_keyword_names.isdisjoint(self.removed_keywords))) or not record.call_shapes else (replace(record, call_shapes=()), trimmed_summary)
 
 
 @dataclass(frozen=True)
@@ -698,24 +488,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         """Return a production-only view of this index without reloading summaries."""
         if not self.include_tests:
             return self
-        prod_modules = tuple(
-            mod
-            for mod in self.modules
-            if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))
-        )
-        prod_paths = frozenset(mod.source_path for mod in prod_modules)
-        prod_summaries = {
-            path: summary
-            for path, summary in self._summaries.items()
-            if path in prod_paths
-        }
-        return replace(
-            self,
-            include_tests=False,
-            modules=prod_modules,
-            load_seconds=0.0,
-            _summaries=prod_summaries,
-        )
+        prod_modules = tuple((mod for mod in self.modules if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))))
+        prod_paths = frozenset((mod.source_path for mod in prod_modules))
+        return replace(self, include_tests=False, modules=prod_modules, load_seconds=0.0, _summaries={path: summary for path, summary in self._summaries.items() if path in prod_paths})
 
     def sources_digest(self) -> str:
         """Content digest over every indexed module's path and source digest."""
@@ -1141,38 +916,22 @@ class RepositoryQueryIndex(_QueryIndexScope):
 
     @staticmethod
     def _summary_store(use_cache: bool, cache_dir: Path | None) -> _ModuleSummaries:
-        if use_cache:
-            return _CachedModuleSummaries(
-                cache_dir if cache_dir is not None else default_query_index_cache_dir()
-            )
-        return _ModuleSummaries()
+        return _CachedModuleSummaries(cache_dir if cache_dir is not None else default_query_index_cache_dir()) if use_cache else _ModuleSummaries()
 
     @classmethod
-    def from_reader_snapshot(
-        cls,
-        root: Path,
-        modules: Sequence[SourceModule | ParsedModule],
-        *,
-        include_tests: bool = False,
-        use_cache: bool = True,
-        cache_dir: Path | None = None,
-        source_bases: tuple[Path, ...] = (),
-        overlay_modules: Sequence[ParsedModule] = (),
-        overlay_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
-        retention: QueryRetentionPolicy | None = None,
-    ) -> RepositoryQueryIndex:
+    def from_reader_snapshot(cls, root: Path, modules: Sequence[SourceModule | ParsedModule], *, include_tests: bool=False, use_cache: bool=True, cache_dir: Path | None=None, source_bases: tuple[Path, ...]=(), overlay_modules: Sequence[ParsedModule]=(), overlay_source_type: type[_CapturedSourceTextBase]=_CapturedQuerySource, retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
         """Compile the COMPLETE captured reader domain in one pass, without source filesystem access.
 
-        The capture owner supplies already-absolute logical identities, the full
-        filtered primary/context roster, and its known vendored source bases.
-        Overlay modules replace matching paths in place and append new paths in
-        overlay order before the single compilation pass. Primary module namespaces
-        shadow declared vendored copies; non-vendored context modules remain readers,
-        including tests whose import names match tests in another root.
-        """
+            The capture owner supplies already-absolute logical identities, the full
+            filtered primary/context roster, and its known vendored source bases.
+            Overlay modules replace matching paths in place and append new paths in
+            overlay order before the single compilation pass. Primary module namespaces
+            shadow declared vendored copies; non-vendored context modules remain readers,
+            including tests whose import names match tests in another root.
+            """
         started = time.perf_counter()
         if not root.is_absolute():
-            raise ValueError(f"Captured root identity must be absolute: {root}")
+            raise ValueError(f'Captured root identity must be absolute: {root}')
         sources: dict[str, _QuerySource] = {}
         source: _QuerySource
         for module in modules:
@@ -1182,12 +941,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             source = overlay_source_type(module)
             sources[source.source_path] = source
         admitted = tuple(sources.values())
-        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in admitted)
-        return cls._from_sources(
-            root, admitted, roots, cls._summary_store(use_cache, cache_dir),
-            include_tests=include_tests, started=started, source_bases=source_bases,
-            retention=retention,
-        )
+        return cls._from_sources(root, admitted, frozenset((source.identity.import_name.split('.', 1)[0] for source in admitted)), cls._summary_store(use_cache, cache_dir), include_tests=include_tests, started=started, source_bases=source_bases, retention=retention)
 
     @staticmethod
     def _primary_namespace_sources(
@@ -1552,16 +1306,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if anc_fqn in _STDLIB_NO_INIT_BASES:
                 continue
             anc = self.classes_by_fqn.get(anc_fqn)
-            if anc is None:
-                return None
-            if any("metaclass=" in base and "ABCMeta" not in base for base in anc.raw_bases):
-                return None
-            if any(member[0] == "__init__" and member[5] for member in anc.members):
+            if anc is None or any(('metaclass=' in base and 'ABCMeta' not in base for base in anc.raw_bases)) or any((member[0] == '__init__' and member[5] for member in anc.members)):
                 return None
             if anc.dataclass_flags[0] and anc.dataclass_init_enabled:
                 dc_owner = anc
                 break
-            if any(member[0] == "__new__" and member[5] for member in anc.members):
+            if any((member[0] == '__new__' and member[5] for member in anc.members)):
                 return None
         if dc_owner is None:
             return None
@@ -1570,9 +1320,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if anc_fqn in _STDLIB_NO_INIT_BASES:
                 continue
             anc = self.classes_by_fqn.get(anc_fqn)
-            if anc is None:
-                return None
-            if any("metaclass=" in base and "ABCMeta" not in base for base in anc.raw_bases):
+            if anc is None or any(('metaclass=' in base and 'ABCMeta' not in base for base in anc.raw_bases)):
                 return None
         fields: dict[str, tuple[bool, bool, bool]] = {}
         init_vars: set[str] = set()
@@ -1583,20 +1331,16 @@ class RepositoryQueryIndex(_QueryIndexScope):
             class_kw_only = base.dataclass_flags[2]
             seen_kw_only = False
             for field_name, ann_str, default_summary in base.dataclass_fields:
-                if ann_str.rsplit(".", 1)[-1] == "KW_ONLY":
+                if ann_str.rsplit('.', 1)[-1] == 'KW_ONLY':
                     seen_kw_only = True
                     continue
                 in_init, has_default, kw_only_override = _dataclass_field_init_spec(default_summary)
-                is_kw_only = (
-                    kw_only_override
-                    if kw_only_override is not None
-                    else (class_kw_only or seen_kw_only)
-                )
+                is_kw_only = kw_only_override if kw_only_override is not None else class_kw_only or seen_kw_only
                 fields[field_name] = (in_init, has_default, is_kw_only)
             for class_var_name in base.dataclass_class_vars:
                 fields.pop(class_var_name, None)
             init_vars.update(base.dataclass_init_vars)
-        accepted = frozenset(name for name, (in_init, _, _) in fields.items() if in_init) | init_vars
+        accepted = frozenset((name for name, (in_init, _, _) in fields.items() if in_init)) | init_vars
         required: list[tuple[str, bool, int | None]] = []
         pos_index = 0
         for name, (in_init, has_default, is_kw_only) in fields.items():
@@ -1609,11 +1353,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 if not has_default:
                     required.append((name, False, pos_index))
                 pos_index += 1
-        return DataclassInitSignature(
-            owner_fqn=dc_owner.fqn,
-            accepted_keywords=accepted,
-            required_params=tuple(required),
-        )
+        return DataclassInitSignature(owner_fqn=dc_owner.fqn, accepted_keywords=accepted, required_params=tuple(required))
 
     @cached_property
     def signatures(self) -> dict[str, tuple[frozenset[str], bool]]:
@@ -1677,35 +1417,26 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if sibling
         }
 
-    def callee(
-        self,
-        owner_key: str,
-        member: str,
-        params: Mapping[str, str] | None = None,
-        inferred_members: Mapping[str, Mapping[str, str]] | None = None,
-    ) -> tuple[str, str, bool]:
+    def callee(self, owner_key: str, member: str, params: Mapping[str, str] | None=None, inferred_members: Mapping[str, Mapping[str, str]] | None=None) -> tuple[str, str, bool]:
         """(function fqn, receiver class, whether `self` binds implicitly) a recorded call
-        reaches, with an empty function when the callee is unknown."""
-
+            reaches, with an empty function when the callee is unknown."""
         parameter_type = self._inferred_parameter_type if params is None else params.get
-        if owner_key.startswith("@F:") and not member:
+        if owner_key.startswith('@F:') and (not member):
             target = owner_key[3:]
-            cls_fqn = self._resolve_class_fqn(target) or ""
+            cls_fqn = self._resolve_class_fqn(target) or ''
             if cls_fqn:
                 dc_sig = self.dataclass_init_signature(cls_fqn)
-                if dc_sig is not None:
-                    return (f"{dc_sig.owner_fqn}.__init__", cls_fqn, True)
-                return (self._declaring_method(cls_fqn, "__init__"), cls_fqn, True)
-            return (target, "", False)
-        if owner_key.startswith("@C:"):
-            cls_fqn = self._resolve_class_fqn(owner_key[3:]) or ""
-            return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, False)
-        if owner_key.startswith("@S:"):
+                return (f'{dc_sig.owner_fqn}.__init__', cls_fqn, True) if dc_sig is not None else (self._declaring_method(cls_fqn, '__init__'), cls_fqn, True)
+            return (target, '', False)
+        if owner_key.startswith('@C:'):
+            cls_fqn = self._resolve_class_fqn(owner_key[3:]) or ''
+            return (self._declaring_method(cls_fqn, member) if cls_fqn else '', cls_fqn, False)
+        if owner_key.startswith('@S:'):
             found = self.method_owner(owner_key[3:], member, skip_self=True)
-            return (f"{found[0].fqn}.{member}" if found else "", "", True)
+            return (f'{found[0].fqn}.{member}' if found else '', '', True)
         owner_type = self._resolve_chain(owner_key, parameter_type, inferred_members)
-        cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ""
-        return (self._declaring_method(cls_fqn, member) if cls_fqn else "", cls_fqn, True)
+        cls_fqn = (self._resolve_class_fqn(owner_type) if owner_type else None) or ''
+        return (self._declaring_method(cls_fqn, member) if cls_fqn else '', cls_fqn, True)
 
     @staticmethod
     def _split_helper_param_target(target_key: str) -> tuple[str, str] | None:
@@ -2044,11 +1775,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
 
     @staticmethod
     def _fallback_call_member_type(owner_type: str, attr_name: str) -> tuple[str, str]:
-        if attr_name in _FAMILY_ITER_METHOD_NAMES:
-            return "", owner_type
-        if attr_name.startswith(_CLASS_FACTORY_METHOD_PREFIXES):
-            return owner_type, ""
-        return "", ""
+        return ('', owner_type) if attr_name in _FAMILY_ITER_METHOD_NAMES else (owner_type, '') if attr_name.startswith(_CLASS_FACTORY_METHOD_PREFIXES) else ('', '')
 
     def resolve_access_receiver(self, site: FieldAccessTuple) -> str:
         """The recorded receiver, or the answer from the existing deferred-chain resolver."""
@@ -2172,18 +1899,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return {}
 
     @cached_property
-    def _relpath_prefixes(
-        self,
-    ) -> tuple[bool, str, str, str, tuple[tuple[str, str], ...]]:
+    def _relpath_prefixes(self) -> tuple[bool, str, str, str, tuple[tuple[str, str], ...]]:
         root_posix = self.root.as_posix()
-        root_is_file = root_posix in self._summaries
-        root_prefix = root_posix.rstrip("/") + "/"
-        parent_prefix = self.root.parent.as_posix().rstrip("/") + "/"
-        base_prefixes = tuple(
-            (base.as_posix().rstrip("/") + "/", f"{base.name}/")
-            for base in self._source_bases
-        )
-        return root_is_file, root_posix, root_prefix, parent_prefix, base_prefixes
+        return (root_posix in self._summaries, root_posix, root_posix.rstrip('/') + '/', self.root.parent.as_posix().rstrip('/') + '/', tuple(((base.as_posix().rstrip('/') + '/', f'{base.name}/') for base in self._source_bases)))
 
     def relpath(self, source_path: str) -> str:
         memo = self._relpath_memo
@@ -2451,15 +2169,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def _resolve_class_fqn(self, base_ref: str) -> str | None:
         if base_ref in self.classes_by_fqn:
             return base_ref
-        module_prefix, _, tail = base_ref.rpartition(".")
-        if module_prefix and (
-            module_prefix.split(".", 1)[0] not in self.repo_top_level_packages
-        ):
+        module_prefix, _, tail = base_ref.rpartition('.')
+        if module_prefix and module_prefix.split('.', 1)[0] not in self.repo_top_level_packages:
             return None
         candidates = self.classes_by_short_name.get(tail, ())
-        if len(candidates) == 1:
-            return candidates[0].fqn
-        return None
+        return candidates[0].fqn if len(candidates) == 1 else None
 
     def find_classes(self, query: str) -> tuple[QueryClassRecord, ...]:
         if query in self.classes_by_fqn:
@@ -2467,9 +2181,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
         by_short = self.classes_by_short_name.get(query)
         if by_short:
             return by_short
-        suffix = f".{query}"
-        matches = [c for fqn, c in self.classes_by_fqn.items() if fqn.endswith(suffix)]
-        return tuple(sorted(matches, key=lambda c: c.fqn))
+        suffix = f'.{query}'
+        return tuple(sorted([c for fqn, c in self.classes_by_fqn.items() if fqn.endswith(suffix)], key=lambda c: c.fqn))
 
     def find_symbols(self, query: str) -> tuple[QuerySymbolRecord, ...]:
         if query in self.symbols_by_fqn:
@@ -2477,9 +2190,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
         by_short = self.symbols_by_short_name.get(query)
         if by_short:
             return by_short
-        suffix = f".{query}"
-        matches = [s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)]
-        return tuple(sorted(matches, key=lambda s: s.fqn))
+        suffix = f'.{query}'
+        return tuple(sorted([s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)], key=lambda s: s.fqn))
 
     @cached_property
     def modules_by_source_path(self) -> dict[Path, QueryModuleRecord]:
@@ -2490,32 +2202,19 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def find_module(self, query: str) -> QueryModuleRecord | None:
         if query in self.modules_by_name:
             return self.modules_by_name[query]
-        # File queries are rooted at the selected index, not the caller's cwd.
-        # A single-file index anchors relative queries at that file's directory.
-        query_root = (
-            self.root.parent if self.root in self.modules_by_source_path else self.root
-        )
+        query_root = self.root.parent if self.root in self.modules_by_source_path else self.root
         file_match = self.modules_by_source_path.get((query_root / query).resolve())
         if file_match is not None:
             return file_match
-        normalized = query.removesuffix(".py").replace("/", ".").strip(".")
+        normalized = query.removesuffix('.py').replace('/', '.').strip('.')
         if normalized in self.modules_by_name:
             return self.modules_by_name[normalized]
-        suffix = f".{normalized}"
-        matches = [
-            m for name, m in self.modules_by_name.items() if name.endswith(suffix)
-        ]
-        if len(matches) == 1:
-            return matches[0]
-        return None
+        suffix = f'.{normalized}'
+        matches = [m for name, m in self.modules_by_name.items() if name.endswith(suffix)]
+        return matches[0] if len(matches) == 1 else None
 
-    def suggest_classes(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
-        candidates: Iterable[str] = (
-            self.classes_by_fqn.keys()
-            if "." in query
-            else self.classes_by_short_name.keys()
-        )
-        return _suggest_close_names(query, candidates, limit=limit)
+    def suggest_classes(self, query: str, *, limit: int=8) -> tuple[str, ...]:
+        return _suggest_close_names(query, self.classes_by_fqn.keys() if '.' in query else self.classes_by_short_name.keys(), limit=limit)
 
     def suggest_symbols(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
         if "." in query:
@@ -2544,11 +2243,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
             candidates.extend(m[0] for m in cls_rec.members)
         return _suggest_close_names(query, candidates, limit=limit)
 
-    def suggest_modules(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
-        normalized = query.removesuffix(".py").replace("/", ".").strip(".")
-        return _suggest_close_names(
-            normalized or query, self.modules_by_name.keys(), limit=limit
-        )
+    def suggest_modules(self, query: str, *, limit: int=8) -> tuple[str, ...]:
+        return _suggest_close_names(query.removesuffix('.py').replace('/', '.').strip('.') or query, self.modules_by_name.keys(), limit=limit)
 
     @cached_property
     def _mro_memo(self) -> dict[str, tuple[str, ...]]:
@@ -2570,7 +2266,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
 
     def c3_mro(self, fqn: str) -> tuple[str, ...]:
         """Compute static C3 MRO for one indexed class."""
-
         memo = self._mro_memo
         conflicts = self._mro_conflicts_memo
         cached = memo.get(fqn)
@@ -2585,33 +2280,26 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 return (cur,)
             cls_rec = self.classes_by_fqn.get(cur)
             if not cls_rec:
-                if cur in ("typing.Protocol", "typing_extensions.Protocol"):
-                    return (cur, "typing.Generic")
-                return (cur,)
+                return (cur, 'typing.Generic') if cur in ('typing.Protocol', 'typing_extensions.Protocol') else (cur,)
             visiting.add(cur)
             base_keys: list[str] = []
             for raw, resolved in zip(cls_rec.raw_bases, cls_rec.resolved_bases):
                 resolved_target = self._resolve_class_fqn(resolved)
-                base_keys.append(resolved_target if resolved_target else (resolved or raw))
+                base_keys.append(resolved_target if resolved_target else resolved or raw)
             out: tuple[str, ...]
             if not base_keys:
                 out = (cur,)
             else:
                 parent_mros = [list(_linearize(b)) for b in base_keys]
-                ancestor_conflict = next(
-                    (f"{b}: {conflicts[b]}" for b in base_keys if b in conflicts),
-                    None,
-                )
+                ancestor_conflict = next((f'{b}: {conflicts[b]}' for b in base_keys if b in conflicts), None)
                 merged, stuck = _c3_merge_checked([*parent_mros, list(base_keys)])
                 if merged is not None:
                     out = (cur, *merged)
                     if ancestor_conflict is not None:
-                        conflicts[cur] = f"inherited MRO conflict from {ancestor_conflict}"
+                        conflicts[cur] = f'inherited MRO conflict from {ancestor_conflict}'
                 else:
-                    stuck_labels = ", ".join(item.rsplit(".", 1)[-1] for item in stuck)
-                    conflicts[cur] = (
-                        f"Cannot create a consistent method resolution order (MRO) for bases {stuck_labels}"
-                    )
+                    stuck_labels = ', '.join((item.rsplit('.', 1)[-1] for item in stuck))
+                    conflicts[cur] = f'Cannot create a consistent method resolution order (MRO) for bases {stuck_labels}'
                     seen: set[str] = {cur}
                     fallback: list[str] = [cur]
                     for pm in parent_mros:
@@ -2623,7 +2311,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
             visiting.remove(cur)
             memo[cur] = out
             return out
-
         return _linearize(fqn)
 
     def all_subclasses(self, fqn: str) -> tuple[QueryClassRecord, ...]:
@@ -2885,34 +2572,30 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def external_base_classes(self) -> dict[str, tuple[QueryClassRecord, str]]:
         """Installed external base classes referenced by repo classes, loaded purely via AST."""
-
         seed_refs: set[str] = set()
         for cls_rec in self.classes_by_fqn.values():
             for base_ref in cls_rec.resolved_bases:
-                if base_ref in self.classes_by_fqn or "." not in base_ref:
+                if base_ref in self.classes_by_fqn or '.' not in base_ref:
                     continue
-                tail = base_ref.rsplit(".", 1)[-1]
-                if tail in _EXTERNAL_BASE_SKIP_NAMES:
+                if base_ref.rsplit('.', 1)[-1] in _EXTERNAL_BASE_SKIP_NAMES:
                     continue
                 if self._resolve_class_fqn(base_ref) is not None:
                     continue
                 seed_refs.add(base_ref)
-
         parsed_cache = self._external_module_sources
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
         queue: deque[str] = deque(sorted(seed_refs))
         visited: set[str] = set()
         attempted_modules: set[str] = set(parsed_cache)
-
         while queue:
             wave: list[tuple[str, str, str]] = []
             pending_mod_names: list[str] = []
             while queue:
                 ref = queue.popleft()
-                if ref in visited or "." not in ref:
+                if ref in visited or '.' not in ref:
                     continue
                 visited.add(ref)
-                mod_name, cls_name = ref.rsplit(".", 1)
+                mod_name, cls_name = ref.rsplit('.', 1)
                 if cls_name in _EXTERNAL_BASE_SKIP_NAMES:
                     continue
                 wave.append((ref, mod_name, cls_name))
@@ -2922,9 +2605,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if pending_mod_names:
                 pending_sources: list[ExternalModuleSource] = []
                 for mod_name in pending_mod_names:
-                    src_path_obj = InstalledModule.source_path(
-                        mod_name, repo_root=self._external_repo_root
-                    )
+                    src_path_obj = InstalledModule.source_path(mod_name, repo_root=self._external_repo_root)
                     if src_path_obj is None:
                         continue
                     source = ExternalModuleSource.capture(src_path_obj, mod_name)
@@ -2945,18 +2626,17 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 src_path = parsed.inputs.identity.path.as_posix()
                 ext_cls = parsed.classes.get(cls_name)
                 if ext_cls is None:
-                    reexported = parsed.top_bindings.get(cls_name, "")
+                    reexported = parsed.top_bindings.get(cls_name, '')
                     if reexported and reexported not in visited:
-                        if "." in reexported:
+                        if '.' in reexported:
                             queue.append(reexported)
                     continue
                 loaded[ext_cls.fqn] = (ext_cls, src_path)
                 if ref != ext_cls.fqn:
                     loaded[ref] = (ext_cls, src_path)
                 for parent_ref in ext_cls.resolved_bases:
-                    if "." in parent_ref and parent_ref not in visited:
-                        parent_tail = parent_ref.rsplit(".", 1)[-1]
-                        if parent_tail not in _EXTERNAL_BASE_SKIP_NAMES:
+                    if '.' in parent_ref and parent_ref not in visited:
+                        if parent_ref.rsplit('.', 1)[-1] not in _EXTERNAL_BASE_SKIP_NAMES:
                             queue.append(parent_ref)
         return loaded
 
@@ -3046,20 +2726,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
                             return ext_anc, member, ext_src
         return None
 
-    def repo_subclasses_of_external_base(
-        self,
-        ext_cls: QueryClassRecord,
-    ) -> tuple[QueryClassRecord, ...]:
+    def repo_subclasses_of_external_base(self, ext_cls: QueryClassRecord) -> tuple[QueryClassRecord, ...]:
         """All repo-local classes inheriting an external base class (directly or transitively)."""
-
-        roots: list[QueryClassRecord] = []
-        for cls_rec in self.classes_by_fqn.values():
-            if any(
-                base_ref == ext_cls.fqn
-                or base_ref.rsplit(".", 1)[-1] == ext_cls.short_name
-                for base_ref in (*cls_rec.resolved_bases, *cls_rec.raw_bases)
-            ):
-                roots.append(cls_rec)
+        roots: list[QueryClassRecord] = [cls_rec for cls_rec in self.classes_by_fqn.values() if any((base_ref == ext_cls.fqn or base_ref.rsplit('.', 1)[-1] == ext_cls.short_name for base_ref in (*cls_rec.resolved_bases, *cls_rec.raw_bases)))]
         all_subs: dict[str, QueryClassRecord] = {}
         for root_cls in roots:
             all_subs[root_cls.fqn] = root_cls
@@ -3100,33 +2769,23 @@ class RepositoryQueryIndex(_QueryIndexScope):
         tail = target_query.rsplit(".", 1)[-1]
         return target_query, frozenset({target_query}), frozenset({tail})
 
-    def classify_receiver(
-        self,
-        receiver_type: str,
-        target_fqns: frozenset[str],
-        target_shorts: frozenset[str],
-    ) -> type[_ReceiverClassification]:
+    def classify_receiver(self, receiver_type: str, target_fqns: frozenset[str], target_shorts: frozenset[str]) -> type[_ReceiverClassification]:
         """Classify a static `receiver_type` into `_ReceiverClassification`."""
-
         if not receiver_type:
             return _UntypedReceiver
         if receiver_type in target_fqns:
             return _TypedMatchReceiver
         resolved_cls = self.classes_by_fqn.get(receiver_type)
         if resolved_cls is None:
-            by_short = self.classes_by_short_name.get(
-                receiver_type.rsplit(".", 1)[-1], ()
-            )
+            by_short = self.classes_by_short_name.get(receiver_type.rsplit('.', 1)[-1], ())
             if len(by_short) == 1:
                 resolved_cls = by_short[0]
         if resolved_cls is not None:
             for anc_fqn in self.c3_mro(resolved_cls.fqn):
-                if anc_fqn in target_fqns or anc_fqn.rsplit(".", 1)[-1] in target_shorts:
+                if anc_fqn in target_fqns or anc_fqn.rsplit('.', 1)[-1] in target_shorts:
                     return _TypedMatchReceiver
             return _OtherTypedReceiver
-        if receiver_type.rsplit(".", 1)[-1] in target_shorts:
-            return _TypedMatchReceiver
-        return _OtherTypedReceiver
+        return _TypedMatchReceiver if receiver_type.rsplit('.', 1)[-1] in target_shorts else _OtherTypedReceiver
 
     def root_family_for_receiver(
         self,

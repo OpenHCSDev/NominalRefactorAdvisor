@@ -19,6 +19,7 @@ the colouring, above that.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import math
@@ -27,16 +28,9 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_annotation_types import (
-    _dotted_name,
-    _extract_imports,
-    _parse_annotation_expr,
-)
+from nominal_refactor_advisor.ast_annotation_types import _dotted_name, _extract_imports, _parse_annotation_expr
 from nominal_refactor_advisor.ast_field_decoders import match_guards, match_patterns
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    PresenceSiteModuleFamilyMixin,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, PresenceSiteModuleFamilyMixin
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
@@ -111,52 +105,41 @@ class _StdlibAstModuleContext:
         dotted = _dotted_name(expr)
         if dotted is None:
             return None
-        head, sep, tail = dotted.partition(".")
+        head, sep, tail = dotted.partition('.')
         imported = self._imports.get(head)
-        if imported is None:
-            return None
-        return f"{imported}.{tail}" if sep else imported
+        return None if imported is None else f'{imported}.{tail}' if sep else imported
 
     def is_ast_class_expr(self, expr: ast.expr) -> bool:
         resolved = _parse_annotation_expr(expr)
         match resolved:
             case ast.Tuple(elts=elts) if elts:
-                return all(self.is_ast_class_expr(elt) for elt in elts)
+                return all((self.is_ast_class_expr(elt) for elt in elts))
             case ast.BinOp(op=ast.BitOr(), left=left, right=right):
                 left_is_none = self._is_none_expr(left)
                 right_is_none = self._is_none_expr(right)
-                if left_is_none:
-                    return self.is_ast_class_expr(right)
-                if right_is_none:
-                    return self.is_ast_class_expr(left)
-                return self.is_ast_class_expr(left) and self.is_ast_class_expr(right)
+                return self.is_ast_class_expr(right) if left_is_none else self.is_ast_class_expr(left) if right_is_none else self.is_ast_class_expr(left) and self.is_ast_class_expr(right)
             case ast.Subscript(value=base, slice=inner):
-                leaf = (_dotted_name(base) or "").rpartition(".")[2]
+                leaf = (_dotted_name(base) or '').rpartition('.')[2]
                 if leaf in _AST_WRAPPER_TYPES:
                     match inner:
                         case ast.Tuple(elts=elts):
                             arms = [e for e in elts if not self._is_none_expr(e)]
-                            if leaf == "Annotated":
-                                return bool(elts) and self.is_ast_class_expr(elts[0])
-                            return bool(arms) and all(self.is_ast_class_expr(a) for a in arms)
+                            return bool(elts) and self.is_ast_class_expr(elts[0]) if leaf == 'Annotated' else bool(arms) and all((self.is_ast_class_expr(a) for a in arms))
                     return self.is_ast_class_expr(inner)
                 return False
         target = self._resolves_target(resolved)
-        if target is None or not target.startswith("ast."):
-            return False
-        return target.partition(".")[2] in _AST_CLASS_NAMES
+        return False if target is None or not target.startswith('ast.') else target.partition('.')[2] in _AST_CLASS_NAMES
 
     def is_ast_sequence_annotation(self, expr: ast.expr) -> bool:
         resolved = _parse_annotation_expr(expr)
         match resolved:
             case ast.Subscript(value=base, slice=inner):
-                leaf = (_dotted_name(base) or "").rpartition(".")[2]
-                if leaf in _AST_SEQUENCE_TYPES:
+                if (_dotted_name(base) or '').rpartition('.')[2] in _AST_SEQUENCE_TYPES:
                     match inner:
                         case ast.Tuple(elts=[first, ast.Constant(value=val)]) if val is Ellipsis:
                             return self.is_ast_class_expr(first)
                         case ast.Tuple(elts=elts) if elts:
-                            return all(self.is_ast_class_expr(elt) for elt in elts)
+                            return all((self.is_ast_class_expr(elt) for elt in elts))
                     return self.is_ast_class_expr(inner)
         return False
 
@@ -283,10 +266,7 @@ class _StdlibAstModuleContext:
 def _behaviour(body: list[ast.stmt]) -> str:
     """One branch, normalized: its statements without positions or comments; no
     statements is the code after the test."""
-
-    if not body:
-        return FALLS_THROUGH
-    return ast.dump(ast.Module(body=body, type_ignores=[]), annotate_fields=False)
+    return FALLS_THROUGH if not body else ast.dump(ast.Module(body=body, type_ignores=[]), annotate_fields=False)
 
 
 def _refuses(body: list[ast.stmt]) -> bool:
@@ -347,46 +327,10 @@ def _literals(test: ast.expr) -> tuple[ast.expr, tuple[str, ...], bool] | None:
     return None
 
 
-@dataclass(frozen=True)
-class StringKeySite(LinenoSymbolObservationMixin):
-    """One place a string selects a branch: what it tests and where each literal goes."""
-
-    file_path: str
-    lineno: int
-    symbol: str
-    key: str
-    subject: str
-    arms: tuple[tuple[str, str], ...]
-    """Each literal with its branch."""
-    default: str
-    """The branch of a literal the site names no arm for."""
-    boundary: bool
-    """The site decodes a foreign value: a raw mapping read, a decoder, or one class per arm."""
-
-    @property
-    def closed(self) -> bool:
-        return self.default == REFUSES
-
-    @property
-    def location(self) -> SourceLocation:
-        return SourceLocation(self.file_path, self.lineno, self.symbol)
-
-    @property
-    def literals(self) -> frozenset[str]:
-        return frozenset(literal for literal, _branch in self.arms)
-
-    def branch(self, literal: str) -> str:
-        """Where this site sends `literal`: its arm, or the default."""
-
-        return dict(self.arms).get(literal, self.default)
+StringKeySite = declare_record('StringKeySite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('key', 'str'), ('subject', 'str'), ('arms', 'tuple[tuple[str, str], ...]'), ('default', 'str'), ('boundary', 'bool')], _bases=(LinenoSymbolObservationMixin,), namespace={'closed': property(lambda self: self.default == REFUSES), 'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol)), 'literals': property(lambda self: frozenset((literal for literal, _branch in self.arms))), 'branch': lambda self, literal: dict(self.arms).get(literal, self.default)})
 
 
-@dataclass(frozen=True)
-class StringKeySiteModule:
-    """One module's selecting sites, kept even when empty."""
-
-    module_name: str
-    sites: tuple[StringKeySite, ...]
+StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])
 
 
 def _iter_module_functions(
@@ -530,49 +474,18 @@ class StringKeySiteFamily(
                         yield from cls._walk_statements(case.body, ast_ctx, case_vars, cur_seqs)
 
     @staticmethod
-    def _site(
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        node: ast.stmt,
-        subject: ast.expr,
-        arms: list[tuple[str, list[ast.stmt]]],
-        default: list[ast.stmt] | None,
-        decoder: bool,
-        ast_ctx: _StdlibAstModuleContext,
-        ast_vars: frozenset[str],
-    ) -> StringKeySite | None:
-        if not arms or not _key(subject):
-            return None
-        if ast_ctx.is_ast_attribute_subject(subject, ast_vars):
+    def _site(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.stmt, subject: ast.expr, arms: list[tuple[str, list[ast.stmt]]], default: list[ast.stmt] | None, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
+        if not arms or not _key(subject) or ast_ctx.is_ast_attribute_subject(subject, ast_vars):
             return None
         default_branch = FALLS_THROUGH if default is None else REFUSES if _refuses(default) else _behaviour(default)
-        return StringKeySite(
-            file_path=parsed_module.file_path,
-            lineno=node.lineno,
-            symbol=f"{parsed_module.module_name}.{function.name}",
-            key=_key(subject),
-            subject=ast.unparse(subject),
-            arms=tuple(sorted((literal, _behaviour(body)) for literal, body in arms)),
-            default=default_branch,
-            boundary=decoder or _raw_read(subject) or all(_builds_a_class(body) for _literal, body in arms),
-        )
+        return StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=default_branch, boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
 
     @classmethod
-    def chain(
-        cls,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        node: ast.If,
-        nested: set[int],
-        decoder: bool,
-        ast_ctx: _StdlibAstModuleContext,
-        ast_vars: frozenset[str],
-    ) -> StringKeySite | None:
+    def chain(cls, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.If, nested: set[int], decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
         """An if/elif chain testing one subject: each `elif` is the next arm, the last `else` the default.
 
-        A negated first test is a site of its own: its literals take the else, and
-        everything else the body; a negated test later in a chain ends it."""
-
+            A negated first test is a site of its own: its literals take the else, and
+            everything else the body; a negated test later in a chain ends it."""
         arms: list[tuple[str, list[ast.stmt]]] = []
         subject_text: str | None = None
         subject: ast.expr | None = None
@@ -585,15 +498,15 @@ class StringKeySiteFamily(
                 break
             tested, literals, negated = found
             if subject_text is None:
-                subject_text, subject = ast.unparse(tested), tested
+                subject_text, subject = (ast.unparse(tested), tested)
             elif ast.unparse(tested) != subject_text:
                 default = [current]
                 break
             if negated:
-                arms.extend((literal, current.orelse) for literal in literals)
+                arms.extend(((literal, current.orelse) for literal in literals))
                 default = current.body
                 break
-            arms.extend((literal, current.body) for literal in literals)
+            arms.extend(((literal, current.body) for literal in literals))
             nested.add(id(current))
             match current.orelse:
                 case [ast.If() as following]:
@@ -601,12 +514,8 @@ class StringKeySiteFamily(
                 case []:
                     current = None
                 case orelse:
-                    default, current = orelse, None
-        if subject is None:
-            return None
-        return cls._site(
-            parsed_module, function, node, subject, arms, default, decoder, ast_ctx, ast_vars
-        )
+                    default, current = (orelse, None)
+        return None if subject is None else cls._site(parsed_module, function, node, subject, arms, default, decoder, ast_ctx, ast_vars)
 
     @classmethod
     def matched(
@@ -789,16 +698,8 @@ class StringFamily:
     @property
     def confidence(self) -> float:
         """How likely the strings are a hand-kept identity rather than a wire boundary,
-        uncalibrated: more sites and a closed set raise it; decoder sites lower it."""
-
-        log_odds = (
-            1.0 * math.log(len(self.sites))
-            + 0.5 * math.log(len(self.literals))
-            + (0.5 if any(site.closed for site in self.sites) else 0.0)
-            + (0.5 if self.merges else 0.0)
-            - 3.0 * self.boundary_share
-        )
-        return 1.0 / (1.0 + math.exp(-log_odds))
+            uncalibrated: more sites and a closed set raise it; decoder sites lower it."""
+        return 1.0 / (1.0 + math.exp(-(1.0 * math.log(len(self.sites)) + 0.5 * math.log(len(self.literals)) + (0.5 if any((site.closed for site in self.sites)) else 0.0) + (0.5 if self.merges else 0.0) - 3.0 * self.boundary_share)))
 
     @property
     def weight(self) -> int:

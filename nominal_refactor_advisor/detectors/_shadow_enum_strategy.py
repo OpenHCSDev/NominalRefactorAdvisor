@@ -8,23 +8,15 @@ hierarchy (`nra codemod collapse-shadow-enum-strategy`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
@@ -38,89 +30,10 @@ _ENUM_BASE_LEAF_NAMES: frozenset[str] = frozenset(
 _ENUM_VALUE_ATTR_NAMES: frozenset[str] = frozenset({"value"})
 
 
-@dataclass(frozen=True)
-class ShadowEnumLeafBinding:
-    """One concrete leaf class mapped to one member of the mirrored Enum."""
-
-    leaf_symbol: str
-    leaf_qualname: str
-    leaf_file_path: str
-    leaf_line: int
-    enum_member_name: str
+ShadowEnumLeafBinding = declare_record('ShadowEnumLeafBinding', [('leaf_symbol', 'str'), ('leaf_qualname', 'str'), ('leaf_file_path', 'str'), ('leaf_line', 'int'), ('enum_member_name', 'str')])
 
 
-@dataclass(frozen=True)
-class ShadowEnumStrategySite:
-    """One shadow-enum strategy hierarchy mirroring an existing Enum."""
-
-    base_symbol: str
-    base_qualname: str
-    base_file_path: str
-    base_line: int
-    enum_symbol: str
-    enum_qualname: str
-    enum_file_path: str
-    enum_line: int
-    key_attribute: str
-    leaf_bindings: tuple[ShadowEnumLeafBinding, ...]
-    intermediate_symbols: tuple[str, ...]
-    total_enum_members: int
-    is_stateless: bool
-    is_same_file: bool
-    is_registration_authority: bool
-
-    @property
-    def deleted_class_count(self) -> int:
-        return 1 + len(self.intermediate_symbols) + len(self.leaf_bindings)
-
-    def touched_file_paths(self) -> frozenset[str]:
-        return frozenset(
-            {
-                self.base_file_path,
-                self.enum_file_path,
-                *(binding.leaf_file_path for binding in self.leaf_bindings),
-            }
-        )
-
-    def describe(self) -> str:
-        leaf_count = len(self.leaf_bindings)
-        total = self.total_enum_members
-        kind_label = "Stateless shadow-enum strategy" if self.is_stateless else "Shadow-enum strategy"
-        action = (
-            f"fold its methods directly onto `{self.enum_qualname}` and delete the "
-            f"{self.deleted_class_count} shadow classes (`nra codemod collapse-shadow-enum-strategy`)"
-            if self.is_stateless
-            else (
-                f"fold stateless dispatch onto `{self.enum_qualname}` (moving mutable state "
-                f"to the owner) or remove the redundant `{self.enum_qualname}` key enum"
-            )
-        )
-        return (
-            f"{kind_label} `{self.base_qualname}` maps {leaf_count}/{total} concrete leaves 1:1 "
-            f"onto `{self.enum_qualname}` via `{self.key_attribute}`; {action}."
-        )
-
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (
-            SourceLocation(self.base_file_path, self.base_line, self.base_qualname),
-            SourceLocation(self.enum_file_path, self.enum_line, self.enum_qualname),
-            *(
-                SourceLocation(
-                    binding.leaf_file_path,
-                    binding.leaf_line,
-                    f"{binding.leaf_qualname}.{self.key_attribute}",
-                )
-                for binding in self.leaf_bindings[:4]
-            ),
-        )
-
-    def metrics(self) -> MappingMetrics:
-        return MappingMetrics(
-            mapping_site_count=len(self.leaf_bindings),
-            field_count=self.deleted_class_count,
-            mapping_name=self.base_qualname,
-            identity_field_names=(self.key_attribute,),
-        )
+ShadowEnumStrategySite = declare_record('ShadowEnumStrategySite', [('base_symbol', 'str'), ('base_qualname', 'str'), ('base_file_path', 'str'), ('base_line', 'int'), ('enum_symbol', 'str'), ('enum_qualname', 'str'), ('enum_file_path', 'str'), ('enum_line', 'int'), ('key_attribute', 'str'), ('leaf_bindings', 'tuple[ShadowEnumLeafBinding, ...]'), ('intermediate_symbols', 'tuple[str, ...]'), ('total_enum_members', 'int'), ('is_stateless', 'bool'), ('is_same_file', 'bool'), ('is_registration_authority', 'bool')], namespace={'deleted_class_count': property(lambda self: 1 + len(self.intermediate_symbols) + len(self.leaf_bindings)), 'touched_file_paths': lambda self: frozenset({self.base_file_path, self.enum_file_path, *(binding.leaf_file_path for binding in self.leaf_bindings)}), 'describe': lambda self: f"{('Stateless shadow-enum strategy' if self.is_stateless else 'Shadow-enum strategy')} `{self.base_qualname}` maps {len(self.leaf_bindings)}/{self.total_enum_members} concrete leaves 1:1 onto `{self.enum_qualname}` via `{self.key_attribute}`; {(f'fold its methods directly onto `{self.enum_qualname}` and delete the {self.deleted_class_count} shadow classes (`nra codemod collapse-shadow-enum-strategy`)' if self.is_stateless else f'fold stateless dispatch onto `{self.enum_qualname}` (moving mutable state to the owner) or remove the redundant `{self.enum_qualname}` key enum')}.", 'evidence': lambda self: (SourceLocation(self.base_file_path, self.base_line, self.base_qualname), SourceLocation(self.enum_file_path, self.enum_line, self.enum_qualname), *(SourceLocation(binding.leaf_file_path, binding.leaf_line, f'{binding.leaf_qualname}.{self.key_attribute}') for binding in self.leaf_bindings[:4])), 'metrics': lambda self: MappingMetrics(mapping_site_count=len(self.leaf_bindings), field_count=self.deleted_class_count, mapping_name=self.base_qualname, identity_field_names=(self.key_attribute,))})
 
 
 def _enum_member_names(cls: CompactIndexedClass) -> frozenset[str] | None:
@@ -140,15 +53,7 @@ def _enum_member_names(cls: CompactIndexedClass) -> frozenset[str] | None:
 
 def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
     path = val.attribute_path
-    if len(path) == 1:
-        return val.root_name, path[0]
-    if len(path) == 2:
-        if path[1] in _ENUM_VALUE_ATTR_NAMES:
-            return val.root_name, path[0]
-        return f"{val.root_name}.{path[0]}", path[1]
-    if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES:
-        return f"{val.root_name}.{path[0]}", path[1]
-    return None
+    return (val.root_name, path[0]) if len(path) == 1 else ((val.root_name, path[0]) if path[1] in _ENUM_VALUE_ATTR_NAMES else (f'{val.root_name}.{path[0]}', path[1])) if len(path) == 2 else (f'{val.root_name}.{path[0]}', path[1]) if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES else None
 
 
 def _has_stored_dataclass_fields(cls: CompactIndexedClass) -> bool:
@@ -164,22 +69,13 @@ def _is_registry_or_framework_root(cls: CompactIndexedClass) -> bool:
 
 
 def _covers_enum_members(leaf_count: int, total_enum_members: int) -> bool:
-    if leaf_count == total_enum_members:
-        return True
-    return total_enum_members >= 3 and leaf_count == total_enum_members - 1
+    return True if leaf_count == total_enum_members else total_enum_members >= 3 and leaf_count == total_enum_members - 1
 
 
-def find_shadow_enum_strategies(
-    class_index: CompactClassFamilyIndex,
-) -> tuple[ShadowEnumStrategySite, ...]:
+def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[ShadowEnumStrategySite, ...]:
     """Find strategy hierarchies whose concrete leaves map 1:1 onto an existing Enum."""
     classes = class_index.classes_by_symbol
-    prod_classes = {
-        sym: cls
-        for sym, cls in classes.items()
-        if not PythonSourcePathPolicy.is_test_path(Path(cls.file_path))
-    }
-
+    prod_classes = {sym: cls for sym, cls in classes.items() if not PythonSourcePathPolicy.is_test_path(Path(cls.file_path))}
     enums_by_symbol: dict[str, tuple[CompactIndexedClass, frozenset[str]]] = {}
     enums_by_short: dict[str, list[str]] = {}
     for sym, cls in prod_classes.items():
@@ -188,26 +84,16 @@ def find_shadow_enum_strategies(
             continue
         enums_by_symbol[sym] = (cls, members)
         enums_by_short.setdefault(cls.simple_name, []).append(sym)
-        if "." in cls.qualname:
+        if '.' in cls.qualname:
             enums_by_short.setdefault(cls.qualname, []).append(sym)
     if not enums_by_symbol:
         return ()
-
     descendants: dict[str, list[str]] = {}
     for sym in prod_classes:
         for anc in class_index.ancestor_symbols(sym):
             if anc in prod_classes:
                 descendants.setdefault(anc, []).append(sym)
-
-    concrete_leaves_by_base: dict[str, tuple[CompactIndexedClass, ...]] = {
-        base_sym: tuple(
-            prod_classes[desc_sym]
-            for desc_sym in desc_syms
-            if not descendants.get(desc_sym) and not prod_classes[desc_sym].is_abstract
-        )
-        for base_sym, desc_syms in descendants.items()
-    }
-
+    concrete_leaves_by_base: dict[str, tuple[CompactIndexedClass, ...]] = {base_sym: tuple((prod_classes[desc_sym] for desc_sym in desc_syms if not descendants.get(desc_sym) and (not prod_classes[desc_sym].is_abstract))) for base_sym, desc_syms in descendants.items()}
     candidates: list[tuple[ShadowEnumStrategySite, frozenset[str], int]] = []
     for base_sym, base_cls in prod_classes.items():
         if base_sym in enums_by_symbol:
@@ -216,16 +102,10 @@ def find_shadow_enum_strategies(
         if not leaves or len(leaves) < 2:
             continue
         base_ancestors = class_index.ancestor_symbols(base_sym)
-        if not base_cls.is_registration_authority and any(
-            anc in prod_classes
-            and _is_registry_or_framework_root(prod_classes[anc])
-            and len(concrete_leaves_by_base.get(anc, ())) > len(leaves)
-            for anc in base_ancestors
-        ):
+        if not base_cls.is_registration_authority and any((anc in prod_classes and _is_registry_or_framework_root(prod_classes[anc]) and (len(concrete_leaves_by_base.get(anc, ())) > len(leaves)) for anc in base_ancestors)):
             continue
-        if any(_has_stored_dataclass_fields(leaf) for leaf in leaves):
+        if any((_has_stored_dataclass_fields(leaf) for leaf in leaves)):
             continue
-
         attr_bindings: dict[tuple[str, str], list[ShadowEnumLeafBinding]] = {}
         for leaf in leaves:
             for decl in leaf.direct_member_declarations:
@@ -251,104 +131,29 @@ def find_shadow_enum_strategies(
                         chosen_enum = esym
                 if chosen_enum is None:
                     continue
-                attr_bindings.setdefault((decl.name, chosen_enum), []).append(
-                    ShadowEnumLeafBinding(
-                        leaf_symbol=leaf.symbol,
-                        leaf_qualname=leaf.qualname,
-                        leaf_file_path=leaf.file_path,
-                        leaf_line=leaf.line,
-                        enum_member_name=member_name,
-                    )
-                )
-
-        leaf_sym_set = frozenset(leaf.symbol for leaf in leaves)
-        intermediates = tuple(
-            sorted(
-                desc_sym
-                for desc_sym in descendants[base_sym]
-                if desc_sym not in leaf_sym_set
-            )
-        )
-        is_stateless = all(
-            "__init__" not in leaf.method_names and not leaf.init_attribute_annotations
-            for leaf in leaves
-        ) and "__init__" not in base_cls.method_names
+                attr_bindings.setdefault((decl.name, chosen_enum), []).append(ShadowEnumLeafBinding(leaf_symbol=leaf.symbol, leaf_qualname=leaf.qualname, leaf_file_path=leaf.file_path, leaf_line=leaf.line, enum_member_name=member_name))
+        leaf_sym_set = frozenset((leaf.symbol for leaf in leaves))
+        intermediates = tuple(sorted((desc_sym for desc_sym in descendants[base_sym] if desc_sym not in leaf_sym_set)))
+        is_stateless = all(('__init__' not in leaf.method_names and (not leaf.init_attribute_annotations) for leaf in leaves)) and '__init__' not in base_cls.method_names
         for (attr_name, enum_sym), bindings in attr_bindings.items():
             if len(bindings) != len(leaves):
                 continue
-            member_names = {binding.enum_member_name for binding in bindings}
-            if len(member_names) != len(leaves):
+            if len({binding.enum_member_name for binding in bindings}) != len(leaves):
                 continue
             enum_cls, emembers = enums_by_symbol[enum_sym]
             if not _covers_enum_members(len(leaves), len(emembers)):
                 continue
-            is_same_file = (
-                enum_cls.file_path == base_cls.file_path
-                and all(leaf.file_path == base_cls.file_path for leaf in leaves)
-                and all(
-                    prod_classes[inter].file_path == base_cls.file_path
-                    for inter in intermediates
-                )
-            )
-            site = ShadowEnumStrategySite(
-                base_symbol=base_cls.symbol,
-                base_qualname=base_cls.qualname,
-                base_file_path=base_cls.file_path,
-                base_line=base_cls.line,
-                enum_symbol=enum_cls.symbol,
-                enum_qualname=enum_cls.qualname,
-                enum_file_path=enum_cls.file_path,
-                enum_line=enum_cls.line,
-                key_attribute=attr_name,
-                leaf_bindings=tuple(
-                    sorted(bindings, key=lambda b: (b.enum_member_name, b.leaf_symbol))
-                ),
-                intermediate_symbols=intermediates,
-                total_enum_members=len(emembers),
-                is_stateless=is_stateless,
-                is_same_file=is_same_file,
-                is_registration_authority=base_cls.is_registration_authority,
-            )
+            is_same_file = enum_cls.file_path == base_cls.file_path and all((leaf.file_path == base_cls.file_path for leaf in leaves)) and all((prod_classes[inter].file_path == base_cls.file_path for inter in intermediates))
+            site = ShadowEnumStrategySite(base_symbol=base_cls.symbol, base_qualname=base_cls.qualname, base_file_path=base_cls.file_path, base_line=base_cls.line, enum_symbol=enum_cls.symbol, enum_qualname=enum_cls.qualname, enum_file_path=enum_cls.file_path, enum_line=enum_cls.line, key_attribute=attr_name, leaf_bindings=tuple(sorted(bindings, key=lambda b: (b.enum_member_name, b.leaf_symbol))), intermediate_symbols=intermediates, total_enum_members=len(emembers), is_stateless=is_stateless, is_same_file=is_same_file, is_registration_authority=base_cls.is_registration_authority)
             candidates.append((site, leaf_sym_set, len(base_ancestors)))
-
     if not candidates:
         return ()
-
-    # Deduplicate chains with identical (leaf_set, key_attribute, enum_symbol):
-    # prefer the outermost registration authority (e.g. ProjectionStrategy over Float32ProjectionStrategy),
-    # otherwise the most-specific base closest to the leaves.
     by_exact: dict[tuple[frozenset[str], str, str], list[tuple[ShadowEnumStrategySite, frozenset[str], int]]] = {}
     for entry in candidates:
         site, leaf_set, _depth = entry
         by_exact.setdefault((leaf_set, site.key_attribute, site.enum_symbol), []).append(entry)
-
-    deduped = [
-        max(
-            group,
-            key=lambda item: (
-                item[0].is_registration_authority,
-                -item[2] if item[0].is_registration_authority else item[2],
-                item[0].base_symbol,
-            ),
-        )
-        for group in by_exact.values()
-    ]
-
-    # Drop strict-subset intermediates under a covering base for the same (key_attribute, enum_symbol).
-    final_sites = [
-        site
-        for site, leaf_set, _depth in deduped
-        if not any(
-            other_site is not site
-            and other_site.key_attribute == site.key_attribute
-            and other_site.enum_symbol == site.enum_symbol
-            and leaf_set < other_leaf_set
-            for other_site, other_leaf_set, _other_depth in deduped
-        )
-    ]
-    return tuple(
-        sorted(final_sites, key=lambda site: (site.base_file_path, site.base_line, site.base_symbol))
-    )
+    deduped = [max(group, key=lambda item: (item[0].is_registration_authority, -item[2] if item[0].is_registration_authority else item[2], item[0].base_symbol)) for group in by_exact.values()]
+    return tuple(sorted([site for site, leaf_set, _depth in deduped if not any((other_site is not site and other_site.key_attribute == site.key_attribute and (other_site.enum_symbol == site.enum_symbol) and (leaf_set < other_leaf_set) for other_site, other_leaf_set, _other_depth in deduped))], key=lambda site: (site.base_file_path, site.base_line, site.base_symbol)))
 
 
 class ShadowEnumStrategyDetector(
@@ -375,12 +180,7 @@ class ShadowEnumStrategyDetector(
         metrics=lambda candidate: candidate.metrics(),
     )
 
-    def _candidates_from_compact_context(
-        self,
-        context: CompactClassRepositoryContext,
-        config: DetectorConfig,
-    ) -> tuple[ShadowEnumStrategySite, ...]:
-        del config
+    def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ShadowEnumStrategySite, ...]:
         return find_shadow_enum_strategies(context.class_index)
 
     def detect_focused_report_scope(

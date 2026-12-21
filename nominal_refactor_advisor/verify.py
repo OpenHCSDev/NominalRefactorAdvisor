@@ -20,6 +20,7 @@ is not counted as a difference.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import difflib
@@ -70,12 +71,7 @@ atexit.register(_record_origins)
 """
 
 
-@dataclass(frozen=True)
-class ImportedModuleOrigin:
-    """One tracked module imported by a verify probe and the resolved file it loaded from."""
-
-    module_name: str
-    origin: Path
+ImportedModuleOrigin = declare_record('ImportedModuleOrigin', [('module_name', 'str'), ('origin', 'Path')])
 
 
 def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
@@ -226,11 +222,7 @@ class BaseTree:
 
 def probe_command(probe: str, command: Sequence[str]) -> list[str]:
     """The command one probe runs: a pytest node, a Python file, or an explicit command."""
-    if command:
-        return list(command)
-    if "::" in probe:
-        return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", probe]
-    return [sys.executable, probe]
+    return list(command) if command else [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', probe] if '::' in probe else [sys.executable, probe]
 
 
 def run_verify_argv(argv: Sequence[str]) -> int:

@@ -1,49 +1,19 @@
 """Aggregates of parse outcomes, and the tables that render them."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from dataclasses import dataclass, field
 from typing import ClassVar, Iterable
 
 from nominal_refactor_advisor.json_reports import JsonObject, JsonReport
-from nominal_refactor_advisor.audit.measures import (
-    Headline,
-    Measure,
-    MeasuredRevisions,
-    MechanismOwners,
-    Measured,
-    NodeCount,
-    NodeTable,
-    ParseOutcome,
-    Tally,
-    Unparsed,
-    interpreter,
-)
+from nominal_refactor_advisor.audit.measures import Headline, Measure, MeasuredRevisions, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
 from nominal_refactor_advisor.audit.repository import Repository
 
 
-class Undeclared(MechanismOwners):
-    """A repository that declares no project: no module of it owns a mechanism the measures
-    exempt, so every module is measured."""
-
-    def owns_mechanism(self, path: str) -> bool:
-        return False
+Undeclared = declare_member('Undeclared', (MechanismOwners,), owns_mechanism=lambda self, path: False)
 
 
-@dataclass(frozen=True)
-class CensusRun(MeasuredRevisions):
-    """One census of a repository, with whoever answers which of its modules own the codec
-    and schema mechanism: a declared project, or Undeclared. Its node table is read from the
-    family once, when the census starts."""
-
-    repo: Repository
-    owners: MechanismOwners
-    table: NodeTable = field(default_factory=NodeTable.of_family)
-
-    def read(self, path: str, text: str) -> ParseOutcome:
-        return self.table.measure(self.owners, path, text)
-
-    def measure(self, rev: str, path: str) -> ParseOutcome:
-        return self.read(path, self.repo.source(rev, path))
+CensusRun = declare_record('CensusRun', [('repo', 'Repository'), ('owners', 'MechanismOwners'), ('table', 'NodeTable', field(default_factory=NodeTable.of_family))], _bases=(MeasuredRevisions,), namespace={'read': lambda self, path, text: self.table.measure(self.owners, path, text), 'measure': lambda self, rev, path: self.read(path, self.repo.source(rev, path))})
 
 
 @dataclass(frozen=True)

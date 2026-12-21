@@ -5,6 +5,7 @@ compact detectors / `--diff-base` share one owner with zero duplication.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from typing import ClassVar
 
@@ -93,24 +94,10 @@ class NameDispatchConvention:
         return frozenset(root.rsplit(".", 1)[-1] for root in cls.roots)
 
 
-class AstNodeVisitorDispatch(NameDispatchConvention):
-    """`ast.NodeVisitor.visit` calls `visit_<node class name>`."""
-
-    roots = frozenset({"ast.NodeVisitor", "ast.NodeTransformer"})
-    prefixes = ("visit_",)
+AstNodeVisitorDispatch = declare_member('AstNodeVisitorDispatch', (NameDispatchConvention,), roots=frozenset({'ast.NodeVisitor', 'ast.NodeTransformer'}), prefixes=('visit_',))
 
 
-class TextualMessagePumpDispatch(NameDispatchConvention):
-    """Textual's `MessagePump` calls `on_<namespace>_<message>` (and `_on_…`)
-    for each message, `watch_`/`compute_`/`validate_` for reactives,
-    `action_` for actions and `key_` for key bindings."""
-
-    roots = frozenset({"textual.message_pump.MessagePump"})
-    prefixes = tuple(
-        f"{private}{verb}_"
-        for verb in ("on", "watch", "compute", "validate", "action", "key")
-        for private in ("", "_")
-    )
+TextualMessagePumpDispatch = declare_member('TextualMessagePumpDispatch', (NameDispatchConvention,), roots=frozenset({'textual.message_pump.MessagePump'}), prefixes=tuple((f'{private}{verb}_' for verb in ('on', 'watch', 'compute', 'validate', 'action', 'key') for private in ('', '_'))))
 
 
 VISITOR_BASE_NAMES: frozenset[str] = AstNodeVisitorDispatch.root_simple_names() | {
@@ -133,15 +120,11 @@ GENERIC_CONSTRUCTOR_METHOD_NAMES: frozenset[str] = frozenset(
 )
 
 
-@sheddable_lru_cache(maxsize=8_192)
+@sheddable_lru_cache(maxsize=8192)
 def trailing_role_suffix(class_name: str) -> str | None:
     """Return the longest matching domain role suffix when `class_name` carries a prefix."""
-
-    stripped = class_name.lstrip("_")
-    for suffix in DOMAIN_ROLE_SUFFIXES:
-        if stripped.endswith(suffix) and len(stripped) > len(suffix):
-            return suffix
-    return None
+    stripped = class_name.lstrip('_')
+    return next((suffix for suffix in DOMAIN_ROLE_SUFFIXES if stripped.endswith(suffix) and len(stripped) > len(suffix)), None)
 
 
 def is_non_dunder_method(method_name: str) -> bool:

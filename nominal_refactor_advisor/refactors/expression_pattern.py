@@ -19,31 +19,15 @@ from dataclasses import dataclass
 from typing import cast
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanDocumentSimulation,
-    CodemodSourceSnapshot,
-)
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourcePathResolutionAuthority,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selector_models import SourcePathResolutionAuthority
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import DeleteStatement, EagerComprehension, NameExpression
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -64,10 +48,8 @@ def _encode_metavars(source: str) -> tuple[str, tuple[str, ...]]:
         var = match.group(1)
         if var not in names:
             names.append(var)
-        return f"{_METAVAR_PREFIX}{var}{_METAVAR_SUFFIX}"
-
-    encoded = _METAVAR_RE.sub(_replace, source)
-    return encoded, tuple(names)
+        return f'{_METAVAR_PREFIX}{var}{_METAVAR_SUFFIX}'
+    return (_METAVAR_RE.sub(_replace, source), tuple(names))
 
 
 def _decode_metavar_token(identifier: str) -> str | None:
@@ -85,7 +67,6 @@ class _AtomExprProbe(ShallowAstNodeProbe):
         self.is_atom = False
 
     def _mark(self, node: ast.AST) -> None:
-        del node
         self.is_atom = True
 
     visit_Name = _mark
@@ -151,19 +132,9 @@ class _AstFieldValueAdapter(ForeignAdapter):
 class _AstNodeFieldAdapter(_AstFieldValueAdapter):
     adapts = ast.AST
 
-    def matches_candidate(
-        self,
-        candidate_val: object,
-        bindings: dict[str, ast.expr],
-    ) -> bool:
+    def matches_candidate(self, candidate_val: object, bindings: dict[str, ast.expr]) -> bool:
         other = _AstNodeFieldAdapter.decoded(candidate_val)
-        if other is None:
-            return False
-        return _match_ast(
-            cast(ast.AST, self.node),
-            cast(ast.AST, other.node),
-            bindings,
-        )
+        return False if other is None else _match_ast(cast(ast.AST, self.node), cast(ast.AST, other.node), bindings)
 
     def equals_ignoring_ctx(self, candidate_val: object) -> bool:
         other = _AstNodeFieldAdapter.decoded(candidate_val)
@@ -322,30 +293,18 @@ class _CompiledExpressionPattern:
             introduced_names=frozenset(visitor.introduced),
         )
 
-    def render(
-        self,
-        geometry: SourceTextGeometry,
-        bindings: dict[str, ast.expr],
-        *,
-        line_indentation: str = "",
-    ) -> str:
+    def render(self, geometry: SourceTextGeometry, bindings: dict[str, ast.expr], *, line_indentation: str='') -> str:
         template = self.replacement_source
-        if line_indentation and "\n" in template:
+        if line_indentation and '\n' in template:
             first, *rest = template.splitlines(keepends=True)
-            template = first + "".join(
-                f"{line_indentation}{line}" if line.strip() else line
-                for line in rest
-            )
+            template = first + ''.join((f'{line_indentation}{line}' if line.strip() else line for line in rest))
 
         def _substitute(match: re.Match[str]) -> str:
             var = match.group(1)
             bound_node = bindings[var]
             start, end = geometry.required_node_offsets(bound_node)
             snippet = geometry.source[start:end]
-            if var in self.receiver_metavars and not _is_atom_expr(bound_node):
-                return f"({snippet})"
-            return snippet
-
+            return f'({snippet})' if var in self.receiver_metavars and (not _is_atom_expr(bound_node)) else snippet
         return _METAVAR_RE.sub(_substitute, template)
 
 
@@ -368,12 +327,8 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
     return matched_names
 
 
-def _local_names_bound_from(
-    body: list[ast.stmt],
-    producer_ast: ast.expr,
-) -> frozenset[str]:
-    visitor = _local_binding_visitor(body, producer_ast)
-    return frozenset(visitor)
+def _local_names_bound_from(body: list[ast.stmt], producer_ast: ast.expr) -> frozenset[str]:
+    return frozenset(_local_binding_visitor(body, producer_ast))
 
 
 class _PatternScanner(ast.NodeVisitor):
@@ -385,15 +340,9 @@ class _PatternScanner(ast.NodeVisitor):
         self.matches: list[tuple[ast.expr, dict[str, ast.expr]]] = []
 
     def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]:
-        del body
         return frozenset()
 
-    def accepts(
-        self,
-        bindings: dict[str, ast.expr],
-        bound_locals: frozenset[str],
-    ) -> bool:
-        del bindings, bound_locals
+    def accepts(self, bindings: dict[str, ast.expr], bound_locals: frozenset[str]) -> bool:
         return True
 
     def visit(self, node: ast.AST) -> None:
@@ -465,27 +414,8 @@ def _expr_span(node: ast.expr) -> tuple[int, int, int, int]:
     )
 
 
-def _prune_unused_imports_for_matches(
-    parsed: ParsedModule,
-    matches: list[tuple[ast.expr, dict[str, ast.expr]]],
-    introduced_names: frozenset[str],
-    rationale: str,
-) -> list[ModuleImportMutation]:
-    replaced_spans = tuple(_expr_span(expr) for expr, _bindings in matches)
-    kept_capture_spans = tuple(
-        _expr_span(bound_node)
-        for _expr, bindings in matches
-        for bound_node in bindings.values()
-    )
-    return [
-        ModuleImportMutation.prune_for_expression_replacements(
-            file_path=parsed.file_path,
-            replaced_spans=replaced_spans,
-            kept_capture_spans=kept_capture_spans,
-            introduced_names=introduced_names,
-            rationale=rationale,
-        )
-    ]
+def _prune_unused_imports_for_matches(parsed: ParsedModule, matches: list[tuple[ast.expr, dict[str, ast.expr]]], introduced_names: frozenset[str], rationale: str) -> list[ModuleImportMutation]:
+    return [ModuleImportMutation.prune_for_expression_replacements(file_path=parsed.file_path, replaced_spans=tuple((_expr_span(expr) for expr, _bindings in matches)), kept_capture_spans=tuple((_expr_span(bound_node) for _expr, bindings in matches for bound_node in bindings.values())), introduced_names=introduced_names, rationale=rationale)]
 
 
 type _Match = tuple[ast.expr, dict[str, ast.expr]]

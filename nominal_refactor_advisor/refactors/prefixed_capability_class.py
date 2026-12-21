@@ -5,6 +5,7 @@ and declared member bindings/AST bodies with zero project-specific vocabulary.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -14,34 +15,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.models import (
-    FindingMetrics,
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import FindingMetrics, MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.binding_rename import (
-    RenameTopLevelDeclarationAuthorityOperation,
-)
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ComposeExistingClassesOperation,
-    CreateMixinOperation,
-    source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.binding_rename import RenameTopLevelDeclarationAuthorityOperation
+from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassesOperation, CreateMixinOperation, source_rewrite_target
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
@@ -56,10 +38,7 @@ _MAX_SUFFIX_BUCKET_SIZE = 25
 
 def split_camel_tokens(name: str) -> tuple[str, ...]:
     """Split a public CamelCase class name into ordered word/version tokens."""
-
-    if not name or name.startswith("_"):
-        return ()
-    return tuple(_CAMEL_TOKEN_PATTERN.findall(name))
+    return () if not name or name.startswith('_') else tuple(_CAMEL_TOKEN_PATTERN.findall(name))
 
 
 def _is_top_level_public_non_enum(indexed: CompactIndexedClass) -> bool:
@@ -71,11 +50,7 @@ def _is_top_level_public_non_enum(indexed: CompactIndexedClass) -> bool:
 
 
 def _is_standalone_capability_root(indexed: CompactIndexedClass) -> bool:
-    if indexed.is_abstract or indexed.abstract_method_names:
-        return False
-    if indexed.is_registration_authority or indexed.resolved_base_symbols:
-        return False
-    return bool(indexed.body_declarations)
+    return False if indexed.is_abstract or indexed.abstract_method_names or indexed.is_registration_authority or indexed.resolved_base_symbols else bool(indexed.body_declarations)
 
 
 class _PrefixMentionVisitor(ast.NodeVisitor):
@@ -229,14 +204,8 @@ class PrefixedStandaloneCapabilityCandidate(PrefixedCapabilityClassCandidate):
         )
 
     def summary(self) -> str:
-        families = ", ".join(self.distinct_family_names[:4])
-        witnesses = ", ".join(self.prefix_witness_names[:3])
-        return (
-            f"Capability class `{self.indexed.qualname}` glues concrete prefix `{self.prefix}` "
-            f"(witnessed by {witnesses}) onto `{self.core_name}` with zero `{self.prefix}`-specific "
-            f"references while serving {self.non_prefix_descendant_count} non-`{self.prefix}` "
-            f"subclass(es) across families ({families}); rename to `{self.core_name}`."
-        )
+        families = ', '.join(self.distinct_family_names[:4])
+        return f"Capability class `{self.indexed.qualname}` glues concrete prefix `{self.prefix}` (witnessed by {', '.join(self.prefix_witness_names[:3])}) onto `{self.core_name}` with zero `{self.prefix}`-specific references while serving {self.non_prefix_descendant_count} non-`{self.prefix}` subclass(es) across families ({families}); rename to `{self.core_name}`."
 
     def metrics(self) -> FindingMetrics:
         return MappingMetrics.from_field_names(
@@ -310,69 +279,25 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
             field_names=self.shared_member_names,
         )
 
-    def synthesize_recipe(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-        synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer,
-    ) -> FindingRecipeEvaluation:
+    def synthesize_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         index = snapshot.overlap_class_index
         lead = self.members[0]
-        composers = tuple(source_rewrite_target(member) for member in self.members)
-        existing_core = index.classes_by_symbol.get(f"{lead.module_name}.{self.core_name}")
+        composers = tuple((source_rewrite_target(member) for member in self.members))
+        existing_core = index.classes_by_symbol.get(f'{lead.module_name}.{self.core_name}')
         operation: RepositorySourceReprovedOperation
-        if existing_core is not None:
-            operation = ComposeExistingClassesOperation(
-                target=source_rewrite_target(lead),
-                owners=(source_rewrite_target(existing_core),),
-                composers=composers[1:],
-                rationale=(
-                    f"Compose existing `{self.core_name}` base across prefixed siblings "
-                    + ", ".join(f"`{member.qualname}`" for member in self.members)
-                    + "."
-                ),
-            )
-        else:
-            operation = CreateMixinOperation(
-                target=source_rewrite_target(lead),
-                member_names=self.shared_member_names,
-                mixin_name=self.core_name,
-                docstring=f"Shared `{self.core_name}` declarations.",
-                composers=composers,
-                rationale=(
-                    f"Extract shared `{self.core_name}` base from prefixed siblings "
-                    + ", ".join(f"`{member.qualname}`" for member in self.members)
-                    + "."
-                ),
-            )
+        operation = ComposeExistingClassesOperation(target=source_rewrite_target(lead), owners=(source_rewrite_target(existing_core),), composers=composers[1:], rationale=f'Compose existing `{self.core_name}` base across prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.') if existing_core is not None else CreateMixinOperation(target=source_rewrite_target(lead), member_names=self.shared_member_names, mixin_name=self.core_name, docstring=f'Shared `{self.core_name}` declarations.', composers=composers, rationale=f'Extract shared `{self.core_name}` base from prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.')
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Factor shared `{self.core_name}` members from prefixed siblings "
-                    "into one unprefixed base (Paper 1 Theorem 4.8)."
-                ),
-            ).with_proved_operation(operation, context)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Factor shared `{self.core_name}` members from prefixed siblings into one unprefixed base (Paper 1 Theorem 4.8).').with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error:
             return synthesizer.stopped_evaluation(error)
         return synthesizer.executable_evaluation(recipe)
 
 
-@dataclass(frozen=True)
-class _PrefixStructuralIndex:
-    """Repository-wide CamelCase token and family-member prefix statistics."""
-
-    last_token_counts: Counter[str]
-    compound_prefix_counts: Counter[str]
-    prefix_family_witnesses: dict[str, set[str]]
-    module_core_suffixes: dict[tuple[str, tuple[str, ...]], set[str]]
-    repo_core_suffixes: dict[tuple[str, ...], set[str]]
+_PrefixStructuralIndex = declare_record('_PrefixStructuralIndex', [('last_token_counts', 'Counter[str]'), ('compound_prefix_counts', 'Counter[str]'), ('prefix_family_witnesses', 'dict[str, set[str]]'), ('module_core_suffixes', 'dict[tuple[str, tuple[str, ...]], set[str]]'), ('repo_core_suffixes', 'dict[tuple[str, ...], set[str]]')])
 
 
-def _prefix_structural_maps(
-    class_index: CompactClassFamilyIndex,
-) -> _PrefixStructuralIndex:
+def _prefix_structural_maps(class_index: CompactClassFamilyIndex) -> _PrefixStructuralIndex:
     classes = class_index.classes_by_symbol
     last_token_counts: Counter[str] = Counter()
     compound_prefix_counts: Counter[str] = Counter()
@@ -382,17 +307,17 @@ def _prefix_structural_maps(
     valid_children_by_base: dict[str, tuple[tuple[str, str], ...]] = {}
     base_tokens_cache: dict[str, tuple[str, ...]] = {}
     for symbol, indexed in classes.items():
-        if "." in indexed.qualname or indexed.simple_name.startswith("_"):
+        if '.' in indexed.qualname or indexed.simple_name.startswith('_'):
             continue
         tokens = split_camel_tokens(indexed.simple_name)
         if len(tokens) < 2:
             continue
         last_token_counts[tokens[-1]] += 1
         for end in range(2, len(tokens)):
-            compound_prefix_counts["".join(tokens[:end])] += 1
+            compound_prefix_counts[''.join(tokens[:end])] += 1
         for split_idx in range(1, len(tokens)):
             core_tokens = tokens[split_idx:]
-            module_core_suffixes[(indexed.module_name, core_tokens)].add(symbol)
+            module_core_suffixes[indexed.module_name, core_tokens].add(symbol)
             repo_core_suffixes[core_tokens].add(symbol)
         if not indexed.resolved_base_symbols or indexed.is_abstract:
             continue
@@ -402,11 +327,7 @@ def _prefix_structural_maps(
                 continue
             valid_children = valid_children_by_base.get(base_symbol)
             if valid_children is None:
-                valid_children = tuple(
-                    (sibling, classes[sibling].simple_name)
-                    for sibling in class_index.children_by_symbol.get(base_symbol, ())
-                    if sibling in classes
-                )
+                valid_children = tuple(((sibling, classes[sibling].simple_name) for sibling in class_index.children_by_symbol.get(base_symbol, ()) if sibling in classes))
                 valid_children_by_base[base_symbol] = valid_children
             if len(valid_children) < 2:
                 continue
@@ -416,169 +337,58 @@ def _prefix_structural_maps(
                 base_tokens = split_camel_tokens(base_name)
                 base_tokens_cache[base_symbol] = base_tokens
             for split_idx in range(1, len(tokens)):
-                prefix = "".join(tokens[:split_idx])
+                prefix = ''.join(tokens[:split_idx])
                 tail = tokens[split_idx:]
                 if base_name.startswith(prefix):
                     continue
-                tail_matches_base = (
-                    (len(tail) <= len(base_tokens) and base_tokens[-len(tail) :] == tail)
-                    or indexed.simple_name.endswith(base_name)
-                )
-                if tail_matches_base and any(
-                    sibling != symbol and not sibling_name.startswith(prefix)
-                    for sibling, sibling_name in valid_children
-                ):
+                if (len(tail) <= len(base_tokens) and base_tokens[-len(tail):] == tail or indexed.simple_name.endswith(base_name)) and any((sibling != symbol and (not sibling_name.startswith(prefix)) for sibling, sibling_name in valid_children)):
                     prefix_family_witnesses[prefix].add(symbol)
-    return _PrefixStructuralIndex(
-        last_token_counts=last_token_counts,
-        compound_prefix_counts=compound_prefix_counts,
-        prefix_family_witnesses=prefix_family_witnesses,
-        module_core_suffixes=module_core_suffixes,
-        repo_core_suffixes=repo_core_suffixes,
-    )
+    return _PrefixStructuralIndex(last_token_counts=last_token_counts, compound_prefix_counts=compound_prefix_counts, prefix_family_witnesses=prefix_family_witnesses, module_core_suffixes=module_core_suffixes, repo_core_suffixes=repo_core_suffixes)
 
 
-def _standalone_candidate_for(
-    symbol: str,
-    class_index: CompactClassFamilyIndex,
-    structural: _PrefixStructuralIndex,
-    parsed_modules_by_path: dict[str, ast.Module] | None = None,
-) -> PrefixedStandaloneCapabilityCandidate | None:
+def _standalone_candidate_for(symbol: str, class_index: CompactClassFamilyIndex, structural: _PrefixStructuralIndex, parsed_modules_by_path: dict[str, ast.Module] | None=None) -> PrefixedStandaloneCapabilityCandidate | None:
     classes = class_index.classes_by_symbol
     indexed = classes.get(symbol)
-    if indexed is None or not _is_top_level_public_non_enum(indexed):
+    if indexed is None or not _is_top_level_public_non_enum(indexed) or (not _is_standalone_capability_root(indexed)):
         return None
-    if not _is_standalone_capability_root(indexed):
-        return None
-    direct_subclasses = tuple(
-        sub
-        for sub in class_index.children_by_symbol.get(symbol, ())
-        if sub in classes
-        and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
-            classes[sub].file_path, indexed.file_path
-        )
-    )
-    all_descendants = tuple(
-        desc
-        for desc in class_index.descendant_symbols(symbol)
-        if desc in classes
-        and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
-            classes[desc].file_path, indexed.file_path
-        )
-    )
+    direct_subclasses = tuple((sub for sub in class_index.children_by_symbol.get(symbol, ()) if sub in classes and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[sub].file_path, indexed.file_path))))
+    all_descendants = tuple((desc for desc in class_index.descendant_symbols(symbol) if desc in classes and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[desc].file_path, indexed.file_path))))
     if len(all_descendants) < 2:
         return None
     tokens = split_camel_tokens(indexed.simple_name)
     if len(tokens) < 2:
         return None
     for split_idx in range(len(tokens) - 1, 0, -1):
-        prefix = "".join(tokens[:split_idx])
+        prefix = ''.join(tokens[:split_idx])
         core_tokens = tokens[split_idx:]
-        core_name = "".join(core_tokens)
+        core_name = ''.join(core_tokens)
         if len(core_name) < _MIN_CORE_LENGTH or not core_name[0].isupper():
             continue
-        if (
-            len(core_tokens) == 1
-            and structural.last_token_counts.get(core_name, 0)
-            >= _MIN_GENERIC_SUFFIX_COUNT
-        ):
+        if len(core_tokens) == 1 and structural.last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT:
             continue
-        if (
-            len(tokens) > split_idx + 1
-            and structural.compound_prefix_counts.get("".join(tokens[: split_idx + 1]), 0)
-            >= 2
-        ):
+        if len(tokens) > split_idx + 1 and structural.compound_prefix_counts.get(''.join(tokens[:split_idx + 1]), 0) >= 2:
             continue
-        if f"{indexed.module_name}.{core_name}" in classes:
+        if f'{indexed.module_name}.{core_name}' in classes:
             continue
-        # Contrasting `<OtherPrefix><Core>` siblings in the same module (or multiple
-        # across the repository) prove `<Prefix>` is a semantic discriminator rather
-        # than a redundant consumer prefix.
-        same_module_contrasts = {
-            other
-            for other in structural.module_core_suffixes.get(
-                (indexed.module_name, core_tokens), set()
-            )
-            if other != symbol
-            and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                classes[other].file_path, indexed.file_path
-            )
-        }
-        if same_module_contrasts:
+        if {other for other in structural.module_core_suffixes.get((indexed.module_name, core_tokens), set()) if other != symbol and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}:
             continue
-        repo_contrasts = {
-            other
-            for other in structural.repo_core_suffixes.get(core_tokens, set())
-            if other != symbol
-            and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                classes[other].file_path, indexed.file_path
-            )
-        }
-        if len(repo_contrasts) >= 2:
+        if len({other for other in structural.repo_core_suffixes.get(core_tokens, set()) if other != symbol and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}) >= 2:
             continue
-        witnesses = {
-            other
-            for other in structural.prefix_family_witnesses.get(prefix, set())
-            if other != symbol
-            and other not in all_descendants
-            and not PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                classes[other].file_path, indexed.file_path
-            )
-        }
+        witnesses = {other for other in structural.prefix_family_witnesses.get(prefix, set()) if other != symbol and other not in all_descendants and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}
         if not witnesses:
             continue
-        prefix_descs = tuple(
-            desc
-            for desc in all_descendants
-            if classes[desc].simple_name.startswith(prefix)
-        )
-        non_prefix_descs = tuple(
-            desc
-            for desc in all_descendants
-            if not classes[desc].simple_name.startswith(prefix)
-        )
-        if (
-            len(prefix_descs) < 1
-            or len(non_prefix_descs) < 2
-            or len(non_prefix_descs) <= len(prefix_descs)
-        ):
+        prefix_descs = tuple((desc for desc in all_descendants if classes[desc].simple_name.startswith(prefix)))
+        non_prefix_descs = tuple((desc for desc in all_descendants if not classes[desc].simple_name.startswith(prefix)))
+        if len(prefix_descs) < 1 or len(non_prefix_descs) < 2 or len(non_prefix_descs) <= len(prefix_descs):
             continue
-        other_bases = {
-            base_sym
-            for sub in direct_subclasses
-            for base_sym in classes[sub].resolved_base_symbols
-            if base_sym != symbol and base_sym in classes
-        }
-        distinct_families = tuple(
-            sorted(
-                base_sym
-                for base_sym in other_bases
-                if not (set(class_index.ancestor_symbols(base_sym)) & other_bases)
-                and not classes[base_sym].simple_name.startswith(prefix)
-            )
-        )
+        other_bases = {base_sym for sub in direct_subclasses for base_sym in classes[sub].resolved_base_symbols if base_sym != symbol and base_sym in classes}
+        distinct_families = tuple(sorted((base_sym for base_sym in other_bases if not set(class_index.ancestor_symbols(base_sym)) & other_bases and (not classes[base_sym].simple_name.startswith(prefix)))))
         if len(distinct_families) < 2:
             continue
-        parsed_mod = (
-            None
-            if parsed_modules_by_path is None
-            else parsed_modules_by_path.get(indexed.file_path)
-        )
+        parsed_mod = None if parsed_modules_by_path is None else parsed_modules_by_path.get(indexed.file_path)
         if _body_mentions_prefix_ast(indexed, prefix.lower(), parsed_mod):
             continue
-        return PrefixedStandaloneCapabilityCandidate(
-            indexed=indexed,
-            prefix=prefix,
-            core_name=core_name,
-            prefix_descendant_count=len(prefix_descs),
-            non_prefix_descendant_count=len(non_prefix_descs),
-            distinct_family_names=tuple(
-                classes[fam].simple_name for fam in distinct_families
-            ),
-            prefix_witness_names=tuple(
-                sorted(classes[w].simple_name for w in witnesses)[:5]
-            ),
-        )
+        return PrefixedStandaloneCapabilityCandidate(indexed=indexed, prefix=prefix, core_name=core_name, prefix_descendant_count=len(prefix_descs), non_prefix_descendant_count=len(non_prefix_descs), distinct_family_names=tuple((classes[fam].simple_name for fam in distinct_families)), prefix_witness_names=tuple(sorted((classes[w].simple_name for w in witnesses))[:5]))
     return None
 
 
@@ -709,37 +519,12 @@ def _repeated_suffixed_sibling_candidates(
     return tuple(candidates)
 
 
-def prefixed_capability_candidates(
-    class_index: CompactClassFamilyIndex,
-    parsed_modules_by_path: dict[str, ast.Module] | None = None,
-    *,
-    target_symbols: frozenset[str] | None = None,
-) -> tuple[PrefixedCapabilityClassCandidate, ...]:
+def prefixed_capability_candidates(class_index: CompactClassFamilyIndex, parsed_modules_by_path: dict[str, ast.Module] | None=None, *, target_symbols: frozenset[str] | None=None) -> tuple[PrefixedCapabilityClassCandidate, ...]:
     """Collect all repo-agnostic prefixed-capability and repeated-suffixed-sibling candidates."""
-
     structural = _prefix_structural_maps(class_index)
-    candidate_symbols = (
-        sorted(class_index.classes_by_symbol)
-        if target_symbols is None
-        else sorted(target_symbols & class_index.classes_by_symbol.keys())
-    )
-    standalone = tuple(
-        candidate
-        for symbol in candidate_symbols
-        if (
-            candidate := _standalone_candidate_for(
-                symbol,
-                class_index,
-                structural,
-                parsed_modules_by_path,
-            )
-        )
-        is not None
-    )
-    siblings = _repeated_suffixed_sibling_candidates(
-        class_index, structural.last_token_counts, target_symbols=target_symbols
-    )
-    return tuple(sorted((*standalone, *siblings), key=lambda item: item.sort_key))
+    candidate_symbols = sorted(class_index.classes_by_symbol) if target_symbols is None else sorted(target_symbols & class_index.classes_by_symbol.keys())
+    standalone = tuple((candidate for symbol in candidate_symbols if (candidate := _standalone_candidate_for(symbol, class_index, structural, parsed_modules_by_path)) is not None))
+    return tuple(sorted((*standalone, *_repeated_suffixed_sibling_candidates(class_index, structural.last_token_counts, target_symbols=target_symbols)), key=lambda item: item.sort_key))
 
 
 class PrefixedCapabilityClassFindingRecipeSynthesizer(
@@ -749,17 +534,8 @@ class PrefixedCapabilityClassFindingRecipeSynthesizer(
 ):
     """Synthesize a proved rename for a consumer-prefixed capability class."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        if context is None:
-            return self.rejected_evaluation(
-                "renaming a prefixed capability class requires source context",
-                (NeededInput.PROOF,),
-            )
-        return self._evaluate_with_context(finding, finding.evidence, context)
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        return self.rejected_evaluation('renaming a prefixed capability class requires source context', (NeededInput.PROOF,)) if context is None else self._evaluate_with_context(finding, finding.evidence, context)
 
     def _evaluate_with_context(
         self,

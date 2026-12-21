@@ -5,6 +5,7 @@ a repository class; a base whose source cannot be read answers nothing, so no re
 called stale."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import abc
 import ast
@@ -18,11 +19,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    CompactRepositoryPublicExposureIndex,
-    installed_class_declarations_declaration,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -81,14 +78,7 @@ class _ClassAtLine(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-@dataclass(frozen=True)
-class InstalledClassSelfAttributes:
-    """The `self.<name>` attributes assigned inside one installed class."""
-
-    simple_name: str
-    line: int
-    end_line: int
-    names: frozenset[str]
+InstalledClassSelfAttributes = declare_record('InstalledClassSelfAttributes', [('simple_name', 'str'), ('line', 'int'), ('end_line', 'int'), ('names', 'frozenset[str]')])
 
 
 def _module_class_self_attributes(root: ast.AST) -> list[InstalledClassSelfAttributes]:
@@ -99,84 +89,32 @@ def _module_class_self_attributes(root: ast.AST) -> list[InstalledClassSelfAttri
     return _result
 
 
-class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttributes]):
-    """Disk-cached per-class `self.<name>` writes for an installed module."""
-
-    item_type = InstalledClassSelfAttributes
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[InstalledClassSelfAttributes]:
-        return _module_class_self_attributes(parsed_module.module)
+InstalledClassSelfAttributesFamily = declare_member('InstalledClassSelfAttributesFamily', (CollectedFamily[InstalledClassSelfAttributes],), item_type=InstalledClassSelfAttributes, collect=classmethod(lambda cls, parsed_module: _module_class_self_attributes(parsed_module.module)))
 
 
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
     """The attributes an installed class's methods assign on `self`, read from its source.
     A source that cannot be read or parsed contributes none: its other members still count."""
-
-    cached_items = InstalledModule.family_items(
-        declaration.module_name, InstalledClassSelfAttributesFamily
-    )
+    cached_items = InstalledModule.family_items(declaration.module_name, InstalledClassSelfAttributesFamily)
     if cached_items is not None:
         matched: InstalledClassSelfAttributes | None = None
         for item in cached_items:
             if item.simple_name == declaration.simple_name and item.line <= declaration.line <= item.end_line:
                 matched = item
-        if matched is not None:
-            return matched.names
-        return frozenset()
+        return matched.names if matched is not None else frozenset()
     try:
         module = _installed_module(declaration.file_path)
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
         return frozenset()
     finder = _ClassAtLine(declaration.simple_name, declaration.line)
     finder.visit(module)
-    writes = _self_attribute_writes(finder.found)
-    return frozenset(writes)
+    return frozenset(_self_attribute_writes(finder.found))
 
 
-@dataclass(frozen=True)
-class InstalledAncestry:
-    """An installed class's resolved ancestry: its qualified name and every
-    resolved ancestor's, with the member names they declare."""
-
-    qualified_names: frozenset[str]
-    member_names: frozenset[str]
-    proves_member_absence: ClassVar[bool] = True
-
-    def may_declare(self, member: str) -> bool:
-        """Whether this namespace has not proved `member` absent."""
-
-        return member in self.member_names
-
-    def self_attribute_contract(
-        self, dynamic_members: frozenset[str]
-    ) -> frozenset[str] | None:
-        """Known self attributes when the namespace proves no dynamic fallback."""
-
-        return None if self.member_names & dynamic_members else self.member_names
-
-    def dispatches(self, method_name: str) -> bool:
-        """Whether a framework root in this ancestry calls `method_name` by name."""
-
-        return any(
-            convention.dispatches(method_name)
-            and not convention.roots.isdisjoint(self.qualified_names)
-            for convention in NameDispatchConvention.conventions()
-        )
+InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'frozenset[str]'), ('member_names', 'frozenset[str]'), ('proves_member_absence', 'ClassVar[bool]', True)], namespace={'may_declare': lambda self, member: member in self.member_names, 'self_attribute_contract': lambda self, dynamic_members: None if self.member_names & dynamic_members else self.member_names, 'dispatches': lambda self, method_name: any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))})
 
 
-class PartialInstalledAncestry(InstalledAncestry):
-    """Stub or unread ancestry proves known members, not a complete namespace."""
-
-    proves_member_absence = False
-
-    def may_declare(self, member: str) -> bool:
-        return True
-
-    def self_attribute_contract(
-        self, dynamic_members: frozenset[str]
-    ) -> frozenset[str] | None:
-        return None
+PartialInstalledAncestry = declare_member('PartialInstalledAncestry', (InstalledAncestry,), proves_member_absence=False, may_declare=lambda self, member: True, self_attribute_contract=lambda self, dynamic_members: None)
 
 
 def installed_external_ancestry(
@@ -251,33 +189,14 @@ def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
         return False
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         try:
-            node = ast.parse(node.value, mode="eval").body
+            node = ast.parse(node.value, mode='eval').body
         except SyntaxError:
             return False
     if isinstance(node, ast.Subscript):
         base = node.value
-        base_name = (
-            base.id
-            if isinstance(base, ast.Name)
-            else base.attr
-            if isinstance(base, ast.Attribute)
-            else ""
-        )
-        if base_name in ("tuple", "Tuple"):
-            return (
-                isinstance(node.slice, ast.Tuple)
-                and len(node.slice.elts) == 2
-                and isinstance(node.slice.elts[1], ast.Constant)
-                and node.slice.elts[1].value is Ellipsis
-            )
-        return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
-    base_name = (
-        node.id
-        if isinstance(node, ast.Name)
-        else node.attr
-        if isinstance(node, ast.Attribute)
-        else ""
-    )
+        base_name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ''
+        return isinstance(node.slice, ast.Tuple) and len(node.slice.elts) == 2 and isinstance(node.slice.elts[1], ast.Constant) and (node.slice.elts[1].value is Ellipsis) if base_name in ('tuple', 'Tuple') else base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
+    base_name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ''
     return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
 
 

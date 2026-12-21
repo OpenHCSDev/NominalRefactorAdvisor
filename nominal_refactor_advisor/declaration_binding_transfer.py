@@ -6,25 +6,11 @@ import ast
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_tools import (
-    ModuleAnnotationEvaluationMode,
-    ParsedModule,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactNominalReference,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshot,
-)
-from nominal_refactor_advisor.codemod_module_declarations import (
-    SourceTopLevelDeclarationIndex,
-)
+from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
+from nominal_refactor_advisor.class_index import CompactNominalReference, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
+from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_module_move_reports import ModuleMoveObstacle
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleBindingResolutionPhase,
-    ModuleLexicalDependencyProjection,
-    ModuleNameReferenceSurface,
-    MovableDeclaration,
-)
+from nominal_refactor_advisor.declaration_dependencies import ModuleBindingResolutionPhase, ModuleLexicalDependencyProjection, ModuleNameReferenceSurface, MovableDeclaration
 
 
 @dataclass(frozen=True)
@@ -64,23 +50,11 @@ class DeclarationModuleBindingEnvironment:
         snapshots = self.binding_authority.snapshots_before(lines.values())
         return {phase: snapshots[line] for phase, line in lines.items()}
 
-    def reference_for(
-        self, surface: ModuleNameReferenceSurface
-    ) -> CompactNominalReference:
+    def reference_for(self, surface: ModuleNameReferenceSurface) -> CompactNominalReference:
         name = surface.required_reference.id
-        if (
-            name in self.declaration_index.declarations_by_name
-            and self.declaration_index.declaration_if_unambiguous(name) is None
-        ):
-            raise ValueError(
-                f"module dependency {name!r} has a rebound declaration; "
-                "binding authority requires declaration-position evidence"
-            )
-        phase = surface.use.binding_phase(
-            surface.binding_phase,
-            eager_annotations=self.annotation_mode.annotations_execute_at_declaration,
-        )
-        return self.snapshots[phase].reference_for((name,))
+        if name in self.declaration_index.declarations_by_name and self.declaration_index.declaration_if_unambiguous(name) is None:
+            raise ValueError(f'module dependency {name!r} has a rebound declaration; binding authority requires declaration-position evidence')
+        return self.snapshots[surface.use.binding_phase(surface.binding_phase, eager_annotations=self.annotation_mode.annotations_execute_at_declaration)].reference_for((name,))
 
 
 @dataclass(frozen=True)
@@ -104,19 +78,9 @@ class DeclarationModuleBindingTransfer:
         for surface in references.name_surfaces:
             self.require_reference_preserved(surface, surface)
 
-    def require_reference_preserved(
-        self,
-        source_surface: ModuleNameReferenceSurface,
-        destination_surface: ModuleNameReferenceSurface,
-    ) -> None:
+    def require_reference_preserved(self, source_surface: ModuleNameReferenceSurface, destination_surface: ModuleNameReferenceSurface) -> None:
         """Prove a reference across environments, including a change of phase."""
-
-        source = self.source.reference_for(source_surface)
-        destination = self.destination.reference_for(destination_surface)
-        if not source.shares_binding_with(destination):
-            raise ValueError(
-                f"module dependency {source_surface.reference.id!r} has no shared "
-                "binding authority at the source and destination"
-            )
+        if not self.source.reference_for(source_surface).shares_binding_with(self.destination.reference_for(destination_surface)):
+            raise ValueError(f'module dependency {source_surface.reference.id!r} has no shared binding authority at the source and destination')
 
 

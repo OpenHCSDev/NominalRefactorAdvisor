@@ -1,27 +1,14 @@
 """Typed collection normalization helpers."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 
-from collections.abc import (
-    Callable,
-    Iterable,
-    Iterator,
-    Sequence,
-)
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    Any,
-    Generic,
-    TypeVar,
-    cast,
-    overload,
-)
+from typing import Any, Generic, TypeVar, cast, overload
 
 ItemT = TypeVar("ItemT")
 ViewT = TypeVar("ViewT")
@@ -139,22 +126,10 @@ class SequenceViews(Generic[ItemT]):
     @staticmethod
     def of(sequence: Sequence[ItemT]) -> SequenceViews[ItemT]:
         """The boundary decoder: a deferred sequence's own views, else a fresh holder."""
-        if isinstance(sequence, DeferredBatchSequence):
-            return sequence.views
-        return SequenceViews(sequence)
+        return sequence.views if isinstance(sequence, DeferredBatchSequence) else SequenceViews(sequence)
 
 
-@dataclass(frozen=True)
-class IdentityHandleMultiplicityProjection(
-    Generic[IdentityHandleT, IdentityDeclarationT]
-):
-    """Unique declarations and repeated handles derived in one cardinality pass."""
-
-    unambiguous_declarations_by_handle: dict[
-        IdentityHandleT,
-        IdentityDeclarationT,
-    ]
-    ambiguous_handles: frozenset[IdentityHandleT]
+IdentityHandleMultiplicityProjection = declare_record('IdentityHandleMultiplicityProjection', [('unambiguous_declarations_by_handle', 'dict[IdentityHandleT, IdentityDeclarationT]'), ('ambiguous_handles', 'frozenset[IdentityHandleT]')], _bases=(Generic[IdentityHandleT, IdentityDeclarationT],))
 
 
 class UniqueIdentityIndexAuthority(
@@ -241,11 +216,5 @@ class UniqueIdentityIndexAuthority(
         )
 
 
-def sorted_tuple(
-    items: Iterable[ItemT],
-    *,
-    key: Callable[[ItemT], Any] | None = None,
-    reverse: bool = False,
-) -> tuple[ItemT, ...]:
-    ordered = sorted(items, key=key, reverse=reverse)
-    return tuple(ordered)
+def sorted_tuple(items: Iterable[ItemT], *, key: Callable[[ItemT], Any] | None=None, reverse: bool=False) -> tuple[ItemT, ...]:
+    return tuple(sorted(items, key=key, reverse=reverse))

@@ -6,6 +6,7 @@ structural observation projections.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import ABC, abstractmethod
@@ -15,22 +16,10 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Any, ClassVar, cast
 
-from nominal_refactor_advisor.constructor_algebra import (
-    ConstructorDerivedField,
-    ConstructorVariantCatalog,
-    ConstructorVariantSpec,
-)
+from nominal_refactor_advisor.constructor_algebra import ConstructorDerivedField, ConstructorVariantCatalog, ConstructorVariantSpec
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.export_tools import (
-    PublicExportPolicy,
-    derive_public_exports,
-)
-from nominal_refactor_advisor.observation_graph import (
-    ObservationKind,
-    StructuralExecutionLevel,
-    StructuralObservation,
-    StructuralObservationCarrier,
-)
+from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
+from nominal_refactor_advisor.observation_graph import ObservationKind, StructuralExecutionLevel, StructuralObservation, StructuralObservationCarrier
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.module_path_record import ModulePathRecord
@@ -224,146 +213,25 @@ class ClassNameNominalWitnessMixin(ABC):
     nominal_witness = AliasProperty[str]("class_name")
 
 
-@dataclass(frozen=True)
-class FieldObservation(
-    ExecutionLevelObservationMixin,
-    LinenoObservationMixin,
-    SymbolOwnerMixin,
-    ClassNameNominalWitnessMixin,
-    StructuralObservationTemplate,
-):
-    OBSERVATION_KIND = ObservationKind.FIELD
-    class_name: str
-    field_name: str
-    lineno: int
-    execution_level: StructuralExecutionLevel
-    origin_kind: FieldOriginKind
-    is_dataclass_family: bool
-    value_fingerprint: str | None = None
-    annotation_text: str | None = None
-    annotation_fingerprint: str | None = None
-
-    @property
-    def symbol(self) -> str:
-        return f"{self.class_name}.{self.field_name}"
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty("field_name")
-    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("field_name")
+FieldObservation = declare_record('FieldObservation', [('class_name', 'str'), ('field_name', 'str'), ('lineno', 'int'), ('execution_level', 'StructuralExecutionLevel'), ('origin_kind', 'FieldOriginKind'), ('is_dataclass_family', 'bool'), ('value_fingerprint', 'str | None', None), ('annotation_text', 'str | None', None), ('annotation_fingerprint', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name'))], _bases=(ExecutionLevelObservationMixin, LinenoObservationMixin, SymbolOwnerMixin, ClassNameNominalWitnessMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.FIELD, 'symbol': property(lambda self: f'{self.class_name}.{self.field_name}')})
 
 
-@dataclass(frozen=True)
-class LiteralDispatchObservation(
-    ExecutionLevelObservationMixin,
-    LineObservationMixin,
-    SymbolOwnerMixin,
-    DispatchAxisExpression,
-    StructuralObservationTemplate,
-):
-    OBSERVATION_KIND = ObservationKind.LITERAL_DISPATCH
-    line: int
-    symbol: str
-    axis_fingerprint: str
-    literal_cases: tuple[str, ...]
-    literal_kind: LiteralKind
-    execution_level: StructuralExecutionLevel
-    branch_lines: tuple[int, ...] = ()
-    scope_owner: str | None = None
-
-    @property
-    def nominal_witness(self) -> str:
-        return self.scope_owner or self.symbol
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty(
-        "dispatch_axis_expression"
-    )
-
-    @property
-    def fiber_key(self) -> str:
-        return f"{self.literal_kind}:{self.axis_fingerprint}"
+LiteralDispatchObservation = declare_record('LiteralDispatchObservation', [('line', 'int'), ('symbol', 'str'), ('axis_fingerprint', 'str'), ('literal_cases', 'tuple[str, ...]'), ('literal_kind', 'LiteralKind'), ('execution_level', 'StructuralExecutionLevel'), ('branch_lines', 'tuple[int, ...]', ()), ('scope_owner', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('dispatch_axis_expression'))], _bases=(ExecutionLevelObservationMixin, LineObservationMixin, SymbolOwnerMixin, DispatchAxisExpression, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.LITERAL_DISPATCH, 'nominal_witness': property(lambda self: self.scope_owner or self.symbol), 'fiber_key': property(lambda self: f'{self.literal_kind}:{self.axis_fingerprint}')})
 
 
-@dataclass(frozen=True)
-class SentinelTypeObservation(
-    StaticExecutionLevelMixin,
-    LineSymbolObservationMixin,
-    StructuralObservationTemplate,
-):
-    OBSERVATION_EXECUTION_LEVEL = StructuralExecutionLevel.MODULE_BODY
-    OBSERVATION_KIND = ObservationKind.SENTINEL_TYPE
-    line: int
-    symbol: str
-    sentinel_name: str
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty("sentinel_name")
-    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("sentinel_name")
+SentinelTypeObservation = declare_record('SentinelTypeObservation', [('line', 'int'), ('symbol', 'str'), ('sentinel_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name'))], _bases=(StaticExecutionLevelMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_EXECUTION_LEVEL': StructuralExecutionLevel.MODULE_BODY, 'OBSERVATION_KIND': ObservationKind.SENTINEL_TYPE})
 
 
-@dataclass(frozen=True)
-class DynamicMethodInjectionObservation(
-    FunctionBodyExecutionMixin,
-    LineSymbolObservationMixin,
-    StructuralObservationTemplate,
-):
-    OBSERVATION_KIND = ObservationKind.DYNAMIC_METHOD_INJECTION
-    line: int
-    symbol: str
-    mutator_name: str
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty("mutator_name")
-    fiber_key: ClassVar[AliasProperty[str]] = AliasProperty("mutator_name")
+DynamicMethodInjectionObservation = declare_record('DynamicMethodInjectionObservation', [('line', 'int'), ('symbol', 'str'), ('mutator_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name'))], _bases=(FunctionBodyExecutionMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.DYNAMIC_METHOD_INJECTION})
 
 
-@dataclass(frozen=True)
-class BuilderCallShape(FunctionBodyCallLikeShape):
-    OBSERVATION_KIND = ObservationKind.BUILDER_CALL
-    callee_name: str
-    field_names: tuple[str, ...]
-
-    @property
-    def symbol(self) -> str:
-        return f"{self.owner_prefix}:{self.callee_name}"
-
-    @property
-    def is_nominal_owner_projection(self) -> bool:
-        """Whether the nominal record already owns this projection site."""
-
-        return self.class_name == self.callee_name
-
-    observed_name: ClassVar[AliasProperty[str]] = AliasProperty("callee_name")
-
-    @property
-    def fiber_key(self) -> str:
-        return f"{self.callee_name}:{self.field_names}:{self.value_fingerprint}"
+BuilderCallShape = declare_record('BuilderCallShape', [('callee_name', 'str'), ('field_names', 'tuple[str, ...]'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('callee_name'))], _bases=(FunctionBodyCallLikeShape,), namespace={'OBSERVATION_KIND': ObservationKind.BUILDER_CALL, 'symbol': property(lambda self: f'{self.owner_prefix}:{self.callee_name}'), 'is_nominal_owner_projection': property(lambda self: self.class_name == self.callee_name), 'fiber_key': property(lambda self: f'{self.callee_name}:{self.field_names}:{self.value_fingerprint}')})
 
 
-@dataclass(frozen=True)
-class ModuleExpressionShape(LinenoSymbolObservationMixin):
-    """One maximal expression computed only from imported-module attributes."""
-
-    file_path: str
-    lineno: int
-    symbol: str
-    expression_key: str
-    expression_text: str
+ModuleExpressionShape = declare_record('ModuleExpressionShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('expression_key', 'str'), ('expression_text', 'str')], _bases=(LinenoSymbolObservationMixin,))
 
 
-@dataclass(frozen=True)
-class RestatingSite(LinenoSymbolObservationMixin):
-    """One place that writes a fact again.
-
-    `group` names what one finding covers inside `symbol` (the dispatch subject,
-    the receiver of a probe, the declared name); `detail` is what the site says.
-    """
-
-    file_path: str
-    lineno: int
-    symbol: str
-    group: str
-    detail: tuple[str, ...]
-
-    @property
-    def location(self) -> SourceLocation:
-        return SourceLocation(self.file_path, self.lineno, self.symbol)
+RestatingSite = declare_record('RestatingSite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('group', 'str'), ('detail', 'tuple[str, ...]')], _bases=(LinenoSymbolObservationMixin,), namespace={'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol))})
 
 
 class DetailNamedSite:
@@ -376,29 +244,10 @@ class DetailNamedSite:
         return self.detail[0]
 
 
-@dataclass(frozen=True)
-class SubjectReading:
-    """What a type test's subject is before the test: a value the code already
-    holds as itself, so dispatch on it would answer what the test asks."""
-
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The tested classes whose membership the test restates, given what the scan declares."""
-
-        return names
-
-    def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
-        """Preserve a specialized reading, or defer a single imported name to `DeclaredClassScope`."""
-
-        return self if alias_name is None else ImportedTypeAliasSubject(alias_name)
+SubjectReading = declare_record('SubjectReading', namespace={'restated': lambda self, names, scope: names, 'or_imported_alias': lambda self, alias_name: self if alias_name is None else ImportedTypeAliasSubject(alias_name)})
 
 
-@dataclass(frozen=True)
-class _NonRestatingSubject(SubjectReading):
-    """A type-test subject that selects no own-family behaviour and restates nothing."""
-
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        del names, scope
-        return ()
+_NonRestatingSubject = declare_record('_NonRestatingSubject', _bases=(SubjectReading,), namespace={'restated': lambda self, names, scope: ()})
 
 
 @dataclass(frozen=True)
@@ -506,7 +355,6 @@ class ForeignSubject(_NonRestatingSubject):
     """Annotations whose one type argument is the type of each element a `for` reads."""
 
     def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
-        del alias_name
         return self
 
     @staticmethod
@@ -535,31 +383,10 @@ class ForeignSubject(_NonRestatingSubject):
         return False
 
 
-@dataclass(frozen=True)
-class ForeignUnionSubject(ForeignSubject):
-    """A parameter declared as a union of `members`, each a resolved class name. When
-    one member is a class the scan does not declare (a builtin, a library type), the
-    value is foreign until the test decodes which member arrived, as an `object`
-    parameter is (BOUND-1): no family the scan owns holds `str` beside `Color`, so no
-    override could answer the test. A union of the scan's own classes is still held
-    as one of them, and the test restates the family."""
-
-    members: tuple[str, ...]
-
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        if scope.union_has_foreign_member(self.members):
-            return ()
-        return names
+ForeignUnionSubject = declare_record('ForeignUnionSubject', [('members', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: () if scope.union_has_foreign_member(self.members) else names})
 
 
-@dataclass(frozen=True)
-class ForeignObjectProducerSubject(ForeignUnionSubject):
-    """An object-typed method result whose receiver resolves to `members`.
-
-    A producer inside the scan leaves the ordinary family finding intact. A
-    resolved foreign receiver supplies raw input for this first admission test;
-    unresolved receivers and unverified free calls never construct this reading.
-    """
+ForeignObjectProducerSubject = declare_record('ForeignObjectProducerSubject', _bases=(ForeignUnionSubject,))
 
 
 @dataclass(frozen=True)
@@ -574,131 +401,25 @@ class ImportedTypeAliasSubject(ForeignSubject):
 
     def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
         expanded = scope.expanded_union_members(self.alias_name)
-        if expanded is not None and scope.union_has_foreign_member(expanded):
-            return ()
-        return names
+        return () if expanded is not None and scope.union_has_foreign_member(expanded) else names
 
 
-@dataclass(frozen=True)
-class DecodedOwnedClassSubject(ForeignSubject):
-    """A parameter decoded against a specific owned class set (`decoded`), while
-    tests against any other owned class (such as a subclass or sibling) still
-    restate the family."""
-
-    decoded: tuple[str, ...]
-
-    def restated(self, names: tuple[str, ...], scope: DeclaredClassScope) -> tuple[str, ...]:
-        del scope
-        return tuple(name for name in names if name not in self.decoded)
+DecodedOwnedClassSubject = declare_record('DecodedOwnedClassSubject', [('decoded', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: tuple((name for name in names if name not in self.decoded))})
 
 
-@dataclass(frozen=True)
-class BinaryOperandSubject(DecodedOwnedClassSubject):
-    """A method's other operand, annotated as its own class or one of its listed bases
-    (`Update.can_replace(self, message: Message)`). Like `__eq__`, the answer depends on
-    both objects, so no override of the receiver alone can answer which class the
-    operand is: the test of the receiver's own class or that base decodes the operand.
-    A test of any other class still restates the family."""
+BinaryOperandSubject = declare_record('BinaryOperandSubject', _bases=(DecodedOwnedClassSubject,))
 
 
-@dataclass(frozen=True)
-class OwnClassBoundaryCoercerSubject(DecodedOwnedClassSubject):
-    """A boundary parameter (`Any` or unannotated) of a class's own `@classmethod` or
-    `@staticmethod` tested with `isinstance(value, OwnClass)`. That idempotent guard
-    is semantically identical to `isinstance(value, cls)` and decodes only `OwnClass`;
-    testing a subclass or another owned class still restates the family."""
+OwnClassBoundaryCoercerSubject = declare_record('OwnClassBoundaryCoercerSubject', _bases=(DecodedOwnedClassSubject,))
 
 
-@dataclass(frozen=True)
-class TypeTestShape(RestatingSite):
-    """One `isinstance`/`issubclass` site or class pattern whose classes resolved.
-
-    `type_names` (the site's detail) are qualified class names, each reached
-    through an import, a module declaration or a builtin; `subject` (its group)
-    is the dump of the tested expression, so sites testing the same value can be
-    told from sites testing a part of it.
-    """
-
-    reading: SubjectReading = SubjectReading()
-    type_names = AliasProperty[tuple[str, ...]]("detail")
-    subject = AliasProperty[str]("group")
-
-    @property
-    def owners(self) -> frozenset[str]:
-        """The modules the tested classes are declared in."""
-
-        return frozenset(name.rpartition(".")[0] for name in self.type_names)
-
-    def declared_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The tested classes declared in the scan's modules: the syntax already
-        proves each is a class."""
-
-        return tuple(name for name in self.type_names if scope.declares_class(name))
-
-    def own_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The declared tested classes whose membership this test restates."""
-
-        return self.reading.restated(self.declared_type_names(scope), scope)
-
-    def spelled_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The tested classes this test reaches through their declared names: none,
-        unless the test compares a spelling (`DeclaredNameTestShape`)."""
-
-        return ()
-
-    def is_foreign_to(
-        self, scanned_module_names: Sequence[str] | DeclaredClassScope
-    ) -> bool:
-        """Whether no tested class is declared in the scan."""
-
-        scope = (
-            scanned_module_names
-            if isinstance(scanned_module_names, DeclaredClassScope)
-            else DeclaredClassScope(tuple(scanned_module_names))
-        )
-        return not self.declared_type_names(scope)
+TypeTestShape = declare_record('TypeTestShape', [('reading', 'SubjectReading', SubjectReading())], _bases=(RestatingSite,), namespace={'type_names': AliasProperty[tuple[str, ...]]('detail'), 'subject': AliasProperty[str]('group'), 'owners': property(lambda self: frozenset((name.rpartition('.')[0] for name in self.type_names))), 'declared_type_names': lambda self, scope: tuple((name for name in self.type_names if scope.declares_class(name))), 'own_type_names': lambda self, scope: self.reading.restated(self.declared_type_names(scope), scope), 'spelled_type_names': lambda self, scope: (), 'is_foreign_to': lambda self, scanned_module_names: not self.declared_type_names(scanned_module_names if isinstance(scanned_module_names, DeclaredClassScope) else DeclaredClassScope(tuple(scanned_module_names)))})
 
 
-@dataclass(frozen=True)
-class ClassIdentityTestShape(TypeTestShape):
-    """`x is C` or `x in (A, B)`: a type test only when each name is a family class.
-
-    The syntax does not prove the name is a class (`mode is DEFAULT_MODE` is not
-    a type test), and a class proves no type test either: identity on a class
-    that no scanned class extends and that extends no scanned class (a sentinel
-    such as `class MISSING: pass`) asks which object the value is, not which
-    family member. So a name counts only when the scan declares it as a class in
-    one of its own families (`DeclaredClassScope.family_class_symbols`), and a
-    foreign name is never proved one.
-    """
-
-    def declared_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        return tuple(
-            name for name in self.type_names if name in scope.family_class_symbols
-        )
-
-    def is_foreign_to(
-        self, scanned_module_names: Sequence[str] | DeclaredClassScope
-    ) -> bool:
-        return False
+ClassIdentityTestShape = declare_record('ClassIdentityTestShape', _bases=(TypeTestShape,), namespace={'declared_type_names': lambda self, scope: tuple((name for name in self.type_names if name in scope.family_class_symbols)), 'is_foreign_to': lambda self, scanned_module_names: False})
 
 
-@dataclass(frozen=True)
-class DeclaredNameTestShape(ClassIdentityTestShape):
-    """`x == C.declared_name` or `x in (A.declared_name, B.declared_name)`: a type
-    test spelled through the member's declared name.
-
-    The value carries which member it is as that member's spelling, so the
-    comparison re-derives at the consumer which class it stands for, exactly as
-    `x is C` does. Swapping the literal `"text"` for `C.declared_name` derives the
-    spelling from its owner but keeps the case decision at the consumer: the
-    member awareness is unchanged, only the literal is gone (BOUND-8). As with
-    identity, a name counts only when it is a class in one of the scan's own
-    families.
-    """
-
-    def spelled_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        return self.declared_type_names(scope)
+DeclaredNameTestShape = declare_record('DeclaredNameTestShape', _bases=(ClassIdentityTestShape,), namespace={'spelled_type_names': lambda self, scope: self.declared_type_names(scope)})
 
 
 @dataclass(frozen=True)
@@ -771,49 +492,21 @@ class DeclaredClassScope:
 
     def declares_class(self, name: str) -> bool:
         """Whether `name` names a class declared in the scan (excluding non-class
-        module constants such as stdlib AST tuple aliases and attribute chains on
-        non-class module bindings)."""
-
-        owner, _, short = name.rpartition(".")
+            module constants such as stdlib AST tuple aliases and attribute chains on
+            non-class module bindings)."""
+        owner, _, short = name.rpartition('.')
         if owner in self._module_name_set:
-            if not self.declared_class_symbols:
-                return True
-            if name in self.declared_class_symbols:
+            if not self.declared_class_symbols or name in self.declared_class_symbols:
                 return True
             expanded = self.expanded_union_members(name)
-            if expanded is not None:
-                return any(self.declares_class(member) for member in expanded)
-            return short in self._declared_class_simple_names
-        if owner in self._module_prefixes:
-            return (
-                not self.declared_class_symbols
-                or short in self._declared_class_simple_names
-            )
-        if self._inside_scanned_module(owner):
-            return (
-                not self.declared_class_symbols
-                or name in self.declared_class_symbols
-            )
-        return False
+            return any((self.declares_class(member) for member in expanded)) if expanded is not None else short in self._declared_class_simple_names
+        return not self.declared_class_symbols or short in self._declared_class_simple_names if owner in self._module_prefixes else not self.declared_class_symbols or name in self.declared_class_symbols if self._inside_scanned_module(owner) else False
 
 
-@dataclass(frozen=True)
-class TypeTestModule:
-    """One module's type tests, kept even when empty so a scan knows its modules.
-    Whether each tested class is declared in the scan is decided against the whole scan."""
-
-    module_name: str
-    sites: tuple[TypeTestShape, ...]
+TypeTestModule = declare_record('TypeTestModule', [('module_name', 'str'), ('sites', 'tuple[TypeTestShape, ...]')])
 
 
-@dataclass(frozen=True)
-class ForeignFamilySiteShape(LinenoSymbolObservationMixin):
-    """One site whose tested classes are exactly one declared family's members."""
-
-    file_path: str
-    lineno: int
-    symbol: str
-    family: str
+ForeignFamilySiteShape = declare_record('ForeignFamilySiteShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('family', 'str')], _bases=(LinenoSymbolObservationMixin,))
 
 
 @dataclass(frozen=True)
@@ -823,12 +516,7 @@ class StaticProjectionSiteShape(ForeignFamilySiteShape):
     projector: str
 
 
-@dataclass(frozen=True)
-class ForeignFamilySiteModule:
-    """One module's sites of one family-routing shape, kept even when empty."""
-
-    module_name: str
-    sites: tuple[ForeignFamilySiteShape, ...]
+ForeignFamilySiteModule = declare_record('ForeignFamilySiteModule', [('module_name', 'str'), ('sites', 'tuple[ForeignFamilySiteShape, ...]')])
 
 
 @dataclass(frozen=True)

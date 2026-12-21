@@ -1,6 +1,7 @@
 """Detect and repair omitted optional capability kwargs on class/static helpers."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -12,51 +13,21 @@ from typing import ClassVar, TypeAlias
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.sibling_override_block import (
-    NON_INSTANCE_METHOD_DECORATORS,
-)
+from nominal_refactor_advisor.refactors.sibling_override_block import NON_INSTANCE_METHOD_DECORATORS
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-@dataclass(frozen=True)
-class _OptionalKwargMethod:
-    """One `@classmethod`/`@staticmethod` declaring keyword-only `= None` capability params."""
-
-    owner_symbol: str
-    owner_file_path: str
-    owner_line: int
-    method_name: str
-    optional_kwonly_names: tuple[str, ...]
+_OptionalKwargMethod = declare_record('_OptionalKwargMethod', [('owner_symbol', 'str'), ('owner_file_path', 'str'), ('owner_line', 'int'), ('method_name', 'str'), ('optional_kwonly_names', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class OmittedOptionalArgSite:
-    """One call site omitting an optional capability kwarg already bound at the caller."""
-
-    caller_file_path: str
-    caller_symbol: str
-    caller_function: FunctionNode
-    call: ast.Call
-    call_line: int
-    callee: _OptionalKwargMethod
-    omitted_param: str
-    binding_source: str
+OmittedOptionalArgSite = declare_record('OmittedOptionalArgSite', [('caller_file_path', 'str'), ('caller_symbol', 'str'), ('caller_function', 'FunctionNode'), ('call', 'ast.Call'), ('call_line', 'int'), ('callee', '_OptionalKwargMethod'), ('omitted_param', 'str'), ('binding_source', 'str')])
 
 
 def _is_test_path(file_path: str) -> bool:
@@ -133,12 +104,10 @@ def _annotation_is_builtin_scalar(annotation: ast.expr) -> bool:
 
 def _is_eligible_kwarg(kwarg: ast.arg) -> bool:
     name = kwarg.arg
-    if name.startswith("_") or len(name) < 4:
+    if name.startswith('_') or len(name) < 4:
         return False
     annotations = declared_annotations(kwarg)
-    if annotations:
-        return not _annotation_is_builtin_scalar(annotations[0])
-    return name not in _GENERIC_SCALAR_PARAM_NAMES
+    return not _annotation_is_builtin_scalar(annotations[0]) if annotations else name not in _GENERIC_SCALAR_PARAM_NAMES
 
 
 def _optional_none_kwonly_names(function: FunctionNode) -> tuple[str, ...]:
@@ -274,31 +243,7 @@ class _EnclosingClass(ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class _NoEnclosingClass(_EnclosingClass):
-    """Module-level function with no enclosing class."""
-
-    def has_first_param(self, function: FunctionNode, param_name: str) -> bool:
-        del function, param_name
-        return False
-
-    def owned_self_attrs(
-        self,
-        catalog: OptionalKwargMethodCatalog,
-        class_index: CompactClassFamilyIndex,
-    ) -> frozenset[str]:
-        del catalog, class_index
-        return frozenset()
-
-    def resolve_self_or_cls_symbol(
-        self,
-        receiver: ast.expr,
-        *,
-        has_self: bool,
-        has_cls: bool,
-    ) -> str | None:
-        del receiver, has_self, has_cls
-        return None
+_NoEnclosingClass = declare_record('_NoEnclosingClass', _bases=(_EnclosingClass,), namespace={'has_first_param': lambda self, function, param_name: False, 'owned_self_attrs': lambda self, catalog, class_index: frozenset(), 'resolve_self_or_cls_symbol': lambda self, receiver, *, has_self, has_cls: None})
 
 
 @dataclass(frozen=True)
@@ -418,32 +363,15 @@ def _function_parameter_names(function: FunctionNode) -> frozenset[str]:
     )
 
 
-def _resolve_receiver_class(
-    receiver: ast.expr,
-    module_name: str,
-    enclosing_class: _EnclosingClass,
-    has_self: bool,
-    has_cls: bool,
-    class_index: CompactClassFamilyIndex,
-    class_resolver: CompactClassReferenceResolver,
-) -> str | None:
-    self_or_cls = enclosing_class.resolve_self_or_cls_symbol(
-        receiver,
-        has_self=has_self,
-        has_cls=has_cls,
-    )
+def _resolve_receiver_class(receiver: ast.expr, module_name: str, enclosing_class: _EnclosingClass, has_self: bool, has_cls: bool, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver) -> str | None:
+    self_or_cls = enclosing_class.resolve_self_or_cls_symbol(receiver, has_self=has_self, has_cls=has_cls)
     if self_or_cls is not None:
         return self_or_cls
     parts = _reference_parts(receiver)
     if parts is None:
         return None
-    resolved = class_resolver.symbol_for(
-        module_name=module_name,
-        reference_parts=parts,
-    )
-    if resolved is None or resolved not in class_index.classes_by_symbol:
-        return None
-    return resolved
+    resolved = class_resolver.symbol_for(module_name=module_name, reference_parts=parts)
+    return None if resolved is None or resolved not in class_index.classes_by_symbol else resolved
 
 
 def _none_narrowed_binding(test: ast.expr, *, on_true: bool) -> tuple[str | None, str | None]:
@@ -796,44 +724,28 @@ def find_omitted_optional_args_in_module(
     return sites
 
 
-def insert_keyword_argument(
-    geometry: SourceTextGeometry,
-    call: ast.Call,
-    param_name: str,
-    binding_source: str,
-) -> SourceTextSpanReplacement:
+def insert_keyword_argument(geometry: SourceTextGeometry, call: ast.Call, param_name: str, binding_source: str) -> SourceTextSpanReplacement:
     """`param_name=binding_source` appended to the call's arguments, laid out as they are:
     inline, or on its own line when the closing parenthesis stands on its own."""
-
     call_start, call_end = geometry.required_node_offsets(call)
     source = geometry.source
-    if call_end <= call_start or source[call_end - 1] != ")":
-        raise NeedsInput(
-            f"call at line {call.lineno} does not terminate at closing paren",
-            NeededInput.PROOF,
-        )
+    if call_end <= call_start or source[call_end - 1] != ')':
+        raise NeedsInput(f'call at line {call.lineno} does not terminate at closing paren', NeededInput.PROOF)
     close_offset = call_end - 1
-    kw_text = f"{param_name}={binding_source}"
+    kw_text = f'{param_name}={binding_source}'
 
     def inserted(offset: int, text: str) -> SourceTextSpanReplacement:
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=offset, end_offset=offset, replacement_source=text,
-        )
-
+        return SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=text)
     opening = geometry.call_argument_span(call).start_offset
-    last_nl = source.rfind("\n", opening, close_offset)
-    close_indent = source[last_nl + 1 : close_offset]
-    own_line = last_nl >= 0 and not close_indent.strip()
-    arg_indent = f"{close_indent}    "
+    last_nl = source.rfind('\n', opening, close_offset)
+    close_indent = source[last_nl + 1:close_offset]
+    own_line = last_nl >= 0 and (not close_indent.strip())
+    arg_indent = f'{close_indent}    '
     if not (call.args or call.keywords):
-        return inserted(last_nl + 1, f"{arg_indent}{kw_text},\n") if own_line else inserted(close_offset, kw_text)
-    last_end = max(geometry.required_node_offsets(node)[1] for node in (*call.args, *call.keywords))
-    trailing_comma = source[last_end:close_offset].lstrip().startswith(",")
-    if not own_line:
-        return inserted(close_offset, f" {kw_text}" if trailing_comma else f", {kw_text}")
-    if trailing_comma:
-        return inserted(last_nl + 1, f"{arg_indent}{kw_text},\n")
-    return inserted(last_end, f",\n{arg_indent}{kw_text}")
+        return inserted(last_nl + 1, f'{arg_indent}{kw_text},\n') if own_line else inserted(close_offset, kw_text)
+    last_end = max((geometry.required_node_offsets(node)[1] for node in (*call.args, *call.keywords)))
+    trailing_comma = source[last_end:close_offset].lstrip().startswith(',')
+    return inserted(close_offset, f' {kw_text}' if trailing_comma else f', {kw_text}') if not own_line else inserted(last_nl + 1, f'{arg_indent}{kw_text},\n') if trailing_comma else inserted(last_end, f',\n{arg_indent}{kw_text}')
 
 
 @dataclass(frozen=True)
@@ -844,60 +756,22 @@ class PassAvailableOptionalArgProof:
     replacement: SourceTextSpanReplacement
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        call_line: int,
-        param_name: str,
-    ) -> PassAvailableOptionalArgProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, call_line: int, param_name: str) -> PassAvailableOptionalArgProof:
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
         parsed = snapshot.parsed_module_for_source_path(file_path)
         class_index = snapshot.compact_class_index
-        class_resolver = CompactClassReferenceResolver.from_index(
-            snapshot.compact_class_projections,
-            class_index,
-        )
+        class_resolver = CompactClassReferenceResolver.from_index(snapshot.compact_class_projections, class_index)
         catalog = OptionalKwargMethodCatalog.from_modules(snapshot.parsed_modules)
-        matches = [
-            site
-            for site in find_omitted_optional_args_in_module(
-                parsed, catalog, class_index, class_resolver
-            )
-            if site.call_line == call_line
-            and site.omitted_param == param_name
-            and (
-                not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                or site.caller_function.lineno == target_node.lineno
-            )
-        ]
+        matches = [site for site in find_omitted_optional_args_in_module(parsed, catalog, class_index, class_resolver) if site.call_line == call_line and site.omitted_param == param_name and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.caller_function.lineno == target_node.lineno)]
         if len(matches) != 1:
-            raise NeedsInput(
-                f"expected one omitted optional arg `{param_name}` at "
-                f"{file_path}:{call_line}, found {len(matches)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'expected one omitted optional arg `{param_name}` at {file_path}:{call_line}, found {len(matches)}', NeededInput.PROOF)
         site = matches[0]
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-        replacement = insert_keyword_argument(
-            geometry, site.call, site.omitted_param, site.binding_source
-        )
-        return cls(site=site, replacement=replacement)
+        return cls(site=site, replacement=insert_keyword_argument(geometry, site.call, site.omitted_param, site.binding_source))
 
-    def render_edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
-        geometry = SourceTextGeometry(
-            snapshot.sources_by_file_path[self.site.caller_file_path]
-        )
-        return (
-            geometry.nominal_edit(
-                file_path=self.site.caller_file_path,
-                replacements=(self.replacement,),
-                rationale=rationale,
-            ),
-        )
+    def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.caller_file_path]).nominal_edit(file_path=self.site.caller_file_path, replacements=(self.replacement,), rationale=rationale),)
 
     def rationale(self) -> str:
         return (

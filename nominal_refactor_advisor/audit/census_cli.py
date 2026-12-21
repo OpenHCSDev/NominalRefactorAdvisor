@@ -9,6 +9,7 @@ Changes are measured per touched file as after minus before, so code moved betwe
 nets to zero and deleted code counts as negative. Run with the project's Python.
 """
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
 import json
@@ -26,22 +27,7 @@ from nominal_refactor_advisor.audit.measures import NodeCount
 from nominal_refactor_advisor.audit.measures import Tally
 
 
-@dataclass(frozen=True)
-class Scope:
-    census: CensusRun
-    root: str
-    rev: str
-    excluded: tuple[str, ...]
-
-    def includes(self, path: str) -> bool:
-        return not path.startswith(self.excluded)
-
-    def snapshot(self, rev: str) -> Census:
-        return Census.of(self.census.table, (self.census.measure(rev, p) for p in sorted(self.census.repo.python_paths(rev, self.root)) if self.includes(p)))
-
-    def changes_since(self, base: str) -> Census:
-        return Census.of(self.census.table, (c.delta(self.census, base, self.rev) for c in self.census.repo.python_changes(base, self.rev, self.root)
-                         if self.includes(c.path)))
+Scope = declare_record('Scope', [('census', 'CensusRun'), ('root', 'str'), ('rev', 'str'), ('excluded', 'tuple[str, ...]')], namespace={'includes': lambda self, path: not path.startswith(self.excluded), 'snapshot': lambda self, rev: Census.of(self.census.table, (self.census.measure(rev, p) for p in sorted(self.census.repo.python_paths(rev, self.root)) if self.includes(p))), 'changes_since': lambda self, base: Census.of(self.census.table, (c.delta(self.census, base, self.rev) for c in self.census.repo.python_changes(base, self.rev, self.root) if self.includes(c.path)))})
 
 
 class Report(DataclassJsonReport, ABC):
@@ -51,14 +37,7 @@ class Report(DataclassJsonReport, ABC):
     def render(self, top: int) -> str: ...
 
 
-@dataclass(frozen=True)
-class SnapshotReport(Report):
-    rev: str = json_report_field(included=False)
-    census: Census = json_report_field(field_name="snapshot")
-
-    def render(self, top: int) -> str:
-        return "\n\n".join(part for part in (f"snapshot at {self.rev}", DensityTable((("snapshot", self.census.tally),)).render(),
-                                             self.census.render_coverage(), self.census.render_top(top)) if part)
+SnapshotReport = declare_record('SnapshotReport', [('rev', 'str', json_report_field(included=False)), ('census', 'Census', json_report_field(field_name='snapshot'))], _bases=(Report,), namespace={'render': lambda self, top: '\n\n'.join((part for part in (f'snapshot at {self.rev}', DensityTable((('snapshot', self.census.tally),)).render(), self.census.render_coverage(), self.census.render_top(top)) if part))})
 
 
 @dataclass(frozen=True)
@@ -97,23 +76,10 @@ class Mode(Family, ABC, root=True, affix="Mode"):
     def report(self, scope: Scope) -> Report: ...
 
 
-@dataclass(frozen=True)
-class SnapshotMode(Mode):
-    option = ""
-    help = "the tree at --rev (the default)"
-
-    def report(self, scope: Scope) -> Report:
-        return SnapshotReport(scope.rev, scope.snapshot(scope.rev))
+SnapshotMode = declare_record('SnapshotMode', _bases=(Mode,), namespace={'option': '', 'help': 'the tree at --rev (the default)', 'report': lambda self, scope: SnapshotReport(scope.rev, scope.snapshot(scope.rev))})
 
 
-@dataclass(frozen=True)
-class ChangeMode(Mode):
-    base: str
-    option = "--base"
-    help = "measure what changed between this revision and --rev"
-
-    def report(self, scope: Scope) -> Report:
-        return ChangeReport(self.base, scope.rev, scope.changes_since(self.base))
+ChangeMode = declare_record('ChangeMode', [('base', 'str')], _bases=(Mode,), namespace={'option': '--base', 'help': 'measure what changed between this revision and --rev', 'report': lambda self, scope: ChangeReport(self.base, scope.rev, scope.changes_since(self.base))})
 
 
 @dataclass(frozen=True)
@@ -163,6 +129,4 @@ if __name__ == "__main__":
 
 
 def count_table_render(label: str, tally: Tally) -> str:
-    rows = [f"  {measure.family_name:<24}{tally[measure]:>+8}" for measure in NodeCount.members()]
-    return "\n".join([f"change in counts ({label}): read these first when code was deleted as well as added",
-                      *rows, f"  {'code lines':<24}{tally.code_lines:>+8}"])
+    return '\n'.join([f'change in counts ({label}): read these first when code was deleted as well as added', *[f'  {measure.family_name:<24}{tally[measure]:>+8}' for measure in NodeCount.members()], f"  {'code lines':<24}{tally.code_lines:>+8}"])

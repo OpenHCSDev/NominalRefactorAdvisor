@@ -33,6 +33,7 @@ close. Closing a cycle is a guard.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import keyword
 import math
@@ -48,30 +49,10 @@ from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.class_index import CompactIndexedClass, DataclassFrozenness
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord,
-    json_report_field,
-    json_report_property,
-)
-from nominal_refactor_advisor.receipts import (
-    KeywordCuredReceipt,
-    Receipt,
-    ReceiptKind,
-    ReorderingReceipt,
-    ScoredByReceipts,
-)
-from nominal_refactor_advisor.models import (
-    BasePickExtensions,
-    ConsumerMethodPick,
-    DeclaredBasePick,
-    DeclaredBasePickMetrics,
-    DefaultSynthesizedBasePick,
-    ProductAxisPick,
-)
-from nominal_refactor_advisor.fresh_names import (
-    has_numbered_declaration_suffix,
-    reserve_fresh_declaration_name,
-)
+from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_field, json_report_property
+from nominal_refactor_advisor.receipts import KeywordCuredReceipt, Receipt, ReceiptKind, ReorderingReceipt, ScoredByReceipts
+from nominal_refactor_advisor.models import BasePickExtensions, ConsumerMethodPick, DeclaredBasePick, DeclaredBasePickMetrics, DefaultSynthesizedBasePick, ProductAxisPick
+from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix, reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -83,44 +64,7 @@ must reach this weight (one method, a valued declaration and an annotation, or
 three annotations). A lone shared field is not reported at all."""
 
 
-class OwnerReceiptKind(ReceiptKind):
-    """One kind of fact about a candidate owner, with its log-odds weight per unit."""
-
-    HOLDS_DECLARATION = "holds_declaration", 0.5, False
-    ANCESTOR_OF_BOTH = "ancestor_of_both", 1.0, False
-    SERVES_CONSUMER = "serves_consumer", 0.25, False
-    ALREADY_IMPORTED = "already_imported", 0.5, False
-    IMPORT_ADDED = "import_added", -0.25, False
-    OTHER_DESCENDANT = "other_descendant", -0.25, False
-    ALSO_RESTATED_BY = "also_restated_by", 0.5, False
-    NEW_CLASS = "new_class", -0.5, False
-    BRINGS_DECLARATIONS = "brings_declarations", -0.25, False
-    CYCLE_CREATED = "cycle_created", 0.0, True, NeededInput.SOURCE_CHANGE
-    EXTERNAL_DEPENDENCY_ADDED = "external_dependency_added", 0.0, True, NeededInput.SOURCE_CHANGE
-    CROSS_PACKAGE_EDGE_ADDED = "cross_package_edge_added", 0.0, True, NeededInput.OWNER_PICK
-    PLACED_BELOW = "placed_below", -0.25, False
-    CONSTRUCTION_CHANGED = "construction_changed", 0.0, True, NeededInput.SOURCE_CHANGE
-    FIELD_ORDER_CHANGED = "field_order_changed", 0.0, True, NeededInput.SOURCE_CHANGE
-    FIELD_ORDER_READ = "field_order_read", 0.0, True, NeededInput.SOURCE_CHANGE
-    KEYWORD_ONLY_COMPOSITION = "keyword_only_composition", -0.25, False
-    POSITIONAL_CONSTRUCTION = "positional_construction", 0.0, True, NeededInput.SOURCE_CHANGE
-    BASE_SERVES_OTHERS = "base_serves_others", 0.0, True, NeededInput.OWNER_PICK
-    OWNER_NOT_CONTAINED = "owner_not_contained", 0.0, True, NeededInput.OWNER_PICK
-    DIFFERENT_CONSTRUCTION = "different_construction", 0.0, True, NeededInput.SOURCE_CHANGE
-    CONFLICTING_DECLARATION = "conflicting_declaration", 0.0, True, NeededInput.SOURCE_CHANGE
-    COPIED_FROM = "copied_from", 0.0, True, NeededInput.OPERATION
-    COPIED_HERE_ONLY = "copied_here_only", -0.25, False
-    BUILT_WITHOUT_SOURCE = "built_without_source", 0.0, True, NeededInput.SOURCE_CHANGE
-    COPIES_ONE_VALUE = "copies_one_value", 1.0, False
-    SERVES_CALL_SITES = "serves_call_sites", 0.5, False
-    NO_EXACT_SUBSTITUTION = "no_exact_substitution", 0.0, True, NeededInput.PROOF
-    OWNED_BY_EXISTING_CLASSES = "owned_by_existing_classes", 0.0, True, NeededInput.OWNER_PICK
-    PLAYS_SAME_ROLE = "plays_same_role", 1.0, False
-    INHERITED_SHARE = "inherited_share", 0.0, True, NeededInput.OPERATION
-    HOISTS_INHERITED = "hoists_inherited", -0.25, False
-    ALSO_DECLARED_BY = "also_declared_by", -0.5, False
-    FROZEN_DIFFERS = "frozen_differs", 0.0, True, NeededInput.SOURCE_CHANGE
-    KEEPS_OWN_DECLARATION = "keeps_own_declaration", 0.0, False
+OwnerReceiptKind = declare_member('OwnerReceiptKind', (ReceiptKind,), HOLDS_DECLARATION=('holds_declaration', 0.5, False), ANCESTOR_OF_BOTH=('ancestor_of_both', 1.0, False), SERVES_CONSUMER=('serves_consumer', 0.25, False), ALREADY_IMPORTED=('already_imported', 0.5, False), IMPORT_ADDED=('import_added', -0.25, False), OTHER_DESCENDANT=('other_descendant', -0.25, False), ALSO_RESTATED_BY=('also_restated_by', 0.5, False), NEW_CLASS=('new_class', -0.5, False), BRINGS_DECLARATIONS=('brings_declarations', -0.25, False), CYCLE_CREATED=('cycle_created', 0.0, True, NeededInput.SOURCE_CHANGE), EXTERNAL_DEPENDENCY_ADDED=('external_dependency_added', 0.0, True, NeededInput.SOURCE_CHANGE), CROSS_PACKAGE_EDGE_ADDED=('cross_package_edge_added', 0.0, True, NeededInput.OWNER_PICK), PLACED_BELOW=('placed_below', -0.25, False), CONSTRUCTION_CHANGED=('construction_changed', 0.0, True, NeededInput.SOURCE_CHANGE), FIELD_ORDER_CHANGED=('field_order_changed', 0.0, True, NeededInput.SOURCE_CHANGE), FIELD_ORDER_READ=('field_order_read', 0.0, True, NeededInput.SOURCE_CHANGE), KEYWORD_ONLY_COMPOSITION=('keyword_only_composition', -0.25, False), POSITIONAL_CONSTRUCTION=('positional_construction', 0.0, True, NeededInput.SOURCE_CHANGE), BASE_SERVES_OTHERS=('base_serves_others', 0.0, True, NeededInput.OWNER_PICK), OWNER_NOT_CONTAINED=('owner_not_contained', 0.0, True, NeededInput.OWNER_PICK), DIFFERENT_CONSTRUCTION=('different_construction', 0.0, True, NeededInput.SOURCE_CHANGE), CONFLICTING_DECLARATION=('conflicting_declaration', 0.0, True, NeededInput.SOURCE_CHANGE), COPIED_FROM=('copied_from', 0.0, True, NeededInput.OPERATION), COPIED_HERE_ONLY=('copied_here_only', -0.25, False), BUILT_WITHOUT_SOURCE=('built_without_source', 0.0, True, NeededInput.SOURCE_CHANGE), COPIES_ONE_VALUE=('copies_one_value', 1.0, False), SERVES_CALL_SITES=('serves_call_sites', 0.5, False), NO_EXACT_SUBSTITUTION=('no_exact_substitution', 0.0, True, NeededInput.PROOF), OWNED_BY_EXISTING_CLASSES=('owned_by_existing_classes', 0.0, True, NeededInput.OWNER_PICK), PLAYS_SAME_ROLE=('plays_same_role', 1.0, False), INHERITED_SHARE=('inherited_share', 0.0, True, NeededInput.OPERATION), HOISTS_INHERITED=('hoists_inherited', -0.25, False), ALSO_DECLARED_BY=('also_declared_by', -0.5, False), FROZEN_DIFFERS=('frozen_differs', 0.0, True, NeededInput.SOURCE_CHANGE), KEEPS_OWN_DECLARATION=('keeps_own_declaration', 0.0, False))
 
 
 SERVED_CONSUMER_CAP = 4
@@ -128,13 +72,7 @@ SERVED_CONSUMER_CAP = 4
 candidate's score."""
 
 
-@dataclass(frozen=True)
-class OwnerCost(SemanticRecord):
-    """What choosing the candidate does to the source."""
-
-    statements_rewritten: int
-    imports_added: int
-    cycles_created: int
+OwnerCost = declare_record('OwnerCost', [('statements_rewritten', 'int'), ('imports_added', 'int'), ('cycles_created', 'int')], _bases=(SemanticRecord,))
 
 
 def _pascal_name(raw: str, fallback: str = "Shared") -> str:
@@ -226,16 +164,7 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord):
 
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         """Synthesize a deterministic valid OwnerPick choosing this candidate."""
-
-        del used_names
-        because = (
-            self.receipts[0].kind.value if self.receipts else OwnerReceiptKind.HOLDS_DECLARATION.value
-        )
-        return OwnerPick(
-            finding=finding_id,
-            owner=self.candidate_id,
-            because=because,
-        )
+        return OwnerPick(finding=finding_id, owner=self.candidate_id, because=self.receipts[0].kind.value if self.receipts else OwnerReceiptKind.HOLDS_DECLARATION.value)
 
     @staticmethod
     def ranked_text(candidates: Iterable[OwnerCandidate]) -> str:
@@ -251,23 +180,7 @@ class OwnerCandidate(ScoredByReceipts, SemanticRecord):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class BlockOwnerCandidate(OwnerCandidate):
-    """A place for a block of class-body declarations several classes restate."""
-
-    composers: tuple[str, ...]
-    """The classes that would compose this owner: the two, and every other class
-    that restates the whole block. A pick covers every verdict among them."""
-    block: tuple[str, ...]
-    """The block's declaration names."""
-
-    keeps_both_copies: ClassVar[bool] = True
-    """Whether both classes keep their own values of the block afterwards: true
-    for every owner the two compose, false for an owner that removes a copy."""
-
-    def with_kept_copy_refusal(self, refusal):
-        """Attach a kept-copy refusal receipt when this candidate keeps both copies."""
-        return replace(self, receipts=(*self.receipts, refusal))
+BlockOwnerCandidate = declare_record('BlockOwnerCandidate', [('composers', 'tuple[str, ...]'), ('block', 'tuple[str, ...]'), ('keeps_both_copies', 'ClassVar[bool]', True)], _bases=(OwnerCandidate,), kw_only=True, namespace={'with_kept_copy_refusal': lambda self, refusal: replace(self, receipts=(*self.receipts, refusal))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -284,78 +197,22 @@ class SymbolOwnerCandidateABC(OwnerCandidate):
         return (self.symbol,)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ScannedClassOwner(SymbolOwnerCandidateABC, BlockOwnerCandidate):
-    """An owner that is one scanned class, named by its symbol."""
-
-    symbol: str = ""
+ScannedClassOwner = declare_record('ScannedClassOwner', [('symbol', 'str', '')], _bases=(SymbolOwnerCandidateABC, BlockOwnerCandidate), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SharedBaseOwner(ScannedClassOwner):
-    """A scanned base both classes already descend from."""
-
-    def describe(self) -> str:
-        return f"shared base `{self.symbol}`"
+SharedBaseOwner = declare_record('SharedBaseOwner', _bases=(ScannedClassOwner,), kw_only=True, namespace={'describe': lambda self: f'shared base `{self.symbol}`'})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExistingClassOwner(ScannedClassOwner):
-    """A scanned class outside both families that already declares part of the block."""
-
-    held: tuple[str, ...] = ()
-    """The block names it already declares identically."""
-
-    def describe(self) -> str:
-        return f"existing class `{self.symbol}`"
-
-    def _auto_pick_priority(self) -> int:
-        return 1 + int(set(self.block).issubset(self.held))
+ExistingClassOwner = declare_record('ExistingClassOwner', [('held', 'tuple[str, ...]', ())], _bases=(ScannedClassOwner,), kw_only=True, namespace={'describe': lambda self: f'existing class `{self.symbol}`', '_auto_pick_priority': lambda self: 1 + int(set(self.block).issubset(self.held))})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ComposeExistingOwner(BlockOwnerCandidate):
-    """Scanned classes, each composed by others, whose own declarations cover the block.
-
-    Both classes compose all of them and delete their copies; nothing is added
-    to the owners.
-    """
-
-    symbols: tuple[str, ...] = ()
-    """The owners in base order: the composers' leading fields come from the last."""
-
-    subject = AliasProperty[tuple[str, ...]]('symbols')
-
-    def describe(self) -> str:
-        return "existing classes " + " + ".join(f"`{symbol}`" for symbol in self.symbols)
-
-    def _auto_pick_priority(self) -> int:
-        return 1
+ComposeExistingOwner = declare_record('ComposeExistingOwner', [('symbols', 'tuple[str, ...]', ())], _bases=(BlockOwnerCandidate,), kw_only=True, namespace={'subject': AliasProperty[tuple[str, ...]]('symbols'), 'describe': lambda self: 'existing classes ' + ' + '.join((f'`{symbol}`' for symbol in self.symbols)), '_auto_pick_priority': lambda self: 1})
 
 
-@dataclass(frozen=True, kw_only=True)
-class CopySourceOwner(BlockOwnerCandidate):
-    """An owner for a class that copies the block off one value of another: the
-    copy goes, so only the source keeps the block."""
-
-    symbol: str = ""
-    """The class whose values the copying class copied."""
-    keeps_both_copies: ClassVar[bool] = False
-
-    subject = AliasProperty[tuple[str, ...]]('composers')
-
-    def with_kept_copy_refusal(self, refusal):
-        return self
+CopySourceOwner = declare_record('CopySourceOwner', [('symbol', 'str', ''), ('keeps_both_copies', 'ClassVar[bool]', False)], _bases=(BlockOwnerCandidate,), kw_only=True, namespace={'subject': AliasProperty[tuple[str, ...]]('composers'), 'with_kept_copy_refusal': lambda self, refusal: self})
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeleteAndRedirectOwner(CopySourceOwner):
-    """The copying class is deleted and its uses read the class it copies from:
-    its declarations are a subset of the source's, so every read finds a field."""
-
-    def describe(self) -> str:
-        copier = ", ".join(f"`{name}`" for name in self.composers)
-        return f"delete {copier} and use `{self.symbol}`"
+DeleteAndRedirectOwner = declare_record('DeleteAndRedirectOwner', _bases=(CopySourceOwner,), kw_only=True, namespace={'describe': lambda self: f"delete {', '.join((f'`{name}`' for name in self.composers))} and use `{self.symbol}`"})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -364,20 +221,15 @@ class HoldSourceOwner(CopySourceOwner):
     block; its readers reach the block through it."""
 
     def describe(self) -> str:
-        copier = ", ".join(f"`{name}`" for name in self.composers)
-        return f"{copier} holds a `{self.symbol}` instead of the copy"
+        return f"{', '.join((f'`{name}`' for name in self.composers))} holds a `{self.symbol}` instead of the copy"
 
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         base = super().default_pick(finding_id, used_names)
         if base is None:
             return None
-        short = self.symbol.rpartition(".")[2]
-        field_name = reserve_fresh_declaration_name(
-            _snake_name(short, "carrier"), used_names
-        )
-        if field_name is None:
-            return None
-        return replace(base, name=field_name)
+        short = self.symbol.rpartition('.')[2]
+        field_name = reserve_fresh_declaration_name(_snake_name(short, 'carrier'), used_names)
+        return None if field_name is None else replace(base, name=field_name)
 
 
 _PLACEHOLDER_MIXIN_DOCSTRING_RE = re.compile(
@@ -387,9 +239,7 @@ _PLACEHOLDER_MIXIN_DOCSTRING_RE = re.compile(
 
 
 def _concatenated_block_mixin_name(block: tuple[str, ...]) -> str | None:
-    if len(block) < 2:
-        return None
-    return f"{_pascal_name('_'.join(block[:2]), 'Shared')}Mixin"
+    return None if len(block) < 2 else f"{_pascal_name('_'.join(block[:2]), 'Shared')}Mixin"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -442,7 +292,6 @@ class NewMixinOwner(BlockOwnerCandidate):
 
     def default_pick(self, finding_id: str, used_names: set[str]) -> OwnerPick | None:
         """New mixins never auto-synthesize attribute-concatenated names; require an explicit pick."""
-        del finding_id, used_names
         return None
 
     @classmethod
@@ -451,19 +300,7 @@ class NewMixinOwner(BlockOwnerCandidate):
         return f'a new class in `{module_name}`'
 
 
-@dataclass(frozen=True, kw_only=True)
-class NewModuleMixinOwner(NewMixinOwner):
-    """A mixin NRA would create in a new module of package `module_name`, named
-    for the mixin: no module every composer imports avoids an import cycle."""
-
-    uses_existing_module: ClassVar[bool] = False
-
-    def describe(self) -> str:
-        return f"new mixin in a new module of `{self.module_name}`"
-
-    @classmethod
-    def declaration_location_phrase(cls, module_name):
-        return f'a new class in a new module of `{module_name}`'
+NewModuleMixinOwner = declare_record('NewModuleMixinOwner', [('uses_existing_module', 'ClassVar[bool]', False)], _bases=(NewMixinOwner,), kw_only=True, namespace={'describe': lambda self: f'new mixin in a new module of `{self.module_name}`', 'declaration_location_phrase': classmethod(lambda cls, module_name: f'a new class in a new module of `{module_name}`')})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -519,13 +356,7 @@ class HoistingMixinOwner(NewMixinOwner):
         )
 
 
-@dataclass(frozen=True)
-class OwnerPickOutcome(SemanticRecord):
-    """What became of one extract-mixin or roster finding under the picks."""
-
-    finding: str
-    outcome: str
-    detail: str
+OwnerPickOutcome = declare_record('OwnerPickOutcome', [('finding', 'str'), ('outcome', 'str'), ('detail', 'str')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -660,39 +491,13 @@ class OwnerPickResolution(ABC):
         return ()
 
 
-@dataclass(frozen=True)
-class DeclinedPick(OwnerPickResolution):
-    """A pick with no owner: the picker declines the finding."""
-
-    because: str
-
-    def outcome(self, finding: str) -> OwnerPickOutcome:
-        return OwnerPickOutcome(finding, "declined", self.because)
+DeclinedPick = declare_record('DeclinedPick', [('because', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'declined', self.because)})
 
 
-@dataclass(frozen=True)
-class RejectedPick(OwnerPickResolution):
-    """A pick naming no candidate, one that needs more input, or one it cannot cite."""
-
-    reason: str
-
-    def outcome(self, finding: str) -> OwnerPickOutcome:
-        return OwnerPickOutcome(finding, "rejected", self.reason)
+RejectedPick = declare_record('RejectedPick', [('reason', 'str')], _bases=(OwnerPickResolution,), namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'rejected', self.reason)})
 
 
-@dataclass(frozen=True, kw_only=True)
-class PickedOwner(OwnerPick, OwnerPickResolution):
-    """A valid pick, holding the candidate it chose."""
-
-    candidate: OwnerCandidate = json_report_field(included=False)
-
-    def outcome(self, finding: str) -> OwnerPickOutcome:
-        return OwnerPickOutcome(
-            finding, "picked", f"{self.owner} because {self.because}"
-        )
-
-    def picked(self) -> tuple[PickedOwner, ...]:
-        return (self,)
+PickedOwner = declare_record('PickedOwner', [('candidate', 'OwnerCandidate', json_report_field(included=False))], _bases=(OwnerPick, OwnerPickResolution), kw_only=True, namespace={'outcome': lambda self, finding: OwnerPickOutcome(finding, 'picked', f'{self.owner} because {self.because}'), 'picked': lambda self: (self,)})
 
 
 @dataclass(frozen=True)
@@ -761,11 +566,7 @@ class ModuleImportGraph:
 
     def introduced_external_roots(self, importer: str, imported: str) -> tuple[str, ...]:
         """Sorted third-party roots that making `importer` import `imported` would add."""
-
-        if importer == imported or self.reaches(importer, imported):
-            return ()
-        extra = self.transitive_external_roots(imported) - self.transitive_external_roots(importer)
-        return tuple(sorted(extra))
+        return () if importer == imported or self.reaches(importer, imported) else tuple(sorted(self.transitive_external_roots(imported) - self.transitive_external_roots(importer)))
 
     def imports_directly(self, importer: str, imported: str) -> bool:
         return importer == imported or imported in self.imports.get(importer, ())
@@ -827,20 +628,15 @@ class ModuleImportGraph:
     def package_layer(self, module: str) -> str | None:
         """Top-level architectural package containing `module`, or `None` for bare modules.
 
-        For a nested package hierarchy (`pkg.subpkg.mod`), returns the top-level
-        subpackage `pkg.subpkg` when `pkg.subpkg` is a scanned package; for a
-        direct submodule (`pkg.mod`), returns `pkg` when `pkg` is a scanned package.
-        """
-
-        parts = module.split(".")
+            For a nested package hierarchy (`pkg.subpkg.mod`), returns the top-level
+            subpackage `pkg.subpkg` when `pkg.subpkg` is a scanned package; for a
+            direct submodule (`pkg.mod`), returns `pkg` when `pkg` is a scanned package.
+            """
+        parts = module.split('.')
         if len(parts) < 2:
             return None
-        subpkg = f"{parts[0]}.{parts[1]}"
-        if subpkg in self.package_modules:
-            return subpkg
-        if parts[0] in self.package_modules:
-            return parts[0]
-        return None
+        subpkg = f'{parts[0]}.{parts[1]}'
+        return subpkg if subpkg in self.package_modules else parts[0] if parts[0] in self.package_modules else None
 
     @cached_property
     def existing_package_edges(self) -> frozenset[tuple[str, str]]:
@@ -857,21 +653,14 @@ class ModuleImportGraph:
                     edges.add((src, dst))
         return frozenset(edges)
 
-    def introduced_package_edge(
-        self, importer: str, imported: str
-    ) -> tuple[str, str] | None:
+    def introduced_package_edge(self, importer: str, imported: str) -> tuple[str, str] | None:
         """Return `(src_pkg, dst_pkg)` if making `importer` import `imported` would
-        introduce a brand-new dependency edge between two packages that had none."""
-
+            introduce a brand-new dependency edge between two packages that had none."""
         if importer == imported or self.reaches(importer, imported):
             return None
         src = self.package_layer(importer)
         dst = self.package_layer(imported)
-        if src is None or dst is None or src == dst:
-            return None
-        if (src, dst) in self.existing_package_edges:
-            return None
-        return (src, dst)
+        return None if src is None or dst is None or src == dst or ((src, dst) in self.existing_package_edges) else (src, dst)
 
     def shared_lower_module(
         self,
@@ -986,13 +775,7 @@ class ModuleImportGraph:
         )
 
 
-@dataclass(frozen=True)
-class LowerHome:
-    """Where a moved declaration goes to avoid a cycle, and whether that module
-    evaluates annotations as its source module does."""
-
-    module: str
-    keeps_annotation_mode: bool
+LowerHome = declare_record('LowerHome', [('module', 'str'), ('keeps_annotation_mode', 'bool')])
 
 def common_package(modules: Iterable[str]) -> str:
     """The deepest package that holds every one of `modules`; empty when they
@@ -1020,33 +803,10 @@ class BaseRegimeCompatibility(ABC):
         raise NotImplementedError
 
 
-class CompatibleBaseRegime(BaseRegimeCompatibility):
-    """Both classes inhabit compatible Python base-class regimes."""
-
-    def with_owner_receipt(
-        self, receipts: tuple[Receipt, ...]
-    ) -> tuple[Receipt, ...]:
-        return receipts
+CompatibleBaseRegime = declare_member('CompatibleBaseRegime', (BaseRegimeCompatibility,), with_owner_receipt=lambda self, receipts: receipts)
 
 
-@dataclass(frozen=True)
-class IncompatibleBaseRegime(BaseRegimeCompatibility):
-    """Python forbids mixing these classes in one MRO (e.g. TypedDict/NamedTuple vs regular/dataclass)."""
-
-    detail: str
-    locations: tuple[SourceLocation, ...]
-
-    def with_owner_receipt(
-        self, receipts: tuple[Receipt, ...]
-    ) -> tuple[Receipt, ...]:
-        return (
-            *receipts,
-            Receipt(
-                OwnerReceiptKind.DIFFERENT_CONSTRUCTION,
-                f"Python forbids sharing a base class across base-class regimes ({self.detail})",
-                self.locations,
-            ),
-        )
+IncompatibleBaseRegime = declare_record('IncompatibleBaseRegime', [('detail', 'str'), ('locations', 'tuple[SourceLocation, ...]')], _bases=(BaseRegimeCompatibility,), namespace={'with_owner_receipt': lambda self, receipts: (*receipts, Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'Python forbids sharing a base class across base-class regimes ({self.detail})', self.locations))})
 
 
 COMPATIBLE_BASE_REGIME = CompatibleBaseRegime()
@@ -1526,20 +1286,13 @@ class BlockOwnerQuestion:
     def _base_order(self, symbols: Sequence[str]) -> tuple[str, ...]:
         """Bases whose dataclass collection yields the block in `first`'s order.
 
-        Collection walks the MRO in reverse, so the base holding the first
-        leading field goes last.
-        """
-
+            Collection walks the MRO in reverse, so the base holding the first
+            leading field goes last.
+            """
         fields = tuple(self.first.own_dataclass_field_names or ())
 
         def leading(symbol: str) -> int:
-            positions = [
-                fields.index(name)
-                for name in self.block
-                if name in fields and symbol in self.own_holders_of(name)
-            ]
-            return min(positions, default=len(fields))
-
+            return min([fields.index(name) for name in self.block if name in fields and symbol in self.own_holders_of(name)], default=len(fields))
         return tuple(sorted(symbols, key=lambda symbol: (-leading(symbol), symbol)))
 
     def _covering_candidate(
@@ -1795,31 +1548,12 @@ class BlockOwnerQuestion:
 
     def refusals_of_new_mixin(self, module_name: str) -> tuple[Receipt, ...]:
         """What refuses a new mixin of this block in `module_name`."""
-
         candidates = self.candidates()
-        matching = tuple(
-            candidate
-            for candidate in candidates
-            if type(candidate) is NewMixinOwner and candidate.module_name == module_name
-        )
+        matching = tuple((candidate for candidate in candidates if type(candidate) is NewMixinOwner and candidate.module_name == module_name))
         if matching:
-            return tuple(
-                receipt
-                for candidate in matching
-                for receipt in candidate.refusals
-            )
-        new_mixins = tuple(
-            candidate for candidate in candidates if isinstance(candidate, NewMixinOwner)
-        )
-        if new_mixins:
-            return tuple(
-                dict.fromkeys(
-                    receipt
-                    for candidate in new_mixins
-                    for receipt in candidate.refusals
-                )
-            )
-        return ()
+            return tuple((receipt for candidate in matching for receipt in candidate.refusals))
+        new_mixins = tuple((candidate for candidate in candidates if isinstance(candidate, NewMixinOwner)))
+        return tuple(dict.fromkeys((receipt for candidate in new_mixins for receipt in candidate.refusals))) if new_mixins else ()
 
     def _hoists(
         self, declared: Sequence[str]
@@ -2020,56 +1754,16 @@ class BlockOwnerQuestion:
             )
         return tuple(receipts)
 
-    def _widened_receipts(
-        self, owner: CompactIndexedClass, held: Sequence[str]
-    ) -> tuple[Receipt, ...]:
+    def _widened_receipts(self, owner: CompactIndexedClass, held: Sequence[str]) -> tuple[Receipt, ...]:
         """Classes that already compose the owner gain the declarations it lacks."""
-
         missing = [name for name in self.block if name not in held]
-        composers = sorted(
-            set(self.descendants_of(owner.symbol))
-            - {self.first.symbol, self.second.symbol}
-        )
-        if not missing or not composers:
-            return ()
-        return (
-            Receipt(
-                OwnerReceiptKind.OTHER_DESCENDANT,
-                f"adding {', '.join(f'`{name}`' for name in missing)} to "
-                f"`{owner.qualname}` gives its {len(composers)} other descendant(s) "
-                "those declarations: "
-                + ", ".join(f"`{symbol}`" for symbol in composers[:4]),
-                tuple(
-                    _location(indexed_class)
-                    for symbol in composers[:4]
-                    if (indexed_class := self.class_for(symbol)) is not None
-                ),
-                count=len(composers),
-            ),
-        )
+        composers = sorted(set(self.descendants_of(owner.symbol)) - {self.first.symbol, self.second.symbol})
+        return () if not missing or not composers else (Receipt(OwnerReceiptKind.OTHER_DESCENDANT, f"adding {', '.join((f'`{name}`' for name in missing))} to `{owner.qualname}` gives its {len(composers)} other descendant(s) those declarations: " + ', '.join((f'`{symbol}`' for symbol in composers[:4])), tuple((_location(indexed_class) for symbol in composers[:4] if (indexed_class := self.class_for(symbol)) is not None)), count=len(composers)),)
 
     def _brought_receipts(self, owner: CompactIndexedClass) -> tuple[Receipt, ...]:
         """Declarations composing the owner would give both classes that neither makes."""
-
         brought = sorted(self._brought_names((owner.symbol,)))
-        if not brought:
-            return ()
-        return (
-            Receipt(
-                OwnerReceiptKind.BRINGS_DECLARATIONS,
-                f"composing `{owner.qualname}` gives both classes {len(brought)} "
-                "declaration(s) neither makes: "
-                + ", ".join(f"`{name}`" for name in brought[:6]),
-                (_location(owner),),
-                count=len(brought),
-            ),
-            Receipt(
-                OwnerReceiptKind.OWNER_NOT_CONTAINED,
-                f"`{owner.qualname}` declares more than the block; composition is "
-                "proved only for an owner whose whole body each composer restates",
-                (_location(owner),),
-            ),
-        )
+        return () if not brought else (Receipt(OwnerReceiptKind.BRINGS_DECLARATIONS, f'composing `{owner.qualname}` gives both classes {len(brought)} declaration(s) neither makes: ' + ', '.join((f'`{name}`' for name in brought[:6])), (_location(owner),), count=len(brought)), Receipt(OwnerReceiptKind.OWNER_NOT_CONTAINED, f'`{owner.qualname}` declares more than the block; composition is proved only for an owner whose whole body each composer restates', (_location(owner),)))
 
     def _hoist_composers(
         self,
@@ -2087,16 +1781,11 @@ class BlockOwnerQuestion:
         return (*required, *kept)
 
     def _hoist_restaters(self, required: Sequence[str], hoisted: Sequence[str]) -> tuple[str, ...]:
-        whole = frozenset.intersection(*(self.own_holders_of(name) for name in hoisted))
-        return tuple(sorted(whole - set(required)))
+        return tuple(sorted(frozenset.intersection(*(self.own_holders_of(name) for name in hoisted)) - set(required)))
 
     def _whole_block_restaters(self) -> tuple[str, ...]:
         """Other classes that declare the whole block identically themselves."""
-
-        if not self.block:
-            return ()
-        whole = frozenset.intersection(*(self.own_holders_of(name) for name in self.block))
-        return tuple(sorted(whole - {self.first.symbol, self.second.symbol}))
+        return () if not self.block else tuple(sorted(frozenset.intersection(*(self.own_holders_of(name) for name in self.block)) - {self.first.symbol, self.second.symbol}))
 
     def _co_restaters(self) -> tuple[str, ...]:
         """The other classes declaring the whole block identically that can compose
@@ -2109,9 +1798,7 @@ class BlockOwnerQuestion:
 
     def _frozenness_of(self, symbol: str) -> DataclassFrozenness:
         indexed_class = self.class_for(symbol)
-        if indexed_class is None:
-            return DataclassFrozenness.UNKNOWN
-        return indexed_class.dataclass_declaration.frozenness
+        return DataclassFrozenness.UNKNOWN if indexed_class is None else indexed_class.dataclass_declaration.frozenness
 
     def _frozenness_split(
         self, required: Sequence[str], optional: Sequence[str], moved: Sequence[str]
@@ -2184,185 +1871,61 @@ class BlockOwnerQuestion:
         return symbol if indexed_class is None else indexed_class.qualname
 
     def _restater_receipts(self, restaters: Sequence[str]) -> tuple[Receipt, ...]:
-        if not restaters:
-            return ()
-        return (
-            Receipt(
-                OwnerReceiptKind.ALSO_RESTATED_BY,
-                f"{len(restaters)} other class(es) restate the whole block and would "
-                "compose it too: " + ", ".join(f"`{symbol}`" for symbol in restaters[:4]),
-                tuple(
-                    _location(indexed_class)
-                    for symbol in restaters[:4]
-                    if (indexed_class := self.class_for(symbol)) is not None
-                ),
-                count=min(len(restaters), SERVED_CONSUMER_CAP),
-            ),
-        )
+        return () if not restaters else (Receipt(OwnerReceiptKind.ALSO_RESTATED_BY, f'{len(restaters)} other class(es) restate the whole block and would compose it too: ' + ', '.join((f'`{symbol}`' for symbol in restaters[:4])), tuple((_location(indexed_class) for symbol in restaters[:4] if (indexed_class := self.class_for(symbol)) is not None)), count=min(len(restaters), SERVED_CONSUMER_CAP)),)
 
-    def _holding_receipts(
-        self, owner: CompactIndexedClass, held: Sequence[str]
-    ) -> tuple[Receipt, ...]:
-        if not held:
-            return ()
-        return (
-            Receipt(
-                OwnerReceiptKind.HOLDS_DECLARATION,
-                f"`{owner.qualname}` already declares {len(held)} of the "
-                f"{len(self.block)} block declarations identically: "
-                + ", ".join(f"`{name}`" for name in held),
-                (_location(owner),),
-                count=len(held),
-            ),
-        )
+    def _holding_receipts(self, owner: CompactIndexedClass, held: Sequence[str]) -> tuple[Receipt, ...]:
+        return () if not held else (Receipt(OwnerReceiptKind.HOLDS_DECLARATION, f'`{owner.qualname}` already declares {len(held)} of the {len(self.block)} block declarations identically: ' + ', '.join((f'`{name}`' for name in held)), (_location(owner),), count=len(held)),)
 
     def _consumer_receipts(self, owner: CompactIndexedClass) -> tuple[Receipt, ...]:
-        served = sorted(
-            self.consumers_of(owner)
-            & (self.consumers_of(self.first) | self.consumers_of(self.second))
-        )
-        if not served:
-            return ()
-        return (
-            Receipt(
-                OwnerReceiptKind.SERVES_CONSUMER,
-                f"{len(served)} consumer(s) already use `{owner.qualname}` and one "
-                "of the classes: "
-                + ", ".join(f"`{consumer}`" for _path, consumer in served[:4]),
-                tuple(self.use_locations(owner)[key] for key in served[:4]),
-                count=min(len(served), SERVED_CONSUMER_CAP),
-            ),
-        )
+        served = sorted(self.consumers_of(owner) & (self.consumers_of(self.first) | self.consumers_of(self.second)))
+        return () if not served else (Receipt(OwnerReceiptKind.SERVES_CONSUMER, f'{len(served)} consumer(s) already use `{owner.qualname}` and one of the classes: ' + ', '.join((f'`{consumer}`' for _path, consumer in served[:4])), tuple((self.use_locations(owner)[key] for key in served[:4])), count=min(len(served), SERVED_CONSUMER_CAP)),)
 
     def _conflict_receipts(self, owner: CompactIndexedClass) -> tuple[Receipt, ...]:
-        conflicting = tuple(
-            name for name in self.block if self.declares_differently(owner.symbol, name)
-        )
-        if not conflicting:
-            return ()
-        return (
-            Receipt(
-                OwnerReceiptKind.CONFLICTING_DECLARATION,
-                f"`{owner.qualname}` already declares "
-                + ", ".join(f"`{name}`" for name in conflicting)
-                + " with a different answer",
-                (_location(owner),),
-                count=len(conflicting),
-            ),
-        )
+        conflicting = tuple((name for name in self.block if self.declares_differently(owner.symbol, name)))
+        return () if not conflicting else (Receipt(OwnerReceiptKind.CONFLICTING_DECLARATION, f'`{owner.qualname}` already declares ' + ', '.join((f'`{name}`' for name in conflicting)) + ' with a different answer', (_location(owner),), count=len(conflicting)),)
 
-    def _placement(
-        self, anchor_module: str
-    ) -> tuple[str, type[NewMixinOwner], int, int, tuple[Receipt, ...]]:
+    def _placement(self, anchor_module: str) -> tuple[str, type[NewMixinOwner], int, int, tuple[Receipt, ...]]:
         """Where a new mixin copied from the composer in `anchor_module` is
-        declared: that module, unless a composer importing it there closes a
-        cycle. Then a module every composer already imports and that imports
-        none of them; failing that, a new module of their lowest common package,
-        which only the composers import; failing that, `anchor_module`, refused,
-        with why no module qualifies. Returns the module, the candidate's kind,
-        the imports added, the cycles closed, and their receipts."""
-
+            declared: that module, unless a composer importing it there closes a
+            cycle. Then a module every composer already imports and that imports
+            none of them; failing that, a new module of their lowest common package,
+            which only the composers import; failing that, `anchor_module`, refused,
+            with why no module qualifies. Returns the module, the candidate's kind,
+            the imports added, the cycles closed, and their receipts."""
         imports, cycles, receipts = self._import_receipts(anchor_module, ())
-        blocking_kinds = (
-            OwnerReceiptKind.CYCLE_CREATED,
-            OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
-            OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
-        )
-        blocking = next(
-            (receipt for receipt in receipts if receipt.kind in blocking_kinds),
-            None,
-        )
+        blocking_kinds = (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED, OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED)
+        blocking = next((receipt for receipt in receipts if receipt.kind in blocking_kinds), None)
         if blocking is None:
-            return anchor_module, NewMixinOwner, imports, cycles, receipts
+            return (anchor_module, NewMixinOwner, imports, cycles, receipts)
         composer_modules = self._composer_modules()
-        importers = ", ".join(f"`{module}`" for module in composer_modules)
+        importers = ', '.join((f'`{module}`' for module in composer_modules))
         reads = self._block_reads(anchor_module)
-        leaking_reads = tuple(
-            sorted(
-                read
-                for read in reads
-                if any(
-                    self.imports.introduced_external_roots(importer, read)
-                    for importer in composer_modules
-                )
-            )
-        )
-        lower = (
-            None
-            if leaking_reads
-            else self.imports.shared_lower_module(composer_modules, reads)
-        )
+        leaking_reads = tuple(sorted((read for read in reads if any((self.imports.introduced_external_roots(importer, read) for importer in composer_modules)))))
+        lower = None if leaking_reads else self.imports.shared_lower_module(composer_modules, reads)
         if lower is not None:
             lower_imports, lower_cycles, lower_receipts = self._import_receipts(lower.module, ())
-            lower_blocks = any(
-                receipt.kind in blocking_kinds
-                for receipt in lower_receipts
-            )
-            if not lower_blocks:
-                placed = Receipt(
-                    OwnerReceiptKind.PLACED_BELOW,
-                    f"not in `{anchor_module}`: {blocking.detail}; `{lower.module}` is imported, "
-                    f"directly or not, by {importers} and imports none of them",
-                    (),
-                )
-                return lower.module, NewMixinOwner, lower_imports, lower_cycles, (placed, *lower_receipts)
+            if not any((receipt.kind in blocking_kinds for receipt in lower_receipts)):
+                placed = Receipt(OwnerReceiptKind.PLACED_BELOW, f'not in `{anchor_module}`: {blocking.detail}; `{lower.module}` is imported, directly or not, by {importers} and imports none of them', ())
+                return (lower.module, NewMixinOwner, lower_imports, lower_cycles, (placed, *lower_receipts))
         if blocking.kind is OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED:
-            unplaced = Receipt(
-                OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
-                f"not in `{anchor_module}`: {blocking.detail}; no shared module below "
-                f"{importers} avoids introducing a new package edge — either extract "
-                "into a lower package both already import or decline coincidental names",
-                (),
-            )
-            return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
+            unplaced = Receipt(OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED, f'not in `{anchor_module}`: {blocking.detail}; no shared module below {importers} avoids introducing a new package edge — either extract into a lower package both already import or decline coincidental names', ())
+            return (anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced))
         package = common_package(composer_modules)
         pinned = self.imports.pinning_reads(composer_modules, reads)
         if pinned:
-            unplaced = Receipt(
-                OwnerReceiptKind.CYCLE_CREATED,
-                f"not in `{anchor_module}`: {blocking.detail}; and the block reads names from "
-                + ", ".join(f"`{module}`" for module in pinned)
-                + f", which no module below {importers} can import without a cycle",
-                (),
-            )
-            return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
+            unplaced = Receipt(OwnerReceiptKind.CYCLE_CREATED, f'not in `{anchor_module}`: {blocking.detail}; and the block reads names from ' + ', '.join((f'`{module}`' for module in pinned)) + f', which no module below {importers} can import without a cycle', ())
+            return (anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced))
         if leaking_reads:
-            unplaced = Receipt(
-                OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
-                f"not in `{anchor_module}`: {blocking.detail}; and the block reads names from "
-                + ", ".join(f"`{module}`" for module in leaking_reads)
-                + ", which would still introduce third-party dependencies",
-                (),
-            )
-            return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
+            unplaced = Receipt(OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED, f'not in `{anchor_module}`: {blocking.detail}; and the block reads names from ' + ', '.join((f'`{module}`' for module in leaking_reads)) + ', which would still introduce third-party dependencies', ())
+            return (anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced))
         if package:
-            placed = Receipt(
-                OwnerReceiptKind.PLACED_BELOW,
-                f"not in `{anchor_module}`: {blocking.detail}; no module that {importers} "
-                f"all import avoids it, so a new module of `{package}`, which only "
-                "they import, declares it",
-                (),
-            )
-            added = Receipt(
-                OwnerReceiptKind.IMPORT_ADDED,
-                f"{importers} would import the new module of `{package}`",
-                (),
-                count=len(composer_modules),
-            )
-            return package, NewModuleMixinOwner, len(composer_modules), 0, (placed, added)
+            placed = Receipt(OwnerReceiptKind.PLACED_BELOW, f'not in `{anchor_module}`: {blocking.detail}; no module that {importers} all import avoids it, so a new module of `{package}`, which only they import, declares it', ())
+            added = Receipt(OwnerReceiptKind.IMPORT_ADDED, f'{importers} would import the new module of `{package}`', (), count=len(composer_modules))
+            return (package, NewModuleMixinOwner, len(composer_modules), 0, (placed, added))
         unplaced_kind = blocking.kind
-        unplaced_noun = (
-            "the cycle"
-            if unplaced_kind is OwnerReceiptKind.CYCLE_CREATED
-            else "the third-party dependency leak"
-        )
-        unplaced = Receipt(
-            unplaced_kind,
-            f"no module that {importers} all import avoids {unplaced_noun}, and they share no "
-            "package to hold a new one",
-            (),
-        )
-        return anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced)
+        unplaced_noun = 'the cycle' if unplaced_kind is OwnerReceiptKind.CYCLE_CREATED else 'the third-party dependency leak'
+        unplaced = Receipt(unplaced_kind, f'no module that {importers} all import avoids {unplaced_noun}, and they share no package to hold a new one', ())
+        return (anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced))
 
     def _hoist_reads(
         self, base: CompactIndexedClass, hoisted: tuple[str, ...]
@@ -2378,153 +1941,51 @@ class BlockOwnerQuestion:
             if (module := self.imports.module_of(qualified)) is not None
         )
 
-    def _hoist_placement(
-        self,
-        base: CompactIndexedClass,
-        hoist_composer_modules: tuple[str, ...],
-        hoisted: tuple[str, ...],
-        *,
-        outer_module: str,
-        outer_is_existing_module: bool,
-        composer_modules: tuple[str, ...],
-    ) -> tuple[str | None, tuple[Receipt, ...]]:
+    def _hoist_placement(self, base: CompactIndexedClass, hoist_composer_modules: tuple[str, ...], hoisted: tuple[str, ...], *, outer_module: str, outer_is_existing_module: bool, composer_modules: tuple[str, ...]) -> tuple[str | None, tuple[Receipt, ...]]:
         """Choose an existing module for the hoisted mixin when placing it beside
-        `base` would close a direct or cross-step import cycle."""
-
+            `base` would close a direct or cross-step import cycle."""
         hoist_users = tuple(dict.fromkeys((base.module_name, *hoist_composer_modules)))
-        rest_importers = tuple(mod for mod in composer_modules if mod != outer_module)
+        rest_importers = tuple((mod for mod in composer_modules if mod != outer_module))
 
         def direct_cycles_for(candidate: str) -> tuple[str, ...]:
-            return tuple(
-                mod
-                for mod in hoist_users
-                if mod != candidate and self.imports.reaches(candidate, mod)
-            )
+            return tuple((mod for mod in hoist_users if mod != candidate and self.imports.reaches(candidate, mod)))
 
         def external_leaks_for(candidate: str) -> tuple[str, ...]:
-            return tuple(
-                mod
-                for mod in hoist_users
-                if mod != candidate
-                and self.imports.introduced_external_roots(mod, candidate)
-            )
+            return tuple((mod for mod in hoist_users if mod != candidate and self.imports.introduced_external_roots(mod, candidate)))
 
         def package_edges_for(candidate: str) -> tuple[tuple[str, tuple[str, str]], ...]:
-            return tuple(
-                (mod, edge)
-                for mod in hoist_users
-                if mod != candidate
-                and (edge := self.imports.introduced_package_edge(mod, candidate)) is not None
-            )
+            return tuple(((mod, edge) for mod in hoist_users if mod != candidate and (edge := self.imports.introduced_package_edge(mod, candidate)) is not None))
 
         def cross_step_cycle_for(candidate: str) -> bool:
             if candidate == outer_module:
                 return False
-            importers = tuple(mod for mod in hoist_users if mod != candidate)
-            return any(
-                (rest_mod == candidate or self.imports.reaches(rest_mod, candidate))
-                and (outer_module == hoist_mod or self.imports.reaches(outer_module, hoist_mod))
-                for rest_mod in rest_importers
-                for hoist_mod in importers
-            )
+            importers = tuple((mod for mod in hoist_users if mod != candidate))
+            return any(((rest_mod == candidate or self.imports.reaches(rest_mod, candidate)) and (outer_module == hoist_mod or self.imports.reaches(outer_module, hoist_mod)) for rest_mod in rest_importers for hoist_mod in importers))
 
         def has_placement_obstacle(candidate: str) -> bool:
-            return any(
-                (
-                    direct_cycles_for(candidate),
-                    external_leaks_for(candidate),
-                    package_edges_for(candidate),
-                    cross_step_cycle_for(candidate),
-                )
-            )
-
+            return any((direct_cycles_for(candidate), external_leaks_for(candidate), package_edges_for(candidate), cross_step_cycle_for(candidate)))
         base_direct = direct_cycles_for(base.module_name)
         base_ext = external_leaks_for(base.module_name)
         base_pkg = package_edges_for(base.module_name)
         if not has_placement_obstacle(base.module_name):
-            return None, ()
-
+            return (None, ())
         hoist_reads = self._hoist_reads(base, hoisted)
 
         def candidate_is_cycle_free(candidate: str) -> bool:
-            if has_placement_obstacle(candidate):
-                return False
-            return not any(
-                read_mod != candidate and self.imports.reaches(read_mod, candidate)
-                for read_mod in hoist_reads
-            )
-
-        if (
-            outer_is_existing_module
-            and outer_module != base.module_name
-            and candidate_is_cycle_free(outer_module)
-        ):
-            return outer_module, (
-                Receipt(
-                    OwnerReceiptKind.PLACED_BELOW,
-                    f"hoisted mixin moves from `{base.module_name}` to `{outer_module}` "
-                    "to avoid closing an import cycle",
-                    (_location(base),),
-                ),
-            )
-
+            return False if has_placement_obstacle(candidate) else not any((read_mod != candidate and self.imports.reaches(read_mod, candidate) for read_mod in hoist_reads))
+        if outer_is_existing_module and outer_module != base.module_name and candidate_is_cycle_free(outer_module):
+            return (outer_module, (Receipt(OwnerReceiptKind.PLACED_BELOW, f'hoisted mixin moves from `{base.module_name}` to `{outer_module}` to avoid closing an import cycle', (_location(base),)),))
         lower = self.imports.shared_lower_module(hoist_users, hoist_reads)
         if lower is not None and candidate_is_cycle_free(lower.module):
-            return lower.module, (
-                Receipt(
-                    OwnerReceiptKind.PLACED_BELOW,
-                    f"hoisted mixin moves from `{base.module_name}` to `{lower.module}` "
-                    "to avoid closing an import cycle",
-                    (_location(base),),
-                ),
-            )
-
+            return (lower.module, (Receipt(OwnerReceiptKind.PLACED_BELOW, f'hoisted mixin moves from `{base.module_name}` to `{lower.module}` to avoid closing an import cycle', (_location(base),)),))
         if base_direct:
-            return None, (
-                Receipt(
-                    OwnerReceiptKind.CYCLE_CREATED,
-                    f"hoisting out of `{base.module_name}` makes "
-                    + ", ".join(f"`{mod}`" for mod in base_direct)
-                    + f" import `{base.module_name}`, which already reaches them, "
-                    "and no shared lower module avoids the cycle",
-                    (_location(base),),
-                ),
-            )
+            return (None, (Receipt(OwnerReceiptKind.CYCLE_CREATED, f'hoisting out of `{base.module_name}` makes ' + ', '.join((f'`{mod}`' for mod in base_direct)) + f' import `{base.module_name}`, which already reaches them, and no shared lower module avoids the cycle', (_location(base),)),))
         if base_ext:
-            return None, (
-                Receipt(
-                    OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
-                    f"hoisting out of `{base.module_name}` makes "
-                    + ", ".join(f"`{mod}`" for mod in base_ext)
-                    + f" import `{base.module_name}`, introducing third-party dependencies, "
-                    "and no shared lower module avoids it",
-                    (_location(base),),
-                ),
-            )
+            return (None, (Receipt(OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED, f'hoisting out of `{base.module_name}` makes ' + ', '.join((f'`{mod}`' for mod in base_ext)) + f' import `{base.module_name}`, introducing third-party dependencies, and no shared lower module avoids it', (_location(base),)),))
         if base_pkg:
-            return None, (
-                Receipt(
-                    OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
-                    f"hoisting out of `{base.module_name}` would introduce cross-package edge(s) "
-                    + "; ".join(
-                        f"`{src}` -> `{dst}` (via `{mod}`)"
-                        for mod, (src, dst) in base_pkg
-                    )
-                    + ", and no shared lower module avoids it",
-                    (_location(base),),
-                ),
-            )
-        hoist_importers = tuple(mod for mod in hoist_users if mod != base.module_name)
-        return None, (
-            Receipt(
-                OwnerReceiptKind.CYCLE_CREATED,
-                f"hoisting out of `{base.module_name}` makes "
-                + ", ".join(f"`{mod}`" for mod in hoist_importers)
-                + f" import `{base.module_name}`, so declaring the second mixin in "
-                f"`{outer_module}` would close an import cycle",
-                (_location(base),),
-            ),
-        )
+            return (None, (Receipt(OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED, f'hoisting out of `{base.module_name}` would introduce cross-package edge(s) ' + '; '.join((f'`{src}` -> `{dst}` (via `{mod}`)' for mod, (src, dst) in base_pkg)) + ', and no shared lower module avoids it', (_location(base),)),))
+        hoist_importers = tuple((mod for mod in hoist_users if mod != base.module_name))
+        return (None, (Receipt(OwnerReceiptKind.CYCLE_CREATED, f'hoisting out of `{base.module_name}` makes ' + ', '.join((f'`{mod}`' for mod in hoist_importers)) + f' import `{base.module_name}`, so declaring the second mixin in `{outer_module}` would close an import cycle', (_location(base),)),))
 
     def _block_reads(self, anchor_module: str) -> frozenset[str]:
         """The scanned modules the block's declarations, as the anchor in
@@ -2540,86 +2001,24 @@ class BlockOwnerQuestion:
             if (module := self.imports.module_of(qualified)) is not None
         )
 
-    def _import_receipts(
-        self, module_name: str, owners: Sequence[CompactIndexedClass]
-    ) -> tuple[int, int, tuple[Receipt, ...]]:
+    def _import_receipts(self, module_name: str, owners: Sequence[CompactIndexedClass]) -> tuple[int, int, tuple[Receipt, ...]]:
         importers = self._composer_modules()
-        needed = tuple(
-            importer
-            for importer in importers
-            if not self.imports.imports_directly(importer, module_name)
-        )
-        cycles = tuple(
-            importer for importer in needed if self.imports.reaches(module_name, importer)
-        )
-        external_leaks = tuple(
-            (importer, extra)
-            for importer in needed
-            if (extra := self.imports.introduced_external_roots(importer, module_name))
-        )
-        package_edges = tuple(
-            (importer, edge)
-            for importer in needed
-            if (edge := self.imports.introduced_package_edge(importer, module_name)) is not None
-        )
+        needed = tuple((importer for importer in importers if not self.imports.imports_directly(importer, module_name)))
+        cycles = tuple((importer for importer in needed if self.imports.reaches(module_name, importer)))
+        external_leaks = tuple(((importer, extra) for importer in needed if (extra := self.imports.introduced_external_roots(importer, module_name))))
+        package_edges = tuple(((importer, edge) for importer in needed if (edge := self.imports.introduced_package_edge(importer, module_name)) is not None))
         receipts: list[Receipt] = []
-        already = tuple(importer for importer in importers if importer not in needed)
-        if already and not needed:
-            receipts.append(
-                Receipt(
-                    OwnerReceiptKind.ALREADY_IMPORTED,
-                    f"both classes' modules already are or import `{module_name}`",
-                    tuple(_location(owner) for owner in owners),
-                )
-            )
+        if tuple((importer for importer in importers if importer not in needed)) and (not needed):
+            receipts.append(Receipt(OwnerReceiptKind.ALREADY_IMPORTED, f"both classes' modules already are or import `{module_name}`", tuple((_location(owner) for owner in owners))))
         if needed:
-            receipts.append(
-                Receipt(
-                    OwnerReceiptKind.IMPORT_ADDED,
-                    f"{', '.join(f'`{importer}`' for importer in needed)} would import "
-                    f"`{module_name}`",
-                    (),
-                    count=len(needed),
-                )
-            )
+            receipts.append(Receipt(OwnerReceiptKind.IMPORT_ADDED, f"{', '.join((f'`{importer}`' for importer in needed))} would import `{module_name}`", (), count=len(needed)))
         if cycles:
-            receipts.append(
-                Receipt(
-                    OwnerReceiptKind.CYCLE_CREATED,
-                    f"`{module_name}` already imports, directly or not, "
-                    + ", ".join(f"`{importer}`" for importer in cycles)
-                    + ": the new import closes a cycle",
-                    (),
-                    count=len(cycles),
-                )
-            )
+            receipts.append(Receipt(OwnerReceiptKind.CYCLE_CREATED, f'`{module_name}` already imports, directly or not, ' + ', '.join((f'`{importer}`' for importer in cycles)) + ': the new import closes a cycle', (), count=len(cycles)))
         if external_leaks:
-            receipts.append(
-                Receipt(
-                    OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED,
-                    f"importing `{module_name}` would introduce third-party dependency "
-                    + "; ".join(
-                        f"{', '.join(f'`{root}`' for root in extra)} into `{importer}`"
-                        for importer, extra in external_leaks
-                    ),
-                    (),
-                    count=len(external_leaks),
-                )
-            )
+            receipts.append(Receipt(OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED, f'importing `{module_name}` would introduce third-party dependency ' + '; '.join((f"{', '.join((f'`{root}`' for root in extra))} into `{importer}`" for importer, extra in external_leaks)), (), count=len(external_leaks)))
         if package_edges:
-            receipts.append(
-                Receipt(
-                    OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED,
-                    f"importing `{module_name}` would introduce a new package dependency edge "
-                    + "; ".join(
-                        f"`{src}` -> `{dst}` (via `{importer}`)"
-                        for importer, (src, dst) in package_edges
-                    ),
-                    (),
-                    count=len(package_edges),
-                )
-            )
-        return len(needed), len(cycles), tuple(receipts)
+            receipts.append(Receipt(OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED, f'importing `{module_name}` would introduce a new package dependency edge ' + '; '.join((f'`{src}` -> `{dst}` (via `{importer}`)' for importer, (src, dst) in package_edges)), (), count=len(package_edges)))
+        return (len(needed), len(cycles), tuple(receipts))
 
 
 CandidateT = TypeVar("CandidateT", bound=OwnerCandidate)
@@ -2627,26 +2026,11 @@ CandidateT = TypeVar("CandidateT", bound=OwnerCandidate)
 
 def ranked(candidates: Iterable[CandidateT]) -> tuple[CandidateT, ...]:
     """The candidates with confidence scores: a softmax over the permitted ones' log-odds, uncalibrated."""
-
     candidates = tuple(candidates)
     permitted = [candidate for candidate in candidates if candidate.permitted]
     top = max((candidate.log_odds for candidate in permitted), default=0.0)
-    mass = sum(math.exp(candidate.log_odds - top) for candidate in permitted)
-    scored = tuple(
-        replace(
-            candidate,
-            confidence=round(math.exp(candidate.log_odds - top) / mass, 4)
-            if candidate.permitted
-            else 0.0,
-        )
-        for candidate in candidates
-    )
-    return tuple(
-        sorted(
-            scored,
-            key=lambda candidate: (-candidate.confidence, -candidate.log_odds, candidate.candidate_id),
-        )
-    )
+    mass = sum((math.exp(candidate.log_odds - top) for candidate in permitted))
+    return tuple(sorted(tuple((replace(candidate, confidence=round(math.exp(candidate.log_odds - top) / mass, 4) if candidate.permitted else 0.0) for candidate in candidates)), key=lambda candidate: (-candidate.confidence, -candidate.log_odds, candidate.candidate_id)))
 
 
 def _location(indexed_class: CompactIndexedClass) -> SourceLocation:

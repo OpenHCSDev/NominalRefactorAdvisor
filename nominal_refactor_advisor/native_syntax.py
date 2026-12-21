@@ -6,6 +6,7 @@ lossless source projections incrementally without adding family-local parsers.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Mapping
@@ -48,31 +49,7 @@ def _python_query(source: str) -> Query:
     return query
 
 
-@dataclass(frozen=True)
-class CommonSyntaxCaptures:
-    """Typed captures from the shared compact-projection tree-sitter query."""
-
-    classes: tuple[Node, ...] = ()
-    functions: tuple[Node, ...] = ()
-    ifs: tuple[Node, ...] = ()
-    elifs: tuple[Node, ...] = ()
-    calls: tuple[Node, ...] = ()
-    dictionaries: tuple[Node, ...] = ()
-    assignments: tuple[Node, ...] = ()
-
-    @classmethod
-    def from_mapping(
-        cls, raw: Mapping[str, tuple[Node, ...]]
-    ) -> CommonSyntaxCaptures:
-        return cls(
-            classes=raw.get("classes", ()),
-            functions=raw.get("functions", ()),
-            ifs=raw.get("ifs", ()),
-            elifs=raw.get("elifs", ()),
-            calls=raw.get("calls", ()),
-            dictionaries=raw.get("dictionaries", ()),
-            assignments=raw.get("assignments", ()),
-        )
+CommonSyntaxCaptures = declare_record('CommonSyntaxCaptures', [('classes', 'tuple[Node, ...]', ()), ('functions', 'tuple[Node, ...]', ()), ('ifs', 'tuple[Node, ...]', ()), ('elifs', 'tuple[Node, ...]', ()), ('calls', 'tuple[Node, ...]', ()), ('dictionaries', 'tuple[Node, ...]', ()), ('assignments', 'tuple[Node, ...]', ())], namespace={'from_mapping': classmethod(lambda cls, raw: cls(classes=raw.get('classes', ()), functions=raw.get('functions', ()), ifs=raw.get('ifs', ()), elifs=raw.get('elifs', ()), calls=raw.get('calls', ()), dictionaries=raw.get('dictionaries', ()), assignments=raw.get('assignments', ())))})
 
 
 @dataclass(frozen=True)
@@ -157,42 +134,14 @@ class NativePythonSyntaxIndex:
     def top_level_assignment_statements(self) -> tuple[Node, ...]:
         """Return module-body assignment statements in lexical order.
 
-        Tree-sitter represents chained assignment as nested ``assignment``
-        nodes.  Selecting the enclosing expression statement once preserves
-        Python AST assignment semantics without a second module-wide walk.
-        """
-
-        statements = {
-            assignment.parent
-            for assignment in self.common_captures().assignments
-            if assignment.parent is not None
-            and assignment.parent.type == "expression_statement"
-            and assignment.parent.parent == self.tree.root_node
-        }
-        return tuple(
-            sorted(
-                statements,
-                key=lambda node: (node.start_byte, -node.end_byte),
-            )
-        )
+            Tree-sitter represents chained assignment as nested ``assignment``
+            nodes.  Selecting the enclosing expression statement once preserves
+            Python AST assignment semantics without a second module-wide walk.
+            """
+        return tuple(sorted({assignment.parent for assignment in self.common_captures().assignments if assignment.parent is not None and assignment.parent.type == 'expression_statement' and (assignment.parent.parent == self.tree.root_node)}, key=lambda node: (node.start_byte, -node.end_byte)))
 
     def _top_level_nodes(self, nodes: tuple[Node, ...]) -> tuple[Node, ...]:
-        declarations = (
-            node
-            for node in nodes
-            if node.parent == self.tree.root_node
-            or (
-                node.parent is not None
-                and node.parent.type == "decorated_definition"
-                and node.parent.parent == self.tree.root_node
-            )
-        )
-        return tuple(
-            sorted(
-                declarations,
-                key=lambda node: (node.start_byte, -node.end_byte),
-            )
-        )
+        return tuple(sorted((node for node in nodes if node.parent == self.tree.root_node or (node.parent is not None and node.parent.type == 'decorated_definition' and (node.parent.parent == self.tree.root_node))), key=lambda node: (node.start_byte, -node.end_byte)))
 
     def top_level_classes(self) -> tuple[Node, ...]:
         """Return captured class declarations owned by the module."""
@@ -209,11 +158,8 @@ class NativePythonSyntaxIndex:
 
     def decorated_source_for(self, node: Node) -> bytes:
         """Return source bytes including any enclosing ``decorated_definition``."""
-
         parent = node.parent
-        if parent is not None and parent.type == "decorated_definition":
-            return self.source_for(parent)
-        return self.source_for(node)
+        return self.source_for(parent) if parent is not None and parent.type == 'decorated_definition' else self.source_for(node)
 
     def declared_name(self, node: Node) -> str:
         """Return the source name declared by a class or function node."""
@@ -283,24 +229,19 @@ class NativePythonSyntaxIndex:
             )
         )
 
-    def statement_for(self, node: Node, *, elif_as_if: bool = False) -> ast.stmt:
+    def statement_for(self, node: Node, *, elif_as_if: bool=False) -> ast.stmt:
         """Parse one native statement fragment with original source lines."""
-
         cache_key = (node, elif_as_if)
         cached = self._statements_by_node.get(cache_key)
         if cached is not None:
             return cached
-        source = self.source_for(node).decode("utf-8")
-        if elif_as_if and node.type == "elif_clause":
-            source = "if" + source.removeprefix("elif")
+        source = self.source_for(node).decode('utf-8')
+        if elif_as_if and node.type == 'elif_clause':
+            source = 'if' + source.removeprefix('elif')
         if node.start_point.column:
-            # Preserve the original indentation bytes, including indentation
-            # inside multiline string values.  A synthetic outer block makes
-            # the fragment parseable without destructive text dedenting.
-            wrapped = "if True:\n" + " " * node.start_point.column + source
-            wrapper = ast.parse(wrapped).body[0]
+            wrapper = ast.parse('if True:\n' + ' ' * node.start_point.column + source).body[0]
             if not isinstance(wrapper, ast.If):
-                raise TypeError("statement wrapper did not parse as an if block")
+                raise TypeError('statement wrapper did not parse as an if block')
             statement = wrapper.body[0]
             ast.increment_lineno(statement, node.start_point.row - 1)
         else:

@@ -1,6 +1,7 @@
 """Leaf records, schema constants, and pure helpers for `nra query`."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import builtins
 import difflib
@@ -50,12 +51,8 @@ def query_cache_revision(builder: str = "nominal_refactor_advisor.query_index") 
 def _package_module_path(package: Path, name: str) -> Path | None:
     """The source file of package module `name`, or None for a name imported from a module
     (`from nominal_refactor_advisor.source_location import SourceLocation` names a class, not a module)."""
-
-    relative = Path(*name.split(".")[1:])
-    for candidate in (package / relative / "__init__.py", (package / relative).with_suffix(".py")):
-        if candidate.is_file():
-            return candidate
-    return None
+    relative = Path(*name.split('.')[1:])
+    return next((candidate for candidate in (package / relative / '__init__.py', (package / relative).with_suffix('.py')) if candidate.is_file()), None)
 
 
 def _walk(pending: list[str]) -> Iterator[str]:
@@ -299,10 +296,8 @@ def extract_cli_scripts(text: str) -> tuple[str, ...]:
 
 def has_cli_runner_token(text: str) -> bool:
     """Whether `text` contains a common CLI runner binary name as a standalone token."""
-
-    for raw_tok in text.replace("&&", " ").replace(";", " ").split():
-        base = raw_tok.strip("'\"").rsplit("/", 1)[-1]
-        if base in _CLI_RUNNER_TOKENS:
+    for raw_tok in text.replace('&&', ' ').replace(';', ' ').split():
+        if raw_tok.strip('\'"').rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS:
             return True
     return False
 
@@ -311,19 +306,9 @@ def _is_receiver_param_name(name: str) -> bool:
     return name == "self" or name == "cls"
 
 
-def is_public_concrete_callable(
-    member_name: str,
-    *,
-    is_abs: bool,
-    is_callable: bool,
-) -> bool:
+def is_public_concrete_callable(member_name: str, *, is_abs: bool, is_callable: bool) -> bool:
     """Whether a class member row is a public, concrete callable."""
-
-    if not is_callable:
-        return False
-    if is_abs:
-        return False
-    return not member_name.startswith("_")
+    return False if not is_callable or is_abs else not member_name.startswith('_')
 
 
 def _declared_words(stem: str) -> str:
@@ -426,32 +411,11 @@ def normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
 def matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
     if not subtrees:
         return True
-    norm_rel = rel_path.replace("\\", "/")
-    for sub in subtrees:
-        if norm_rel == sub or norm_rel.startswith(f"{sub}/"):
-            return True
-    return False
+    norm_rel = rel_path.replace('\\', '/')
+    return any((norm_rel == sub or norm_rel.startswith(f'{sub}/') for sub in subtrees))
 
 
-@dataclass(frozen=True, slots=True)
-class QueryDeclaration(FastSlottedState):
-    """Shared static identity and lexical metadata for indexed declarations."""
-
-    fqn: str
-    owner_module: str
-    local_qualname: str
-    line_span: tuple[int, int]
-    doc_summary: str
-    decorator_names: tuple[str, ...]
-    free_names: tuple[str, ...]
-
-    @property
-    def start_line(self) -> int:
-        return self.line_span[0]
-
-    @property
-    def stop_line(self) -> int:
-        return self.line_span[1]
+QueryDeclaration = declare_record('QueryDeclaration', [('fqn', 'str'), ('owner_module', 'str'), ('local_qualname', 'str'), ('line_span', 'tuple[int, int]'), ('doc_summary', 'str'), ('decorator_names', 'tuple[str, ...]'), ('free_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True, namespace={'start_line': property(lambda self: self.line_span[0]), 'stop_line': property(lambda self: self.line_span[1])})
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,9 +453,7 @@ class QueryClassRecord(QueryDeclaration):
     def member_named(self, name: str) -> ClassMemberTuple | None:
         """Methods use their final function declaration; annotations cannot replace a body."""
         declarations = self.declarations_named(name)
-        if not declarations:
-            return None
-        return next((member for member in reversed(declarations) if member[5]), declarations[0])
+        return None if not declarations else next((member for member in reversed(declarations) if member[5]), declarations[0])
 
     def member_signatures(self, name: str) -> tuple[str, ...]:
         return tuple(member[3] for member in self.declarations_named(name) if member[5])
@@ -557,55 +519,14 @@ class TypeAliasDecl(ValueDecl):
     label = "type_alias"
 
 
-@dataclass(frozen=True, slots=True)
-class QuerySymbolRecord(QueryDeclaration):
-    """Top-level declaration record indexed for `symbol` and `slice` queries."""
-
-    decl_kind: str
-    call_sig: str
-    registered_owner: str
-    source_start_line: int
-
-    def declares(self, *kinds: type[LabelledKind]) -> bool:
-        """Whether this declaration is one of `kinds` (a kind may be a capability)."""
-        return DeclKind.admits(self.decl_kind, kinds)
-
-    @classmethod
-    def binding(
-        cls,
-        *,
-        owner_module: str,
-        name: str,
-        line_span: tuple[int, int],
-        free_names: tuple[str, ...],
-        decl_kind: str,
-        call_sig: str,
-    ) -> QuerySymbolRecord:
-        """Authoritative builder for top-level assignment and type-alias bindings."""
-
-        return cls(
-            fqn=f"{owner_module}.{name}",
-            owner_module=owner_module,
-            local_qualname=name,
-            line_span=line_span,
-            doc_summary="",
-            decorator_names=(),
-            free_names=free_names,
-            decl_kind=decl_kind,
-            call_sig=call_sig,
-            registered_owner="",
-            source_start_line=line_span[0],
-        )
+QuerySymbolRecord = declare_record('QuerySymbolRecord', [('decl_kind', 'str'), ('call_sig', 'str'), ('registered_owner', 'str'), ('source_start_line', 'int')], _bases=(QueryDeclaration,), slots=True, namespace={'declares': lambda self, *kinds: DeclKind.admits(self.decl_kind, kinds), 'binding': classmethod(lambda cls, *, owner_module, name, line_span, free_names, decl_kind, call_sig: cls(fqn=f'{owner_module}.{name}', owner_module=owner_module, local_qualname=name, line_span=line_span, doc_summary='', decorator_names=(), free_names=free_names, decl_kind=decl_kind, call_sig=call_sig, registered_owner='', source_start_line=line_span[0]))})
 
 
 class AccessMode(LabelledKind, metaclass=AutoRegisterMeta):
     """How one recorded field access touches its member; access records carry its `label`."""
 
 
-class DeclareAccess(AccessMode):
-    """A class-body declaration of the member."""
-
-    label = "declare"
+DeclareAccess = declare_member('DeclareAccess', (AccessMode,), label='declare')
 
 
 class UseAccess(AccessMode):
@@ -640,63 +561,4 @@ class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMe
         return fallback(value)
 
 
-@dataclass(frozen=True, slots=True)
-class QueryModuleRecord(FastSlottedState):
-    """Stat-validated core static summary of one Python source module."""
-
-    import_name: str
-    source_path: str
-    mtime_ns: int
-    byte_size: int
-    import_edges: tuple[ImportEdgeTuple, ...]
-    internal_imports: tuple[str, ...]
-    all_internal_imports: tuple[str, ...]
-    external_roots: tuple[str, ...]
-    all_external_roots: tuple[str, ...]
-    classes: tuple[QueryClassRecord, ...]
-    symbols: tuple[QuerySymbolRecord, ...]
-    type_aliases: tuple[str, ...] = ()
-    marker_classes: tuple[str, ...] = ()
-    rosters: tuple[FamilyRosterTuple, ...] = ()
-    func_return_types: tuple[MemberTypeTuple, ...] = ()
-    argv_builders: tuple[ArgvBuilderTuple, ...] = ()
-    param_signatures: tuple[ParamSignatureTuple, ...] = ()
-    call_args: tuple[CallArgTuple, ...] = ()
-    member_bindings: tuple[MemberBindingTuple, ...] = ()
-    signatures: tuple[SignatureTuple, ...] = ()
-    call_shapes: tuple[CallShapeTuple, ...] = ()
-    class_calls: tuple[ClassCallTuple, ...] = ()
-    constructions: tuple[ConstructionTuple, ...] = ()
-    receiver_constructions: tuple[ReceiverConstructionTuple, ...] = ()
-    super_calls: tuple[SuperCallTuple, ...] = ()
-    runtime_class_bases: tuple[str, ...] = ()
-    """Each class the module names as a base of a class it creates at run time with
-    `type(name, (base, ...), namespace)`, resolved like a class statement's bases."""
-    docstrings: tuple[tuple[str, str], ...] = ()
-    """(function or method fqn, first docstring line) for every function the module defines,
-    nested and in classes included; top-level declarations also carry theirs on the symbol."""
-    namespace_dests: tuple[str, ...] = ()
-    """The `argparse.Namespace` attributes the module's `add_argument(...)` calls declare: a
-    read `args.<dest>` is a declared attribute, not a member of some class."""
-    top_import_bindings: tuple[tuple[str, str], ...] = ()
-    """Sorted `(local_name, resolved_fqn)` pairs bound by top-level imports (including
-    `if TYPE_CHECKING:` blocks) so symbol-level dependency graphs resolve aliases."""
-    type_checking_imports: tuple[str, ...] = ()
-    """Resolved module names imported inside top-level `if TYPE_CHECKING:` guards."""
-    symbol_local_imports: tuple[tuple[str, str], ...] = ()
-    """Sorted `(top_level_symbol_name, resolved_target)` pairs for local imports inside
-    top-level class or function bodies."""
-
-    @property
-    def call_keyword_names(self) -> frozenset[str]:
-        """Explicit keyword names in this module's original call-shape inventory."""
-        return frozenset(
-            keyword
-            for _owner, _member, keywords, _line, _scope, _leading in self.call_shapes
-            for keyword in keywords
-        )
-
-    def matches_stat(self, mtime_ns: int, byte_size: int) -> bool:
-        if self.mtime_ns != mtime_ns:
-            return False
-        return self.byte_size == byte_size
+QueryModuleRecord = declare_record('QueryModuleRecord', [('import_name', 'str'), ('source_path', 'str'), ('mtime_ns', 'int'), ('byte_size', 'int'), ('import_edges', 'tuple[ImportEdgeTuple, ...]'), ('internal_imports', 'tuple[str, ...]'), ('all_internal_imports', 'tuple[str, ...]'), ('external_roots', 'tuple[str, ...]'), ('all_external_roots', 'tuple[str, ...]'), ('classes', 'tuple[QueryClassRecord, ...]'), ('symbols', 'tuple[QuerySymbolRecord, ...]'), ('type_aliases', 'tuple[str, ...]', ()), ('marker_classes', 'tuple[str, ...]', ()), ('rosters', 'tuple[FamilyRosterTuple, ...]', ()), ('func_return_types', 'tuple[MemberTypeTuple, ...]', ()), ('argv_builders', 'tuple[ArgvBuilderTuple, ...]', ()), ('param_signatures', 'tuple[ParamSignatureTuple, ...]', ()), ('call_args', 'tuple[CallArgTuple, ...]', ()), ('member_bindings', 'tuple[MemberBindingTuple, ...]', ()), ('signatures', 'tuple[SignatureTuple, ...]', ()), ('call_shapes', 'tuple[CallShapeTuple, ...]', ()), ('class_calls', 'tuple[ClassCallTuple, ...]', ()), ('constructions', 'tuple[ConstructionTuple, ...]', ()), ('receiver_constructions', 'tuple[ReceiverConstructionTuple, ...]', ()), ('super_calls', 'tuple[SuperCallTuple, ...]', ()), ('runtime_class_bases', 'tuple[str, ...]', ()), ('docstrings', 'tuple[tuple[str, str], ...]', ()), ('namespace_dests', 'tuple[str, ...]', ()), ('top_import_bindings', 'tuple[tuple[str, str], ...]', ()), ('type_checking_imports', 'tuple[str, ...]', ()), ('symbol_local_imports', 'tuple[tuple[str, str], ...]', ())], _bases=(FastSlottedState,), slots=True, namespace={'call_keyword_names': property(lambda self: frozenset((keyword for _owner, _member, keywords, _line, _scope, _leading in self.call_shapes for keyword in keywords))), 'matches_stat': lambda self, mtime_ns, byte_size: False if self.mtime_ns != mtime_ns else self.byte_size == byte_size})

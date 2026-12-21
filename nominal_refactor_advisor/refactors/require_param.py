@@ -1,36 +1,22 @@
 """Make an optional parameter required: drop its `None` default and the guards on it."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
 
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    LoadContextProbe,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, LoadContextProbe
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanEdit,
-    SourceTextGeometry,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.foreign_family import (
-    FunctionDefinition,
-    IfStatement,
-    StarredArgument,
-    Statement,
-)
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, IfStatement, StarredArgument, Statement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_names
@@ -50,16 +36,10 @@ class _IdentityOperator(ForeignAdapter):
     absent_when_true = ConstantProperty[bool | None](None)
 
 
-class _IsOperator(_IdentityOperator):
-    adapts = ast.Is
-
-    absent_when_true = ConstantProperty[bool | None](True)
+_IsOperator = declare_member('_IsOperator', (_IdentityOperator,), adapts=ast.Is, absent_when_true=ConstantProperty[bool | None](True))
 
 
-class _IsNotOperator(_IdentityOperator):
-    adapts = ast.IsNot
-
-    absent_when_true = ConstantProperty[bool | None](False)
+_IsNotOperator = declare_member('_IsNotOperator', (_IdentityOperator,), adapts=ast.IsNot, absent_when_true=ConstantProperty[bool | None](False))
 
 
 class _OtherOperator(_IdentityOperator):
@@ -86,9 +66,7 @@ class _ComparisonTest(_NoneTest):
 
     def absent_when_true(self, name: str) -> bool | None:
         compare = cast(ast.Compare, self.node)
-        if len(compare.ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name:
-            return None
-        if not spells_none(compare.comparators[0]):
+        if len(compare.ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])):
             return None
         operator = _IdentityOperator.decoded(compare.ops[0])
         return None if operator is None else operator.absent_when_true
@@ -201,12 +179,7 @@ class _StatementList(ForeignAdapter):
         return ()
 
 
-class _ListField(_StatementList):
-    adapts = list
-
-    @property
-    def statements(self) -> tuple[ast.stmt, ...]:
-        return tuple(cast(ast.stmt, statement) for statement in Statement.within(cast(list[object], self.node)))
+_ListField = declare_member('_ListField', (_StatementList,), adapts=list, statements=property(lambda self: tuple((cast(ast.stmt, statement) for statement in Statement.within(cast(list[object], self.node))))))
 
 
 class _OtherField(_StatementList):
@@ -230,9 +203,7 @@ class StatementBlocks:
 
     def emptied(self, statement: ast.stmt) -> tuple[str, ...]:
         """What replaces a deleted statement: `pass` when its block would be empty."""
-
-        sole = len(self.block_of.get(id(statement), ())) == 1
-        return (f"{' ' * statement.col_offset}pass\n",) if sole else ()
+        return (f"{' ' * statement.col_offset}pass\n",) if len(self.block_of.get(id(statement), ())) == 1 else ()
 
 
 class _Slot:
@@ -260,12 +231,7 @@ class _PositionalSlot(_Slot):
         return _PositionalSlot(self.index - 1)
 
 
-class _KeywordOnlySlot(_Slot):
-    def passed(self, call: ast.Call, keywords: CallKeywords, name: str) -> ast.expr | None:
-        return keywords.by_name.get(name)
-
-    def bound(self) -> _Slot:
-        return self
+_KeywordOnlySlot = declare_member('_KeywordOnlySlot', (_Slot,), passed=lambda self, call, keywords, name: keywords.by_name.get(name), bound=lambda self: self)
 
 
 class _OptionalAnnotation(ForeignAdapter):
@@ -291,16 +257,10 @@ class _SubscriptAnnotation(_OptionalAnnotation):
 
     def present(self, source: str) -> str:
         subscript = cast(ast.Subscript, self.node)
-        if ExpressionReference.decoded(subscript.value).terminal_name == "Optional":
-            return f": {ast.unparse(subscript.slice)}"
-        return super().present(source)
+        return f': {ast.unparse(subscript.slice)}' if ExpressionReference.decoded(subscript.value).terminal_name == 'Optional' else super().present(source)
 
 
-class _NoAnnotation(_OptionalAnnotation):
-    adapts = type(None)
-
-    def present(self, source: str) -> str:
-        return ""
+_NoAnnotation = declare_member('_NoAnnotation', (_OptionalAnnotation,), adapts=type(None), present=lambda self, source: '')
 
 
 class _OtherAnnotation(_OptionalAnnotation):
@@ -370,21 +330,10 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
 
     def _signature_edit(self, file_path: str, source: str, argument: ast.arg, default: ast.expr) -> NominalSourceEdit:
         """`p: X | None = None` becomes `p: X`."""
-
         if argument.lineno != default.end_lineno:
-            raise NeedsInput(
-                f"{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line', NeededInput.SOURCE_CHANGE)
         line = source.splitlines(keepends=True)[argument.lineno - 1]
-        kept = cast(_OptionalAnnotation, _OptionalAnnotation.decoded(argument.annotation)).present(source)
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=file_path,
-            start_line=argument.lineno,
-            end_line=argument.lineno,
-            replacement_lines=(line[: argument.col_offset] + self.parameter_name + kept + line[default.end_col_offset :],),
-            rationale=self.rationale_text(f"`{self.parameter_name}` is required."),
-        )
+        return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=argument.lineno, end_line=argument.lineno, replacement_lines=(line[:argument.col_offset] + self.parameter_name + cast(_OptionalAnnotation, _OptionalAnnotation.decoded(argument.annotation)).present(source) + line[default.end_col_offset:],), rationale=self.rationale_text(f'`{self.parameter_name}` is required.'))
 
     def _guards(self, function: FunctionDefinition, where: str) -> tuple[tuple[_Guard, bool], ...]:
         """Every conditional testing the parameter against None; any other read of its

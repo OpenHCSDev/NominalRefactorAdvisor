@@ -17,32 +17,21 @@ class AssignmentTargetNameProjection:
     @property
     def sequence_targets(self) -> tuple[ast.expr, ...] | None:
         """The immediate unpack targets, without flattening nested sequences."""
-        if isinstance(self.target, ast.Tuple | ast.List):
-            return tuple(self.target.elts)
-        return None
+        return tuple(self.target.elts) if isinstance(self.target, ast.Tuple | ast.List) else None
 
     @property
     def pair_first_target(self) -> ast.Name | None:
         """A direct first name in a fixed two-element unpack."""
         targets = self.sequence_targets
-        if targets is None or len(targets) != 2:
-            return None
-        return AssignmentTargetNameProjection(targets[0]).named_target
+        return None if targets is None or len(targets) != 2 else AssignmentTargetNameProjection(targets[0]).named_target
 
     @property
     def leaf_targets(self) -> tuple[ast.expr, ...]:
         """Flatten unpacking once, retaining non-name writes as explicit leaves."""
-
         if isinstance(self.target, ast.Starred):
             return AssignmentTargetNameProjection(self.target.value).leaf_targets
         items = self.sequence_targets
-        if items is not None:
-            return tuple(
-                target
-                for item in items
-                for target in AssignmentTargetNameProjection(item).leaf_targets
-            )
-        return (self.target,)
+        return tuple((target for item in items for target in AssignmentTargetNameProjection(item).leaf_targets)) if items is not None else (self.target,)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -54,9 +43,7 @@ class AssignmentTargetNameProjection:
 
     @property
     def named_target(self) -> ast.Name | None:
-        if isinstance(self.target, ast.Name):
-            return self.target
-        return None
+        return self.target if isinstance(self.target, ast.Name) else None
 
     @property
     def direct_name(self) -> str | None:
@@ -72,11 +59,7 @@ class AssignmentStatementNameProjection:
 
     @property
     def targets(self) -> tuple[ast.expr, ...]:
-        if isinstance(self.statement, ast.Assign):
-            return tuple(self.statement.targets)
-        if isinstance(self.statement, (ast.AnnAssign, ast.AugAssign)):
-            return (self.statement.target,)
-        return ()
+        return tuple(self.statement.targets) if isinstance(self.statement, ast.Assign) else (self.statement.target,) if isinstance(self.statement, (ast.AnnAssign, ast.AugAssign)) else ()
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -148,15 +131,7 @@ class SingleAssignmentAndValueNameProjection(AssignmentStatementNameProjection):
 
     @property
     def pair(self) -> tuple[str, ast.expr] | None:
-        # The Optional pair protocol (15 readers) predates #81; its absence
-        # stays at the ast boundary, where NRA sees it, until they migrate.
-        if (
-            isinstance(self.statement, ast.Assign | ast.AnnAssign)
-            and self.statement.value is not None
-            and (name := self.direct_name) is not None
-        ):
-            return name, self.statement.value
-        return None
+        return (name, self.statement.value) if isinstance(self.statement, ast.Assign | ast.AnnAssign) and self.statement.value is not None and ((name := self.direct_name) is not None) else None
 
     @classmethod
     def direct_name_for(cls, statement: ast.stmt) -> str | None:
@@ -165,9 +140,7 @@ class SingleAssignmentAndValueNameProjection(AssignmentStatementNameProjection):
     @property
     def name(self) -> str | None:
         pair = self.pair
-        if pair is None:
-            return None
-        return pair[0]
+        return None if pair is None else pair[0]
 
     @property
     def required_name(self) -> str:
@@ -181,6 +154,4 @@ class SingleAssignmentAndValueNameProjection(AssignmentStatementNameProjection):
     @property
     def value(self) -> ast.expr | None:
         pair = self.pair
-        if pair is None:
-            return None
-        return pair[1]
+        return None if pair is None else pair[1]

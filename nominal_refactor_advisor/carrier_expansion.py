@@ -1,6 +1,7 @@
 """Compact facts for calls that expand one nominal carrier into parameters."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict, deque
 from collections.abc import Mapping
@@ -9,67 +10,21 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Callable, ClassVar, Self, TypeAlias
 
-from nominal_refactor_advisor.carrier_collapse import (
-    CarrierCollapseAuthorityProof,
-    CarrierCollapseBuilder,
-    CarrierCollapseCallEdge,
-    CarrierCollapseFieldBinding,
-    CarrierCollapseParticipant,
-    ClosedCarrierCollapseComponent,
-)
+from nominal_refactor_advisor.carrier_collapse import CarrierCollapseAuthorityProof, CarrierCollapseBuilder, CarrierCollapseCallEdge, CarrierCollapseFieldBinding, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.class_index import CompactProductAuthority
 from nominal_refactor_advisor.product_flow import CompactFlowPosition
-from nominal_refactor_advisor.product_flow_authority import (
-    CompactFunctionCallIdentity,
-    CompactResolvedFunctionCall,
-)
+from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallIdentity, CompactResolvedFunctionCall
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-@dataclass(frozen=True, kw_only=True)
-class ResolvedFieldBindingCall:
-    """A resolved call and the field bindings it passes to its callee."""
-
-    resolved_call: CompactResolvedFunctionCall
-    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
-
-    @property
-    def carrier_source_participant_symbols(self) -> tuple[str, ...]:
-        return ()
+ResolvedFieldBindingCall = declare_record('ResolvedFieldBindingCall', [('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], kw_only=True, namespace={'carrier_source_participant_symbols': property(lambda self: ())})
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeclaredCarrierExpansion(ResolvedFieldBindingCall, CarrierCollapseCallEdge):
-    """One call that expands fields from a declaration-typed carrier value."""
-
-    carrier_class_symbol: str
-    carrier_reference: LexicalValueReference
-
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
-        del carrier_parameter_names
-        return self.carrier_reference
+DeclaredCarrierExpansion = declare_record('DeclaredCarrierExpansion', [('carrier_class_symbol', 'str'), ('carrier_reference', 'LexicalValueReference')], _bases=(ResolvedFieldBindingCall, CarrierCollapseCallEdge), kw_only=True, namespace={'carrier_value_reference': lambda self, carrier_parameter_names: self.carrier_reference})
 
 
-@dataclass(frozen=True)
-class ForwardedCarrierExpansion(CarrierCollapseCallEdge):
-    """One downstream call forwarding every field through flat parameters."""
-
-    resolved_call: CompactResolvedFunctionCall
-    field_bindings: tuple[CarrierCollapseFieldBinding, ...]
-
-    @property
-    def carrier_source_participant_symbols(self) -> tuple[str, ...]:
-        return (self.caller_symbol,)
-
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
-        return LexicalValueReference(carrier_parameter_names[self.caller_symbol])
+ForwardedCarrierExpansion = declare_record('ForwardedCarrierExpansion', [('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], _bases=(CarrierCollapseCallEdge,), namespace={'carrier_source_participant_symbols': property(lambda self: (self.caller_symbol,)), 'carrier_value_reference': lambda self, carrier_parameter_names: LexicalValueReference(carrier_parameter_names[self.caller_symbol])})
 
 
 @dataclass(frozen=True)
@@ -471,71 +426,28 @@ class DeclaredCarrierExpansionBuilder(
             * (len(component.participant_symbols) + len(component.edges)),
         )
 
-    def _call_expansions(
-        self,
-        call: CompactResolvedFunctionCall,
-    ) -> tuple[DeclaredCarrierExpansion, ...]:
-        call_binding = call.binding
-        if not call_binding.is_exact:
+    def _call_expansions(self, call: CompactResolvedFunctionCall) -> tuple[DeclaredCarrierExpansion, ...]:
+        if not call.binding.is_exact:
             return ()
-        bindings_by_carrier: dict[
-            tuple[LexicalValueReference, str],
-            list[CarrierCollapseFieldBinding],
-        ] = {}
+        bindings_by_carrier: dict[tuple[LexicalValueReference, str], list[CarrierCollapseFieldBinding]] = {}
         for parameter_name, argument in call.bound_value_uses.items():
             value_reference = argument.lexical_reference
             if value_reference is None or not value_reference.attribute_path:
                 continue
-            carrier_reference = LexicalValueReference(
-                value_reference.root_name,
-                value_reference.attribute_path[:-1],
-            )
-            carrier_class_symbol = self.repository.declared_bound_value_class_symbol(
-                call.context,
-                carrier_reference,
-                argument.position,
-            )
+            carrier_reference = LexicalValueReference(value_reference.root_name, value_reference.attribute_path[:-1])
+            carrier_class_symbol = self.repository.declared_bound_value_class_symbol(call.context, carrier_reference, argument.position)
             if carrier_class_symbol is None:
                 continue
-            bindings_by_carrier.setdefault(
-                (carrier_reference, carrier_class_symbol),
-                [],
-            ).append(
-                CarrierCollapseFieldBinding(
-                    field_name=value_reference.terminal_name,
-                    parameter_name=parameter_name,
-                    value_reference=value_reference,
-                )
-            )
-        return tuple(
-            DeclaredCarrierExpansion(
-                carrier_class_symbol=carrier_class_symbol,
-                carrier_reference=carrier_reference,
-                resolved_call=call,
-                field_bindings=tuple(field_bindings),
-            )
-            for (
-                carrier_reference,
-                carrier_class_symbol,
-            ), field_bindings in bindings_by_carrier.items()
-            if len(field_bindings) >= self.minimum_field_count
-            and len({binding.field_name for binding in field_bindings})
-            == len(field_bindings)
-        )
+            bindings_by_carrier.setdefault((carrier_reference, carrier_class_symbol), []).append(CarrierCollapseFieldBinding(field_name=value_reference.terminal_name, parameter_name=parameter_name, value_reference=value_reference))
+        return tuple((DeclaredCarrierExpansion(carrier_class_symbol=carrier_class_symbol, carrier_reference=carrier_reference, resolved_call=call, field_bindings=tuple(field_bindings)) for (carrier_reference, carrier_class_symbol), field_bindings in bindings_by_carrier.items() if len(field_bindings) >= self.minimum_field_count and len({binding.field_name for binding in field_bindings}) == len(field_bindings)))
 
-    def _component_seed(
-        self,
-        root: DeclaredCarrierExpansion,
-    ) -> DeclaredCarrierExpansionComponent:
+    def _component_seed(self, root: DeclaredCarrierExpansion) -> DeclaredCarrierExpansionComponent:
         pending = deque(((root.callee_symbol, root.field_mapping),))
         visited: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
-        forwarding_edges: dict[
-            tuple[str, CompactFlowPosition, tuple[tuple[str, str], ...]],
-            ForwardedCarrierExpansion,
-        ] = {}
+        forwarding_edges: dict[tuple[str, CompactFlowPosition, tuple[tuple[str, str], ...]], ForwardedCarrierExpansion] = {}
         while pending:
             caller_symbol, caller_mapping = pending.popleft()
-            participant = caller_symbol, caller_mapping
+            participant = (caller_symbol, caller_mapping)
             if participant in visited:
                 continue
             visited.add(participant)
@@ -543,17 +455,9 @@ class DeclaredCarrierExpansionBuilder(
                 edge = self._forwarded_edge(call, caller_mapping)
                 if edge is None:
                     continue
-                edge_identity = (
-                    edge.resolved_call.context.owner_symbol,
-                    edge.resolved_call.call.position,
-                    edge.field_mapping,
-                )
-                forwarding_edges[edge_identity] = edge
+                forwarding_edges[edge.resolved_call.context.owner_symbol, edge.resolved_call.call.position, edge.field_mapping] = edge
                 pending.append((edge.callee_symbol, edge.field_mapping))
-        return DeclaredCarrierExpansionComponent(
-            root_edges=(root,),
-            forwarding_edges=tuple(forwarding_edges.values()),
-        )
+        return DeclaredCarrierExpansionComponent(root_edges=(root,), forwarding_edges=tuple(forwarding_edges.values()))
 
     @staticmethod
     def _merge_components(
@@ -579,13 +483,8 @@ class DeclaredCarrierExpansionBuilder(
             forwarding_edges=tuple(forwarding_edges.values()),
         )
 
-    def _forwarded_edge(
-        self,
-        call: CompactResolvedFunctionCall,
-        caller_mapping: tuple[tuple[str, str], ...],
-    ) -> ForwardedCarrierExpansion | None:
-        call_binding = call.binding
-        if not call_binding.is_exact:
+    def _forwarded_edge(self, call: CompactResolvedFunctionCall, caller_mapping: tuple[tuple[str, str], ...]) -> ForwardedCarrierExpansion | None:
+        if not call.binding.is_exact:
             return None
         parameters_by_origin: dict[LexicalValueReference, set[str]] = defaultdict(set)
         for parameter_name, argument in call.bound_value_uses.items():
@@ -598,26 +497,8 @@ class DeclaredCarrierExpansionBuilder(
                 parameters_by_origin[origin].add(parameter_name)
         field_bindings = []
         for field_name, caller_parameter_name in caller_mapping:
-            parameter_names = parameters_by_origin.get(
-                LexicalValueReference(caller_parameter_name),
-                set(),
-            )
+            parameter_names = parameters_by_origin.get(LexicalValueReference(caller_parameter_name), set())
             if len(parameter_names) != 1:
                 return None
-            field_bindings.append(
-                CarrierCollapseFieldBinding(
-                    field_name=field_name,
-                    parameter_name=next(iter(parameter_names)),
-                    value_reference=LexicalValueReference(
-                        caller_parameter_name
-                    ),
-                )
-            )
-        if len({binding.parameter_name for binding in field_bindings}) != len(
-            field_bindings
-        ):
-            return None
-        return ForwardedCarrierExpansion(
-            resolved_call=call,
-            field_bindings=tuple(field_bindings),
-        )
+            field_bindings.append(CarrierCollapseFieldBinding(field_name=field_name, parameter_name=next(iter(parameter_names)), value_reference=LexicalValueReference(caller_parameter_name)))
+        return None if len({binding.parameter_name for binding in field_bindings}) != len(field_bindings) else ForwardedCarrierExpansion(resolved_call=call, field_bindings=tuple(field_bindings))

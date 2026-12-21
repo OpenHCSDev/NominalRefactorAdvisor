@@ -1,36 +1,20 @@
 """Shared lexical binding and import-origin declarations."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import __future__
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
-from typing import (
-    ClassVar,
-    Generic,
-    Self,
-    TypeVar,
-)
+from typing import ClassVar, Generic, Self, TypeVar
 
-from nominal_refactor_advisor.assignment_projection import (
-    AssignmentTargetNameProjection,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    alias_names,
-    capture_names,
-    declared_annotations,
-    import_modules,
-    kwarg_parameters,
-    vararg_parameters,
-)
+from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
+from nominal_refactor_advisor.ast_field_decoders import alias_names, capture_names, declared_annotations, import_modules, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
@@ -159,22 +143,10 @@ class FunctionParameterSource(FunctionArgumentSource, ABC):
         raise NotImplementedError
 
 
-@dataclass(frozen=True, slots=True)
-class DefaultedParameterSource(FunctionParameterSource):
-    """A parameter declared with a default expression."""
-
-    default: ast.expr
-
-    def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT:
-        return question.defaulted(self)
+DefaultedParameterSource = declare_record('DefaultedParameterSource', [('default', 'ast.expr')], _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.defaulted(self)})
 
 
-@dataclass(frozen=True, slots=True)
-class UndefaultedParameterSource(FunctionParameterSource):
-    """A parameter declared without a default."""
-
-    def answer(self, question: ParameterDefaultQuestion[DefaultAnswerT]) -> DefaultAnswerT:
-        return question.undefaulted(self)
+UndefaultedParameterSource = declare_record('UndefaultedParameterSource', _bases=(FunctionParameterSource,), slots=True, namespace={'answer': lambda self, question: question.undefaulted(self)})
 
 
 class DictionaryEvaluationVisitor[DictionaryResultT](ast.NodeVisitor):
@@ -251,9 +223,7 @@ class FunctionAnnotationVisitor(FunctionDefaultVisitor):
 def _member_order(name: str) -> tuple[int, str, str]:
     """Order-by-type for an imported name: a constant (`TYPE_CHECKING`) sorts
     before a class (`ClassVar`), a class before anything else (`field`)."""
-
-    kind = 0 if name.isupper() and len(name) > 1 else 1 if name[:1].isupper() else 2
-    return kind, name.lower(), name
+    return (0 if name.isupper() and len(name) > 1 else 1 if name[:1].isupper() else 2, name.lower(), name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,47 +291,7 @@ class ImportAlias:
         )
 
 
-@dataclass(frozen=True, slots=True)
-class RenamedImportAlias(ImportAlias):
-    """One import alias spelled with an `as` clause."""
-
-    asname: str
-
-    @property
-    def source(self) -> str:
-        return f"{self.name} as {self.asname}"
-
-    @property
-    def ast_alias(self) -> ast.alias:
-        return ast.alias(name=self.name, asname=self.asname)
-
-    @property
-    def canonical_key(self) -> tuple[int, str, str, str]:
-        return (*_member_order(self.name), self.asname)
-
-    @property
-    def declares_reexport(self) -> bool:
-        return self.asname == self.name
-
-    def legacy_marker_spellings(self) -> tuple[str, ...]:
-        return (self.asname,)
-
-    def renamed(self, new_name: str) -> ImportAlias:
-        """A foreign `as` binding survives; a re-export follows the new name."""
-
-        return RenamedImportAlias(
-            new_name, new_name if self.declares_reexport else self.asname
-        )
-
-    def bound_name_in(self, declaration: ImportDeclarationABC) -> str:
-        return self.asname
-
-    def module_reference_in(self, declaration: ModuleImportDeclaration) -> str:
-        return self.name
-
-    @property
-    def module_spellings(self) -> tuple[tuple[str, str], ...]:
-        return ((self.name, self.asname),)
+RenamedImportAlias = declare_record('RenamedImportAlias', [('asname', 'str')], _bases=(ImportAlias,), slots=True, namespace={'source': property(lambda self: f'{self.name} as {self.asname}'), 'ast_alias': property(lambda self: ast.alias(name=self.name, asname=self.asname)), 'canonical_key': property(lambda self: (*_member_order(self.name), self.asname)), 'declares_reexport': property(lambda self: self.asname == self.name), 'legacy_marker_spellings': lambda self: (self.asname,), 'renamed': lambda self, new_name: RenamedImportAlias(new_name, new_name if self.declares_reexport else self.asname), 'bound_name_in': lambda self, declaration: self.asname, 'module_reference_in': lambda self, declaration: self.name, 'module_spellings': property(lambda self: ((self.name, self.asname),))})
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,38 +455,7 @@ class ImportDeclarationABC(ABC):
         )
 
 
-class ModuleImportDeclaration(ImportDeclarationABC):
-    source_prefix = "import"
-    is_future_import = False
-
-    @property
-    def module_references(self) -> tuple[ImportFromModuleName, ...]:
-        return tuple(ImportFromModuleName(alias.name) for alias in self.aliases)
-
-    def resolve_origin(
-        self,
-        resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT],
-        origin: ImportedNameOrigin,
-        context: ImportContextT,
-    ) -> ImportResolutionT:
-        return resolver._module_import_resolution(origin, context)
-
-    def _unaliased_bound_name(self, alias: ImportAlias) -> str:
-        return alias.name.partition(".")[0]
-
-    def requested_module_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str:
-        return alias.name
-
-    def qualified_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str:
-        return alias.module_reference_in(self)
+ModuleImportDeclaration = declare_member('ModuleImportDeclaration', (ImportDeclarationABC,), source_prefix='import', is_future_import=False, module_references=property(lambda self: tuple((ImportFromModuleName(alias.name) for alias in self.aliases))), resolve_origin=lambda self, resolver, origin, context: resolver._module_import_resolution(origin, context), _unaliased_bound_name=lambda self, alias: alias.name.partition('.')[0], requested_module_name=lambda self, alias, module_identity: alias.name, qualified_name=lambda self, alias, module_identity: alias.module_reference_in(self))
 
 
 @dataclass(frozen=True, slots=True)
@@ -653,14 +552,8 @@ class ImportBoundNameProjection:
 
     @cached_property
     def declaration(self) -> ImportDeclarationABC:
-        aliases = tuple(
-            ImportAlias.from_alias(alias) for alias in self.statement.names
-        )
-        if isinstance(self.statement, ast.Import):
-            return ModuleImportDeclaration(aliases)
-        return FromImportDeclaration(
-            aliases, ImportFromModuleName.from_node(self.statement)
-        )
+        aliases = tuple((ImportAlias.from_alias(alias) for alias in self.statement.names))
+        return ModuleImportDeclaration(aliases) if isinstance(self.statement, ast.Import) else FromImportDeclaration(aliases, ImportFromModuleName.from_node(self.statement))
 
     def names(self) -> tuple[str, ...]:
         return self.declaration.names()
@@ -1068,37 +961,34 @@ class LexicalScopeBindingAuthority:
         return None if function is None else cls.declared_annotation(function, read.id)
 
     @classmethod
-    def bound_parameter(
-        cls, read: ast.Name, ancestors: Sequence[ast.AST]
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None:
+    def bound_parameter(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None:
         """The function whose parameter a read of a name reads, when no rebinding reaches it.
 
-        `ancestors` run from the module down to the read's parent. The read
-        resolves in the nearest enclosing scope that binds the name: a
-        comprehension targeting it, a class body it is read in directly, or a
-        function whose body holds the read (a read in a function's defaults,
-        decorators or annotations runs in the scope around it). The answer is
-        that function only when the function declares
-        it a positional or keyword parameter and no rebinding reaches the read: no
-        binding in the function's own scope (assignment, augmented assignment,
-        `del`, a `for` or `with` target, a walrus, `except E as name`, a match
-        capture, an import, a nested `def` or `class`) that starts before the read
-        or sits in a loop that also holds the read, and no nested scope declaring
-        it `nonlocal`. A binding after the read, outside any loop around it, runs
-        only once the read has taken the argument. A read reaching any other
-        binding answers None.
-        """
-
+            `ancestors` run from the module down to the read's parent. The read
+            resolves in the nearest enclosing scope that binds the name: a
+            comprehension targeting it, a class body it is read in directly, or a
+            function whose body holds the read (a read in a function's defaults,
+            decorators or annotations runs in the scope around it). The answer is
+            that function only when the function declares
+            it a positional or keyword parameter and no rebinding reaches the read: no
+            binding in the function's own scope (assignment, augmented assignment,
+            `del`, a `for` or `with` target, a walrus, `except E as name`, a match
+            capture, an import, a nested `def` or `class`) that starts before the read
+            or sits in a loop that also holds the read, and no nested scope declaring
+            it `nonlocal`. A binding after the read, outside any loop around it, runs
+            only once the read has taken the argument. A read reaching any other
+            binding answers None.
+            """
         name = read.id
         path = (*ancestors, read)
         crossed_function = False
         deferred = False
         for depth in range(len(ancestors) - 1, -1, -1):
-            scope, child = path[depth], path[depth + 1]
+            scope, child = (path[depth], path[depth + 1])
             match scope:
                 case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
                     body = scope.body if isinstance(scope.body, list) else [scope.body]
-                    if not any(child is statement for statement in body):
+                    if not any((child is statement for statement in body)):
                         continue
                     crossed_function = True
                     collector = ScopeBindingCollector()
@@ -1106,43 +996,19 @@ class LexicalScopeBindingAuthority:
                         collector.visit(statement)
                     if name in cls.argument_names(scope):
                         bindings = collector.binding_nodes.get(name, ())
-                        rebound = (
-                            bool(bindings)
-                            if deferred
-                            else any(
-                                cls.reaches(
-                                    binding,
-                                    read,
-                                    cls._reaching_containers(path, depth),
-                                )
-                                for binding in bindings
-                            )
-                        ) or any(
-                            isinstance(node, ast.Nonlocal) and name in node.names
-                            for statement in body
-                            for node in ast.walk(statement)
-                        )
-                        return None if rebound else scope
-                    if name in (
-                        collector.bound_names
-                        | collector.global_names
-                        | collector.nonlocal_names
-                    ):
+                        return None if (bool(bindings) if deferred else any((cls.reaches(binding, read, cls._reaching_containers(path, depth)) for binding in bindings))) or any((isinstance(node, ast.Nonlocal) and name in node.names for statement in body for node in ast.walk(statement))) else scope
+                    if name in collector.bound_names | collector.global_names | collector.nonlocal_names:
                         return None
                     deferred = True
                 case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
                     if child is scope.generators[0].iter:
                         continue
                     crossed_function = True
-                    if name in cls.bound_names(
-                        generator.target for generator in scope.generators
-                    ):
+                    if name in cls.bound_names((generator.target for generator in scope.generators)):
                         return None
                     if isinstance(scope, ast.GeneratorExp):
                         deferred = True
-                case ast.ClassDef(body=body) if not crossed_function and any(
-                    child is statement for statement in body
-                ):
+                case ast.ClassDef(body=body) if not crossed_function and any((child is statement for statement in body)):
                     if name in cls.bound_names(body):
                         return None
         return None
@@ -1174,58 +1040,45 @@ class LexicalScopeBindingAuthority:
     @staticmethod
     def reaches(binding: ast.AST, read: ast.Name, loops: Sequence[ast.AST]) -> bool:
         """Whether a binding in a function's own scope can run before a read in it:
-        it starts first, or one of the `loops` holding the read also holds it (the
-        next pass reads what this one bound)."""
-
-        if (binding.lineno, binding.col_offset) < (read.lineno, read.col_offset):
-            return True
-        return any(node is binding for loop in loops for node in ast.walk(loop))
+            it starts first, or one of the `loops` holding the read also holds it (the
+            next pass reads what this one bound)."""
+        return True if (binding.lineno, binding.col_offset) < (read.lineno, read.col_offset) else any((node is binding for loop in loops for node in ast.walk(loop)))
 
     @classmethod
     def bound_once(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> bool:
         """Whether every value a read of a name can hold there comes from one
-        reaching binding in its defining scope: a function (its parameter or one
-        binding in its own scope that can run before `read`, none declaring it
-        `global` or `nonlocal`, no nested scope declaring it `nonlocal`) or a
-        comprehension (one target). A later binding strictly after `read` outside
-        any enclosing loop, eager comprehension, or `IfExp.test` cannot reach
-        `read`, unless `read` runs lazily inside a generator expression. A name
-        bound in an enclosing function, a class body or the module can be rebound
-        by code running between, so it is never bound once.
+            reaching binding in its defining scope: a function (its parameter or one
+            binding in its own scope that can run before `read`, none declaring it
+            `global` or `nonlocal`, no nested scope declaring it `nonlocal`) or a
+            comprehension (one target). A later binding strictly after `read` outside
+            any enclosing loop, eager comprehension, or `IfExp.test` cannot reach
+            `read`, unless `read` runs lazily inside a generator expression. A name
+            bound in an enclosing function, a class body or the module can be rebound
+            by code running between, so it is never bound once.
 
-        `ancestors` run from the module down to the read's parent, as for
-        `bound_parameter`."""
-
+            `ancestors` run from the module down to the read's parent, as for
+            `bound_parameter`."""
         name = read.id
         path = (*ancestors, read)
         deferred = False
         for depth in range(len(ancestors) - 1, -1, -1):
-            scope, child = path[depth], path[depth + 1]
+            scope, child = (path[depth], path[depth + 1])
             match scope:
                 case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Lambda():
                     body = scope.body if isinstance(scope.body, list) else [scope.body]
-                    if not any(child is statement for statement in body):
+                    if not any((child is statement for statement in body)):
                         continue
                     collector = ScopeBindingCollector()
                     for statement in body:
                         collector.visit(statement)
-                    if name in collector.global_names | collector.nonlocal_names or any(
-                        isinstance(node, ast.Nonlocal) and name in node.names
-                        for statement in body
-                        for node in ast.walk(statement)
-                    ):
+                    if name in collector.global_names | collector.nonlocal_names or any((isinstance(node, ast.Nonlocal) and name in node.names for statement in body for node in ast.walk(statement))):
                         return False
                     bindings = collector.binding_nodes.get(name, ())
                     is_parameter = name in cls.argument_names(scope)
                     if deferred:
                         return len(bindings) + is_parameter == 1
                     containers = cls._reaching_containers(path, depth)
-                    reaching = is_parameter + sum(
-                        1
-                        for binding in bindings
-                        if cls.reaches(binding, read, containers)
-                    )
-                    return reaching == 1
+                    return is_parameter + sum((1 for binding in bindings if cls.reaches(binding, read, containers))) == 1
                 case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
                     if child is scope.generators[0].iter:
                         continue

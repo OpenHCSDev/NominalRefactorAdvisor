@@ -6,6 +6,7 @@ modes from `modes_for_vram`, which reads the unfiltered one: two answers to "whi
 this envelope run", combined as if they agreed."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -14,54 +15,20 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
-from nominal_refactor_advisor.restated_fact_observations import (
-    COMPREHENSION_NODES,
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import COMPREHENSION_NODES, RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
 
 
-@dataclass(frozen=True)
-class MethodCall:
-    """`receiver.method(...)` with a bare-name receiver, at `lineno`, and the local names its
-    arguments read."""
-
-    receiver: str
-    method: str
-    lineno: int
-    arguments: tuple[str, ...]
-
-    @property
-    def token(self) -> str:
-        """The name a flow uses for this call's result."""
-
-        return f"{self.receiver}.{self.method}@{self.lineno}"
+MethodCall = declare_record('MethodCall', [('receiver', 'str'), ('method', 'str'), ('lineno', 'int'), ('arguments', 'tuple[str, ...]')], namespace={'token': property(lambda self: f'{self.receiver}.{self.method}@{self.lineno}')})
 
 
 def _reads_tuple(node: ast.AST) -> tuple[str, ...]:
@@ -309,22 +276,7 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
                     )
 
 
-@dataclass(frozen=True)
-class SiblingQueryRead:
-    """A function that reads `filtered` and its source `query`, with one result feeding the
-    other call's arguments."""
-
-    reader: FunctionCallsSite
-    filtered: FunctionCallsSite
-    query: FunctionCallsSite
-    filtered_call: MethodCall
-    query_call: MethodCall
-
-    def through(self) -> str:
-        return ""
-
-    def sites(self) -> tuple[FunctionCallsSite, ...]:
-        return (self.reader, self.filtered, self.query)
+SiblingQueryRead = declare_record('SiblingQueryRead', [('reader', 'FunctionCallsSite'), ('filtered', 'FunctionCallsSite'), ('query', 'FunctionCallsSite'), ('filtered_call', 'MethodCall'), ('query_call', 'MethodCall')], namespace={'through': lambda self: '', 'sites': lambda self: (self.reader, self.filtered, self.query)})
 
 
 @dataclass(frozen=True)
@@ -485,86 +437,41 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_projected = tuple(
-            item
-            for item in scope_context.target_items_by_family.get(
-                FunctionCallsProjectionFamily, ()
-            )
-            if isinstance(item, FunctionCallsModule)
-        )
-        target_sites = tuple(site for mod in target_projected for site in mod.sites)
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_projected = tuple((item for item in scope_context.target_items_by_family.get(FunctionCallsProjectionFamily, ()) if isinstance(item, FunctionCallsModule)))
+        target_sites = tuple((site for mod in target_projected for site in mod.sites))
         if not target_sites:
             return {}
-
         class_index = scope_context.class_index
         authority = class_index.declared_mro_authority
         known = class_index.classes_by_symbol
         by_leaf: dict[str, list[str]] = defaultdict(list)
         for symbol in known:
-            by_leaf[symbol.rpartition(".")[2]].append(symbol)
-        single_by_leaf = {
-            leaf: candidates[0]
-            for leaf, candidates in by_leaf.items()
-            if len(candidates) == 1
-        }
+            by_leaf[symbol.rpartition('.')[2]].append(symbol)
+        single_by_leaf = {leaf: candidates[0] for leaf, candidates in by_leaf.items() if len(candidates) == 1}
         sources_by_mod = scope_context.sources_by_mod
         target_mods = scope_context.target_module_names
-
-        # Case 1: target is `reader` or `wrapper` calling a class method -> hop-1 provider
-        # modules hold `filtered`, `query` (same class as `filtered`), and any `wrapper`.
         hop1_mods: set[str] = set()
         watch_reader_names: set[str] = set()
-        own_recv_group = "|".join(re.escape(recv) for recv in sorted(_OWN_RECEIVERS))
+        own_recv_group = '|'.join((re.escape(recv) for recv in sorted(_OWN_RECEIVERS)))
         for site in target_sites:
             for call in site.calls:
-                if call.receiver in _OWN_RECEIVERS:
-                    receiver = site.class_symbol
-                else:
-                    receiver = single_by_leaf.get(call.receiver, "")
+                receiver = site.class_symbol if call.receiver in _OWN_RECEIVERS else single_by_leaf.get(call.receiver, '')
                 if receiver not in known:
                     continue
                 for owner in authority.lookup_prefix(receiver):
                     owner_cls = known.get(owner.symbol)
                     if owner_cls is None:
                         continue
-                    if (
-                        call.method not in owner_cls.method_names
-                        and call.method not in owner_cls.abstract_method_names
-                    ):
+                    if call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names:
                         continue
                     hop1_mods.add(owner_cls.module_name)
-                    # Case 3: target method acts as a `wrapper` for a non-target (filtered, query)
-                    # pair on `owner_cls`. Target-owned providers are already checked exactly by
-                    # Case 2; non-target providers must contain a `self/cls.<query>(` comprehension
-                    # filter (`for ` and `if `).
-                    if (
-                        site.class_symbol
-                        and owner_cls.module_name not in target_mods
-                        and site.name not in watch_reader_names
-                    ):
-                        owner_src = sources_by_mod.get(owner_cls.module_name, "")
-                        if (
-                            "for " in owner_src
-                            and "if " in owner_src
-                            and re.search(
-                                rf"\b(?:{own_recv_group})\s*\.\s*{re.escape(call.method)}\s*\(",
-                                owner_src,
-                            )
-                            is not None
-                        ):
+                    if site.class_symbol and owner_cls.module_name not in target_mods and (site.name not in watch_reader_names):
+                        owner_src = sources_by_mod.get(owner_cls.module_name, '')
+                        if 'for ' in owner_src and 'if ' in owner_src and (re.search(f'\\b(?:{own_recv_group})\\s*\\.\\s*{re.escape(call.method)}\\s*\\(', owner_src) is not None):
                             watch_reader_names.add(site.name)
                     break
-
-        # Case 2: target declares a (filtered, query) pair on the same class.
-        target_methods_map = {
-            (site.class_symbol, site.name): site
-            for site in target_sites
-            if site.class_symbol
-        }
+        target_methods_map = {(site.class_symbol, site.name): site for site in target_sites if site.class_symbol}
         has_target_pair = False
         for site in target_sites:
             if not site.subset_of or not site.class_symbol:
@@ -576,17 +483,11 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
                 has_target_pair = True
                 watch_reader_names.add(site.name)
                 watch_reader_names.add(query.name)
-
-        if not has_target_pair and not hop1_mods:
+        if not has_target_pair and (not hop1_mods):
             return {}
-
         req_mods = set(target_mods | hop1_mods)
         if watch_reader_names:
-            call_pattern = re.compile(
-                r"\.\s*(?:"
-                + "|".join(re.escape(name) for name in sorted(watch_reader_names))
-                + r")\s*\("
-            )
+            call_pattern = re.compile('\\.\\s*(?:' + '|'.join((re.escape(name) for name in sorted(watch_reader_names))) + ')\\s*\\(')
             for mod_name, source in sources_by_mod.items():
                 if mod_name not in req_mods and call_pattern.search(source) is not None:
                     req_mods.add(mod_name)
@@ -632,14 +533,6 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
             )
         return findings
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        del config
-        class_index = CompactClassFamilyIndex.require(context)
-        modules = FunctionCallsProjectionFamily.modules_in(projections_by_family)
-        return self._findings_for_modules(class_index, modules)
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_for_modules(CompactClassFamilyIndex.require(context), FunctionCallsProjectionFamily.modules_in(projections_by_family))
 

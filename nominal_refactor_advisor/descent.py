@@ -11,6 +11,7 @@ refusal lists each one at its file:line.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 
@@ -24,56 +25,22 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    StatementValue,
-    ast_body_statements,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
+from nominal_refactor_advisor.ast_projection import StatementValue, ast_body_statements
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.ast_tools import (
-    REGISTERED_TYPE_LINEAGE,
-    ParsedModule,
-    PythonSourcePathPolicy,
-)
-from nominal_refactor_advisor.class_index import (
-    PROPERTY_DECORATOR,
-    CompactModuleClassProjectionFamily,
-    ModuleNominalBindingAuthority,
-)
-from nominal_refactor_advisor.codemod_architecture_guards import (
-    ArchitectureGuardRule,
-    ArchitectureGuardTargetScope,
-    ForbiddenAttributeArchitectureGuardConstraint,
-)
+from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority
+from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenAttributeArchitectureGuardConstraint
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.enum_keyed_query import (
-    EnumKeyedDerivedMapFacadeComponent,
-    EnumKeyedDerivedMapFacadeComponentBuilder,
-)
+from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeComponentBuilder
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ImportBoundNameProjection,
-    ImportFromModuleName,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ImportFromModuleName
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
@@ -121,9 +88,7 @@ class Answers:
     def __call__(self, question: Question) -> str:
         self.asked.append(question)
         index = len(self.asked) - 1
-        if index < len(self.names):
-            return self.names[index]
-        return f"_unanswered_{index}"
+        return self.names[index] if index < len(self.names) else f'_unanswered_{index}'
 
     def require_complete(self) -> None:
         if len(self.asked) == len(self.names):
@@ -138,18 +103,14 @@ class Answers:
         )
 
 
-def class_name(member_name: str, owner_name: str = "") -> str:
-    candidate = "".join(part.capitalize() for part in member_name.split("_"))
-    if keyword.iskeyword(candidate):
-        return f"{candidate}{owner_name or 'Member'}"
-    return candidate
+def class_name(member_name: str, owner_name: str='') -> str:
+    candidate = ''.join((part.capitalize() for part in member_name.split('_')))
+    return f"{candidate}{owner_name or 'Member'}" if keyword.iskeyword(candidate) else candidate
 
 
 def alias_order(name: str) -> tuple[int, str]:
     """Ruff's order-by-type: CONSTANTS, then Classes, then other names, each caseless."""
-
-    rank = 0 if len(name) > 1 and name.isupper() else 1 if name[:1].isupper() else 2
-    return rank, name.lower()
+    return (0 if len(name) > 1 and name.isupper() else 1 if name[:1].isupper() else 2, name.lower())
 
 
 @dataclass(frozen=True)
@@ -325,10 +286,7 @@ class FamilyClass:
         return [] if self.node is None else self.node.body
 
     def method(self, name: str) -> ast.FunctionDef | None:
-        for statement in self.body:
-            if isinstance(statement, ast.FunctionDef) and statement.name == name:
-                return statement
-        return None
+        return next((statement for statement in self.body if isinstance(statement, ast.FunctionDef) and statement.name == name), None)
 
     @property
     def is_abstract(self) -> bool:
@@ -397,9 +355,7 @@ class Family:
 
     def leaves(self, name: str) -> tuple[str, ...]:
         children = self.children(name)
-        if not children:
-            return (name,)
-        return tuple(leaf for child in children for leaf in self.leaves(child))
+        return (name,) if not children else tuple((leaf for child in children for leaf in self.leaves(child)))
 
     def resolved_method(self, class_name: str, method: str) -> ast.FunctionDef | None:
         for family_class in self.mro(class_name):
@@ -410,28 +366,14 @@ class Family:
 
     def forwarded_field(self, class_name: str, method: str) -> str | None:
         """The field a trivial ``@property`` returns, read as the field itself."""
-
         found = self.resolved_method(class_name, method)
         if found is None or len(found.body) != 1:
             return None
         statement = found.body[0]
-        if (
-            isinstance(statement, ast.Return)
-            and isinstance(statement.value, ast.Attribute)
-            and isinstance(statement.value.value, ast.Name)
-            and statement.value.value.id == "self"
-        ):
-            return statement.value.attr
-        return None
+        return statement.value.attr if isinstance(statement, ast.Return) and isinstance(statement.value, ast.Attribute) and isinstance(statement.value.value, ast.Name) and (statement.value.value.id == 'self') else None
 
 
-class CaseAxis(ABC):
-    """The cases a fold decides between, and how a branch test names them."""
-
-    def case_guard(self, test: ast.expr, subject: str) -> Guard | None:
-        """The guard this axis recognises in ``test``; an axis adds none by default."""
-
-        return None
+CaseAxis = declare_member('CaseAxis', (ABC,), case_guard=lambda self, test, subject: None)
 
 
 @dataclass(frozen=True)
@@ -515,28 +457,13 @@ def _is_field_read(node: ast.AST, subject: str, field_name: str) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class AllOf(Guard):
-    parts: tuple[Guard, ...]
-
-    def decide(self, family: Family, leaf: str) -> bool:
-        return all(part.decide(family, leaf) for part in self.parts)
+AllOf = declare_record('AllOf', [('parts', 'tuple[Guard, ...]')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: all((part.decide(family, leaf) for part in self.parts))})
 
 
-@dataclass(frozen=True)
-class AnyOf(Guard):
-    parts: tuple[Guard, ...]
-
-    def decide(self, family: Family, leaf: str) -> bool:
-        return any(part.decide(family, leaf) for part in self.parts)
+AnyOf = declare_record('AnyOf', [('parts', 'tuple[Guard, ...]')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: any((part.decide(family, leaf) for part in self.parts))})
 
 
-@dataclass(frozen=True)
-class Negated(Guard):
-    part: Guard
-
-    def decide(self, family: Family, leaf: str) -> bool:
-        return not self.part.decide(family, leaf)
+Negated = declare_record('Negated', [('part', 'Guard')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: not self.part.decide(family, leaf)})
 
 
 @dataclass(frozen=True)
@@ -714,15 +641,11 @@ class Rewrite:
         self.span(module, offset, offset, rendered)
 
     @staticmethod
-    def import_order(
-        module: ParsedModule, name: ImportFromModuleName
-    ) -> tuple[int, int, str]:
+    def import_order(module: ParsedModule, name: ImportFromModuleName) -> tuple[int, int, str]:
         """Ruff's from-import order: section (other packages, the module's own
-        package, relative), then furthest relative level, then module name."""
-
-        own = name.root_module_name == module.module_name.partition(".")[0]
-        section = 2 if name.is_relative else int(own)
-        return section, -name.level, name.module_name.lower()
+            package, relative), then furthest relative level, then module name."""
+        own = name.root_module_name == module.module_name.partition('.')[0]
+        return (2 if name.is_relative else int(own), -name.level, name.module_name.lower())
 
     def geometry(self, module: ParsedModule) -> SourceTextGeometry:
         return SourceTextGeometry(module.source)
@@ -755,27 +678,9 @@ class Rewrite:
         ]
         self.span(module, start, end + (trailing.end() if trailing else 0), "")
 
-    def statements_source(
-        self,
-        module: ParsedModule,
-        statements: list[ast.stmt],
-        renames: Iterable[tuple[ast.AST, str]] = (),
-    ) -> str:
+    def statements_source(self, module: ParsedModule, statements: list[ast.stmt], renames: Iterable[tuple[ast.AST, str]]=()) -> str:
         geometry = self.geometry(module)
-        start = geometry.line_offsets[statements[0].lineno - 1]
-        end = geometry.node_span_offsets(SourceNodeSpan(statements[-1]))[1]
-        replacements = tuple(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=offsets[0],
-                end_offset=offsets[1],
-                replacement_source=source,
-            )
-            for node, source in renames
-            for offsets in (geometry.required_node_offsets(node),)
-        )
-        return textwrap.dedent(
-            geometry.source_with_replacements_in_span(start, end, replacements)
-        )
+        return textwrap.dedent(geometry.source_with_replacements_in_span(geometry.line_offsets[statements[0].lineno - 1], geometry.node_span_offsets(SourceNodeSpan(statements[-1]))[1], tuple((SourceTextSpanReplacement.from_offsets(start_offset=offsets[0], end_offset=offsets[1], replacement_source=source) for node, source in renames for offsets in (geometry.required_node_offsets(node),)))))
 
     def rewritten_source(self, module: ParsedModule) -> str:
         geometry = self.geometry(module)
@@ -947,21 +852,7 @@ class Rewritten(Descent):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class PreparedEnumRewrite:
-    """Target binding and rewrite applicator prepared for one ``Enumerated`` descent."""
-
-    target_module: ParsedModule
-    target_name: str
-    apply: Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None]
-
-    @classmethod
-    def on_enum(
-        cls,
-        enum: EnumDeclaration,
-        apply: Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None],
-    ) -> PreparedEnumRewrite:
-        return cls(enum.module, enum.node.name, apply)
+PreparedEnumRewrite = declare_record('PreparedEnumRewrite', [('target_module', 'ParsedModule'), ('target_name', 'str'), ('apply', 'Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None]')], namespace={'on_enum': classmethod(lambda cls, enum, apply: cls(enum.module, enum.node.name, apply))})
 
 
 class Enumerated(Rewritten):
@@ -1235,17 +1126,7 @@ class Cases(Enumerated):
         )
 
 
-@dataclass
-class Holder:
-    """The one class whose field holds the enum, and where it is declared."""
-
-    module: ParsedModule
-    node: ast.ClassDef
-    field: ast.AnnAssign
-
-    name = AliasProperty[str]('node.name')
-
-    field_name = AliasProperty[str]('field.target.id')
+Holder = declare_record('Holder', [('module', 'ParsedModule'), ('node', 'ast.ClassDef'), ('field', 'ast.AnnAssign')], frozen=False, namespace={'name': AliasProperty[str]('node.name'), 'field_name': AliasProperty[str]('field.target.id')})
 
 
 class Outcome(ABC):
@@ -1258,38 +1139,13 @@ class Outcome(ABC):
         raise NotImplementedError
 
 
-class Abstract(Outcome):
-    """An abstract root whose children disagree declares the method abstract."""
-
-    def source(
-        self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str
-    ) -> str:
-        return f"@abstractmethod\n{branch.signature()}\n    ...\n"
+Abstract = declare_member('Abstract', (Outcome,), source=lambda self, branch, rewrite, family, class_name: f'@abstractmethod\n{branch.signature()}\n    ...\n')
 
 
-@dataclass(eq=False)
-class Arm(Outcome):
-    """One guarded arm of the chain."""
-
-    node: ast.If
-    guard: Guard
-
-    def source(
-        self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str
-    ) -> str:
-        return branch.body_source(rewrite, family, class_name, self.node.body)
+Arm = declare_record('Arm', [('node', 'ast.If'), ('guard', 'Guard')], _bases=(Outcome,), frozen=False, eq=False, namespace={'source': lambda self, branch, rewrite, family, class_name: branch.body_source(rewrite, family, class_name, self.node.body)})
 
 
-@dataclass(eq=False)
-class Tail(Outcome):
-    """The fall-through after every arm."""
-
-    statements: list[ast.stmt]
-
-    def source(
-        self, branch: Branch, rewrite: Rewrite, family: Family, class_name: str
-    ) -> str:
-        return branch.tail_source(rewrite, family, class_name)
+Tail = declare_record('Tail', [('statements', 'list[ast.stmt]')], _bases=(Outcome,), frozen=False, eq=False, namespace={'source': lambda self, branch, rewrite, family, class_name: branch.tail_source(rewrite, family, class_name)})
 
 
 @dataclass
@@ -1424,33 +1280,14 @@ class External(Branch):
         call = f"{self.receiver}.{self.tail_method}({', '.join(self.parameters)})"
         return f"{self.signature()}\n    return {call}\n"
 
-    def install(
-        self,
-        rewrite: Rewrite,
-        family: Family,
-        holder: Holder,
-        placed: dict[str, Outcome],
-        indent: str,
-    ) -> dict[str, Outcome]:
+    def install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]:
         geometry = rewrite.geometry(self.module)
         start = geometry.line_offsets[self.prelude.lineno - 1]
         end = geometry.node_span_offsets(SourceNodeSpan(self.function))[1]
         subject = ast.get_source_segment(self.module.source, self.prelude.value)
         call = f"return {subject}.{self.method}(self, {', '.join(self.parameters)})"
-        tail = (
-            _signature(self.tail_method, self.function, [])
-            + "\n"
-            + textwrap.indent(
-                rewrite.statements_source(self.module, self.tail.statements), "    "
-            )
-        )
-        body_indent = " " * self.function.body[0].col_offset
-        rewrite.span(
-            self.module,
-            start,
-            end,
-            f"{body_indent}{call}\n\n" + textwrap.indent(tail, indent).rstrip("\n"),
-        )
+        tail = _signature(self.tail_method, self.function, []) + '\n' + textwrap.indent(rewrite.statements_source(self.module, self.tail.statements), '    ')
+        rewrite.span(self.module, start, end, f"{' ' * self.function.body[0].col_offset}{call}\n\n" + textwrap.indent(tail, indent).rstrip('\n'))
         return placed
 
 
@@ -1483,8 +1320,7 @@ def _top_level_enum_import_visitor(_roots: Iterable[ast.AST], module: ParsedModu
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.ImportFrom():
-                source = _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
-                if source != _enum_module_name:
+                if _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level) != _enum_module_name:
                     return
                 projection = ImportBoundNameProjection(_node)
                 for alias in _node.names:
@@ -1958,8 +1794,7 @@ class Fold(Cases):
 
     @staticmethod
     def class_source(name: str, base: str, methods: Iterable[str], indent: str) -> str:
-        body = "\n".join(methods) or f"{indent}pass\n"
-        return f"class {name}({base}):\n{body}"
+        return f"class {name}({base}):\n{'\n'.join(methods) or f'{indent}pass\n'}"
 
     def rewrite_reads(
         self,
@@ -2150,24 +1985,7 @@ class Fold(Cases):
         )
 
 
-@dataclass(frozen=True)
-class ModuleNames:
-    """Local names one module binds to the enum and to the family root.
-
-    ``reexported`` arrive through another module's name; ``exported`` are names
-    another module imports through this one, so they stay bound here.
-    """
-
-    enum: frozenset[str]
-    root: frozenset[str]
-    reexported: frozenset[str] = frozenset()
-    exported: frozenset[str] = frozenset()
-
-    @property
-    def direct(self) -> frozenset[str]:
-        """Enum locals imported from the enum's own module."""
-
-        return self.enum - self.reexported
+ModuleNames = declare_record('ModuleNames', [('enum', 'frozenset[str]'), ('root', 'frozenset[str]'), ('reexported', 'frozenset[str]', frozenset()), ('exported', 'frozenset[str]', frozenset())], namespace={'direct': property(lambda self: self.enum - self.reexported)})
 
 
 def _is_any_name(node: ast.AST, names: Iterable[str]) -> bool:
@@ -2175,13 +1993,7 @@ def _is_any_name(node: ast.AST, names: Iterable[str]) -> bool:
 
 
 def _annotations(node: ast.AST) -> tuple[ast.expr, ...]:
-    if isinstance(node, ast.arg):
-        return declared_annotations(node)
-    if isinstance(node, ast.AnnAssign):
-        return (node.annotation,)
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        return declared_annotations(node)
-    return ()
+    return declared_annotations(node) if isinstance(node, ast.arg) else (node.annotation,) if isinstance(node, ast.AnnAssign) else declared_annotations(node) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) else ()
 
 
 def _enum_typed_names(tree: ast.Module, enum_names: frozenset[str]) -> frozenset[str]:
@@ -2341,12 +2153,7 @@ class Keyed(Enumerated):
         )
 
 
-@dataclass(frozen=True)
-class FamilyRoot:
-    """The top-level class whose family a mirrored map restates."""
-
-    file_path: str
-    qualname: str
+FamilyRoot = declare_record('FamilyRoot', [('file_path', 'str'), ('qualname', 'str')])
 
 
 class Mirror(Descent):
@@ -2486,40 +2293,25 @@ class KeyedMirror(Mirror, Keyed):
             module, end, end, "\n\n" + textwrap.indent(source, indent).rstrip("\n")
         )
 
-    def prepare_enum_rewrite(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        enum: EnumDeclaration,
-    ) -> PreparedEnumRewrite:
+    def prepare_enum_rewrite(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> PreparedEnumRewrite:
         keyed = self.keyed(snapshot, enum)
         if set(keyed.values) != set(enum.members_by_name):
-            raise NeedsInput(
-                f"{keyed.site}: map does not key every member of {enum.name}",
-                NeededInput.PROOF,
-            )
-        family = self.mirrored(
-            snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site
-        )
+            raise NeedsInput(f'{keyed.site}: map does not key every member of {enum.name}', NeededInput.PROOF)
+        family = self.mirrored(snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site)
 
         def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
             handled = {id(node) for node in ast.walk(enum.node)}
-            handled.update(id(node) for node in ast.walk(keyed.method))
+            handled.update((id(node) for node in ast.walk(keyed.method)))
             rewrite.delete_statement(keyed.module, keyed.method)
             rewrite.delete_statement(enum.module, enum.node)
             for subscript in keyed.consumers():
-                rewrite.replace(
-                    keyed.module,
-                    subscript,
-                    ast.get_source_segment(keyed.module.source, subscript.slice),
-                )
-                handled.update(id(node) for node in ast.walk(subscript.value))
+                rewrite.replace(keyed.module, subscript, ast.get_source_segment(keyed.module.source, subscript.slice))
+                handled.update((id(node) for node in ast.walk(subscript.value)))
             for method, key, value in keyed.reverse_queries():
                 self.iterate_family(rewrite, keyed, method, key, value, handled)
-            root = family.classes[keyed.root].node
-            self.emit_family(rewrite, keyed.module, root)
+            self.emit_family(rewrite, keyed.module, family.classes[keyed.root].node)
             for module, names in aliases.items():
                 self.mirror_reads(rewrite, module, names, enum, keyed, handled)
-
         return PreparedEnumRewrite(keyed.module, keyed.root, apply)
 
     def iterate_family(

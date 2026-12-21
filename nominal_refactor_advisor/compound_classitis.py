@@ -17,6 +17,7 @@ and seeds Cartesian capability clusters for exact `d_down` product factorization
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -49,38 +50,10 @@ def _norm_tokens(tokens: Sequence[str]) -> tuple[str, ...]:
     return tuple(tok.lower() for tok in tokens)
 
 
-@dataclass(frozen=True)
-class CompoundNameDecomposition:
-    """Lexical decomposition of one class name into known-class spans and latent tokens."""
-
-    symbol: str
-    simple_name: str
-    tokens: tuple[str, ...]
-    matched_provider_symbols: tuple[str, ...]
-    latent_tokens: tuple[str, ...]
+CompoundNameDecomposition = declare_record('CompoundNameDecomposition', [('symbol', 'str'), ('simple_name', 'str'), ('tokens', 'tuple[str, ...]'), ('matched_provider_symbols', 'tuple[str, ...]'), ('latent_tokens', 'tuple[str, ...]')])
 
 
-@dataclass(frozen=True)
-class WrapperTowerCandidate:
-    """Verified single-inheritance compound-named wrapper tower collapsible to flat MI."""
-
-    base: CompactIndexedClass
-    layers: tuple[CompactIndexedClass, ...]
-    matched_providers: tuple[CompactIndexedClass, ...]
-    added_token_spans: tuple[tuple[str, ...], ...]
-    lexical_prior: float
-    structural_score: float
-    combined_score: float
-    estimated_loc_saved: int
-    flat_base_symbols: tuple[str, ...]
-
-    @property
-    def leaf(self) -> CompactIndexedClass:
-        return self.layers[-1]
-
-    @property
-    def intermediate_wrappers(self) -> tuple[CompactIndexedClass, ...]:
-        return self.layers[:-1]
+WrapperTowerCandidate = declare_record('WrapperTowerCandidate', [('base', 'CompactIndexedClass'), ('layers', 'tuple[CompactIndexedClass, ...]'), ('matched_providers', 'tuple[CompactIndexedClass, ...]'), ('added_token_spans', 'tuple[tuple[str, ...], ...]'), ('lexical_prior', 'float'), ('structural_score', 'float'), ('combined_score', 'float'), ('estimated_loc_saved', 'int'), ('flat_base_symbols', 'tuple[str, ...]')], namespace={'leaf': property(lambda self: self.layers[-1]), 'intermediate_wrappers': property(lambda self: self.layers[:-1])})
 
 
 class CompoundNameIndex:
@@ -118,33 +91,16 @@ class CompoundNameIndex:
     def tokens_for(self, symbol: str) -> tuple[str, ...]:
         return self._tokens_by_symbol.get(symbol, ())
 
-    def resolve_provider(
-        self,
-        token_span: tuple[str, ...],
-        *,
-        preferred_module: str,
-        excluded_symbols: frozenset[str],
-    ) -> CompactIndexedClass | None:
+    def resolve_provider(self, token_span: tuple[str, ...], *, preferred_module: str, excluded_symbols: frozenset[str]) -> CompactIndexedClass | None:
         """Resolve a constituent token span to a scanned provider class, preferring local scope."""
         norm = _norm_tokens(token_span)
-        candidates = [
-            sym
-            for sym in self._symbols_by_token_tuple.get(norm, ())
-            if sym not in excluded_symbols
-        ]
+        candidates = [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]
         if not candidates:
             return None
         if len(candidates) == 1:
             return self._class_index.class_for(candidates[0])
-        same_module = [
-            sym
-            for sym in candidates
-            if (rec := self._class_index.class_for(sym)) is not None
-            and rec.module_name == preferred_module
-        ]
-        if len(same_module) == 1:
-            return self._class_index.class_for(same_module[0])
-        return None
+        same_module = [sym for sym in candidates if (rec := self._class_index.class_for(sym)) is not None and rec.module_name == preferred_module]
+        return self._class_index.class_for(same_module[0]) if len(same_module) == 1 else None
 
     def decompose(self, symbol: str) -> CompoundNameDecomposition | None:
         """Decompose a class name into maximal contiguous known-class spans + latent tokens."""
@@ -205,10 +161,7 @@ class CompoundNameIndex:
         }
 
 
-def _monotonic_added_span(
-    parent_tokens: tuple[str, ...],
-    child_tokens: tuple[str, ...],
-) -> tuple[str, ...] | None:
+def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[str, ...]) -> tuple[str, ...] | None:
     """Return the token span prepended or appended by child onto parent, or None."""
     p_len = len(parent_tokens)
     c_len = len(child_tokens)
@@ -216,11 +169,7 @@ def _monotonic_added_span(
         return None
     p_norm = _norm_tokens(parent_tokens)
     c_norm = _norm_tokens(child_tokens)
-    if c_norm[-p_len:] == p_norm:
-        return child_tokens[: c_len - p_len]
-    if c_norm[:p_len] == p_norm:
-        return child_tokens[p_len:]
-    return None
+    return child_tokens[:c_len - p_len] if c_norm[-p_len:] == p_norm else child_tokens[p_len:] if c_norm[:p_len] == p_norm else None
 
 
 def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]:
@@ -231,48 +180,36 @@ def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]:
     )
 
 
-def _layer_references_provider(
-    layer: CompactIndexedClass,
-    provider: CompactIndexedClass,
-    added_span: tuple[str, ...],
-    forwarding_targets: frozenset[str] = frozenset(),
-) -> tuple[bool, float]:
+def _layer_references_provider(layer: CompactIndexedClass, provider: CompactIndexedClass, added_span: tuple[str, ...], forwarding_targets: frozenset[str]=frozenset()) -> tuple[bool, float]:
     """Check whether `layer` holds/constructs/forwards to `provider` and return a signal in [0, 1]."""
     prov_simple = provider.simple_name
     prov_lower = prov_simple.lower()
-    span_lower = "".join(added_span).lower()
-
+    span_lower = ''.join(added_span).lower()
     holds_provider = False
     for attr_name, ann_type in layer.init_attribute_annotations:
-        ann_tail = ann_type.rsplit(".", 1)[-1].split("[", 1)[0].strip()
-        if ann_tail == prov_simple or attr_name.lstrip("_").lower() in (prov_lower, span_lower):
+        if ann_type.rsplit('.', 1)[-1].split('[', 1)[0].strip() == prov_simple or attr_name.lstrip('_').lower() in (prov_lower, span_lower):
             holds_provider = True
             break
     if not holds_provider:
         for attr_name, callees in layer.init_attribute_calls:
-            if any(c.rsplit(".", 1)[-1] == prov_simple for c in callees) or (
-                attr_name.lstrip("_").lower() in (prov_lower, span_lower)
-            ):
+            if any((c.rsplit('.', 1)[-1] == prov_simple for c in callees)) or attr_name.lstrip('_').lower() in (prov_lower, span_lower):
                 holds_provider = True
                 break
     if not holds_provider and (prov_simple in forwarding_targets or provider.symbol in forwarding_targets):
         holds_provider = True
-
     layer_methods = _non_dunder_methods(layer)
     prov_methods = _non_dunder_methods(provider)
     overlap_methods = layer_methods & prov_methods
     has_method_overlap = bool(overlap_methods)
-
-    if not holds_provider and not has_method_overlap:
-        return False, 0.0
-
+    if not holds_provider and (not has_method_overlap):
+        return (False, 0.0)
     score = 0.0
     if holds_provider:
         score += 0.65
     if has_method_overlap:
         coverage = len(overlap_methods) / max(len(layer_methods), 1)
         score += 0.35 * coverage
-    return True, min(score, 1.0)
+    return (True, min(score, 1.0))
 
 
 def _intermediate_has_external_nominal_use(
@@ -302,9 +239,7 @@ def _providers_are_orthogonal(providers: Sequence[CompactIndexedClass]) -> bool:
 
 def _estimated_class_loc(record: CompactIndexedClass) -> int:
     end_line = record.end_line or 0
-    if end_line >= record.line:
-        return end_line - record.line + 1
-    return max(len(record.method_names) * 3 + 2, 3)
+    return end_line - record.line + 1 if end_line >= record.line else max(len(record.method_names) * 3 + 2, 3)
 
 
 def find_wrapper_tower_candidates(

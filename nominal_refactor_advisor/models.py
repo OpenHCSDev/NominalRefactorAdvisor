@@ -6,6 +6,7 @@ record vocabulary.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import hashlib
 import keyword
@@ -13,72 +14,27 @@ import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import (
-    dataclass,
-    field,
-    fields,
-    replace,
-)
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
-from typing import (
-    Callable,
-    ClassVar,
-    Self,
-    TypedDict,
-    TypeVar,
-    Unpack,
-    cast,
-)
+from typing import Callable, ClassVar, Self, TypedDict, TypeVar, Unpack, cast
 
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord as SemanticRecord,
-)
+from nominal_refactor_advisor.json_reports import SemanticRecord as SemanticRecord
 from nominal_refactor_advisor.fresh_names import reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.json_reports import (
-    json_report_cached_property,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import json_report_cached_property, json_report_field, json_report_property
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relation_factorization import (
-    RelationFactorizationCertificate,
-)
+from nominal_refactor_advisor.relation_factorization import RelationFactorizationCertificate
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 
 _EvaluationT = TypeVar("_EvaluationT")
-from nominal_refactor_advisor.source_location import (
-    SourceLocation,
-    stable_source_location_id,
-)
-from nominal_refactor_advisor.taxonomy import (
-    CERTIFIED,
-    HIGH_CONFIDENCE,
-    MEDIUM_CONFIDENCE,
-    STRONG_HEURISTIC,
-    CapabilityTag,
-    CertificationLevel,
-    ConfidenceLevel,
-    ObservationTag,
-)
+from nominal_refactor_advisor.source_location import SourceLocation, stable_source_location_id
+from nominal_refactor_advisor.taxonomy import CERTIFIED, HIGH_CONFIDENCE, MEDIUM_CONFIDENCE, STRONG_HEURISTIC, CapabilityTag, CertificationLevel, ConfidenceLevel, ObservationTag
 
 
-@dataclass(frozen=True, order=True)
-class NominalDeclarationIdentity(SemanticRecord):
-    """Structured identity derived from one nominal Python declaration."""
-
-    module_name: str
-    qualname: str
-
-    @classmethod
-    def from_declaration(cls, declaration_type: type[object]) -> Self:
-        return cls(
-            module_name=declaration_type.__module__,
-            qualname=declaration_type.__qualname__,
-        )
+NominalDeclarationIdentity = declare_record('NominalDeclarationIdentity', [('module_name', 'str'), ('qualname', 'str')], _bases=(SemanticRecord,), order=True, namespace={'from_declaration': classmethod(lambda cls, declaration_type: cls(module_name=declaration_type.__module__, qualname=declaration_type.__qualname__))})
 
 
 class RequiredRelationIdentity(NominalDeclarationIdentity):
@@ -291,14 +247,10 @@ class CheckoutPathField(ABC):
     def moved(self, value: object, rebase: Callable[[str], str]) -> object: ...
 
 
-class OneCheckoutPath(CheckoutPathField):
-    def moved(self, value: object, rebase: Callable[[str], str]) -> object:
-        return rebase(str(value))
+OneCheckoutPath = declare_member('OneCheckoutPath', (CheckoutPathField,), moved=lambda self, value, rebase: rebase(str(value)))
 
 
-class CheckoutPaths(CheckoutPathField):
-    def moved(self, value: object, rebase: Callable[[str], str]) -> object:
-        return tuple(rebase(path) for path in cast(tuple[str, ...], value))
+CheckoutPaths = declare_member('CheckoutPaths', (CheckoutPathField,), moved=lambda self, value, rebase: tuple((rebase(path) for path in cast(tuple[str, ...], value))))
 
 
 def _local_symbol_for_file(file_path: str, symbol: str) -> str:
@@ -352,14 +304,9 @@ class FindingMetrics(SemanticRecord):
 
         return None
 
-    def owner_pick_template_defaults(
-        self,
-        authority_evidence: SourceLocation | None,
-    ) -> tuple[str, str, list[dict[str, object]]]:
+    def owner_pick_template_defaults(self, authority_evidence: SourceLocation | None) -> tuple[str, str, list[dict[str, object]]]:
         """Default (owner, because, ranked_candidates) for --emit-owner-picks-template."""
-
-        del authority_evidence
-        return ("", "", [])
+        return ('', '', [])
 
     def with_checkout_paths(self, rebase: Callable[[str], str]) -> Self:
         """These metrics with every source path they name moved by `rebase`, as
@@ -387,9 +334,7 @@ class FindingMetrics(SemanticRecord):
     def estimated_removable_loc(self) -> int:
         """Estimated removable LOC for census leverage sorting."""
         delta = self.impact_delta
-        if delta is None:
-            return 0
-        return max(0, int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0))
+        return 0 if delta is None else max(0, int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0))
 
     def is_micro_split_candidate(self) -> bool:
         """Whether this finding represents a tiny 1-2 line micro-split below the MDL frontier."""
@@ -414,38 +359,22 @@ class FindingMetrics(SemanticRecord):
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         """Stable `--diff-base` matching key for this finding across edits."""
+        return finding.pattern_id.diff_delta_key(finding, finding.primary_evidence)
 
-        primary = finding.primary_evidence
-        return finding.pattern_id.diff_delta_key(finding, primary)
-
-    def relocated_diff_delta_key(
-        self, finding: RefactorFinding
-    ) -> tuple[str, ...] | None:
+    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
         """File-independent `--diff-base` key for matching a symbol carved/moved to another file."""
-
         primary = finding.primary_evidence
         if primary is None:
             return None
         local_symbol = _local_symbol_for_file(primary.file_path, primary.symbol)
-        if not local_symbol:
-            return None
-        return (
-            finding.detector_id,
-            str(finding.pattern_id.value),
-            finding.title,
-            local_symbol,
-        )
+        return None if not local_symbol else (finding.detector_id, str(finding.pattern_id.value), finding.title, local_symbol)
 
     def regressed_against(self, base: FindingMetrics) -> bool:
         """Whether this head finding grew worse than a matched base finding."""
-
-        del base
         return False
 
     def has_fewer_sites_than(self, head_site_count: int) -> bool:
         """Whether this base aggregate had strictly fewer sites than ``head_site_count``."""
-
-        del head_site_count
         return False
 
     def product_factorization_bundles(
@@ -460,12 +389,8 @@ class FindingMetrics(SemanticRecord):
 
         return ""
 
-    def base_pick_owner_name(
-        self, evidence: tuple[SourceLocation, ...]
-    ) -> str | None:
+    def base_pick_owner_name(self, evidence: tuple[SourceLocation, ...]) -> str | None:
         """Owner class name matched by an explicit base pick, if any."""
-
-        del evidence
         return None
 
     def aggregate_site_count(self) -> int | None:
@@ -473,71 +398,35 @@ class FindingMetrics(SemanticRecord):
 
         return None
 
-    def focus_diff_regression(
-        self,
-        head_finding: RefactorFinding,
-        base_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
+    def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         """Anchor a regressed diff-base finding on newly added/changed evidence site(s)."""
-
-        del base_finding, changed_files
         return head_finding
 
-    def focus_diff_addition(
-        self,
-        head_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
+    def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         """Anchor a newly entered diff-base finding on evidence in changed file(s)."""
-
-        del changed_files
         return head_finding
 
-    def has_fewer_sibling_steps_than(
-        self, head_overrider_count: int, head_step_count: int
-    ) -> bool:
+    def has_fewer_sibling_steps_than(self, head_overrider_count: int, head_step_count: int) -> bool:
         """Whether this base sibling-override finding had strictly fewer overriders or steps."""
-
-        del head_overrider_count, head_step_count
         return False
 
-    def missing_cycle_readers_for(
-        self, head_readers: tuple[str, ...]
-    ) -> tuple[str, ...]:
+    def missing_cycle_readers_for(self, head_readers: tuple[str, ...]) -> tuple[str, ...]:
         """Cycle-refused reader modules present in ``head_readers`` but absent in this base."""
-
-        del head_readers
         return ()
 
     def has_fewer_consumer_locations_than(self, head_count: int) -> bool:
         """Whether this base consumer-joined finding had strictly fewer consumer sites."""
-
-        del head_count
         return False
 
 
-def _focused_addition_evidence(
-    head_finding: RefactorFinding,
-    changed_files: frozenset[str],
-) -> tuple[SourceLocation, ...]:
+def _focused_addition_evidence(head_finding: RefactorFinding, changed_files: frozenset[str]) -> tuple[SourceLocation, ...]:
     """Select evidence sites residing in changed files."""
-
-    if not changed_files:
-        return ()
-    return tuple(loc for loc in head_finding.evidence if loc.file_path in changed_files)
+    return () if not changed_files else tuple((loc for loc in head_finding.evidence if loc.file_path in changed_files))
 
 
-def _focused_regression_evidence(
-    head_finding: RefactorFinding,
-    base_finding: RefactorFinding,
-    changed_files: frozenset[str],
-) -> tuple[SourceLocation, ...]:
+def _focused_regression_evidence(head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> tuple[SourceLocation, ...]:
     """Select newly added evidence sites, resilient to line shifts in unchanged functions."""
-
-    remaining_base = Counter(
-        (loc.file_path, loc.symbol) for loc in base_finding.evidence
-    )
+    remaining_base = Counter(((loc.file_path, loc.symbol) for loc in base_finding.evidence))
     added: list[SourceLocation] = []
     for loc in head_finding.evidence:
         key = (loc.file_path, loc.symbol)
@@ -545,35 +434,15 @@ def _focused_regression_evidence(
             remaining_base[key] -= 1
         else:
             added.append(loc)
-    changed_added = tuple(
-        loc for loc in added if not changed_files or loc.file_path in changed_files
-    )
-    if changed_added:
-        return changed_added
-    if added:
-        return tuple(added)
-    return _focused_addition_evidence(head_finding, changed_files)
+    changed_added = tuple((loc for loc in added if not changed_files or loc.file_path in changed_files))
+    return changed_added if changed_added else tuple(added) if added else _focused_addition_evidence(head_finding, changed_files)
 
 
-def _with_focused_diff_evidence(
-    head_finding: RefactorFinding,
-    focused: tuple[SourceLocation, ...],
-    *,
-    summary_prefix: str = "",
-) -> RefactorFinding:
-    if not focused and not summary_prefix:
+def _with_focused_diff_evidence(head_finding: RefactorFinding, focused: tuple[SourceLocation, ...], *, summary_prefix: str='') -> RefactorFinding:
+    if not focused and (not summary_prefix):
         return head_finding
     focused_set = frozenset(focused)
-    reordered = (
-        *focused,
-        *(loc for loc in head_finding.evidence if loc not in focused_set),
-    )
-    summary = (
-        f"{summary_prefix}{head_finding.summary}"
-        if summary_prefix
-        else head_finding.summary
-    )
-    return replace(head_finding, evidence=reordered, summary=summary)
+    return replace(head_finding, evidence=(*focused, *(loc for loc in head_finding.evidence if loc not in focused_set)), summary=f'{summary_prefix}{head_finding.summary}' if summary_prefix else head_finding.summary)
 
 
 @dataclass(frozen=True)
@@ -585,19 +454,12 @@ class SiblingOverrideStepMetrics(FindingMetrics):
     overrider_count: int
     step_count: int
 
-    def finding_identity(
-        self, summary: str, evidence: tuple[SourceLocation, ...]
-    ) -> tuple[str, ...]:
-        del summary, evidence
-        return (f"declaring={self.declaring_symbol}.{self.method_name}",)
+    def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
+        return (f'declaring={self.declaring_symbol}.{self.method_name}',)
 
     def estimated_removable_loc(self) -> int:
         base_loc = super().estimated_removable_loc()
-        if base_loc > 0:
-            return base_loc
-        if self.overrider_count >= 2 and self.step_count >= 1:
-            return (self.overrider_count - 1) * self.step_count * 2
-        return 0
+        return base_loc if base_loc > 0 else (self.overrider_count - 1) * self.step_count * 2 if self.overrider_count >= 2 and self.step_count >= 1 else 0
 
     def is_micro_split_candidate(self) -> bool:
         return self.overrider_count <= 2 and self.step_count <= 1
@@ -613,22 +475,11 @@ class SiblingOverrideStepMetrics(FindingMetrics):
     def regressed_against(self, base: FindingMetrics) -> bool:
         return base.has_fewer_sibling_steps_than(self.overrider_count, self.step_count)
 
-    def focus_diff_regression(
-        self,
-        head_finding: RefactorFinding,
-        base_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
-        focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
-        return _with_focused_diff_evidence(head_finding, focused)
+    def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
+        return _with_focused_diff_evidence(head_finding, _focused_regression_evidence(head_finding, base_finding, changed_files))
 
-    def focus_diff_addition(
-        self,
-        head_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
-        focused = _focused_addition_evidence(head_finding, changed_files)
-        return _with_focused_diff_evidence(head_finding, focused)
+    def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
+        return _with_focused_diff_evidence(head_finding, _focused_addition_evidence(head_finding, changed_files))
 
     def has_fewer_sibling_steps_than(
         self, head_overrider_count: int, head_step_count: int
@@ -678,85 +529,29 @@ class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
 
     site_count: int
 
-    def finding_identity(
-        self, summary: str, evidence: tuple[SourceLocation, ...]
-    ) -> tuple[str, ...]:
-        del summary, evidence
+    def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
         return (self.aggregate_identity_key(),)
 
     def aggregate_site_count(self) -> int | None:
         return self.site_count
 
-    def focus_diff_regression(
-        self,
-        head_finding: RefactorFinding,
-        base_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
+    def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
         base_count = base_finding.metrics.aggregate_site_count()
-        summary_prefix = ""
-        if base_count is not None and self.site_count > base_count:
-            delta = self.site_count - base_count
-            summary_prefix = (
-                f"[+{delta} site(s) in diff: {base_count} -> {self.site_count}] "
-            )
-        return _with_focused_diff_evidence(
-            head_finding,
-            focused,
-            summary_prefix=summary_prefix,
-        )
+        return _with_focused_diff_evidence(head_finding, focused, summary_prefix=f'[+{self.site_count - base_count} site(s) in diff: {base_count} -> {self.site_count}] ' if base_count is not None and self.site_count > base_count else '')
 
-    def focus_diff_addition(
-        self,
-        head_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
+    def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         focused = _focused_addition_evidence(head_finding, changed_files)
-        summary_prefix = (
-            f"[+{len(focused)} site(s) in changed file(s); "
-            f"{self.site_count} repo-wide] "
-            if focused and len(focused) < self.site_count
-            else ""
-        )
-        return _with_focused_diff_evidence(
-            head_finding,
-            focused,
-            summary_prefix=summary_prefix,
-        )
+        return _with_focused_diff_evidence(head_finding, focused, summary_prefix=f'[+{len(focused)} site(s) in changed file(s); {self.site_count} repo-wide] ' if focused and len(focused) < self.site_count else '')
 
 
-@dataclass(frozen=True)
-class ForeignTypeSwitchMetrics(AggregateSiteCountMetrics):
-    """Repo-wide aggregate of type tests targeting one foreign module."""
-
-    foreign_owner: str
-    module_count: int
-
-    def aggregate_identity_key(self) -> str:
-        return f"foreign_owner={self.foreign_owner}"
+ForeignTypeSwitchMetrics = declare_record('ForeignTypeSwitchMetrics', [('foreign_owner', 'str'), ('module_count', 'int')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'foreign_owner={self.foreign_owner}'})
 
 
-@dataclass(frozen=True)
-class RepeatedModuleExpressionMetrics(AggregateSiteCountMetrics):
-    """Repo-wide aggregate of one repeated pure module-attribute expression."""
-
-    expression_key: str
-    module_count: int
-
-    def aggregate_identity_key(self) -> str:
-        return f"expression={self.expression_key}"
+RepeatedModuleExpressionMetrics = declare_record('RepeatedModuleExpressionMetrics', [('expression_key', 'str'), ('module_count', 'int')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'expression={self.expression_key}'})
 
 
-@dataclass(frozen=True)
-class SemanticMirrorMetricRelation:
-    """One authority-to-projection relation rendered as finding metrics."""
-
-    fact_names: tuple[str, ...]
-    projection_name: str
-    authority_name: str
-    identity_field_names: tuple[str, ...]
-    class_key_pairs: tuple[str, ...]
+SemanticMirrorMetricRelation = declare_record('SemanticMirrorMetricRelation', [('fact_names', 'tuple[str, ...]'), ('projection_name', 'str'), ('authority_name', 'str'), ('identity_field_names', 'tuple[str, ...]'), ('class_key_pairs', 'tuple[str, ...]')])
 
 
 class BehaviorFindingMetrics(FindingMetrics):
@@ -774,36 +569,7 @@ class EmptyFindingMetrics(FindingMetrics):
     pass
 
 
-@dataclass(frozen=True)
-class DeclarationReferenceMetrics(FindingMetrics):
-    """How a restated-identity finding stands toward the scan-wide reference rewrites.
-
-    Each rewrite kind is carried by one finding (`CarriedReferenceRewrites`);
-    another finding whose sites it rewrites is covered by it
-    (`CoveredReferenceRewrites`). This base is a finding neither carries nor is
-    covered by any rewrite.
-    """
-
-    @property
-    def carried_rewrites(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        """The rewrite kinds this finding carries, each with the files it rewrites."""
-
-        return ()
-
-    def uncarried_evaluation(
-        self,
-        *,
-        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
-        cover: Callable[[str], _EvaluationT],
-    ) -> _EvaluationT:
-        """The evaluation of this finding when it carries no rewrite: no site of it is rewritable."""
-
-        del cover
-        return reject(
-            "every site of this finding needs a change before it can take the "
-            "reference where it stands",
-            (NeededInput.SOURCE_CHANGE,),
-        )
+DeclarationReferenceMetrics = declare_record('DeclarationReferenceMetrics', _bases=(FindingMetrics,), namespace={'carried_rewrites': property(lambda self: ()), 'uncarried_evaluation': lambda self, *, reject, cover: reject('every site of this finding needs a change before it can take the reference where it stands', (NeededInput.SOURCE_CHANGE,))})
 
 
 @dataclass(frozen=True)
@@ -813,73 +579,18 @@ class StoppedReferenceRewrites(DeclarationReferenceMetrics):
 
     site_kinds: tuple[str, ...]
 
-    def uncarried_evaluation(
-        self,
-        *,
-        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
-        cover: Callable[[str], _EvaluationT],
-    ) -> _EvaluationT:
-        del cover
-        kinds = ", ".join(self.site_kinds)
-        if self.site_kinds == ("flattened",):
-            return reject(
-                "reading a family member's spelling as text (`flattened`) needs callers "
-                "to pass the member directly instead of flattening it",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        return reject(
-            f"every site of this finding ({kinds}) needs a change before it can take "
-            "the reference where it stands",
-            (NeededInput.SOURCE_CHANGE,),
-        )
+    def uncarried_evaluation(self, *, reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT], cover: Callable[[str], _EvaluationT]) -> _EvaluationT:
+        kinds = ', '.join(self.site_kinds)
+        return reject("reading a family member's spelling as text (`flattened`) needs callers to pass the member directly instead of flattening it", (NeededInput.SOURCE_CHANGE,)) if self.site_kinds == ('flattened',) else reject(f'every site of this finding ({kinds}) needs a change before it can take the reference where it stands', (NeededInput.SOURCE_CHANGE,))
 
 
-@dataclass(frozen=True)
-class CarriedReferenceRewrites(DeclarationReferenceMetrics):
-    """The finding a scan-wide reference rewrite is offered on."""
-
-    rewrites: tuple[tuple[str, tuple[str, ...]], ...]
-
-    carried_rewrites = AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')
+CarriedReferenceRewrites = declare_record('CarriedReferenceRewrites', [('rewrites', 'tuple[tuple[str, tuple[str, ...]], ...]')], _bases=(DeclarationReferenceMetrics,), namespace={'carried_rewrites': AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')})
 
 
-@dataclass(frozen=True)
-class CoveredReferenceRewrites(DeclarationReferenceMetrics):
-    """A finding whose sites rewrites carried by other findings remove."""
-
-    carriers: tuple[tuple[str, str], ...]
-
-    def uncarried_evaluation(
-        self,
-        *,
-        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
-        cover: Callable[[str], _EvaluationT],
-    ) -> _EvaluationT:
-        """Covered by the rewrites other findings carry, each named with where its carrier stands."""
-
-        del reject
-        return cover(
-            ", ".join(
-                f"the {kind} rewrite carried at {where}" for kind, where in self.carriers
-            )
-        )
+CoveredReferenceRewrites = declare_record('CoveredReferenceRewrites', [('carriers', 'tuple[tuple[str, str], ...]')], _bases=(DeclarationReferenceMetrics,), namespace={'uncarried_evaluation': lambda self, *, reject, cover: cover(', '.join((f'the {kind} rewrite carried at {where}' for kind, where in self.carriers)))})
 
 
-@dataclass(frozen=True)
-class PackageDestinationMetrics(FindingMetrics):
-    """Where a destination table sends one flat module, and the flat modules
-    the same table sends anywhere in its root package: the cluster whose
-    import graph orders the moves."""
-
-    destination_path: str = field(metadata={CheckoutPathField: OneCheckoutPath()})
-    cluster_paths: tuple[str, ...] = field(metadata={CheckoutPathField: CheckoutPaths()})
-    cluster_destination_paths: tuple[str, ...] = field(
-        metadata={CheckoutPathField: CheckoutPaths()}
-    )
-    cluster_merge_source_paths: tuple[str, ...] = field(
-        default=(), metadata={CheckoutPathField: CheckoutPaths()}
-    )
-    """The cluster's modules a row declares merging into another."""
+PackageDestinationMetrics = declare_record('PackageDestinationMetrics', [('destination_path', 'str', field(metadata={CheckoutPathField: OneCheckoutPath()})), ('cluster_paths', 'tuple[str, ...]', field(metadata={CheckoutPathField: CheckoutPaths()})), ('cluster_destination_paths', 'tuple[str, ...]', field(metadata={CheckoutPathField: CheckoutPaths()})), ('cluster_merge_source_paths', 'tuple[str, ...]', field(default=(), metadata={CheckoutPathField: CheckoutPaths()}))], _bases=(FindingMetrics,))
 
 
 @dataclass(frozen=True)
@@ -933,19 +644,8 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
 
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max(
-            (self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0
-        )
-        upper_bound = max(
-            (self.duplicate_site_count - 1) * self.statement_count, lower_bound
-        )
-        return ImpactDelta(
-            lower_bound_removable_loc=lower_bound,
-            upper_bound_removable_loc=upper_bound,
-            loci_of_change_before=self.duplicate_site_count,
-            loci_of_change_after=1,
-            shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0),
-        )
+        lower_bound = max((self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0)
+        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.duplicate_site_count - 1) * self.statement_count, lower_bound), loci_of_change_before=self.duplicate_site_count, loci_of_change_after=1, shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0))
 
     plan_statement_count: ClassVar[AliasProperty[int]] = AliasProperty(
         "statement_count"
@@ -956,11 +656,7 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
 
     @property
     def plan_class_names(self) -> tuple[str, ...]:
-        names = []
-        for symbol in self.method_symbols:
-            if "." in symbol:
-                names.append(symbol.split(".", 1)[0])
-        return tuple(names)
+        return tuple([symbol.split('.', 1)[0] for symbol in self.method_symbols if '.' in symbol])
 
     def semantic_fact_names(self) -> tuple[str, ...]:
         return self.plan_class_names
@@ -978,72 +674,16 @@ class EnvironmentBooleanDriftMetrics(BehaviorFindingMetrics):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
-class LocalEnvironmentBooleanParserMetrics(EnvironmentBooleanDriftMetrics):
-    """Observed local token parser and its absence semantics."""
-
-    proven_authority_need = NeededInput.PROOF
-    read_kind: EnvironmentReadKind
-    token_values: tuple[str, ...]
-    matched_decision: bool
-    absent_decision: bool | None
-    absent_source: str | None
-
-    def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
-        if authority_symbol is None:
-            return "local environment parser has no source-proven declared authority"
-        return (
-            f"candidate authority {authority_symbol!r} is shape-correlated, but its "
-            "token and absent-state semantics are not proven equivalent"
-        )
+LocalEnvironmentBooleanParserMetrics = declare_record('LocalEnvironmentBooleanParserMetrics', [('read_kind', 'EnvironmentReadKind'), ('token_values', 'tuple[str, ...]'), ('matched_decision', 'bool'), ('absent_decision', 'bool | None'), ('absent_source', 'str | None')], _bases=(EnvironmentBooleanDriftMetrics,), namespace={'proven_authority_need': NeededInput.PROOF, 'recipe_rejection_reason': lambda self, authority_symbol: 'local environment parser has no source-proven declared authority' if authority_symbol is None else f'candidate authority {authority_symbol!r} is shape-correlated, but its token and absent-state semantics are not proven equivalent'})
 
 
-@dataclass(frozen=True)
-class FixedKeyEnvironmentAuthorityWrapperMetrics(EnvironmentBooleanDriftMetrics):
-    """One fixed-key wrapper around a parameterized environment authority."""
-
-    proven_authority_need = NeededInput.OPERATION
-
-    def recipe_rejection_reason(self, authority_symbol: str | None) -> str:
-        if authority_symbol is None:
-            return "fixed-key wrapper has no source-proven declared authority"
-        return (
-            f"removing the fixed-key wrapper around {authority_symbol!r} requires "
-            "complete call and import reference closure"
-        )
+FixedKeyEnvironmentAuthorityWrapperMetrics = declare_record('FixedKeyEnvironmentAuthorityWrapperMetrics', _bases=(EnvironmentBooleanDriftMetrics,), namespace={'proven_authority_need': NeededInput.OPERATION, 'recipe_rejection_reason': lambda self, authority_symbol: 'fixed-key wrapper has no source-proven declared authority' if authority_symbol is None else f'removing the fixed-key wrapper around {authority_symbol!r} requires complete call and import reference closure'})
 
 
-@dataclass(frozen=True)
-class HierarchyCandidateMetrics(BehaviorFindingMetrics):
-    duplicate_group_count: int
-    class_count: int
-    shared_algorithm_sites = AliasProperty[int]("duplicate_group_count")
+HierarchyCandidateMetrics = declare_record('HierarchyCandidateMetrics', [('duplicate_group_count', 'int'), ('class_count', 'int')], _bases=(BehaviorFindingMetrics,), namespace={'shared_algorithm_sites': AliasProperty[int]('duplicate_group_count')})
 
 
-@dataclass(frozen=True)
-class WitnessCarrierMetrics(BehaviorFindingMetrics):
-    """Metrics for repeated witness-carrier families."""
-
-    class_count: int
-    shared_role_count: int
-    class_names: tuple[str, ...]
-    shared_role_names: tuple[str, ...]
-
-    @property
-    def impact_delta(self) -> ImpactDelta:
-        return ImpactDelta.from_repeated_mapping_family(
-            self.class_count, self.shared_role_count
-        )
-
-    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "shared_role_names"
-    )
-    plan_class_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "class_names"
-    )
-
-    def semantic_fact_names(self) -> tuple[str, ...]:
-        return self.shared_role_names
+WitnessCarrierMetrics = declare_record('WitnessCarrierMetrics', [('class_count', 'int'), ('shared_role_count', 'int'), ('class_names', 'tuple[str, ...]'), ('shared_role_names', 'tuple[str, ...]'), ('plan_field_names', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('shared_role_names')), ('plan_class_names', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('class_names'))], _bases=(BehaviorFindingMetrics,), namespace={'impact_delta': property(lambda self: ImpactDelta.from_repeated_mapping_family(self.class_count, self.shared_role_count)), 'semantic_fact_names': lambda self: self.shared_role_names})
 
 
 @dataclass(frozen=True)
@@ -1080,19 +720,8 @@ class MappingMetrics(FindingMetrics):
 
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max(
-            (self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0
-        )
-        upper_bound = max((self.mapping_site_count - 1) * self.field_count, lower_bound)
-        return ImpactDelta(
-            lower_bound_removable_loc=lower_bound,
-            upper_bound_removable_loc=upper_bound,
-            loci_of_change_before=self.mapping_site_count,
-            loci_of_change_after=1,
-            repeated_mappings_centralized=max(
-                (self.mapping_site_count - 1) * self.field_count, 0
-            ),
-        )
+        lower_bound = max((self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0)
+        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.mapping_site_count - 1) * self.field_count, lower_bound), loci_of_change_before=self.mapping_site_count, loci_of_change_after=1, repeated_mappings_centralized=max((self.mapping_site_count - 1) * self.field_count, 0))
 
     plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
         "field_names"
@@ -1112,19 +741,7 @@ class MappingMetrics(FindingMetrics):
         return self.field_names or self.identity_field_names
 
 
-@dataclass(frozen=True)
-class ConstructorOwnedMappingMetrics(AggregateDiffDeltaMixin, MappingMetrics):
-    """Mapping metrics whose nominal constructor owns the projected schema."""
-
-    def semantic_authority_name_candidates(self) -> tuple[str | None, ...]:
-        return (self.mapping_name,)
-
-    def aggregate_identity_key(self) -> str:
-        fields_key = ",".join(self.field_names)
-        return f"{self.mapping_name or ''}|{fields_key}"
-
-    def aggregate_site_count(self) -> int | None:
-        return self.mapping_site_count
+ConstructorOwnedMappingMetrics = declare_record('ConstructorOwnedMappingMetrics', _bases=(AggregateDiffDeltaMixin, MappingMetrics), namespace={'semantic_authority_name_candidates': lambda self: (self.mapping_name,), 'aggregate_identity_key': lambda self: f"{self.mapping_name or ''}|{','.join(self.field_names)}", 'aggregate_site_count': lambda self: self.mapping_site_count})
 
 
 @dataclass(frozen=True)
@@ -1168,50 +785,20 @@ class ProductAxisPick(SemanticRecord):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class BasePickExtensions:
-    """Optional hoist, consumer-method, and orthogonal product-axis pick attachments."""
-
-    hoisted_name: str | None = None
-    hoisted_judgement: str | None = None
-    consumer_methods: tuple[ConsumerMethodPick, ...] = ()
-    product_axes: tuple[ProductAxisPick, ...] = ()
+BasePickExtensions = declare_record('BasePickExtensions', [('hoisted_name', 'str | None', None), ('hoisted_judgement', 'str | None', None), ('consumer_methods', 'tuple[ConsumerMethodPick, ...]', ()), ('product_axes', 'tuple[ProductAxisPick, ...]', ())], kw_only=True)
 
 
-@dataclass(frozen=True)
-class DeclaredBasePick(BasePickExtensions, SemanticRecord):
-    """A picker's new base for the classes one finding names: its class name and
-    the one sentence its docstring says they share. Naming a new identity is the
-    picker's decision; where it goes and what moves onto it is proved."""
-
-    name: str
-    judgement: str
-
-    def dispatch_method_selection(
-        self, probe_existing: Callable[[], tuple[str, ...]]
-    ) -> tuple[str, str | None]:
-        """Explicit picker names win directly without probing existing methods."""
-        del probe_existing
-        return self.name, self.judgement
-
-    def explicit_product_axes(self) -> tuple[ProductAxisPick, ...]:
-        """Return explicit domain product-axis picks supplied by a picker."""
-
-        return self.product_axes
+DeclaredBasePick = declare_record('DeclaredBasePick', [('name', 'str'), ('judgement', 'str')], _bases=(BasePickExtensions, SemanticRecord), namespace={'dispatch_method_selection': lambda self, probe_existing: (self.name, self.judgement), 'explicit_product_axes': lambda self: self.product_axes})
 
 
 @dataclass(frozen=True)
 class DefaultSynthesizedBasePick(DeclaredBasePick):
     """A deterministic default base pick synthesized when no explicit pick was supplied."""
 
-    def dispatch_method_selection(
-        self, probe_existing: Callable[[], tuple[str, ...]]
-    ) -> tuple[str, str | None]:
+    def dispatch_method_selection(self, probe_existing: Callable[[], tuple[str, ...]]) -> tuple[str, str | None]:
         """Reuse an existing exact-matching family method before minting a synthesized name."""
         existing = probe_existing()
-        if existing:
-            return existing[0], None
-        return self.name, self.judgement
+        return (existing[0], None) if existing else (self.name, self.judgement)
 
     def explicit_product_axes(self) -> tuple[ProductAxisPick, ...]:
         """Synthesized default picks never name orthogonal product mixins."""
@@ -1242,17 +829,10 @@ def _default_snake_name(raw: str, fallback: str = "handle") -> str:
 
 
 def _clean_pick_docstring(text: str) -> str:
-    cleaned = " ".join(text.replace('"', "").replace("'", "").split())
-    return cleaned or "Nominal shared declaration."
+    return ' '.join(text.replace('"', '').replace("'", '').split()) or 'Nominal shared declaration.'
 
 
-@dataclass(frozen=True)
-class DefaultBasePickSpec(BasePickExtensions):
-    """Deterministic default pick parameters synthesized by a `DeclaredBasePickMetrics`."""
-
-    owner: str
-    name: str
-    judgement: str
+DefaultBasePickSpec = declare_record('DefaultBasePickSpec', [('owner', 'str'), ('name', 'str'), ('judgement', 'str')], _bases=(BasePickExtensions,))
 
 
 @dataclass(frozen=True)
@@ -1280,25 +860,13 @@ class DeclaredBasePickMetrics(FindingMetrics):
     def base_pick_owner_label(self) -> str:
         return "declaring family"
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         owner = self.base_pick_owner_name(authority_evidence)
         if not owner:
             return None
-        short = owner.rpartition(".")[2]
-        name = reserve_fresh_declaration_name(
-            f"{_default_pascal_name(short, 'Shared')}Subset", used_names
-        )
-        if name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=owner,
-            name=name,
-            judgement=_clean_pick_docstring(f"Shared subset base beneath {short}."),
-        )
+        short = owner.rpartition('.')[2]
+        name = reserve_fresh_declaration_name(f"{_default_pascal_name(short, 'Shared')}Subset", used_names)
+        return None if name is None else DefaultBasePickSpec(owner=owner, name=name, judgement=_clean_pick_docstring(f'Shared subset base beneath {short}.'))
 
 
 @dataclass(frozen=True)
@@ -1311,37 +879,16 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
     sibling_count: int
     parent_qualname: str | None = None
 
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
+    def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return self.declaring_qualname
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        parent_qual = self.parent_qualname or self.declaring_qualname
-        base_short = parent_qual.rpartition(".")[2]
-        member_pascal = _default_pascal_name(self.member_name, "Shared")
-        base_pascal = _default_pascal_name(base_short, "Base")
-        stem = (
-            f"Shared{base_pascal}"
-            if member_pascal.lower() in base_pascal.lower()
-            else f"{member_pascal}{base_pascal}"
-        )
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        base_short = (self.parent_qualname or self.declaring_qualname).rpartition('.')[2]
+        member_pascal = _default_pascal_name(self.member_name, 'Shared')
+        base_pascal = _default_pascal_name(base_short, 'Base')
+        stem = f'Shared{base_pascal}' if member_pascal.lower() in base_pascal.lower() else f'{member_pascal}{base_pascal}'
         name = reserve_fresh_declaration_name(stem, used_names)
-        if name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.declaring_qualname,
-            name=name,
-            judgement=_clean_pick_docstring(
-                f"Shared {self.member_name} override beneath {base_short}."
-            ),
-        )
+        return None if name is None else DefaultBasePickSpec(owner=self.declaring_qualname, name=name, judgement=_clean_pick_docstring(f'Shared {self.member_name} override beneath {base_short}.'))
 
 
 @dataclass(frozen=True)
@@ -1351,10 +898,7 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
     hub: str
     readers: tuple[str, ...] = ()
 
-    def finding_identity(
-        self, summary: str, evidence: tuple[SourceLocation, ...]
-    ) -> tuple[str, ...]:
-        del summary, evidence
+    def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
         return (self.hub, *self.readers)
 
     def missing_cycle_readers_for(
@@ -1367,49 +911,20 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
     def regressed_against(self, base: FindingMetrics) -> bool:
         return bool(base.missing_cycle_readers_for(self.readers))
 
-    def focus_diff_regression(
-        self,
-        head_finding: RefactorFinding,
-        base_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
-        del changed_files
+    def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         added = base_finding.metrics.missing_cycle_readers_for(self.readers)
-        if not added:
-            return head_finding
-        prefix = (
-            f"[+{len(added)} reader(s) in diff: "
-            + ", ".join(f"`{reader}`" for reader in added)
-            + "] "
-        )
-        return replace(head_finding, summary=f"{prefix}{head_finding.summary}")
+        return head_finding if not added else replace(head_finding, summary=f"{f'[+{len(added)} reader(s) in diff: ' + ', '.join((f'`{reader}`' for reader in added)) + '] '}{head_finding.summary}")
 
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
+    def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return self.hub
 
     def base_pick_owner_label(self) -> str:
         return "cycle hub"
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        short = self.hub.rpartition(".")[2]
-        name = reserve_fresh_declaration_name(
-            f"{_default_pascal_name(short, 'Hub')}Contract", used_names
-        )
-        if name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.hub,
-            name=name,
-            judgement=_clean_pick_docstring(f"Contract base for {short}."),
-        )
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        short = self.hub.rpartition('.')[2]
+        name = reserve_fresh_declaration_name(f"{_default_pascal_name(short, 'Hub')}Contract", used_names)
+        return None if name is None else DefaultBasePickSpec(owner=self.hub, name=name, judgement=_clean_pick_docstring(f'Contract base for {short}.'))
 
 
 class ConsumerBasePickMetrics(DeclaredBasePickMetrics):
@@ -1417,10 +932,7 @@ class ConsumerBasePickMetrics(DeclaredBasePickMetrics):
 
     consumer_symbol: str
 
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
+    def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return self.consumer_symbol
 
     def base_pick_owner_label(self) -> str:
@@ -1432,10 +944,7 @@ class FunctionBasePickMetrics(DeclaredBasePickMetrics):
 
     function_symbol: str
 
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
+    def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return self.function_symbol
 
     def base_pick_owner_label(self) -> str:
@@ -1451,9 +960,7 @@ class OwnTypeTestMetrics(ConsumerBasePickMetrics):
     tested_symbols: tuple[str, ...] = ()
 
     def action_key_child_subject(self) -> str | None:
-        if self.tested_symbols:
-            return f"line:{self.test_line}:{','.join(self.tested_symbols)}"
-        return f"line:{self.test_line}"
+        return f"line:{self.test_line}:{','.join(self.tested_symbols)}" if self.tested_symbols else f'line:{self.test_line}'
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         if self.tested_symbols:
@@ -1467,42 +974,17 @@ class OwnTypeTestMetrics(ConsumerBasePickMetrics):
             )
         return super().diff_delta_key(finding)
 
-    def relocated_diff_delta_key(
-        self, finding: RefactorFinding
-    ) -> tuple[str, ...] | None:
-        if self.tested_symbols:
-            return (
-                finding.detector_id,
-                str(finding.pattern_id.value),
-                *sorted(self.tested_symbols),
-            )
-        return super().relocated_diff_delta_key(finding)
+    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
+        return (finding.detector_id, str(finding.pattern_id.value), *sorted(self.tested_symbols)) if self.tested_symbols else super().relocated_diff_delta_key(finding)
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        prefix, _, short = self.consumer_symbol.rpartition(".")
-        snake = _default_snake_name(short, "dispatch")
-        preferred = snake if snake.startswith("handle_") else f"handle_{snake}"
-        owner_short = prefix.rpartition(".")[2]
-        alternatives = (
-            (f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",)
-            if owner_short
-            else ()
-        )
-        name = reserve_fresh_declaration_name(
-            preferred, used_names, alternatives=alternatives
-        )
-        if name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.consumer_symbol,
-            name=name,
-            judgement=_clean_pick_docstring(f"Dispatch behavior for {short}."),
-        )
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        prefix, _, short = self.consumer_symbol.rpartition('.')
+        snake = _default_snake_name(short, 'dispatch')
+        preferred = snake if snake.startswith('handle_') else f'handle_{snake}'
+        owner_short = prefix.rpartition('.')[2]
+        alternatives = (f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",) if owner_short else ()
+        name = reserve_fresh_declaration_name(preferred, used_names, alternatives=alternatives)
+        return None if name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Dispatch behavior for {short}.'))
 
 
 @dataclass(frozen=True)
@@ -1560,56 +1042,20 @@ class ConstantSubtypeAnswerMetrics(
         base_key = super().relocated_diff_delta_key(finding)
         return None if base_key is None else (*base_key, self.member_name)
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        member_snake = _default_snake_name(self.member_name, "answer")
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        member_snake = _default_snake_name(self.member_name, 'answer')
         if len(self.consumer_locations) > 1:
             reserved_methods: list[ConsumerMethodPick] = []
             for loc in self.consumer_locations:
-                method_name = reserve_fresh_declaration_name(
-                    f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}",
-                    used_names,
-                )
+                method_name = reserve_fresh_declaration_name(f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}", used_names)
                 if method_name is None:
                     return None
-                reserved_methods.append(
-                    ConsumerMethodPick(
-                        line=loc.line,
-                        name=method_name,
-                        judgement=_clean_pick_docstring(
-                            f"Answer {self.member_name} branch for {loc.symbol}."
-                        ),
-                        symbol=loc.symbol,
-                    )
-                )
+                reserved_methods.append(ConsumerMethodPick(line=loc.line, name=method_name, judgement=_clean_pick_docstring(f'Answer {self.member_name} branch for {loc.symbol}.'), symbol=loc.symbol))
             methods = tuple(reserved_methods)
-            return DefaultBasePickSpec(
-                owner=self.consumer_symbol,
-                name=methods[0].name,
-                judgement=methods[0].judgement,
-                consumer_methods=methods,
-            )
-        consumer_snake = _default_snake_name(
-            self.consumer_symbol.rpartition(".")[2], "case"
-        )
-        name = reserve_fresh_declaration_name(
-            f"answer_{member_snake}",
-            used_names,
-            alternatives=(f"answer_{member_snake}_for_{consumer_snake}",),
-        )
-        if name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.consumer_symbol,
-            name=name,
-            judgement=_clean_pick_docstring(
-                f"Answer {self.member_name} branch on {self.declaring_family}."
-            ),
-        )
+            return DefaultBasePickSpec(owner=self.consumer_symbol, name=methods[0].name, judgement=methods[0].judgement, consumer_methods=methods)
+        consumer_snake = _default_snake_name(self.consumer_symbol.rpartition('.')[2], 'case')
+        name = reserve_fresh_declaration_name(f'answer_{member_snake}', used_names, alternatives=(f'answer_{member_snake}_for_{consumer_snake}',))
+        return None if name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Answer {self.member_name} branch on {self.declaring_family}.'))
 
 
 @dataclass(frozen=True)
@@ -1624,46 +1070,19 @@ class OwnStateBranchAnswerMetrics(
     accessed_as: str
     consumer_locations: tuple[SourceLocation, ...] = ()
 
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
-        del authority_evidence
-        return f"{self.record_qualname}.{self.member_name}"
+    def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
+        return f'{self.record_qualname}.{self.member_name}'
 
     def base_pick_owner_label(self) -> str:
         return "own-state predicate"
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        rec_short = self.record_qualname.rpartition(".")[2]
-        pred_pascal = _default_pascal_name(self.member_name, "Active")
-        pred_snake = _default_snake_name(self.member_name, "state")
-        subtype_name = reserve_fresh_declaration_name(
-            f"{pred_pascal}{_default_pascal_name(rec_short, 'Record')}",
-            used_names,
-        )
-        method_name = reserve_fresh_declaration_name(
-            f"when_{pred_snake}",
-            used_names,
-            alternatives=(f"when_{_default_snake_name(rec_short, 'record')}_{pred_snake}",),
-        )
-        if subtype_name is None or method_name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=f"{self.record_qualname}.{self.member_name}",
-            name=subtype_name,
-            judgement=_clean_pick_docstring(
-                f"{rec_short} subtype where {self.member_name} holds."
-            ),
-            hoisted_name=method_name,
-            hoisted_judgement=_clean_pick_docstring(
-                f"Handle {self.member_name} branch on {rec_short}."
-            ),
-        )
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        rec_short = self.record_qualname.rpartition('.')[2]
+        pred_pascal = _default_pascal_name(self.member_name, 'Active')
+        pred_snake = _default_snake_name(self.member_name, 'state')
+        subtype_name = reserve_fresh_declaration_name(f"{pred_pascal}{_default_pascal_name(rec_short, 'Record')}", used_names)
+        method_name = reserve_fresh_declaration_name(f'when_{pred_snake}', used_names, alternatives=(f"when_{_default_snake_name(rec_short, 'record')}_{pred_snake}",))
+        return None if subtype_name is None or method_name is None else DefaultBasePickSpec(owner=f'{self.record_qualname}.{self.member_name}', name=subtype_name, judgement=_clean_pick_docstring(f'{rec_short} subtype where {self.member_name} holds.'), hoisted_name=method_name, hoisted_judgement=_clean_pick_docstring(f'Handle {self.member_name} branch on {rec_short}.'))
 
 
 @dataclass(frozen=True)
@@ -1676,12 +1095,8 @@ class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
     owner_symbol: str | None = None
 
     def action_key_child_subject(self) -> str | None:
-        lines = ",".join(str(line) for line in self.probe_lines)
-        if self.subject_source and lines:
-            return f"{self.subject_source}@{lines}"
-        if lines:
-            return f"lines:{lines}"
-        return self.subject_source or None
+        lines = ','.join((str(line) for line in self.probe_lines))
+        return f'{self.subject_source}@{lines}' if self.subject_source and lines else f'lines:{lines}' if lines else self.subject_source or None
 
     def relocated_diff_delta_key(
         self, finding: RefactorFinding
@@ -1689,31 +1104,11 @@ class ForeignAbsenceProbeMetrics(ConsumerBasePickMetrics):
         base_key = super().relocated_diff_delta_key(finding)
         return None if base_key is None else (*base_key, self.subject_source)
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        attr_snake = _default_snake_name(
-            self.subject_source.rpartition(".")[2] or self.subject_source,
-            "field",
-        )
-        consumer_short = _default_snake_name(
-            self.consumer_symbol.rpartition(".")[2], "use"
-        )
-        method_name = reserve_fresh_declaration_name(
-            f"for_{attr_snake}_{consumer_short}", used_names
-        )
-        if method_name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.consumer_symbol,
-            name=method_name,
-            judgement=_clean_pick_docstring(
-                f"Handle {self.subject_source} presence for {self.consumer_symbol}."
-            ),
-        )
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        attr_snake = _default_snake_name(self.subject_source.rpartition('.')[2] or self.subject_source, 'field')
+        consumer_short = _default_snake_name(self.consumer_symbol.rpartition('.')[2], 'use')
+        method_name = reserve_fresh_declaration_name(f'for_{attr_snake}_{consumer_short}', used_names)
+        return None if method_name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=method_name, judgement=_clean_pick_docstring(f'Handle {self.subject_source} presence for {self.consumer_symbol}.'))
 
 
 @dataclass(frozen=True)
@@ -1725,10 +1120,8 @@ class ThreadedAbsenceMetrics(FunctionBasePickMetrics):
     probe_lines: tuple[int, ...]
 
     def action_key_child_subject(self) -> str | None:
-        lines = ",".join(str(line) for line in self.probe_lines)
-        if lines:
-            return f"{self.parameter_name}@{lines}"
-        return self.parameter_name
+        lines = ','.join((str(line) for line in self.probe_lines))
+        return f'{self.parameter_name}@{lines}' if lines else self.parameter_name
 
     def relocated_diff_delta_key(
         self, finding: RefactorFinding
@@ -1736,13 +1129,8 @@ class ThreadedAbsenceMetrics(FunctionBasePickMetrics):
         base_key = super().relocated_diff_delta_key(finding)
         return None if base_key is None else (*base_key, self.parameter_name)
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
         """Threaded-absence families require explicit domain naming, never auto-minted `*Presence` classes."""
-        del authority_evidence, used_names
         return None
 
 
@@ -1752,32 +1140,11 @@ class ZeroOneTupleMetrics(FunctionBasePickMetrics):
 
     function_symbol: str
 
-    def default_base_pick_spec(
-        self,
-        authority_evidence: SourceLocation | None,
-        used_names: set[str],
-    ) -> DefaultBasePickSpec | None:
-        del authority_evidence
-        fn_short = self.function_symbol.rpartition(".")[2]
-        family_name = reserve_fresh_declaration_name(
-            f"{_default_pascal_name(fn_short, 'Present')}Result", used_names
-        )
-        method_name = reserve_fresh_declaration_name(
-            f"with_{_default_snake_name(fn_short, 'result')}", used_names
-        )
-        if family_name is None or method_name is None:
-            return None
-        return DefaultBasePickSpec(
-            owner=self.function_symbol,
-            name=family_name,
-            judgement=_clean_pick_docstring(
-                f"Presence family returned by {self.function_symbol}."
-            ),
-            hoisted_name=method_name,
-            hoisted_judgement=_clean_pick_docstring(
-                f"Handle result of {self.function_symbol}."
-            ),
-        )
+    def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
+        fn_short = self.function_symbol.rpartition('.')[2]
+        family_name = reserve_fresh_declaration_name(f"{_default_pascal_name(fn_short, 'Present')}Result", used_names)
+        method_name = reserve_fresh_declaration_name(f"with_{_default_snake_name(fn_short, 'result')}", used_names)
+        return None if family_name is None or method_name is None else DefaultBasePickSpec(owner=self.function_symbol, name=family_name, judgement=_clean_pick_docstring(f'Presence family returned by {self.function_symbol}.'), hoisted_name=method_name, hoisted_judgement=_clean_pick_docstring(f'Handle result of {self.function_symbol}.'))
 
 
 @dataclass(frozen=True)
@@ -1834,10 +1201,7 @@ class RegistrationMetrics(DeclaredBasePickMetrics):
         )
 
 
-@dataclass(frozen=True)
-class SentinelSimulationMetrics(FindingMetrics):
-    class_count: int
-    branch_site_count: int
+SentinelSimulationMetrics = declare_record('SentinelSimulationMetrics', [('class_count', 'int'), ('branch_site_count', 'int')], _bases=(FindingMetrics,))
 
 
 class CountedDispatchMetrics(FindingMetrics, metaclass=AutoRegisterMeta):
@@ -1871,19 +1235,7 @@ class CountedDispatchMetrics(FindingMetrics, metaclass=AutoRegisterMeta):
         return self.plan_literal_cases
 
 
-@dataclass(frozen=True)
-class BranchCountMetrics(CountedDispatchMetrics):
-    count_field_name: ClassVar[str] = "branch_site_count"
-    branch_site_count: int
-    dispatch_axis: str | None = None
-    literal_cases: tuple[str, ...] = ()
-    count_value = AliasProperty[int]("branch_site_count")
-    plan_dispatch_axis: ClassVar[AliasProperty[str | None]] = AliasProperty(
-        "dispatch_axis"
-    )
-    plan_literal_cases: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "literal_cases"
-    )
+BranchCountMetrics = declare_record('BranchCountMetrics', [('count_field_name', 'ClassVar[str]', 'branch_site_count'), ('branch_site_count', 'int'), ('dispatch_axis', 'str | None', None), ('literal_cases', 'tuple[str, ...]', ()), ('plan_dispatch_axis', 'ClassVar[AliasProperty[str | None]]', AliasProperty('dispatch_axis')), ('plan_literal_cases', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('literal_cases'))], _bases=(CountedDispatchMetrics,), namespace={'count_value': AliasProperty[int]('branch_site_count')})
 
 
 @dataclass(frozen=True)
@@ -1891,38 +1243,10 @@ class ResolutionAxisMetrics(FindingMetrics):
     resolution_axis_count: int
 
 
-@dataclass(frozen=True)
-class ProbeCountMetrics(CountedDispatchMetrics):
-    count_field_name: ClassVar[str] = "probe_site_count"
-    probe_site_count: int
-    count_value = AliasProperty[int]("probe_site_count")
+ProbeCountMetrics = declare_record('ProbeCountMetrics', [('count_field_name', 'ClassVar[str]', 'probe_site_count'), ('probe_site_count', 'int')], _bases=(CountedDispatchMetrics,), namespace={'count_value': AliasProperty[int]('probe_site_count')})
 
 
-@dataclass(frozen=True)
-class DispatchCountMetrics(CountedDispatchMetrics):
-    count_field_name: ClassVar[str] = "dispatch_site_count"
-    dispatch_site_count: int
-    dispatch_axis: str | None = None
-    literal_cases: tuple[str, ...] = ()
-
-    count_value: ClassVar[AliasProperty[int]] = AliasProperty("dispatch_site_count")
-
-    @classmethod
-    def from_literal_family(
-        cls, dispatch_axis: str | None, literal_cases: tuple[str, ...]
-    ) -> DispatchCountMetrics:
-        return cls(
-            dispatch_site_count=len(literal_cases),
-            dispatch_axis=dispatch_axis,
-            literal_cases=literal_cases,
-        )
-
-    plan_dispatch_axis: ClassVar[AliasProperty[str | None]] = AliasProperty(
-        "dispatch_axis"
-    )
-    plan_literal_cases: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "literal_cases"
-    )
+DispatchCountMetrics = declare_record('DispatchCountMetrics', [('count_field_name', 'ClassVar[str]', 'dispatch_site_count'), ('dispatch_site_count', 'int'), ('dispatch_axis', 'str | None', None), ('literal_cases', 'tuple[str, ...]', ()), ('count_value', 'ClassVar[AliasProperty[int]]', AliasProperty('dispatch_site_count')), ('plan_dispatch_axis', 'ClassVar[AliasProperty[str | None]]', AliasProperty('dispatch_axis')), ('plan_literal_cases', 'ClassVar[AliasProperty[tuple[str, ...]]]', AliasProperty('literal_cases'))], _bases=(CountedDispatchMetrics,), namespace={'from_literal_family': classmethod(lambda cls, dispatch_axis, literal_cases: cls(dispatch_site_count=len(literal_cases), dispatch_axis=dispatch_axis, literal_cases=literal_cases))})
 
 
 
@@ -1976,19 +1300,7 @@ class ParameterThreadMetrics(FindingMetrics):
         return self.shared_parameter_names
 
 
-@dataclass(frozen=True, kw_only=True)
-class FindingSemantics(SemanticRecord):
-    """Stable descriptive fields shared by specs and emitted findings."""
-
-    pattern_id: PatternId
-    title: str
-    why: str
-    capability_gap: str
-    relation_context: str
-    confidence: ConfidenceLevel = MEDIUM_CONFIDENCE
-    certification: CertificationLevel = STRONG_HEURISTIC
-    capability_tags: tuple[CapabilityTag, ...] = field(default_factory=tuple)
-    observation_tags: tuple[ObservationTag, ...] = field(default_factory=tuple)
+FindingSemantics = declare_record('FindingSemantics', [('pattern_id', 'PatternId'), ('title', 'str'), ('why', 'str'), ('capability_gap', 'str'), ('relation_context', 'str'), ('confidence', 'ConfidenceLevel', MEDIUM_CONFIDENCE), ('certification', 'CertificationLevel', STRONG_HEURISTIC), ('capability_tags', 'tuple[CapabilityTag, ...]', field(default_factory=tuple)), ('observation_tags', 'tuple[ObservationTag, ...]', field(default_factory=tuple))], _bases=(SemanticRecord,), kw_only=True)
 
 
 class FindingBuildContextKwargs(TypedDict, total=False):
@@ -2161,15 +1473,7 @@ class RefactorFinding(FindingSemantics):
 
     def semantic_description_length_line(self) -> str | None:
         certificate = self.compression_certificate
-        if certificate is None:
-            return None
-        return (
-            "   - Semantic description length: "
-            f"{certificate.before_description_length} -> "
-            f"{certificate.description_cost.description_length}; "
-            "certified savings "
-            f"{certificate.certified_description_length_savings}"
-        )
+        return None if certificate is None else f'   - Semantic description length: {certificate.before_description_length} -> {certificate.description_cost.description_length}; certified savings {certificate.certified_description_length_savings}'
 
     def required_projection_evidence(self) -> SourceLocation:
         """Return the declared projection witness or fail the proof boundary."""
@@ -2183,64 +1487,20 @@ class RefactorFinding(FindingSemantics):
 
     def resolved_authority_evidence(self) -> tuple[SourceLocation, bool]:
         """Return `(location, is_detector_source)` for this finding's authority."""
+        return (self.authority_evidence, True) if self.authority_evidence is not None else (self.required_projection_evidence(), False)
 
-        if self.authority_evidence is not None:
-            return self.authority_evidence, True
-        return self.required_projection_evidence(), False
-
-    def map_evidence(
-        self,
-        transform: Callable[[SourceLocation], SourceLocation],
-    ) -> Self:
+    def map_evidence(self, transform: Callable[[SourceLocation], SourceLocation]) -> Self:
         """Transform evidence and its authority witness as one semantic record."""
-
-        transformed_evidence = tuple(
-            (location, transform(location)) for location in self.evidence
-        )
-        evidence = tuple(transformed for _location, transformed in transformed_evidence)
-        projection_evidence = (
-            None
-            if self.projection_evidence is None
-            else next(
-                transformed
-                for location, transformed in transformed_evidence
-                if location == self.projection_evidence
-            )
-        )
-        authority_evidence = (
-            None
-            if self.authority_evidence is None
-            else next(
-                transformed
-                for location, transformed in transformed_evidence
-                if location == self.authority_evidence
-            )
-        )
-        if (
-            evidence == self.evidence
-            and projection_evidence == self.projection_evidence
-            and authority_evidence == self.authority_evidence
-        ):
-            return self
-        return replace(
-            self,
-            evidence=evidence,
-            projection_evidence=projection_evidence,
-            authority_evidence=authority_evidence,
-        )
+        transformed_evidence = tuple(((location, transform(location)) for location in self.evidence))
+        evidence = tuple((transformed for _location, transformed in transformed_evidence))
+        projection_evidence = None if self.projection_evidence is None else next((transformed for location, transformed in transformed_evidence if location == self.projection_evidence))
+        authority_evidence = None if self.authority_evidence is None else next((transformed for location, transformed in transformed_evidence if location == self.authority_evidence))
+        return self if evidence == self.evidence and projection_evidence == self.projection_evidence and (authority_evidence == self.authority_evidence) else replace(self, evidence=evidence, projection_evidence=projection_evidence, authority_evidence=authority_evidence)
 
     def with_checkout_paths(self, rebase: Callable[[str], str]) -> Self:
         """This finding moved to another checkout: its evidence and every source
-        path its metrics name, both by `rebase`."""
-
-        moved = self.map_evidence(
-            lambda location: (
-                replace(location, file_path=rebase(location.file_path))
-                if location.file_path
-                else location
-            )
-        )
-        return replace(moved, metrics=self.metrics.with_checkout_paths(rebase))
+            path its metrics name, both by `rebase`."""
+        return replace(self.map_evidence(lambda location: replace(location, file_path=rebase(location.file_path)) if location.file_path else location), metrics=self.metrics.with_checkout_paths(rebase))
 
     @property
     def primary_evidence(self) -> SourceLocation | None:
@@ -2252,19 +1512,10 @@ class RefactorFinding(FindingSemantics):
     def stable_id(self) -> str:
         """The finding's subject as a compact id; line moves keep it.
 
-        A twin (``occurrence`` above 0) adds its position, so a finding with no
-        twin keeps the id it always had.
-        """
-
-        payload = "|".join(
-            (
-                self.detector_id,
-                str(self.pattern_id.value),
-                *self.metrics.finding_identity(self.summary, self.evidence),
-                *((f"occurrence={self.occurrence}",) if self.occurrence else ()),
-            )
-        )
-        return hashlib.blake2s(payload.encode("utf-8"), digest_size=5).hexdigest()
+            A twin (``occurrence`` above 0) adds its position, so a finding with no
+            twin keeps the id it always had.
+            """
+        return hashlib.blake2s('|'.join((self.detector_id, str(self.pattern_id.value), *self.metrics.finding_identity(self.summary, self.evidence), *((f'occurrence={self.occurrence}',) if self.occurrence else ()))).encode('utf-8'), digest_size=5).hexdigest()
 
     @json_report_property()
     def evidence_ids(self) -> tuple[str, ...]:
@@ -2302,46 +1553,16 @@ class RefactorFinding(FindingSemantics):
             ),
         )
 
-@dataclass(frozen=True)
-class FindingSpec(FindingSemantics):
-    """Reusable finding template shared by detector implementations."""
-
-    def build(
-        self,
-        detector_id: str,
-        summary: str,
-        evidence: tuple[SourceLocation, ...],
-        /,
-        context: FindingBuildContext | None = None,
-        **overrides: Unpack[FindingBuildContextKwargs],
-    ) -> RefactorFinding:
-        return FindingBuildContext.merge(context, **overrides).finding(
-            self,
-            detector_id,
-            summary,
-            evidence,
-        )
+FindingSpec = declare_record('FindingSpec', _bases=(FindingSemantics,), namespace={'build': lambda self, detector_id, summary, evidence, /, context=None, **overrides: FindingBuildContext.merge(context, **overrides).finding(self, detector_id, summary, evidence)})
 
 
-@dataclass(frozen=True)
-class HighConfidenceFindingSpec(FindingSpec):
-    """Finding spec whose confidence is intentionally high by construction."""
-
-    confidence: ConfidenceLevel = HIGH_CONFIDENCE
+HighConfidenceFindingSpec = declare_record('HighConfidenceFindingSpec', [('confidence', 'ConfidenceLevel', HIGH_CONFIDENCE)], _bases=(FindingSpec,))
 
 
-@dataclass(frozen=True)
-class CertifiedFindingSpec(FindingSpec):
-    """Finding spec whose certification is intentionally certified by construction."""
-
-    certification: CertificationLevel = CERTIFIED
+CertifiedFindingSpec = declare_record('CertifiedFindingSpec', [('certification', 'CertificationLevel', CERTIFIED)], _bases=(FindingSpec,))
 
 
-@dataclass(frozen=True)
-class HighConfidenceCertifiedFindingSpec(HighConfidenceFindingSpec):
-    """Finding spec whose high-confidence certified status is constructor-level."""
-
-    certification: CertificationLevel = CERTIFIED
+HighConfidenceCertifiedFindingSpec = declare_record('HighConfidenceCertifiedFindingSpec', [('certification', 'CertificationLevel', CERTIFIED)], _bases=(HighConfidenceFindingSpec,))
 
 
 @dataclass(frozen=True)
@@ -2359,11 +1580,7 @@ class RefactorPatternEvidence(SemanticRecord):
             )
 
 
-@dataclass(frozen=True)
-class RefactorPatternEvidenceCarrier(SemanticRecord):
-    """Record surface for values derived from observed pattern evidence."""
-
-    pattern_evidence: RefactorPatternEvidence
+RefactorPatternEvidenceCarrier = declare_record('RefactorPatternEvidenceCarrier', [('pattern_evidence', 'RefactorPatternEvidence')], _bases=(SemanticRecord,))
 
 
 @dataclass(frozen=True)
@@ -2392,27 +1609,10 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         return tuple(dict.fromkeys(finding.title for finding in self.findings))
 
     def factorization_prescription_lines(self) -> tuple[str, ...]:
-        if not self.relation_factorization:
-            return ()
-        return self.relation_factorization.prescription_lines()
+        return () if not self.relation_factorization else self.relation_factorization.prescription_lines()
 
-    def leverage_sort_key(
-        self,
-    ) -> tuple[int, int, int, int, str, tuple[PatternId, ...], str]:
-        choke_count = (
-            self.relation_factorization.compounding_choke_count()
-            if self.relation_factorization
-            else 0
-        )
-        return (
-            -self.outcome.description_length_savings,
-            -choke_count,
-            self.certification.leverage_rank(),
-            -len(self.evidence),
-            self.subsystem,
-            self.pattern_evidence.pattern_ids,
-            self.summary,
-        )
+    def leverage_sort_key(self) -> tuple[int, int, int, int, str, tuple[PatternId, ...], str]:
+        return (-self.outcome.description_length_savings, -(self.relation_factorization.compounding_choke_count() if self.relation_factorization else 0), self.certification.leverage_rank(), -len(self.evidence), self.subsystem, self.pattern_evidence.pattern_ids, self.summary)
 
     def momentum_headline(self) -> str:
         badges = [str(self.certification)]
@@ -2437,9 +1637,4 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
         return frozenset(item.file_path for item in self.evidence if item.file_path)
 
 
-@dataclass(frozen=True)
-class AnalysisReport(SemanticRecord):
-    """Top-level report containing findings and synthesized plans."""
-
-    findings: tuple[RefactorFinding, ...] = ()
-    plans: tuple[RefactorPlan, ...] = ()
+AnalysisReport = declare_record('AnalysisReport', [('findings', 'tuple[RefactorFinding, ...]', ()), ('plans', 'tuple[RefactorPlan, ...]', ())], _bases=(SemanticRecord,))

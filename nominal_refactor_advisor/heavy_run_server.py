@@ -44,71 +44,25 @@ from typing import ClassVar
 
 from zmqruntime.execution import ExecutionServer
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
-from zmqruntime.messages import (
-    EndpointLaunch,
-    ExecuteRequest,
-    ExecuteResponse,
-    ExecutionRecord,
-    ExecutionStatus,
-    ProcessIdentity,
-    ResponseType,
-    TaskProgress,
-)
+from zmqruntime.messages import EndpointLaunch, ExecuteRequest, ExecuteResponse, ExecutionRecord, ExecutionStatus, ProcessIdentity, ResponseType, TaskProgress
 from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.ast_tools import release_process_heap_pages
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunConfig
-from nominal_refactor_advisor.heavy_run_envelope import (
-    detector_suite_semantic_identity,
-    type_checker_semantic_identity,
-    unification_semantic_identity,
-)
-from nominal_refactor_advisor.heavy_run_messages import (
-    HeavyAnswer,
-    HeavyRequest,
-    code_identity,
-)
+from nominal_refactor_advisor.heavy_run_envelope import detector_suite_semantic_identity, type_checker_semantic_identity, unification_semantic_identity
+from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, CoordinatorLifetime
-from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress,
-    ResidentAdmissionUnavailableBlocker,
-    ResidentBudgetMemoryBlocker,
-    ResidentQueueBlocker,
-    ResidentQueuedProgress,
-    ResidentReserveMemoryBlocker,
-    ResidentSecondSlotMemoryBlocker,
-    ResidentSlotHolder,
-    ResidentSlotsBusyBlocker,
-)
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, ResidentAdmissionUnavailableBlocker, ResidentBudgetMemoryBlocker, ResidentQueueBlocker, ResidentQueuedProgress, ResidentReserveMemoryBlocker, ResidentSecondSlotMemoryBlocker, ResidentSlotHolder, ResidentSlotsBusyBlocker
 from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
-from nominal_refactor_advisor.heavy_run_zygote import (
-    InterruptJob,
-    RunJob,
-    StopZygote,
-    Zygote,
-    ZygoteCommand,
-    ZygoteReply,
-    ZygoteReplyTarget,
-    _FORK_RESIDENT_OP,
-    _REAP_RESIDENT_OP,
-    _STILL_RUNNING_CODE,
-    run_zygote,
-)
+from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, ZygoteReplyTarget, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
-from nominal_refactor_advisor.resident_analyzer import (
-    ResidentAnalyzer,
-    run_resident_analyzer,
-)
-from nominal_refactor_advisor.resident_store import (
-    ExecutionArgv,
-    ExecutionCancelled,
-    ExecutionWorkingDirectory,
-)
+from nominal_refactor_advisor.resident_analyzer import ResidentAnalyzer, run_resident_analyzer
+from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionCancelled, ExecutionWorkingDirectory
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -275,20 +229,9 @@ def _spawn_zygote_process() -> tuple[subprocess.Popen[bytes], Connection, _Zygot
     server_fd = server_sock.detach()
     worker_fd = worker_sock.detach()
     spawn_child_fd = spawn_child_sock.detach()
-    worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
     try:
-        proc = subprocess.Popen(
-            ChildSearchPath.this_package().isolated_argv(
-                f"from nominal_refactor_advisor.heavy_run_server import _serve_zygote_fd; "
-                f"_serve_zygote_fd({worker_fd}, {spawn_child_fd})",
-            ),
-            stdin=subprocess.DEVNULL,
-            pass_fds=(worker_fd, spawn_child_fd),
-            close_fds=True,
-            env=ChildSearchPath.this_package().environment(),
-            start_new_session=True,
-        )
+        proc = subprocess.Popen(ChildSearchPath.this_package().isolated_argv(f'from nominal_refactor_advisor.heavy_run_server import _serve_zygote_fd; _serve_zygote_fd({worker_fd}, {spawn_child_fd})'), stdin=subprocess.DEVNULL, pass_fds=(worker_fd, spawn_child_fd), close_fds=True, env=ChildSearchPath.this_package().environment(), start_new_session=True)
     except BaseException:
         os.close(server_fd)
         spawn_parent_sock.close()
@@ -297,36 +240,24 @@ def _spawn_zygote_process() -> tuple[subprocess.Popen[bytes], Connection, _Zygot
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         os.close(worker_fd)
         os.close(spawn_child_fd)
-    return proc, Connection(server_fd), _ZygoteForkChannel(spawn_parent_sock)
+    return (proc, Connection(server_fd), _ZygoteForkChannel(spawn_parent_sock))
 
 
-def _spawn_worker_process(
-    entrypoint: str,
-) -> tuple[subprocess.Popen[bytes], Connection]:
+def _spawn_worker_process(entrypoint: str) -> tuple[subprocess.Popen[bytes], Connection]:
     """Spawn a clean single-threaded worker over a socketpair without forking live threads."""
     server_sock, worker_sock = socket.socketpair()
     server_fd = server_sock.detach()
     worker_fd = worker_sock.detach()
-    worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
     try:
-        proc = subprocess.Popen(
-            ChildSearchPath.this_package().isolated_argv(
-                f"from nominal_refactor_advisor.heavy_run_server import {entrypoint}; {entrypoint}({worker_fd})",
-            ),
-            stdin=subprocess.DEVNULL,
-            pass_fds=(worker_fd,),
-            close_fds=True,
-            env=ChildSearchPath.this_package().environment(),
-            start_new_session=True,
-        )
+        proc = subprocess.Popen(ChildSearchPath.this_package().isolated_argv(f'from nominal_refactor_advisor.heavy_run_server import {entrypoint}; {entrypoint}({worker_fd})'), stdin=subprocess.DEVNULL, pass_fds=(worker_fd,), close_fds=True, env=ChildSearchPath.this_package().environment(), start_new_session=True)
     except BaseException:
         os.close(server_fd)
         raise
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         os.close(worker_fd)
-    return proc, Connection(server_fd)
+    return (proc, Connection(server_fd))
 
 
 @dataclass
@@ -474,8 +405,7 @@ class _ZygoteTarget(_WorkerTarget):
         self._server._send_job_to_backend(self.backend, self, job)
 
     def interrupt(self, execution_id: str) -> None:
-        pid = self.backend.pid
-        if not self._server._is_backend_in_flight(pid, execution_id):
+        if not self._server._is_backend_in_flight(self.backend.pid, execution_id):
             self._server._resolve_cancelled(execution_id)
             return
         if self.backend.dead or not self.backend.send(InterruptJob(execution_id)):
@@ -484,10 +414,7 @@ class _ZygoteTarget(_WorkerTarget):
     def on_job_completed(self, execution_id: str) -> None:
         return None
 
-    def on_backend_died(
-        self, backend: _WorkerBackend, dead_proc: _WorkerProcess
-    ) -> None:
-        del backend, dead_proc
+    def on_backend_died(self, backend: _WorkerBackend, dead_proc: _WorkerProcess) -> None:
         return None
 
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None:
@@ -515,9 +442,7 @@ class _ResidentSlot:
     execution_timeout_seconds: float | None = None
 
     def current_pss_kib(self) -> int:
-        if self.backend.dead:
-            return 0
-        return ProcessTreeMemory.read(self.backend.pid).proportional_kib
+        return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
 
     def record_completed_peak(self) -> None:
         if self.active_memory_cost is None:
@@ -582,21 +507,7 @@ class _ResidentSlot:
         return self._active_job_id
 
     def holder(self) -> ResidentSlotHolder | None:
-        if self._active_job_id:
-            return ResidentSlotHolder(
-                execution_id=self._active_job_id,
-                worker_pid=self.backend.pid,
-                repository=self.last_repository,
-                reclaiming=False,
-            )
-        if self._reclaiming_job_id:
-            return ResidentSlotHolder(
-                execution_id=self._reclaiming_job_id,
-                worker_pid=self.backend.pid,
-                repository=self.last_repository,
-                reclaiming=True,
-            )
-        return None
+        return ResidentSlotHolder(execution_id=self._active_job_id, worker_pid=self.backend.pid, repository=self.last_repository, reclaiming=False) if self._active_job_id else ResidentSlotHolder(execution_id=self._reclaiming_job_id, worker_pid=self.backend.pid, repository=self.last_repository, reclaiming=True) if self._reclaiming_job_id else None
 
     def caller_is_dead(self) -> bool:
         return self.caller is not None and self.caller.is_alive() is False
@@ -661,79 +572,40 @@ class _ResidentPool(_WorkerTarget):
             if (holder := slot.holder()) is not None
         )
 
-    def _memory_admission_block(
-        self,
-        job: RunJob[HeavyRequest, HeavyAnswer],
-        slot: _ResidentSlot,
-        *,
-        active_count: int,
-    ) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
+    def _memory_admission_block(self, job: RunJob[HeavyRequest, HeavyAnswer], slot: _ResidentSlot, *, active_count: int) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         try:
             memory = HostMemory.read()
             reservations = HostMemoryReservations.here().snapshot()
         except OSError as error:
-            return ResidentAdmissionUnavailableBlocker(error=repr(error)), ()
+            return (ResidentAdmissionUnavailableBlocker(error=repr(error)), ())
         lane = job.admission_lane
-        if active_count >= 1 and not lane.permits_second_slot(
-            memory.available_kib, self.second_slot_min_available_kib
-        ):
-            return (
-                ResidentSecondSlotMemoryBlocker(
-                    available_kib=memory.available_kib,
-                    min_available_kib=self.second_slot_min_available_kib,
-                ),
-                (),
-            )
+        if active_count >= 1 and (not lane.permits_second_slot(memory.available_kib, self.second_slot_min_available_kib)):
+            return (ResidentSecondSlotMemoryBlocker(available_kib=memory.available_kib, min_available_kib=self.second_slot_min_available_kib), ())
         forecast_kib = job.memory_cost.forecast_kib(0)
         current_pss_kib = slot.current_pss_kib()
         expected_growth_kib = max(0, forecast_kib - current_pss_kib)
         if expected_growth_kib == 0 and current_pss_kib > 0:
             reserve_kib = lane.effective_reserve_kib(memory)
-            if memory.available_kib < reserve_kib:
-                return (
-                    ResidentReserveMemoryBlocker(
-                        available_kib=memory.available_kib,
-                        reserve_kib=reserve_kib,
-                        slot_pss_kib=current_pss_kib,
-                    ),
-                    (),
-                )
-            return None, ()
+            return (ResidentReserveMemoryBlocker(available_kib=memory.available_kib, reserve_kib=reserve_kib, slot_pss_kib=current_pss_kib), ()) if memory.available_kib < reserve_kib else (None, ())
         host_budget_kib = lane.budget_kib(memory)
         reserved_growth_kib = lane.reserved_growth_kib(reservations)
         if host_budget_kib - reserved_growth_kib < expected_growth_kib:
-            reservation_holders = tuple(
-                ResidentSlotHolder(
-                    execution_id=reservation.execution_id,
-                    worker_pid=reservation.owner.pid,
-                    repository=reservation.repository or reservation.directory,
-                )
-                for reservation in reservations
-            )
-            return (
-                ResidentBudgetMemoryBlocker(
-                    expected_growth_kib=expected_growth_kib,
-                    host_budget_kib=host_budget_kib,
-                    reserved_growth_kib=reserved_growth_kib,
-                ),
-                reservation_holders,
-            )
-        return None, ()
+            reservation_holders = tuple((ResidentSlotHolder(execution_id=reservation.execution_id, worker_pid=reservation.owner.pid, repository=reservation.repository or reservation.directory) for reservation in reservations))
+            return (ResidentBudgetMemoryBlocker(expected_growth_kib=expected_growth_kib, host_budget_kib=host_budget_kib, reserved_growth_kib=reserved_growth_kib), reservation_holders)
+        return (None, ())
 
     @staticmethod
     def _affinity_key(job: RunJob[HeavyRequest, HeavyAnswer]) -> str:
         return job.memory_workload_identity or job.directory
 
-    def _select_slot_or_blocker(
-        self, job: RunJob[HeavyRequest, HeavyAnswer]
-    ) -> tuple[_ResidentSlot | None, ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
+    def _select_slot_or_blocker(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> tuple[_ResidentSlot | None, ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         idle = [slot for slot in self._slots if slot.is_idle]
         if not idle:
-            return None, ResidentSlotsBusyBlocker(), ()
+            return (None, ResidentSlotsBusyBlocker(), ())
         affinity_key = self._affinity_key(job)
         chosen = idle[0]
         for slot in idle:
-            if slot.last_repository == affinity_key and not slot.backend.dead:
+            if slot.last_repository == affinity_key and (not slot.backend.dead):
                 chosen = slot
                 break
         else:
@@ -741,12 +613,8 @@ class _ResidentPool(_WorkerTarget):
                 if not slot.backend.dead:
                     chosen = slot
                     break
-        blocker, reservation_holders = self._memory_admission_block(
-            job, chosen, active_count=self._active_count()
-        )
-        if blocker is not None:
-            return None, blocker, reservation_holders
-        return chosen, None, ()
+        blocker, reservation_holders = self._memory_admission_block(job, chosen, active_count=self._active_count())
+        return (None, blocker, reservation_holders) if blocker is not None else (chosen, None, ())
 
     def _pick_idle_slot(
         self, job: RunJob[HeavyRequest, HeavyAnswer]
@@ -958,51 +826,21 @@ class _ResidentPool(_WorkerTarget):
                     pass
 
     def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
-        if any(
-            slot.is_busy and not slot.backend.dead and slot.interrupted_at > 0.0
-            for slot in self._slots
-        ):
-            # One victim is already unwinding an interrupt (or about to be terminated at
-            # `wedged_interrupt_grace_seconds`); wait for it to release memory instead of
-            # cascading emergency kills across every remaining slot on the next 1s tick.
+        if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)):
             return False
-        busy = [
-            slot
-            for slot in self._slots
-            if slot.is_busy and not slot.backend.dead and slot.interrupted_at == 0.0
-        ]
+        busy = [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]
         if not busy:
             return False
-        pss_by_pid = {
-            slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib
-            for slot in busy
-        }
-        victim = max(
-            busy,
-            key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at),
-        )
+        pss_by_pid = {slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib for slot in busy}
+        victim = max(busy, key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at))
         victim.mark_interrupted()
         victim_job_id = victim.active_job_id()
         victim_pss_kib = pss_by_pid.get(victim.backend.pid, 0)
         victim.record_emergency_lower_bound(victim_pss_kib)
-        avail_gib = memory.available_kib / 1_048_576
-        floor_gib = memory.emergency_floor_kib() / 1_048_576
-        pss_gib = victim_pss_kib / 1_048_576
-        reason = (
-            f"terminated by host memory watchdog: host MemAvailable {avail_gib:.2f} GiB "
-            f"dropped below emergency floor {floor_gib:.2f} GiB "
-            f"(resident worker {victim.backend.name} PID {victim.backend.pid}, PSS {pss_gib:.2f} GiB)"
-        )
-        self._server.record_cancel_reason(victim_job_id, reason)
-        logging.getLogger(__name__).warning(
-            "Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB (PSS=%d MiB)",
-            victim.backend.name,
-            victim.backend.pid,
-            victim_job_id,
-            memory.available_kib // 1024,
-            memory.emergency_floor_kib() // 1024,
-            victim_pss_kib // 1024,
-        )
+        avail_gib = memory.available_kib / 1048576
+        floor_gib = memory.emergency_floor_kib() / 1048576
+        self._server.record_cancel_reason(victim_job_id, f'terminated by host memory watchdog: host MemAvailable {avail_gib:.2f} GiB dropped below emergency floor {floor_gib:.2f} GiB (resident worker {victim.backend.name} PID {victim.backend.pid}, PSS {victim_pss_kib / 1048576:.2f} GiB)')
+        logging.getLogger(__name__).warning('Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB (PSS=%d MiB)', victim.backend.name, victim.backend.pid, victim_job_id, memory.available_kib // 1024, memory.emergency_floor_kib() // 1024, victim_pss_kib // 1024)
         try:
             os.kill(victim.backend.pid, signal.SIGUSR1)
         except ProcessLookupError:
@@ -1182,8 +1020,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def _dispatch_commands(self) -> None:
         """Serialize writes to backends off the ZMQ control and queue-worker locks."""
         while True:
-            action = self._commands.get()
-            if not action():
+            if not self._commands.get()():
                 return
 
     def _is_cancelled_or_done(self, job_id: str) -> bool:

@@ -1,37 +1,23 @@
 """What each method of a class reads, writes and requires of its receiver."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 from abc import ABC, abstractmethod
 import hashlib
-from collections import (
-    defaultdict,
-    deque,
-)
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
-from typing import (
-    Callable,
-    Self,
-    TypeAlias,
-)
+from typing import Callable, Self, TypeAlias
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    statement_start_line,
-    ParameterAnnotations,
-    declared_annotations,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line, ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_dump
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
-from nominal_refactor_advisor.class_symbols import (
-    ClassSymbolResolutionAuthority,
-    _terminal_reference_name,
-)
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _terminal_reference_name
 from nominal_refactor_advisor.class_syntax_facets import _trim_leading_docstring
 from nominal_refactor_advisor.declaration_dependencies import ClassScopeDependency
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -99,37 +85,13 @@ class CompactMethodSemanticCoordinateKind(AttributedStrEnum):
         return self._residue_name_builder(method_name, index)
 
 
-@dataclass(frozen=True)
-class CompactMethodSemanticCoordinate:
-    """One typed varying value in a normalized method body."""
-
-    path: tuple[str, ...]
-    kind: CompactMethodSemanticCoordinateKind
-    value: str
+CompactMethodSemanticCoordinate = declare_record('CompactMethodSemanticCoordinate', [('path', 'tuple[str, ...]'), ('kind', 'CompactMethodSemanticCoordinateKind'), ('value', 'str')])
 
 
-@dataclass(frozen=True)
-class CompactClassMethodSemanticProfile:
-    """Semantic body profile derived lazily from one compact class method."""
-
-    skeleton: tuple[str, ...]
-    coordinates: tuple[CompactMethodSemanticCoordinate, ...]
+CompactClassMethodSemanticProfile = declare_record('CompactClassMethodSemanticProfile', [('skeleton', 'tuple[str, ...]'), ('coordinates', 'tuple[CompactMethodSemanticCoordinate, ...]')])
 
 
-@dataclass(frozen=True)
-class MethodPromotionInspection:
-    """Current method syntax and lexical bindings relevant to promotion safety."""
-
-    method: ast.FunctionDef | ast.AsyncFunctionDef
-    binding_snapshot: DecoratorBindings
-    """The module's bindings where the method's class statement runs, which is when its
-    decorators and annotations are evaluated."""
-    class_bound_names: frozenset[str]
-    source_lines: tuple[str, ...]
-    admitted_decorators: frozenset[str]
-    """What each decorator may resolve to and still promote onto the receiving class."""
-    admit_mro_pickle_hooks: bool = False
-    """Whether MRO-inherited pickle protocol hooks are admitted for plain classes."""
+MethodPromotionInspection = declare_record('MethodPromotionInspection', [('method', 'ast.FunctionDef | ast.AsyncFunctionDef'), ('binding_snapshot', 'DecoratorBindings'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('admitted_decorators', 'frozenset[str]'), ('admit_mro_pickle_hooks', 'bool', False)])
 
 
 @dataclass(frozen=True)
@@ -290,14 +252,11 @@ class ClassMethodReceiverSteps:
     @staticmethod
     def member_path(callee: ast.expr, aliases: frozenset[str]) -> str | None:
         """The member path a callee names on the receiver, when it is nothing else."""
-
         names: list[str] = []
         while isinstance(callee, ast.Attribute):
             names.append(callee.attr)
             callee = callee.value
-        if not names or not isinstance(callee, ast.Name) or callee.id not in aliases:
-            return None
-        return ".".join(reversed(names))
+        return None if not names or not isinstance(callee, ast.Name) or callee.id not in aliases else '.'.join(reversed(names))
 
 
 MethodPromotionHazardPredicate: TypeAlias = Callable[[MethodPromotionInspection], bool]
@@ -341,11 +300,7 @@ MRO_LOOKUP_PICKLE_HOOKS: frozenset[str] = frozenset(
 
 def _is_direct_namespace_sensitive(inspection: MethodPromotionInspection) -> bool:
     name = inspection.method.name
-    if not (name.startswith("__") and name.endswith("__")):
-        return False
-    if inspection.admit_mro_pickle_hooks and name in MRO_LOOKUP_PICKLE_HOOKS:
-        return False
-    return True
+    return not (not (name.startswith('__') and name.endswith('__')) or (inspection.admit_mro_pickle_hooks and name in MRO_LOOKUP_PICKLE_HOOKS))
 
 
 def _is_pure_constant_default(expression: ast.expr) -> bool:
@@ -409,11 +364,8 @@ def _has_attached_leading_comment(inspection: MethodPromotionInspection) -> bool
         return False
     method_line = inspection.source_lines[start_line - 1]
     preceding_line = inspection.source_lines[start_line - 2]
-    method_indent = method_line[: len(method_line) - len(method_line.lstrip())]
-    preceding_indent = preceding_line[
-        : len(preceding_line) - len(preceding_line.lstrip())
-    ]
-    return preceding_indent == method_indent and preceding_line.lstrip().startswith("#")
+    method_indent = method_line[:len(method_line) - len(method_line.lstrip())]
+    return preceding_line[:len(preceding_line) - len(preceding_line.lstrip())] == method_indent and preceding_line.lstrip().startswith('#')
 
 
 class MethodPromotionHazard(AttributedStrEnum):
@@ -463,13 +415,7 @@ class ClassMethodPromotionSafetyProfile:
 
     def failure_at(self, *, qualname: str, file_path: str, line: int) -> str:
         """Explain present hazards at the original declaration, not another owner."""
-        requirements = "; ".join(
-            f"{hazard.value}: {hazard.promotion_requirement}" for hazard in self.hazards
-        )
-        return (
-            f"Class method {qualname} at {file_path}:{line} "
-            f"needs promotion evidence: {requirements}"
-        )
+        return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self.hazards))}"
 
     @classmethod
     def from_method(
@@ -548,31 +494,11 @@ class CompactClassMethod:
         )
 
 
-class _CompactClassMethodSemanticSkeletonNormalizer(ast.NodeTransformer):
-    def visit_arg(self, node: ast.arg) -> ast.arg:
-        del node
-        return ast.arg(arg="ARG", annotation=None, type_comment=None)
-
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        return ast.copy_location(ast.Name(id="VAR", ctx=node.ctx), node)
-
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        return ast.copy_location(
-            ast.Attribute(
-                value=self.visit(node.value),
-                attr="ATTR",
-                ctx=node.ctx,
-            ),
-            node,
-        )
-
-    def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        return ast.copy_location(ast.Constant(value="CONST"), node)
+_CompactClassMethodSemanticSkeletonNormalizer = declare_member('_CompactClassMethodSemanticSkeletonNormalizer', (ast.NodeTransformer,), visit_arg=lambda self, node: ast.arg(arg='ARG', annotation=None, type_comment=None), visit_Name=lambda self, node: ast.copy_location(ast.Name(id='VAR', ctx=node.ctx), node), visit_Attribute=lambda self, node: ast.copy_location(ast.Attribute(value=self.visit(node.value), attr='ATTR', ctx=node.ctx), node), visit_Constant=lambda self, node: ast.copy_location(ast.Constant(value='CONST'), node))
 
 
 def _compact_class_method_statement_skeleton(statement: ast.stmt) -> str:
-    normalized = _CompactClassMethodSemanticSkeletonNormalizer().visit(statement)
-    return fast_ast_dump(normalized)
+    return fast_ast_dump(_CompactClassMethodSemanticSkeletonNormalizer().visit(statement))
 
 
 def _compact_class_method_coordinates(

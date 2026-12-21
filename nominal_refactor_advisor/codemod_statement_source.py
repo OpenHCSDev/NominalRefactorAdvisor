@@ -1,6 +1,7 @@
 """Exact extraction, replacement and removal of statements within Python scopes."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import tokenize
@@ -9,18 +10,9 @@ from functools import cached_property
 from itertools import groupby
 from typing import cast
 
-from nominal_refactor_advisor.assignment_projection import (
-    NamedAssignmentSelection,
-    AssignmentStatementNameProjection,
-)
+from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, AssignmentStatementNameProjection
 from nominal_refactor_advisor.ast_tools import is_docstring_statement
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceNodeSpan,
-    Include,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceNodeSpan, Include, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
@@ -71,12 +63,7 @@ class PythonBlockSource(SourceTextGeometry):
         )
 
 
-@dataclass(frozen=True)
-class StatementScopeSource(SourceTextGeometry):
-    """One module, class or function body and its original source geometry."""
-
-    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-    file_path: str
+StatementScopeSource = declare_record('StatementScopeSource', [('node', 'ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef'), ('file_path', 'str')], _bases=(SourceTextGeometry,))
 
 
 @dataclass(frozen=True)
@@ -145,37 +132,25 @@ class StatementDeletionSource(StatementScopeSource):
 
         return self.node_start_line(SourceNodeSpan(body[first_index], Include))
 
-    def separator_owned_span(
-        self,
-        body: list[ast.stmt],
-        first_index: int,
-        last_index: int,
-        start: int,
-        end: int,
-    ) -> tuple[int, int]:
+    def separator_owned_span(self, body: list[ast.stmt], first_index: int, last_index: int, start: int, end: int) -> tuple[int, int]:
         """Let a deleted run take one blank separator so two never meet.
 
-        With blank lines on both sides, or none before because the run opens
-        the body, the run takes the ones after it; when it closes the body it
-        takes the ones before it. Comments are never blank, so a separator
-        holding one stays.
-        """
-
+            With blank lines on both sides, or none before because the run opens
+            the body, the run takes the ones after it; when it closes the body it
+            takes the ones before it. Comments are never blank, so a separator
+            holding one stays.
+            """
         preceding_start = start
         if first_index > 0:
             previous = body[first_index - 1]
             previous_line_end = self.line_offsets[previous.end_lineno or previous.lineno]
-            if previous_line_end < start and not self.source[previous_line_end:start].strip():
+            if previous_line_end < start and (not self.source[previous_line_end:start].strip()):
                 preceding_start = previous_line_end
         if last_index + 1 < len(body):
             following = self.node_start_line(SourceNodeSpan(body[last_index + 1], Include))
             following_start = self.line_offsets[following - 1]
-            if (first_index == 0 or preceding_start < start) and (
-                following_start > end and not self.source[end:following_start].strip()
-            ):
-                return start, following_start
-            return start, end
-        return preceding_start, end
+            return (start, following_start) if (first_index == 0 or preceding_start < start) and (following_start > end and (not self.source[end:following_start].strip())) else (start, end)
+        return (preceding_start, end)
 
 
 @dataclass(frozen=True)
@@ -193,16 +168,7 @@ class AttachedCommentDeletionSource(StatementDeletionSource):
         return line
 
 
-@dataclass(frozen=True)
-class AssignmentDeletionSource(StatementDeletionSource):
-    """Select complete named assignments before applying shared deletion geometry."""
-
-    def replacements(
-        self, names: tuple[str, ...]
-    ) -> tuple[SourceTextSpanReplacement, ...]:
-        return self.replacements_for_statements(
-            NamedAssignmentSelection(names).statements(self.node.body)
-        )
+AssignmentDeletionSource = declare_record('AssignmentDeletionSource', _bases=(StatementDeletionSource,), namespace={'replacements': lambda self, names: self.replacements_for_statements(NamedAssignmentSelection(names).statements(self.node.body))})
 
 
 @dataclass(frozen=True)
@@ -247,20 +213,13 @@ class AssignmentSource(SourceTextGeometry):
 class AssignmentReplacementSource(StatementScopeSource):
     """Replace one complete assignment without owning its neighbours or suffix."""
 
-    def replacement(
-        self, name: str, replacement: AssignmentSource
-    ) -> SourceTextSpanReplacement:
-        (statement,) = NamedAssignmentSelection((name,)).statements(self.node.body)
+    def replacement(self, name: str, replacement: AssignmentSource) -> SourceTextSpanReplacement:
+        statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
         span = SourceTextSpan(*self.required_node_offsets(statement))
         if self.span_contains_comment(span):
-            raise ValueError("Assignment replacement would discard comments")
+            raise ValueError('Assignment replacement would discard comments')
         line = self.lines[statement.lineno - 1]
-        indentation = line[: len(line) - len(line.lstrip())]
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=span.start_offset,
-            end_offset=span.end_offset,
-            replacement_source=replacement.replacement_source(indentation),
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=replacement.replacement_source(line[:len(line) - len(line.lstrip())]))
 
 
 @dataclass(frozen=True)

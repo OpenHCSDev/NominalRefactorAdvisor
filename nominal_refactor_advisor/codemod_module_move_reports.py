@@ -1,32 +1,18 @@
 """Proof-bearing dependency reports for module-move refactors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
-from nominal_refactor_advisor.codemod_import_bindings import (
-    ModuleImportBinding as ModuleImportBinding,
-    ModuleImportBindingIdentity as ModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_graph import (
-    SourceModuleImportGraph as SourceModuleImportGraph,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ModuleImportScope as ModuleImportScope,
-)
-from nominal_refactor_advisor.codemod_module_declarations import (
-    ModuleLoggerDeclaration,
-    ModuleOptionalImportBlock,
-    SourceTopLevelSymbolMoveSelection,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBinding as ModuleImportBinding, ModuleImportBindingIdentity as ModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph as SourceModuleImportGraph
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope as ModuleImportScope
+from nominal_refactor_advisor.codemod_module_declarations import ModuleLoggerDeclaration, ModuleOptionalImportBlock, SourceTopLevelSymbolMoveSelection
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
@@ -72,46 +58,10 @@ class ModuleMoveImportDependency(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True)
-class ModuleMoveSourceLocalDependency(DataclassJsonReport):
-    """One source-owned declaration imported by a relocated declaration."""
-
-    name: str
-    destination_import_source: str
-
-    @classmethod
-    def from_source_declaration(
-        cls,
-        import_graph: SourceModuleImportGraph,
-        *,
-        source_path: str,
-        destination_path: str,
-        name: str,
-    ) -> ModuleMoveSourceLocalDependency:
-        return cls(
-            name=name,
-            destination_import_source=import_graph.required_import_source(
-                importing_file_path=destination_path,
-                imported_file_path=source_path,
-                imported_name=name,
-            ),
-        )
+ModuleMoveSourceLocalDependency = declare_record('ModuleMoveSourceLocalDependency', [('name', 'str'), ('destination_import_source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_source_declaration': classmethod(lambda cls, import_graph, *, source_path, destination_path, name: cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name)))})
 
 
-@dataclass(frozen=True)
-class ModuleMoveSourceLocalDependencyResolution:
-    """Declaration-owned result of resolving source-local move dependencies."""
-
-    import_dependencies: tuple[ModuleMoveSourceLocalDependency, ...] = ()
-    unresolved_names: tuple[str, ...] = ()
-    destination_conflict_names: tuple[str, ...] = ()
-
-    @classmethod
-    def blocked(
-        cls,
-        names: tuple[str, ...],
-    ) -> ModuleMoveSourceLocalDependencyResolution:
-        return cls(unresolved_names=names)
+ModuleMoveSourceLocalDependencyResolution = declare_record('ModuleMoveSourceLocalDependencyResolution', [('import_dependencies', 'tuple[ModuleMoveSourceLocalDependency, ...]', ()), ('unresolved_names', 'tuple[str, ...]', ()), ('destination_conflict_names', 'tuple[str, ...]', ())], namespace={'blocked': classmethod(lambda cls, names: cls(unresolved_names=names))})
 
 class ModuleMoveObstacleKind(StrEnum):
     """Typed module-move proof failures with declaration-owned presentation."""
@@ -179,36 +129,7 @@ class ModuleMoveObstacleKind(StrEnum):
         return f"{self._message_label}={details!r}"
 
 
-@dataclass(frozen=True)
-class ModuleMoveObstacle:
-    """One typed reason a module move cannot preserve source semantics."""
-
-    kind: ModuleMoveObstacleKind
-    details: tuple[str, ...]
-
-    @property
-    def is_present(self) -> bool:
-        return bool(self.details)
-
-    @property
-    def message(self) -> str:
-        return self.kind.message(self.details)
-
-    @classmethod
-    def for_annotation_evaluation(
-        cls,
-        *,
-        source_mode: type[ModuleAnnotationEvaluationMode],
-        destination_mode: type[ModuleAnnotationEvaluationMode],
-        annotation_count: int,
-    ) -> ModuleMoveObstacle:
-        is_preserved = annotation_count == 0 or source_mode is destination_mode
-        return cls(
-            kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE,
-            details=(
-                () if is_preserved else (source_mode.value, destination_mode.value)
-            ),
-        )
+ModuleMoveObstacle = declare_record('ModuleMoveObstacle', [('kind', 'ModuleMoveObstacleKind'), ('details', 'tuple[str, ...]')], namespace={'is_present': property(lambda self: bool(self.details)), 'message': property(lambda self: self.kind.message(self.details)), 'for_annotation_evaluation': classmethod(lambda cls, *, source_mode, destination_mode, annotation_count: cls(kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE, details=() if annotation_count == 0 or source_mode is destination_mode else (source_mode.value, destination_mode.value)))})
 
 
 @dataclass(frozen=True)

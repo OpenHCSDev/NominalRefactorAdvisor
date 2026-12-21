@@ -7,6 +7,7 @@ the Python standard library so any CLI entrypoint or fallback branch can call
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import sqlite3
 import time
@@ -39,15 +40,7 @@ ON CONFLICT(path_id, repo) DO UPDATE SET
 """
 
 
-@dataclass(frozen=True, slots=True)
-class GhostHitRecord:
-    """Persisted hit summary for one `(path_id, repo)` entry point or fallback branch."""
-
-    path_id: str
-    repo: str
-    first_hit_ts: float
-    last_hit_ts: float
-    hit_count: int
+GhostHitRecord = declare_record('GhostHitRecord', [('path_id', 'str'), ('repo', 'str'), ('first_hit_ts', 'float'), ('last_hit_ts', 'float'), ('hit_count', 'int')], slots=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,8 +52,7 @@ class GhostTelemetryStore:
 
     @classmethod
     def default(cls) -> GhostTelemetryStore:
-        layout = RuntimeLayout.default()
-        return cls(layout.ghost_telemetry / cls.db_filename)
+        return cls(RuntimeLayout.default().ghost_telemetry / cls.db_filename)
 
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
         if not create and not self.db_path.is_file():
@@ -94,37 +86,18 @@ class GhostTelemetryStore:
         finally:
             conn.close()
 
-    def records(self, *, repo: str = "") -> tuple[GhostHitRecord, ...]:
+    def records(self, *, repo: str='') -> tuple[GhostHitRecord, ...]:
         """Return all persisted hit records, optionally filtered by `repo`."""
         conn = self._connect(create=False)
         if conn is None:
             return ()
         try:
-            if repo:
-                rows = conn.execute(
-                    "SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count "
-                    "FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC",
-                    (repo,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count "
-                    "FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC",
-                ).fetchall()
+            rows = conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC', (repo,)).fetchall() if repo else conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC').fetchall()
         except sqlite3.OperationalError:
             return ()
         finally:
             conn.close()
-        return tuple(
-            GhostHitRecord(
-                path_id=str(row[0]),
-                repo=str(row[1]),
-                first_hit_ts=float(row[2]),
-                last_hit_ts=float(row[3]),
-                hit_count=int(row[4]),
-            )
-            for row in rows
-        )
+        return tuple((GhostHitRecord(path_id=str(row[0]), repo=str(row[1]), first_hit_ts=float(row[2]), last_hit_ts=float(row[3]), hit_count=int(row[4])) for row in rows))
 
 
 def record_ghost_hit(

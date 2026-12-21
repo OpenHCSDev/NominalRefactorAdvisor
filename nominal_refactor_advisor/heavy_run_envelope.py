@@ -7,6 +7,7 @@ compiler or parser modules.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import functools
 import hashlib
@@ -26,29 +27,16 @@ from zmqruntime.messages import ExecutionRecord, ProcessIdentity
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    HeavyAuditLane,
-)
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.resident_store import (
-    ExecutionCancelled,
-    ContextStreamCapture,
-)
+from nominal_refactor_advisor.resident_store import ExecutionCancelled, ContextStreamCapture
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment, with_virtual_env
 from nominal_refactor_advisor.sdk_environment import current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
-@dataclass(frozen=True)
-class SubmittedInputReceipt:
-    """Small derived status metadata; transitions do not rewrite source bytes."""
-
-    roots: tuple[Path, ...]
-    module_count: int
-    source_bytes: int
-    workload_digest: str = ""
+SubmittedInputReceipt = declare_record('SubmittedInputReceipt', [('roots', 'tuple[Path, ...]'), ('module_count', 'int'), ('source_bytes', 'int'), ('workload_digest', 'str', '')])
 
 
 class ActivatedCorpus(ABC):
@@ -163,12 +151,7 @@ def unification_semantic_identity() -> str:
     return _package_source_content_digest(included_files=_UNIFICATION_INCLUDED_FILES)
 
 
-class AdmittedInLane:
-    """Default scheduling lane governing concurrency, channel isolation, and RAM reserve."""
-
-    @property
-    def admission_lane(self) -> AdmissionLane:
-        return HeavyAuditLane()
+AdmittedInLane = declare_member('AdmittedInLane', admission_lane=property(lambda self: HeavyAuditLane()))
 
 
 
@@ -204,9 +187,7 @@ class HeavyRequest(AdmittedInLane, ABC):
     cancels_on_caller_exit = ConstantProperty[bool](False)
 
     def queue_deadline_from(self, now: float) -> float | None:
-        if self.queue_timeout_seconds is None:
-            return None
-        return now + self.queue_timeout_seconds
+        return None if self.queue_timeout_seconds is None else now + self.queue_timeout_seconds
 
     def caller_exited(self) -> bool:
         return self.caller.is_alive() is False
@@ -227,8 +208,7 @@ class HeavyRequest(AdmittedInLane, ABC):
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
         with with_virtual_env(self.virtual_env):
-            cli = import_module('.cli', __package__)
-            return cli.main(hard_exit_on_deadline=False)
+            return import_module('.cli', __package__).main(hard_exit_on_deadline=False)
 
     def source(self) -> str:
         """This request as Python source, which the server executes to rebuild it."""
@@ -261,22 +241,10 @@ class ExecutionOptions(AdmittedInLane, ABC):
     def invoke(self) -> int: ...
 
 
-class NativeExecutionOptions(ExecutionOptions):
-    """Normalized native requests forecast against their own retained workload."""
-
-    def memory_workload_identity(self) -> str:
-        return generate_python_source(Assignment("environment", (
-            RuntimeRef.running().manifest, SdkEnvironment.running(),
-        )))
+NativeExecutionOptions = declare_member('NativeExecutionOptions', (ExecutionOptions,), memory_workload_identity=lambda self: generate_python_source(Assignment('environment', (RuntimeRef.running().manifest, SdkEnvironment.running()))))
 
 
-@dataclass(frozen=True)
-class ThinCliExecutionOptions(NativeExecutionOptions):
-    """Defer full CLI/detector import until execution inside the already-warm server."""
-
-    def invoke(self) -> int:
-        cli = import_module(f"{__package__}.cli")
-        return cli.main(hard_exit_on_deadline=False)
+ThinCliExecutionOptions = declare_record('ThinCliExecutionOptions', _bases=(NativeExecutionOptions,), namespace={'invoke': lambda self: import_module(f'{__package__}.cli').main(hard_exit_on_deadline=False)})
 
 
 
@@ -305,8 +273,7 @@ class HeavyAnswer:
 
     @classmethod
     def cancelled(cls, error: ExecutionCancelled) -> HeavyAnswer:
-        del error
-        return cls.failed("cancelled")
+        return cls.failed('cancelled')
 
     @classmethod
     def message(cls, exit_code: int, text: str) -> HeavyAnswer:

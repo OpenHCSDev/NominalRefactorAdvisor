@@ -6,41 +6,26 @@ targets silently turns the policy scope into a no-op (`IMPL-10`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-)
-from nominal_refactor_advisor.detectors._base import (
-    FocusedCompactScopeContext,
-)
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    GroupMembershipEscapeDetector,
-    is_test_module_path,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._relocation_escapes import GroupMembershipEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 
 
-@dataclass(frozen=True)
-class TargetContextFacts:
-    """Scanned class methods and context-manager methods called with a non-empty first arg."""
-
-    declared_methods: frozenset[str]
-    nonempty_first_arg_methods: frozenset[str]
+TargetContextFacts = declare_record('TargetContextFacts', [('declared_methods', 'frozenset[str]'), ('nonempty_first_arg_methods', 'frozenset[str]')])
 
 
 def _empty_collection_probe(node: ast.AST):
@@ -50,7 +35,6 @@ def _empty_collection_probe(node: ast.AST):
         case ast.List():
             return len(node.elts) == 0
         case _:
-            del node
             return False
 
 
@@ -198,17 +182,9 @@ class EmptyLiteralTargetCallDetector(
         (ObservationTag.PARTIAL_VIEW, ObservationTag.BUILDER_CALL),
     )
 
-    def describe(
-        self,
-        sites: Sequence[RestatingSite],
-        context: frozenset[str],
-    ) -> str:
-        del context
-        calls = _listed(f"`{site.detail[0]}`" for site in sites)
-        return (
-            f"{len(sites)} `with` scope(s) pass an empty literal target collection ({calls}) "
-            "where sibling callers pass real targets — silently disabling the policy."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
+        calls = _listed((f'`{site.detail[0]}`' for site in sites))
+        return f'{len(sites)} `with` scope(s) pass an empty literal target collection ({calls}) where sibling callers pass real targets — silently disabling the policy.'
 
 
 __all__ = [

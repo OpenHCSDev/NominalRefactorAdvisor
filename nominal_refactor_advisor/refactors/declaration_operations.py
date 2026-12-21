@@ -1,17 +1,12 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.codemod_declaration_source import (
-    DeclarationDecoratorsSourceAuthority,
-    DeclarationRegionSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_declaration_source import DeclarationDecoratorsSourceAuthority, DeclarationRegionSourceAuthority
+from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
@@ -48,21 +43,7 @@ class DeclarationMutationOperationABC(SourceReprovedOperation):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class DeclarationDecoratorsPayload:
-    """Authored decorators shared independently of the declaration target family."""
-
-    decorators_source: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(), default=""
-    )
-
-    replacement_source = AliasProperty[str]("decorators_source")
+DeclarationDecoratorsPayload = declare_record('DeclarationDecoratorsPayload', [('decorators_source', 'str', codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default=''))], kw_only=True, namespace={'replacement_source': AliasProperty[str]('decorators_source')})
 
 
-@dataclass(frozen=True, kw_only=True)
-class ReplaceDeclarationDecoratorsOperation(
-    DeclarationDecoratorsPayload, DeclarationMutationOperationABC
-):
-    """Replace class or function decorators while retaining the header and suite."""
-
-    source_authority = DeclarationDecoratorsSourceAuthority
+ReplaceDeclarationDecoratorsOperation = declare_record('ReplaceDeclarationDecoratorsOperation', _bases=(DeclarationDecoratorsPayload, DeclarationMutationOperationABC), kw_only=True, namespace={'source_authority': DeclarationDecoratorsSourceAuthority})

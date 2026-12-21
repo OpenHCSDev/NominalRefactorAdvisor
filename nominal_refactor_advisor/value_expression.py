@@ -1,26 +1,15 @@
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import sys
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
-from collections.abc import (
-    Hashable,
-    Mapping,
-)
+from abc import ABC, abstractmethod
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from typing import (
-    Generic,
-    Self,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from typing import Generic, Self, TypeAlias, TypeVar, cast
 
 from nominal_refactor_advisor.value_graph import FastSlottedState
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
@@ -51,9 +40,7 @@ class LiteralExpressionEffects:
 
     @property
     def value(self) -> object:
-        if isinstance(self.node, ast.Constant):
-            return self.node.value
-        return ast.literal_eval(self.node)
+        return self.node.value if isinstance(self.node, ast.Constant) else ast.literal_eval(self.node)
 
     def require_closed(self) -> None:
         _ = self.value
@@ -122,9 +109,7 @@ class ValueExpressionShapeABC(ABC):
 
     def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None:
         """Use the first literal unless this second member is a string literal."""
-        if self.constant_string is not None:
-            return None
-        return first.constant_string
+        return None if self.constant_string is not None else first.constant_string
 
     @property
     def iterated_pair_keys(self) -> frozenset[str]:
@@ -150,14 +135,8 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
         """Require native literal equality; lexical spelling supplies no such proof."""
         raise ValueError("Source mapping key equality remains unproved")
 
-    def resolve_mapping_key(
-        self,
-        resolver: MappingKeyResolverABC[ResolutionContextT],
-        context: ResolutionContextT,
-    ) -> Hashable:
+    def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable:
         """Resolve literals locally and delegate declaration-owned key semantics."""
-
-        del resolver, context
         return self.require_mapping_key()
 
     @property
@@ -274,9 +253,7 @@ class LexicalValueReference(CompactValueExpression):
         while isinstance(current, ast.Attribute):
             parts.append(current.attr)
             current = current.value
-        if not isinstance(current, ast.Name):
-            return None
-        return cls(current.id, tuple(reversed(parts)))
+        return None if not isinstance(current, ast.Name) else cls(current.id, tuple(reversed(parts)))
 
     @property
     def lexical_reference(self) -> Self:
@@ -304,16 +281,7 @@ class LexicalValueReference(CompactValueExpression):
         return self.parts in owner._accepted_reference_parts
 
 
-@dataclass(frozen=True, slots=True)
-class OpaqueValueExpression(NonLexicalValueShape, CompactValueExpression):
-    """A value whose identity is transformed or dynamically computed."""
-
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._unproved_value_resolution(context)
+OpaqueValueExpression = declare_record('OpaqueValueExpression', _bases=(NonLexicalValueShape, CompactValueExpression), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._unproved_value_resolution(context)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,50 +302,13 @@ class UnassignedValueExpression(OpaqueValueExpression):
         return None
 
 
-@dataclass(frozen=True, slots=True)
-class EmptyDictionaryExpression(OpaqueValueExpression):
-    """Original empty dictionary syntax, not its activation or resulting object."""
-
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._empty_dictionary_resolution(context)
+EmptyDictionaryExpression = declare_record('EmptyDictionaryExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._empty_dictionary_resolution(context)})
 
 
-@dataclass(frozen=True, slots=True)
-class LiteralKeyExpression(OpaqueValueExpression):
-    """Exact literal key semantics, not the identity of an analyzed runtime object.
-
-    Produced by the shared literal evaluator from an original expression node.
-    Ordinary value resolution deliberately retains the inherited unknown identity.
-    """
-
-    value: Hashable
-
-    def require_mapping_key(self) -> Hashable:
-        return self.value
-
-    @property
-    def constant_string(self) -> str | None:
-        return self.value if isinstance(self.value, str) else None
-
-    @property
-    def value_is_none_literal(self) -> bool:
-        return self.value is None
+LiteralKeyExpression = declare_record('LiteralKeyExpression', [('value', 'Hashable')], _bases=(OpaqueValueExpression,), slots=True, namespace={'require_mapping_key': lambda self: self.value, 'constant_string': property(lambda self: self.value if isinstance(self.value, str) else None), 'value_is_none_literal': property(lambda self: self.value is None)})
 
 
-@dataclass(frozen=True, slots=True)
-class FunctionExpression(OpaqueValueExpression):
-    """Function-creating syntax; neither invocation nor installation is implied."""
-
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
-        return resolver._function_expression_resolution(context)
+FunctionExpression = declare_record('FunctionExpression', _bases=(OpaqueValueExpression,), slots=True, namespace={'resolve_value': lambda self, resolver, context: resolver._function_expression_resolution(context)})
 
 
 def _project_value_expression(node: ast.AST) -> CompactValueExpression:
@@ -402,5 +333,4 @@ def _project_value_expression(node: ast.AST) -> CompactValueExpression:
         case ast.Lambda():
             return FunctionExpression()
         case _:
-            del node
             return OpaqueValueExpression()

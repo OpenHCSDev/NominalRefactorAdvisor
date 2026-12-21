@@ -7,38 +7,15 @@ import builtins
 from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
-from types import (
-    BuiltinFunctionType,
-    GenericAlias,
-)
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-)
+from types import BuiltinFunctionType, GenericAlias
+from typing import ClassVar, TYPE_CHECKING
 
-from nominal_refactor_advisor.captured_reference import (
-    CapturedReferenceResolution,
-    CapturedReferenceViolation,
-    NativeTypeCapture,
-    OpaqueCapturedObjectOperations,
-    CompletedSourceOperation,
-)
+from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, NativeTypeCapture, OpaqueCapturedObjectOperations, CompletedSourceOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.native_compilation import (
-    CPythonContainerConstruction,
-    CPythonTypingConstruction,
-    NativeCreationBackend,
-)
+from nominal_refactor_advisor.native_compilation import CPythonContainerConstruction, CPythonTypingConstruction, NativeCreationBackend
 
-from nominal_refactor_advisor.native_declarations import (
-    NativeDeclaration,
-    NativeDeclarationFamily,
-)
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowContext,
-    CompactFlowValue,
-    CompactSubscription,
-)
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDeclarationFamily
+from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactFlowValue, CompactSubscription
 
 NATIVE_BUILTIN_DECLARATIONS = tuple(
     NativeDeclaration(declaration)
@@ -83,44 +60,24 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
         )
 
     @classmethod
-    def for_subscription(
-        cls,
-        environment: NativeReferenceEnvironment,
-        context: CompactFlowContext,
-        invocation: CompactSubscription,
-    ) -> NativeSubscriptionAuthority:
+    def for_subscription(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, invocation: CompactSubscription) -> NativeSubscriptionAuthority:
         operation = environment.source_operation(context, invocation)
-        receiver = environment.kernel._read_use(
-            invocation.receiver_use, context, frozenset()
-        )
-        return cls.select_from_capture(receiver)(environment, operation)
+        return cls.select_from_capture(environment.kernel._read_use(invocation.receiver_use, context, frozenset()))(environment, operation)
 
     def require_operation_kind(self) -> None:
-        if not isinstance(self.operation.node, ast.Subscript) or not isinstance(
-            self.operation.event, CompactSubscription
-        ):
-            raise TypeError("Subscription requires an actual load invocation")
+        if not isinstance(self.operation.node, ast.Subscript) or not isinstance(self.operation.event, CompactSubscription):
+            raise TypeError('Subscription requires an actual load invocation')
         invocation = self.invocation
-        if not any(item is invocation for item in self.context.flow.subscriptions):
-            raise ValueError("Subscription is absent from its actual flow")
+        if not any((item is invocation for item in self.context.flow.subscriptions)):
+            raise ValueError('Subscription is absent from its actual flow')
         if invocation.position.branch_path or invocation.position.evaluation_path:
-            raise ValueError("Conditional or repeated subscription remains unproved")
+            raise ValueError('Conditional or repeated subscription remains unproved')
         previous = None
-        for node, receipt in (
-            (self.node.value, invocation.receiver_use),
-            (self.node.slice, invocation.argument_use),
-        ):
-            original = self.environment.source.value_operation(
-                CompactFlowValue(self.context, receipt)
-            )
-            if original.node is not node:
-                raise ValueError("Subscription operand is not its original production")
-            if not receipt.position.dominates(invocation.position) or (
-                previous is not None and not previous.dominates(receipt.position)
-            ):
-                raise ValueError(
-                    "Subscription operands have no original ordered completion"
-                )
+        for node, receipt in ((self.node.value, invocation.receiver_use), (self.node.slice, invocation.argument_use)):
+            if self.environment.source.value_operation(CompactFlowValue(self.context, receipt)).node is not node:
+                raise ValueError('Subscription operand is not its original production')
+            if not receipt.position.dominates(invocation.position) or (previous is not None and (not previous.dominates(receipt.position))):
+                raise ValueError('Subscription operands have no original ordered completion')
             previous = receipt.position
 
     @cached_property
@@ -243,7 +200,4 @@ class NativeArgumentInspection(ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript) -> object:
         operation = self.environment.source.node_operation(node, CompactSubscription)
-        context = self.environment.context_for_owner(operation.owner)
-        return self.environment.subscription_authority(
-            context, operation.event
-        ).require_inspected_result()
+        return self.environment.subscription_authority(self.environment.context_for_owner(operation.owner), operation.event).require_inspected_result()

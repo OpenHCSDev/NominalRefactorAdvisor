@@ -4,62 +4,26 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from abc import (
-    ABC,
-    abstractmethod,
-)
-from collections.abc import (
-    Callable,
-    Hashable,
-    Iterable,
-    Iterator,
-    Mapping,
-)
-from dataclasses import (
-    dataclass,
-    field,
-)
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Self
 
-from nominal_refactor_advisor.assignment_projection import (
-    AssignmentStatementNameProjection,
-    NamedAssignmentSelection,
-)
+from nominal_refactor_advisor.assignment_projection import AssignmentStatementNameProjection, NamedAssignmentSelection
 from nominal_refactor_advisor.ast_projection import CallKeyword
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    SourceModule,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    ModuleClassReferenceResolver,
-)
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, ModuleClassReferenceResolver
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.codemod_paths import (
-    SourcePathCandidateSet,
-    SourcePathResolutionAuthority,
-)
+from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-)
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNode,
-    AstTargetNodeIndex,
-    AstTargetNodeKind,
-    IndexedSourceAuthority,
-    SourceFileDigest,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeIndex, AstTargetNodeKind, IndexedSourceAuthority, SourceFileDigest
 from nominal_refactor_advisor.source_location import SourceLocation
 
 if TYPE_CHECKING:
@@ -83,8 +47,7 @@ class _LazyModuleNodeMapping(Mapping[str, ast.Module]):
         module = self._parsed.get(file_path)
         if module is not None:
             return module
-        source = self._sources[file_path]
-        module = ast.parse(source, filename=file_path)
+        module = ast.parse(self._sources[file_path], filename=file_path)
         self._parsed[file_path] = module
         return module
 
@@ -272,48 +235,16 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         )
 
     @cached_property
-    def ast_target_nodes_by_id(
-        self,
-    ) -> Mapping[str, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
-        if self.ast_target_node_cache is not None:
-            if self.ast_target_node_cache_is_partial:
-                return _LazyAstTargetNodeMapping(self, self.ast_target_node_cache)
-            if (
-                self.ast_target_node_cache
-                and (
-                    self.module_node_cache is None
-                    or len(self.module_node_cache) == len(self.sources_by_file_path)
-                )
-            ):
-                return self.ast_target_node_cache
-            return _LazyAstTargetNodeMapping(self, self.ast_target_node_cache)
-        return AstTargetNodeIndex.from_source_mapping(
-            self.source_index,
-            self.sources_by_file_path,
-        ).nodes_by_target_id
+    def ast_target_nodes_by_id(self) -> Mapping[str, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
+        return (_LazyAstTargetNodeMapping(self, self.ast_target_node_cache) if self.ast_target_node_cache_is_partial else self.ast_target_node_cache if self.ast_target_node_cache and (self.module_node_cache is None or len(self.module_node_cache) == len(self.sources_by_file_path)) else _LazyAstTargetNodeMapping(self, self.ast_target_node_cache)) if self.ast_target_node_cache is not None else AstTargetNodeIndex.from_source_mapping(self.source_index, self.sources_by_file_path).nodes_by_target_id
 
     @cached_property
     def module_nodes_by_file_path(self) -> Mapping[str, ast.Module]:
-        if self.module_node_cache is not None:
-            if len(self.module_node_cache) == len(self.sources_by_file_path):
-                return self.module_node_cache
-            return _LazyModuleNodeMapping(
-                self.sources_by_file_path,
-                self.module_node_cache,
-            )
-        return {
-            file_path: ast.parse(source, filename=file_path)
-            for file_path, source in self.sources_by_file_path.items()
-        }
+        return (self.module_node_cache if len(self.module_node_cache) == len(self.sources_by_file_path) else _LazyModuleNodeMapping(self.sources_by_file_path, self.module_node_cache)) if self.module_node_cache is not None else {file_path: ast.parse(source, filename=file_path) for file_path, source in self.sources_by_file_path.items()}
 
     @cached_property
     def module_import_graph(self) -> SourceModuleImportGraph:
-        if self.module_import_graph_cache is not None:
-            return self.module_import_graph_cache
-        return SourceModuleImportGraph(
-            source_index=self.source_index,
-            module_nodes_by_file_path=self.module_nodes_by_file_path,
-        )
+        return self.module_import_graph_cache if self.module_import_graph_cache is not None else SourceModuleImportGraph(source_index=self.source_index, module_nodes_by_file_path=self.module_nodes_by_file_path)
 
     @cached_property
     def declared_identities(self) -> DeclaredIdentities:
@@ -340,13 +271,8 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         return cache[file_path]
 
     def module_node_for_source_path(self, source_path: str) -> ast.Module | None:
-        resolved_path = SourcePathResolutionAuthority.from_source_index(
-            source_path,
-            self.source_index,
-        ).optional_path()
-        if resolved_path is None:
-            return None
-        return self.module_nodes_by_file_path.get(resolved_path)
+        resolved_path = SourcePathResolutionAuthority.from_source_index(source_path, self.source_index).optional_path()
+        return None if resolved_path is None else self.module_nodes_by_file_path.get(resolved_path)
 
     @cached_property
     def _source_path_candidates(self) -> SourcePathCandidateSet:
@@ -354,17 +280,11 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
 
     def source_file_for_path(self, source_path: str) -> SourceFileDigest | None:
         """Resolve a source path to its indexed file without building the import graph."""
-
         exact_match = self.source_index.file_by_path.get(source_path)
         if exact_match is not None:
             return exact_match
-        resolved_path = SourcePathResolutionAuthority(
-            requested_path=source_path,
-            candidate_set=self._source_path_candidates,
-        ).optional_path()
-        if resolved_path is None:
-            return None
-        return self.source_index.file_by_path.get(resolved_path)
+        resolved_path = SourcePathResolutionAuthority(requested_path=source_path, candidate_set=self._source_path_candidates).optional_path()
+        return None if resolved_path is None else self.source_index.file_by_path.get(resolved_path)
 
     def parsed_module_for_source_path(self, source_path: str) -> ParsedModule:
         """Resolve one current module with its canonical source identity."""
@@ -419,25 +339,15 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
             )
         return cache[key]
 
-    def module_assignment_statement(
-        self,
-        source_path: str,
-        assignment_name: str,
-    ) -> ast.Assign | ast.AnnAssign | None:
+    def module_assignment_statement(self, source_path: str, assignment_name: str) -> ast.Assign | ast.AnnAssign | None:
         module = self.module_node_for_source_path(source_path)
         if module is None:
             return None
-        matching_statements = tuple(
-            statement
-            for statement in module.body
-            if assignment_name in AssignmentStatementNameProjection(statement).names
-        )
+        matching_statements = tuple((statement for statement in module.body if assignment_name in AssignmentStatementNameProjection(statement).names))
         if len(matching_statements) != 1:
             return None
         statement = matching_statements[0]
-        if isinstance(statement, ast.Assign | ast.AnnAssign):
-            return statement
-        return None
+        return statement if isinstance(statement, ast.Assign | ast.AnnAssign) else None
 
     def target_node_for_rewrite_target(
         self,
@@ -582,17 +492,9 @@ class ResolvedClassTarget(AstTargetDigest):
                 target_name = target.attr
             else:
                 continue
-            if target_name != "dataclass":
+            if target_name != 'dataclass':
                 continue
-            if not isinstance(decorator, ast.Call):
-                return ()
-            return (
-                *(ast.unparse(argument) for argument in decorator.args),
-                *(
-                    CallKeyword.decoded(keyword).source()
-                    for keyword in decorator.keywords
-                ),
-            )
+            return () if not isinstance(decorator, ast.Call) else (*(ast.unparse(argument) for argument in decorator.args), *(CallKeyword.decoded(keyword).source() for keyword in decorator.keywords))
         return None
 
 

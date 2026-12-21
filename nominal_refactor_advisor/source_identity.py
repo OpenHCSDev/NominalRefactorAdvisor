@@ -1,6 +1,7 @@
 """Canonical source-file identities shared by analysis and codemod projections."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import hashlib
 import os
@@ -53,28 +54,10 @@ def python_source_cache_signature(source: str) -> str:
     return hashlib.blake2s(source.encode("utf-8"), digest_size=16).hexdigest()
 
 
-@dataclass(frozen=True)
-class SourceRoot:
-    """An existing reader root, keeping its declared and physical identities separate."""
-
-    root: Path
-    resolved_root: Path
-    mode: int
-
-    @classmethod
-    def admit(cls, root: Path) -> SourceRoot:
-        resolved = root.resolve(strict=True)
-        return cls(root, resolved, root.stat().st_mode)
+SourceRoot = declare_record('SourceRoot', [('root', 'Path'), ('resolved_root', 'Path'), ('mode', 'int')], namespace={'admit': classmethod(lambda cls, root: cls(root, root.resolve(strict=True), root.stat().st_mode))})
 
 
-@dataclass(frozen=True)
-class ModuleNameSite:
-    """A name in a module, at the source line that names it."""
-
-    module: str
-    name: str
-    file_path: str
-    lineno: int
+ModuleNameSite = declare_record('ModuleNameSite', [('module', 'str'), ('name', 'str'), ('file_path', 'str'), ('lineno', 'int')])
 
 
 
@@ -155,71 +138,7 @@ def _is_test_path_text(path_text: str) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class PythonSourcePathPolicy(SemanticRecord):
-    """Decide which Python source files belong to one scan."""
-
-    include_tests: bool = True
-
-    def allows_directory_name(self, directory_name: str) -> bool:
-        # Hidden descendants are repository metadata, caches, or source-history
-        # snapshots rather than members of the active Python import surface.
-        # A hidden directory can still be scanned when it is itself passed as
-        # the root; this boundary only prunes it from a broader tree walk.
-        if directory_name.startswith("."):
-            return False
-        if directory_name in _IGNORED_PYTHON_TREE_DIRS:
-            return False
-        if directory_name.endswith((".egg-info", ".dist-info")):
-            return False
-        if not self.include_tests and self.is_test_directory_name(directory_name):
-            return False
-        return True
-
-    def allows_file_path(self, path: Path) -> bool:
-        if path.suffix != ".py":
-            return False
-        if path.name.startswith("."):
-            return False
-        if self.include_tests:
-            return True
-        return not self.is_test_path(path)
-
-    @staticmethod
-    def is_test_directory_name(directory_name: str) -> bool:
-        return directory_name.lower() in {"test", "tests"}
-
-    @classmethod
-    def for_roots(
-        cls,
-        roots: Iterable[Path],
-        *,
-        include_tests: bool = False,
-    ) -> PythonSourcePathPolicy:
-        return cls(
-            include_tests=include_tests or any(cls.is_test_path(root) for root in roots)
-        )
-
-    @classmethod
-    def is_test_path(cls, path: Path) -> bool:
-        """Test directories are explicit; filename conventions apply outside src trees.
-
-        Product modules such as src/package/test_environment.py describe test
-        infrastructure without belonging to the test suite.
-        """
-        return _is_test_path_text(fspath(path))
-
-    @classmethod
-    def crosses_test_to_production_boundary(
-        cls,
-        source_path: str | Path,
-        target_path: str | Path,
-    ) -> bool:
-        """Whether a test module would push declarations or methods into a production module."""
-
-        return _is_test_path_text(fspath(source_path)) and not _is_test_path_text(
-            fspath(target_path)
-        )
+PythonSourcePathPolicy = declare_record('PythonSourcePathPolicy', [('include_tests', 'bool', True)], _bases=(SemanticRecord,), namespace={'allows_directory_name': lambda self, directory_name: not (directory_name.startswith('.') or directory_name in _IGNORED_PYTHON_TREE_DIRS or directory_name.endswith(('.egg-info', '.dist-info')) or (not self.include_tests and self.is_test_directory_name(directory_name))), 'allows_file_path': lambda self, path: False if path.suffix != '.py' or path.name.startswith('.') else True if self.include_tests else not self.is_test_path(path), 'is_test_directory_name': staticmethod(lambda directory_name: directory_name.lower() in {'test', 'tests'}), 'for_roots': classmethod(lambda cls, roots, *, include_tests=False: cls(include_tests=include_tests or any((cls.is_test_path(root) for root in roots)))), 'is_test_path': classmethod(lambda cls, path: _is_test_path_text(fspath(path))), 'crosses_test_to_production_boundary': classmethod(lambda cls, source_path, target_path: _is_test_path_text(fspath(source_path)) and (not _is_test_path_text(fspath(target_path))))})
 
 
 @dataclass(frozen=True)
@@ -245,11 +164,7 @@ class PythonSourcePathDiscovery:
     )
 
     def paths(self) -> tuple[Path, ...]:
-        if self.root.is_file():
-            if self.source_policy.allows_file_path(self.root):
-                return (self.root,)
-            return ()
-        return SourceListing.of(self.root).paths(self)
+        return ((self.root,) if self.source_policy.allows_file_path(self.root) else ()) if self.root.is_file() else SourceListing.of(self.root).paths(self)
 
     def walked_paths(self) -> tuple[Path, ...]:
         """The tree's Python files by walking it, pruning what is not source by name."""
@@ -279,84 +194,25 @@ class SourceListing(ABC):
 
     @staticmethod
     def of(root: Path) -> SourceListing:
-        ignored = subprocess.run(
-            ["git", "-C", str(root), "check-ignore", "-q", "."],
-            capture_output=True,
-            check=False,
-        )
-        if ignored.returncode == 0:
+        if subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '.'], capture_output=True, check=False).returncode == 0:
             return WalkedSourceListing()
-        tracked = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--cached",
-                "--",
-                "*.py",
-            ],
-            capture_output=True,
-            check=False,
-        )
+        tracked = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--', '*.py'], capture_output=True, check=False)
         if tracked.returncode != 0:
             return WalkedSourceListing()
-        untracked = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--others",
-                "--exclude-standard",
-                "--",
-                "*.py",
-            ],
-            capture_output=True,
-            check=False,
-        )
+        untracked = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others', '--exclude-standard', '--', '*.py'], capture_output=True, check=False)
         if untracked.returncode != 0:
             return WalkedSourceListing()
-        deleted = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(root),
-                "ls-files",
-                "-z",
-                "--deleted",
-                "--",
-                "*.py",
-            ],
-            capture_output=True,
-            check=False,
-        )
-        deleted_paths = (
-            set(deleted.stdout.decode().split("\0"))
-            if deleted.returncode == 0
-            else set()
-        )
-        tracked_paths = (
-            set(tracked.stdout.decode().split("\0")) - deleted_paths - {""}
-        )
-        untracked_paths = (
-            set(untracked.stdout.decode().split("\0")) - deleted_paths - {""}
-        )
-        return GitSourceListing(
-            tuple(sorted(tracked_paths)),
-            untracked_relative_paths=tuple(sorted(untracked_paths)),
-        )
+        deleted = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--deleted', '--', '*.py'], capture_output=True, check=False)
+        deleted_paths = set(deleted.stdout.decode().split('\x00')) if deleted.returncode == 0 else set()
+        tracked_paths = set(tracked.stdout.decode().split('\x00')) - deleted_paths - {''}
+        untracked_paths = set(untracked.stdout.decode().split('\x00')) - deleted_paths - {''}
+        return GitSourceListing(tuple(sorted(tracked_paths)), untracked_relative_paths=tuple(sorted(untracked_paths)))
 
     @abstractmethod
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]: ...
 
 
-@dataclass(frozen=True)
-class WalkedSourceListing(SourceListing):
-    def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
-        return discovery.walked_paths()
+WalkedSourceListing = declare_record('WalkedSourceListing', _bases=(SourceListing,), namespace={'paths': lambda self, discovery: discovery.walked_paths()})
 
 
 @dataclass(frozen=True)

@@ -161,6 +161,4 @@ def findings_from_lean_export_payload(payload: JsonObject) -> list[RefactorFindi
 
 def findings_from_lean_export_path(path: Path) -> list[RefactorFinding]:
     """Load a Lean advisor export JSON file and return standard findings."""
-
-    payload = _object(json.loads(path.read_text()), "Lean advisor export")
-    return findings_from_lean_export_payload(payload)
+    return findings_from_lean_export_payload(_object(json.loads(path.read_text()), 'Lean advisor export'))
