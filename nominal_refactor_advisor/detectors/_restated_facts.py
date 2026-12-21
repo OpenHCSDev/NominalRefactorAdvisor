@@ -3030,12 +3030,17 @@ class PartialPolicyBypassDetector(
         watch_pattern = re.compile(
             r"\.\s*(?:" + "|".join(re.escape(name) for name in sorted(watch_methods)) + r")\b"
         )
-        for mod_name, source in scope_context.sources_by_mod.items():
-            if (
-                mod_name not in req_mods
-                and "(" in source
-                and watch_pattern.search(source) is not None
-            ):
+        ident_methods = [name for name in watch_methods if name.isidentifier()]
+        cand_mods = (
+            scope_context.modules_mentioning_identifiers(ident_methods)
+            if len(ident_methods) == len(watch_methods)
+            else scope_context.sources_by_mod.keys()
+        )
+        for mod_name in cand_mods:
+            if mod_name in req_mods:
+                continue
+            source = scope_context.sources_by_mod[mod_name]
+            if "(" in source and watch_pattern.search(source) is not None:
                 req_mods.add(mod_name)
         return {ReceiverMethodCallSiteFamily: frozenset(req_mods)}
 

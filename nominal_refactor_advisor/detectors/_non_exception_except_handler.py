@@ -24,6 +24,7 @@ from nominal_refactor_advisor.ast_tools import (
     ParsedModuleSet,
 )
 from nominal_refactor_advisor.detectors._base import (
+    cached_class_def_to_modules,
     DetectorConfig,
     FocusedCompactScopeContext,
 )
@@ -314,9 +315,9 @@ class NonExceptionExceptHandlerDetector(
                 + "|".join(re.escape(name) for name in sorted(frontier))
                 + r")\b(?:\s*\(([^:]*)\))?\s*:"
             )
-            for mod_name, source in class_sources:
-                if not any(name in source for name in frontier):
-                    continue
+            cand_mods = scope_context.modules_defining_classes(frontier)
+            for mod_name in cand_mods:
+                source = scope_context.sources_by_mod[mod_name]
                 matched_any = False
                 for match in class_pat.finditer(source):
                     matched_any = True
@@ -359,18 +360,21 @@ class NonExceptionExceptHandlerDetector(
         )
         all_defs: dict[str, list[tuple[str, ...]]] = {}
         resolved: set[str] = set()
+        sources_by_mod = {m.module_name: m.source for m in modules.modules}
+        class_def_inv = cached_class_def_to_modules(sources_by_mod)
+        mod_by_name = {m.module_name: m for m in class_modules}
         while frontier:
             resolved.update(frontier)
             frontier_frozen = frozenset(frontier)
             next_frontier: set[str] = set()
-            frontier_class_re = re.compile(
-                r"(?:^|;)[ \t]*class[ \t]+(?:"
-                + "|".join(re.escape(name) for name in sorted(frontier_frozen))
-                + r")\b",
-                re.MULTILINE,
-            )
-            for module in class_modules:
-                if frontier_class_re.search(module.source) is None:
+            cand_mod_names: set[str] = set()
+            for name in frontier_frozen:
+                mods_for_name = class_def_inv.get(name)
+                if mods_for_name is not None:
+                    cand_mod_names.update(mods_for_name)
+            for mod_name in cand_mod_names:
+                module = mod_by_name.get(mod_name)
+                if module is None:
                     continue
                 for cls_name, bases in _class_bases_in_module(module, frontier_frozen):
                     all_defs.setdefault(cls_name, []).append(bases)

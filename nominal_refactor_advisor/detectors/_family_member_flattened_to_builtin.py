@@ -583,28 +583,42 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                 + "|".join(re.escape(tok) for tok in sorted(needed_class_tokens))
                 + r")\s*[:=]"
             )
-            for mod_name, source in sources_by_mod.items():
-                if (
-                    mod_name not in req_mods
-                    and "class " in source
-                    and attr_pattern.search(source) is not None
-                ):
+            ident_needed = [tok for tok in needed_class_tokens if tok.isidentifier()]
+            cand_mods = (
+                scope_context.modules_mentioning_identifiers(ident_needed)
+                if len(ident_needed) == len(needed_class_tokens)
+                else sources_by_mod.keys()
+            )
+            for mod_name in cand_mods:
+                if mod_name in req_mods:
+                    continue
+                source = sources_by_mod[mod_name]
+                if "class " in source and attr_pattern.search(source) is not None:
                     req_mods.add(mod_name)
 
         if field_leaf_tokens:
-            leaf_pattern = re.compile(
-                r"\b(?:"
-                + "|".join(re.escape(tok) for tok in sorted(field_leaf_tokens))
-                + r")\b"
-            )
-            for mod_name, source in sources_by_mod.items():
-                if (
-                    mod_name not in req_mods
-                    and "class " in source
-                    and ":" in source
-                    and leaf_pattern.search(source) is not None
-                ):
-                    req_mods.add(mod_name)
+            ident_leaves = [tok for tok in field_leaf_tokens if tok.isidentifier()]
+            if len(ident_leaves) == len(field_leaf_tokens):
+                for mod_name in scope_context.modules_mentioning_identifiers(ident_leaves):
+                    if mod_name in req_mods:
+                        continue
+                    source = sources_by_mod[mod_name]
+                    if "class " in source and ":" in source:
+                        req_mods.add(mod_name)
+            else:
+                leaf_pattern = re.compile(
+                    r"\b(?:"
+                    + "|".join(re.escape(tok) for tok in sorted(field_leaf_tokens))
+                    + r")\b"
+                )
+                for mod_name, source in sources_by_mod.items():
+                    if (
+                        mod_name not in req_mods
+                        and "class " in source
+                        and ":" in source
+                        and leaf_pattern.search(source) is not None
+                    ):
+                        req_mods.add(mod_name)
 
         return {FlatteningProjectionFamily: frozenset(req_mods)}
     module_projection_families = (

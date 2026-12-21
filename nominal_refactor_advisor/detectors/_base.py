@@ -1106,6 +1106,110 @@ def _compact_class_repository_contexts_by_ids() -> dict[
     return {}
 
 
+
+
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z_]\w*")
+_QUOTED_LITERAL_RE = re.compile(r"""(?:'([^'\n\\]+)'|"([^"\n\\]+)")""")
+_CLASS_DEF_NAME_RE = re.compile(r"\bclass\s+([A-Za-z_]\w*)\b")
+
+
+@ScanCache.cached
+def _scan_source_token_cache() -> dict[
+    tuple[str, tuple[tuple[str, int], ...]],
+    tuple[tuple[str, ...], dict[str, tuple[str, ...]]],
+]:
+    return {}
+
+
+def _source_index_cache_key(
+    kind: str,
+    sources_by_mod: Mapping[str, str],
+) -> tuple[tuple[str, tuple[tuple[str, int], ...]], tuple[str, ...]]:
+    items = tuple((mod, id(src)) for mod, src in sources_by_mod.items())
+    keep_alive = tuple(sources_by_mod.values())
+    return (kind, items), keep_alive
+
+
+def cached_identifier_to_modules(
+    sources_by_mod: Mapping[str, str],
+) -> Mapping[str, tuple[str, ...]]:
+    """Return a scan-cached inverted index from identifier token to module names."""
+
+    cache = _scan_source_token_cache()
+    key, keep_alive = _source_index_cache_key("ident", sources_by_mod)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[1]
+    inv: dict[str, list[str]] = {}
+    findall = _IDENT_TOKEN_RE.findall
+    for mod_name, source in sources_by_mod.items():
+        for tok in set(findall(source)):
+            bucket = inv.get(tok)
+            if bucket is None:
+                inv[tok] = [mod_name]
+            else:
+                bucket.append(mod_name)
+    frozen = {tok: tuple(mods) for tok, mods in inv.items()}
+    cache[key] = (keep_alive, frozen)
+    return frozen
+
+
+def cached_quoted_literal_to_modules(
+    sources_by_mod: Mapping[str, str],
+) -> Mapping[str, tuple[str, ...]]:
+    """Return a scan-cached inverted index from single-line quoted string literal to module names."""
+
+    cache = _scan_source_token_cache()
+    key, keep_alive = _source_index_cache_key("quoted", sources_by_mod)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[1]
+    inv: dict[str, list[str]] = {}
+    finditer = _QUOTED_LITERAL_RE.finditer
+    for mod_name, source in sources_by_mod.items():
+        if "'" not in source and '"' not in source:
+            continue
+        seen: set[str] = set()
+        for match in finditer(source):
+            val = match.group(1) or match.group(2)
+            if val not in seen:
+                seen.add(val)
+                bucket = inv.get(val)
+                if bucket is None:
+                    inv[val] = [mod_name]
+                else:
+                    bucket.append(mod_name)
+    frozen = {lit: tuple(mods) for lit, mods in inv.items()}
+    cache[key] = (keep_alive, frozen)
+    return frozen
+
+
+def cached_class_def_to_modules(
+    sources_by_mod: Mapping[str, str],
+) -> Mapping[str, tuple[str, ...]]:
+    """Return a scan-cached inverted index from defined class name to module names."""
+
+    cache = _scan_source_token_cache()
+    key, keep_alive = _source_index_cache_key("class_def", sources_by_mod)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached[1]
+    inv: dict[str, list[str]] = {}
+    findall = _CLASS_DEF_NAME_RE.findall
+    for mod_name, source in sources_by_mod.items():
+        if "class " not in source and "class\t" not in source:
+            continue
+        for cls_name in set(findall(source)):
+            bucket = inv.get(cls_name)
+            if bucket is None:
+                inv[cls_name] = [mod_name]
+            else:
+                bucket.append(mod_name)
+    frozen = {name: tuple(mods) for name, mods in inv.items()}
+    cache[key] = (keep_alive, frozen)
+    return frozen
+
+
 @dataclass(frozen=True)
 class FocusedCompactScopeContext:
     """Shared target projections and class graph for report-scoped compact narrowing."""
@@ -1144,6 +1248,39 @@ class FocusedCompactScopeContext:
             for sym in symbols
             if (indexed := classes.get(sym)) is not None
         )
+
+    def modules_mentioning_identifiers(
+        self, names: Iterable[str]
+    ) -> frozenset[str]:
+        inv = cached_identifier_to_modules(self.sources_by_mod)
+        out: set[str] = set()
+        for name in names:
+            mods = inv.get(name)
+            if mods is not None:
+                out.update(mods)
+        return frozenset(out)
+
+    def modules_mentioning_quoted_literals(
+        self, literals: Iterable[str]
+    ) -> frozenset[str]:
+        inv = cached_quoted_literal_to_modules(self.sources_by_mod)
+        out: set[str] = set()
+        for literal in literals:
+            mods = inv.get(literal)
+            if mods is not None:
+                out.update(mods)
+        return frozenset(out)
+
+    def modules_defining_classes(
+        self, names: Iterable[str]
+    ) -> frozenset[str]:
+        inv = cached_class_def_to_modules(self.sources_by_mod)
+        out: set[str] = set()
+        for name in names:
+            mods = inv.get(name)
+            if mods is not None:
+                out.update(mods)
+        return frozenset(out)
 
 
 @dataclass(frozen=True)
