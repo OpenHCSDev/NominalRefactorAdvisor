@@ -313,16 +313,16 @@ def _module_lightweight_declaration_collector(_roots: Iterable[ast.AST]):
                     type_aliases.add(name)
             case ast.AnnAssign():
                 if not optional_values(_node):
-                    return
+                    continue
                 name = ExpressionReference.decoded(_node.target).identifier
                 if name and _is_explicit_type_alias_annotation(_node.annotation):
                     type_aliases.add(name)
             case ast.Assign():
                 if len(_node.targets) != 1:
-                    return
+                    continue
                 name = ExpressionReference.decoded(_node.targets[0]).identifier
                 if not name:
-                    return
+                    continue
                 if _TypeAliasExprProbe(type_aliases, allow_none=False).visit(_node.value):
                     type_aliases.add(name)
             case ast.ClassDef():

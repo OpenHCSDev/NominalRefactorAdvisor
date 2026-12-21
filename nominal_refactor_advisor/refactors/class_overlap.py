@@ -199,7 +199,7 @@ def _ann_assign_defaults_probe(_roots: Iterable[ast.AST]):
             case ast.AnnAssign():
                 name = ExpressionReference.decoded(_node.target).identifier
                 if name is None:
-                    return
+                    continue
                 has_default = False
                 for value in optional_values(_node):
                     has_default = _dataclass_field_default_probe(value)

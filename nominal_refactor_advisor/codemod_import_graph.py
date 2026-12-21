@@ -153,7 +153,7 @@ def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceMod
             case ast.ImportFrom():
                 resolved_module = _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
                 if resolved_module is None:
-                    return
+                    continue
                 known = _graph.known_module_names
                 for alias in _node.names:
                     submodule_target = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
