@@ -166,6 +166,7 @@ from nominal_refactor_advisor.query_ast_probes import (
 )
 from nominal_refactor_advisor.query_index import (
     QueryIndexIdentity,
+    QueryRetentionPolicy,
     RepositoryQueryIndex,
 )
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
@@ -4714,6 +4715,48 @@ def _newly_written_index_findings(
 
 
 
+def _diff_query_retention_policy(
+    repo_root: Path,
+    head_modules: ParsedModuleSet,
+    base_modules: ParsedModuleSet,
+    changed_files: Sequence[str],
+) -> QueryRetentionPolicy:
+    resolved_root = repo_root.resolve()
+    changed_paths = frozenset(
+        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
+    )
+    base_names = _declared_member_names(base_modules, changed_paths)
+    head_names = _declared_member_names(head_modules, changed_paths)
+    deleted_names = frozenset(
+        name
+        for fqn, names in base_names.items()
+        if fqn in head_names
+        for name in (names - head_names[fqn])
+    )
+    base_keywords: dict[str, frozenset[str]] = {}
+    for module in base_modules:
+        if module.resolved_file_path in changed_paths:
+            collector = _KeywordParameters(module.module_name)
+            collector.visit(module.module)
+            base_keywords.update(collector.by_function)
+    head_keywords: dict[str, frozenset[str]] = {}
+    for module in head_modules:
+        if module.resolved_file_path in changed_paths:
+            collector = _KeywordParameters(module.module_name)
+            collector.visit(module.module)
+            head_keywords.update(collector.by_function)
+    removed_keywords = frozenset(
+        keyword
+        for fn, names in base_keywords.items()
+        for keyword in (names - head_keywords.get(fn, frozenset()))
+    )
+    return QueryRetentionPolicy(
+        full_paths=changed_paths,
+        deleted_member_names=deleted_names,
+        removed_keywords=removed_keywords,
+    )
+
+
 def _newly_orphaned_attribute_read_findings(
     head_modules: ParsedModuleSet,
     base_modules: ParsedModuleSet,
@@ -5372,7 +5415,9 @@ def run_diff_base_analysis(
             analysis_root_strings = tuple(str(path) for path in anchor_scope.analysis_roots)
             declarations_digest = _declaration_files_digest(head_modules)
 
-            def _load_head_query_index() -> RepositoryQueryIndex:
+            def _load_head_query_index(
+                retention: QueryRetentionPolicy | None = None,
+            ) -> RepositoryQueryIndex:
                 return RepositoryQueryIndex.from_inputs(
                     repo_root,
                     include_tests=True,
@@ -5382,6 +5427,7 @@ def run_diff_base_analysis(
                         anchor_scope.analysis_roots == (repo_root,)
                         and not RepositoryQueryIndex.vendored_import_bases(repo_root)
                     ),
+                    retention=retention,
                 )
 
             effective_prove_recipes = bool(
@@ -5910,7 +5956,14 @@ def run_diff_base_analysis(
                             if _relative_posix(module.resolved_file_path, repo_root) not in base_keep_rel:
                                 module.release_transient_ast_caches()
                         _reclaim_diff_base_memory()
-                        head_query_index = _load_head_query_index()
+                        head_query_index = _load_head_query_index(
+                            retention=_diff_query_retention_policy(
+                                repo_root,
+                                head_modules,
+                                base_modules,
+                                changed_files,
+                            ),
+                        )
                         deferred_query_readers.append(head_query_index.captured_identity())
                     if head_query_index is not None:
                         orphaned_reader_findings = _newly_orphaned_attribute_read_findings(
@@ -5928,6 +5981,9 @@ def run_diff_base_analysis(
                             renamed=git_changes.renamed,
                             relocated=relocated_symbols,
                         )
+                        if eager_head_query_index is None:
+                            head_query_index = None
+                            _reclaim_diff_base_memory()
                     else:
                         orphaned_reader_findings = ()
                         stale_read_findings = ()
@@ -6140,7 +6196,7 @@ def run_diff_base_analysis(
                     (*new_findings, *partial_class_survivors, *touched_symbol_existing),
                     repo_root,
                     head_modules=head_modules,
-                    query_index=head_query_index,
+                    query_index=None,
                     analysis_cache_dir=head_analysis_cache_dir,
                     prove_recipes=effective_prove_recipes,
                 )
