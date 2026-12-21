@@ -161,42 +161,7 @@ class ClosedParameterConveyorAuthorityViolation(AttributedStrEnum):
         return self._predicate(proof)
 
 
-@dataclass(frozen=True)
-class ClosedParameterConveyorAuthorityProof(CarrierCollapseAuthorityProof):
-    """Representation-independent proof that one whole component is final."""
-
-    authority_symbols: tuple[str, ...]
-    authority_field_names: tuple[str, ...]
-    non_injective_edge_ids: tuple[str, ...]
-    ambiguous_root_call_ids: tuple[str, ...]
-    open_value_alias_call_ids: tuple[str, ...]
-    unresolved_complete_product_call_ids: tuple[str, ...]
-    non_dominating_root_symbols: tuple[str, ...]
-    mutated_binding_symbols: tuple[str, ...]
-    observed_root_carrier_symbols: tuple[str, ...]
-    reevaluated_source_expression_symbols: tuple[str, ...]
-
-    @cached_property
-    def authority_symbol_set(self) -> frozenset[str]:
-        return frozenset(self.authority_symbols)
-
-    @cached_property
-    def authority_field_name_set(self) -> frozenset[str]:
-        return frozenset(self.authority_field_names)
-
-    @cached_property
-    def violations(self) -> tuple[ClosedParameterConveyorAuthorityViolation, ...]:
-        return tuple(
-            violation
-            for violation in ClosedParameterConveyorAuthorityViolation
-            if violation.is_violated_by(self)
-        )
-
-    @property
-    def is_proven(self) -> bool:
-        return not any(
-            violation.is_violated_by(self) for violation in ClosedParameterConveyorAuthorityViolation
-        )
+ClosedParameterConveyorAuthorityProof = declare_record('ClosedParameterConveyorAuthorityProof', [('authority_symbols', 'tuple[str, ...]'), ('authority_field_names', 'tuple[str, ...]'), ('non_injective_edge_ids', 'tuple[str, ...]'), ('ambiguous_root_call_ids', 'tuple[str, ...]'), ('open_value_alias_call_ids', 'tuple[str, ...]'), ('unresolved_complete_product_call_ids', 'tuple[str, ...]'), ('non_dominating_root_symbols', 'tuple[str, ...]'), ('mutated_binding_symbols', 'tuple[str, ...]'), ('observed_root_carrier_symbols', 'tuple[str, ...]'), ('reevaluated_source_expression_symbols', 'tuple[str, ...]')], _bases=(CarrierCollapseAuthorityProof,), namespace={'authority_symbol_set': cached_property(lambda self: frozenset(self.authority_symbols)), 'authority_field_name_set': cached_property(lambda self: frozenset(self.authority_field_names)), 'violations': cached_property(lambda self: tuple((violation for violation in ClosedParameterConveyorAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not any((violation.is_violated_by(self) for violation in ClosedParameterConveyorAuthorityViolation)))})
 
 
 @dataclass(frozen=True)
@@ -303,48 +268,18 @@ class ClosedParameterConveyorComponentBuilder(
         for construction in self.repository.resolved_product_constructions:
             authority_fields = construction.authority.field_names
             construction_arguments = construction.construction.field_values
-            if (
-                frozenset(construction_arguments) != frozenset(authority_fields)
-                or not authority_fields
-            ):
+            if frozenset(construction_arguments) != frozenset(authority_fields) or not authority_fields:
                 continue
             first_field = authority_fields[0]
             source_reference = construction_arguments[first_field]
             if source_reference.lexical_reference is None:
                 continue
-            carrier_reference = LexicalValueReference(
-                construction.construction.result_binding.root_name,
-                (
-                    *construction.construction.result_binding.attribute_path,
-                    first_field,
-                ),
-            )
-            first_field_references = (
-                *source_reference.reference_equivalents_in(construction.context.flow),
-                carrier_reference,
-            )
-            candidate_edges = {
-                self.call_identity(edge): edge
-                for expected_reference in dict.fromkeys(first_field_references)
-                for edge in self.calls_by_value_projection.get(
-                    (construction.context.owner_symbol, expected_reference),
-                    (),
-                )
-            }
-            for identity, call_edge in candidate_edges.items():
-                edge = self._constructed_edge(
-                    construction,
-                    call_edge,
-                    construction_arguments,
-                )
+            carrier_reference = LexicalValueReference(construction.construction.result_binding.root_name, (*construction.construction.result_binding.attribute_path, first_field))
+            first_field_references = (*source_reference.reference_equivalents_in(construction.context.flow), carrier_reference)
+            for identity, call_edge in {self.call_identity(edge): edge for expected_reference in dict.fromkeys(first_field_references) for edge in self.calls_by_value_projection.get((construction.context.owner_symbol, expected_reference), ())}.items():
+                edge = self._constructed_edge(construction, call_edge, construction_arguments)
                 if edge is not None:
-                    edges[
-                        (
-                            edge.authority.class_symbol,
-                            identity,
-                            construction.call.position,
-                        )
-                    ] = edge
+                    edges[edge.authority.class_symbol, identity, construction.call.position] = edge
         return tuple(edges.values())
 
     def assessed_components(self) -> tuple[ClosedParameterConveyorComponent, ...]:
@@ -399,8 +334,7 @@ class ClosedParameterConveyorComponentBuilder(
                 continue
             visited_mappings.add(mapping_identity)
             caller_parameters_by_field = dict(caller_mapping)
-            candidate_edges = self.calls_by_value_projection.get((caller_symbol, LexicalValueReference(caller_parameters_by_field[authority.field_names[0]])), ())
-            for call_edge in candidate_edges:
+            for call_edge in self.calls_by_value_projection.get((caller_symbol, LexicalValueReference(caller_parameters_by_field[authority.field_names[0]])), ()):
                 edge = self._forwarded_edge(authority, call_edge, caller_parameters_by_field)
                 if edge is None:
                     continue
@@ -584,9 +518,7 @@ class ClosedParameterConveyorComponentBuilder(
             product_projection = ParameterConveyorProductProjection(tuple(((field_name, frozenset((construction_arguments[field_name].lexical_reference, *origin_resolution.possible_origins))) for field_name, origin_resolution in construction_origin_resolutions.items())))
             construction_alias_is_open = any((resolution.exact_origin is None for resolution in construction_origin_resolutions.values()))
             for resolution in self.resolutions_by_owner.get(construction.context.owner_symbol, ()):
-                if not construction.call.position.dominates(resolution.call.position):
-                    continue
-                if (self._raw_call_identity(resolution.context, resolution.call), construction.call.position) in exact_root_identities:
+                if not construction.call.position.dominates(resolution.call.position) or (self._raw_call_identity(resolution.context, resolution.call), construction.call.position) in exact_root_identities:
                     continue
                 self._record_call_hazard(product_projection, resolution, open_alias_call_ids, unresolved_call_ids, source_alias_is_open=construction_alias_is_open)
         return (open_alias_call_ids, unresolved_call_ids)

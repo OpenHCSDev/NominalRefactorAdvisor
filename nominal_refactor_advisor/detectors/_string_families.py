@@ -133,63 +133,20 @@ class StringKeyedFamilyDetector(
             and family.boundary_share < 1.0
         )
 
-    def _finding(
-        self,
-        family: StringFamily,
-        extended: tuple[tuple[str, tuple[tuple[str, SourceLocation], ...]], ...],
-        spelled: set[str],
-    ) -> RefactorFinding:
+    def _finding(self, family: StringFamily, extended: tuple[tuple[str, tuple[tuple[str, SourceLocation], ...]], ...], spelled: set[str]) -> RefactorFinding:
         members = family.members
-        listed = ", ".join(
-            "{" + ", ".join(repr(literal) for literal in member) + "}" if len(member) > 1 else repr(member[0])
-            for member in members[:LISTED]
-        )
-        methods = tuple(dict.fromkeys(site.symbol.rpartition(".")[2] for site in family.sites))
-        count = (
-            f"{len(members)} member(s), the minimum"
-            if family.exact
-            else f"{len(members)} member(s) by greedy colouring, at least {family.clique}"
-        )
-        merged = (
-            f"; {len(family.merges)} member(s) are spelled more than one way"
-            if family.merges
-            else ""
-        )
-        boundary = (
-            f"; {sum(site.boundary for site in family.sites)} of the sites decode a foreign value and keep their strings"
-            if family.boundary_share
-            else ""
-        )
-        declared_at = tuple(
-            dict.fromkeys(location for _base, group in extended for _value, location in group)
-        )
+        listed = ', '.join(('{' + ', '.join((repr(literal) for literal in member)) + '}' if len(member) > 1 else repr(member[0]) for member in members[:LISTED]))
+        methods = tuple(dict.fromkeys((site.symbol.rpartition('.')[2] for site in family.sites)))
+        count = f'{len(members)} member(s), the minimum' if family.exact else f'{len(members)} member(s) by greedy colouring, at least {family.clique}'
+        merged = f'; {len(family.merges)} member(s) are spelled more than one way' if family.merges else ''
+        boundary = f'; {sum((site.boundary for site in family.sites))} of the sites decode a foreign value and keep their strings' if family.boundary_share else ''
+        declared_at = tuple(dict.fromkeys((location for _base, group in extended for _value, location in group)))
         if not extended:
-            owner = "Declare the family base with one method per site, one member per literal group overriding each"
+            owner = 'Declare the family base with one method per site, one member per literal group overriding each'
         else:
-            missing = ", ".join(repr(literal) for literal in family.literals if literal not in spelled)
-            bases = ", ".join(f"`{base}`" for base in sorted({base for base, _group in extended})[:LISTED])
-            owner = (
-                f"The family is declared below {bases}, whose `{family.key}` spells some of the literals; "
-                f"add a member for each of {missing}, declare one method per site on the base, override it in each member"
-            )
-        return self.build_finding(
-            f"`.{family.key}` selects behaviour by {len(family.literals)} string(s) at "
-            f"{len(family.sites)} site(s) in {len(methods)} function(s) "
-            f"({', '.join(f'`{name}`' for name in methods[:LISTED])}): the family needs {count}: "
-            f"{listed}{merged}{boundary}. Confidence {family.confidence:.2f} (uncalibrated). "
-            f"{owner}, and decode the strings once at the boundary (`member_named`). "
-            "No codemod operation moves a multi-site family yet; this finding is the prescription.",
-            (*(site.location for site in family.sites), *declared_at),
-            metrics=StringFamilyMetrics(
-                key=family.key,
-                members=members,
-                methods=methods,
-                minimum=len(members),
-                lower_bound=family.clique,
-                exact=family.exact,
-                confidence=round(family.confidence, 3),
-            ),
-        )
+            missing = ', '.join((repr(literal) for literal in family.literals if literal not in spelled))
+            owner = f"The family is declared below {', '.join((f'`{base}`' for base in sorted({base for base, _group in extended})[:LISTED]))}, whose `{family.key}` spells some of the literals; add a member for each of {missing}, declare one method per site on the base, override it in each member"
+        return self.build_finding(f"`.{family.key}` selects behaviour by {len(family.literals)} string(s) at {len(family.sites)} site(s) in {len(methods)} function(s) ({', '.join((f'`{name}`' for name in methods[:LISTED]))}): the family needs {count}: {listed}{merged}{boundary}. Confidence {family.confidence:.2f} (uncalibrated). {owner}, and decode the strings once at the boundary (`member_named`). No codemod operation moves a multi-site family yet; this finding is the prescription.", (*(site.location for site in family.sites), *declared_at), metrics=StringFamilyMetrics(key=family.key, members=members, methods=methods, minimum=len(members), lower_bound=family.clique, exact=family.exact, confidence=round(family.confidence, 3)))
 
 
 __all__ = ("StringFamilyMetrics", "StringKeyedFamilyDetector")

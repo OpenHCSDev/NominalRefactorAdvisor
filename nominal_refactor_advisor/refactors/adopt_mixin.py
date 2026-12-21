@@ -59,11 +59,6 @@ _OBJECT_BASE_SPELLINGS = frozenset(
 T = TypeVar("T")
 
 
-def _declared_below(lower: ResolvedClassTarget, upper: ResolvedClassTarget) -> bool:
-    """Whether `lower` is declared further down the same file than `upper`, so
-    `upper` cannot name it as a base."""
-
-    return lower.file_path == upper.file_path and lower.node.lineno > upper.node.lineno
 
 
 def _class_body_member_names(class_node: ast.ClassDef) -> frozenset[str]:
@@ -312,19 +307,12 @@ def dataclass_mro_inheritance_violation(
     return None
 
 
-def _mixin_provides_member(
-    snapshot: CodemodSourceSnapshot,
-    mixin_class: ResolvedClassTarget,
-    mixin_symbol: str,
-    member_name: str,
-) -> bool:
+def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: ResolvedClassTarget, mixin_symbol: str, member_name: str) -> bool:
     """Whether `mixin_class` or any indexed ancestor in its MRO declares `member_name`."""
-
     if member_name in _class_body_member_names(mixin_class.node):
         return True
-    family_index = snapshot.required_class_family_index
     verdicts = snapshot.class_overlap_verdicts
-    for ancestor_symbol in family_index.ancestor_symbols(mixin_symbol):
+    for ancestor_symbol in snapshot.required_class_family_index.ancestor_symbols(mixin_symbol):
         ancestor_body = verdicts.bodies.classes_by_symbol.get(ancestor_symbol)
         if ancestor_body is None:
             continue
@@ -445,10 +433,6 @@ def _winner_reads_resolving(_snapshot: CodemodSourceSnapshot, _adopter: Resolved
     return _resolving[member]
 
 
-def _winner_reads_own_namespace(_snapshot: CodemodSourceSnapshot, _adopter: ResolvedClassTarget, _lineage: tuple[str, ...], _proofs: dict[str, tuple[MroResolvedMember, ...]], member: str) -> tuple[str, ...]:
-    return tuple(
-        where for proof in _winner_reads_proof(_snapshot, _adopter, _lineage, _proofs, member) for where in proof.own_namespace_reads()
-    )
 
 
 _NARROW_RECEIVER_SUFFIX = "; it needs a narrowed or family-typed receiver"
@@ -709,22 +693,18 @@ def _adopted_self_attribute_contract_collect_class(_snapshot: CodemodSourceSnaps
 
 def _adopted_self_attribute_contract_provided_for_order(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], _unscanned, _installed_cache: dict[str, InstalledAncestry | None], order: tuple[str, ...], *, adopter_symbol: str, excluded_on_adopter: frozenset[str]) -> frozenset[str] | None:
     """All attributes known to exist on `self` along `order`, or None if unprovably dynamic."""
-
     provided: set[str] = set()
     classes = _snapshot.required_class_family_index.classes_by_symbol
     for symbol in order:
         if NativeMroBase.for_qualified_name(symbol) is not None:
             continue
         if symbol in classes:
-            excluded = excluded_on_adopter if symbol == adopter_symbol else frozenset()
-            collected = _adopted_self_attribute_contract_collect_class(_snapshot, _class_nodes, symbol, excluded_members=excluded)
+            collected = _adopted_self_attribute_contract_collect_class(_snapshot, _class_nodes, symbol, excluded_members=excluded_on_adopter if symbol == adopter_symbol else frozenset())
             if collected is None or collected.has_dynamic_getattr:
                 return None
             provided.update(collected.provided)
             continue
-        ancestry = installed_external_ancestry(
-            symbol, _unscanned, _installed_cache
-        )
+        ancestry = installed_external_ancestry(symbol, _unscanned, _installed_cache)
         if ancestry is None:
             return None
         contract = ancestry.self_attribute_contract(_DYNAMIC_GETATTR_MEMBERS)
@@ -772,9 +752,7 @@ def _adopted_self_attribute_contract_missing_reads(_snapshot: CodemodSourceSnaps
     classes = _snapshot.required_class_family_index.classes_by_symbol
     for member in sorted(offered | drop_members):
         provider = resolver.answer(member, new_order, own_after)
-        if provider is None or provider not in mixin_lineage:
-            continue
-        if resolver.answer(member, old_order, own_before) == provider:
+        if provider is None or provider not in mixin_lineage or resolver.answer(member, old_order, own_before) == provider:
             continue
         provider_indexed = classes.get(provider)
         provider_collected = _adopted_self_attribute_contract_collect_class(_snapshot, _class_nodes, provider)
@@ -790,43 +768,23 @@ def _adopted_self_attribute_contract_missing_reads(_snapshot: CodemodSourceSnaps
         for read in _access_reads:
             if read.attr in _access_guarded or read.attr in _access_writes:
                 continue
-            required_reads.append(
-                (
-                    provider_indexed.qualname,
-                    provider_indexed.file_path,
-                    member,
-                    read.attr,
-                    read.lineno,
-                )
-            )
+            required_reads.append((provider_indexed.qualname, provider_indexed.file_path, member, read.attr, read.lineno))
     if not required_reads:
         return ()
-    provided = _adopted_self_attribute_contract_provided_for_order(_snapshot, _class_nodes, _unscanned, _installed_cache, 
-        new_order,
-        adopter_symbol=adopter_symbol,
-        excluded_on_adopter=excluded_on_adopter,
-    )
+    provided = _adopted_self_attribute_contract_provided_for_order(_snapshot, _class_nodes, _unscanned, _installed_cache, new_order, adopter_symbol=adopter_symbol, excluded_on_adopter=excluded_on_adopter)
     if provided is None:
         return ()
     adopter_is_abstract = _adopted_self_attribute_contract_is_abstract_class(_snapshot, _class_nodes, adopter_symbol, new_order)
     refusals: list[str] = []
     seen: set[tuple[str, str, str]] = set()
     for provider_qualname, provider_file, member, attr, lineno in required_reads:
-        if attr in provided:
-            continue
-        if adopter_is_abstract and _adopted_self_attribute_contract_concrete_descendants_provide(_snapshot, _class_nodes, _unscanned, _installed_cache, 
-            attr, adopter_symbol, overrides
-        ):
+        if attr in provided or (adopter_is_abstract and _adopted_self_attribute_contract_concrete_descendants_provide(_snapshot, _class_nodes, _unscanned, _installed_cache, attr, adopter_symbol, overrides)):
             continue
         key = (provider_qualname, member, attr)
         if key in seen:
             continue
         seen.add(key)
-        refusals.append(
-            f"adopted `{provider_qualname}.{member}` reads `self.{attr}` "
-            f"({provider_file}:{lineno}), which `{adopter_symbol}` does not "
-            "declare or assign"
-        )
+        refusals.append(f'adopted `{provider_qualname}.{member}` reads `self.{attr}` ({provider_file}:{lineno}), which `{adopter_symbol}` does not declare or assign')
     return tuple(refusals)
 
 @dataclass(frozen=True, kw_only=True)
@@ -850,20 +808,11 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         self.source_edits_from_snapshot(snapshot)
         return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
-    def _proved_placements(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        mixin_symbol: str,
-        adopters: tuple[tuple[ResolvedClassTarget, str, frozenset[str]], ...],
-        drop_members: frozenset[str],
-        replaced_old_members: frozenset[str] = frozenset(),
-    ) -> dict[str, type[MixinPlacement]]:
+    def _proved_placements(self, snapshot: CodemodSourceSnapshot, *, mixin_symbol: str, adopters: tuple[tuple[ResolvedClassTarget, str, frozenset[str]], ...], drop_members: frozenset[str], replaced_old_members: frozenset[str]=frozenset()) -> dict[str, type[MixinPlacement]]:
         """Each adopter's mixin placement: the first one under which C3 holds for
-        the adopter and its descendants, every member the mixin's MRO declares
-        still resolves where it did or is read only from each class's own
-        namespace, and each dropped member resolves into the mixin's MRO."""
-
+                the adopter and its descendants, every member the mixin's MRO declares
+                still resolves where it did or is read only from each class's own
+                namespace, and each dropped member resolves into the mixin's MRO."""
         verdicts = snapshot.class_overlap_verdicts
         family_index = snapshot.required_class_family_index
         mixin_order = verdicts.linearized(mixin_symbol)
@@ -876,271 +825,100 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         admitted_dispatch_changes = frozenset(self.allow_dispatch_change_members)
         unknown_admitted = sorted(admitted_dispatch_changes - offered)
         if unknown_admitted:
-            raise NeedsInput(
-                f"allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: "
-                + ", ".join(repr(name) for name in unknown_admitted),
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: ' + ', '.join((repr(name) for name in unknown_admitted)), NeededInput.PROOF)
         placements: dict[str, type[MixinPlacement]] = {}
         for adopter_class, adopter_symbol, own_members in adopters:
-            kept_bases = tuple(
-                base
-                for base in verdicts.bases(adopter_symbol)
-                if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT
-            )
+            kept_bases = tuple((base for base in verdicts.bases(adopter_symbol) if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT))
             old_order = verdicts.linearized(adopter_symbol)
             descendant_symbols = tuple(sorted(family_index.descendant_symbols(adopter_symbol)))
-            old_descendant_orders = tuple(
-                verdicts.linearized(descendant) for descendant in descendant_symbols
-            )
+            old_descendant_orders = tuple((verdicts.linearized(descendant) for descendant in descendant_symbols))
             _reads__lineage = (*mixin_order, *old_order)
             _reads__proofs: dict[str, tuple[MroResolvedMember, ...]] = {}
             _reads__resolving: dict[str, tuple[str, ...]] = {}
             refusals: list[str] = []
             dispatch_change_refused = False
             for placement in MixinPlacement.ordered():
-                overrides = {
-                    adopter_symbol: placement.placed(mixin_symbol, kept_bases)
-                }
+                overrides = {adopter_symbol: placement.placed(mixin_symbol, kept_bases)}
                 try:
                     new_order = verdicts.linearized_with(adopter_symbol, overrides)
-                    descendant_orders = tuple(
-                        verdicts.linearized_with(descendant, overrides)
-                        for descendant in descendant_symbols
-                    )
+                    descendant_orders = tuple((verdicts.linearized_with(descendant, overrides) for descendant in descendant_symbols))
                 except (NeedsInput, ValueError) as refused:
-                    refusals.append(f"{placement.label}: {refused}")
+                    refusals.append(f'{placement.label}: {refused}')
                     continue
                 dropped_on_adopter = {adopter_symbol: drop_members | replaced_old_members}
-                dc_violation = next(
-                    (
-                        violation
-                        for order in (new_order, *descendant_orders)
-                        if (
-                            violation := dataclass_mro_inheritance_violation(
-                                snapshot, order, dropped_by_symbol=dropped_on_adopter
-                            )
-                        )
-                        is not None
-                    ),
-                    None,
-                )
+                dc_violation = next((violation for order in (new_order, *descendant_orders) if (violation := dataclass_mro_inheritance_violation(snapshot, order, dropped_by_symbol=dropped_on_adopter)) is not None), None)
                 if dc_violation is not None:
-                    refusals.append(f"{placement.label}: {dc_violation}")
+                    refusals.append(f'{placement.label}: {dc_violation}')
                     continue
-                contract_violation = next(
-                    (
-                        violation
-                        for before_order, after_order in zip(
-                            (old_order, *old_descendant_orders),
-                            (new_order, *descendant_orders),
-                        )
-                        if (
-                            violation := dataclass_field_contract_violation(
-                                snapshot,
-                                before_order,
-                                after_order,
-                                dropped_by_symbol=dropped_on_adopter,
-                            )
-                        )
-                        is not None
-                    ),
-                    None,
-                )
+                contract_violation = next((violation for before_order, after_order in zip((old_order, *old_descendant_orders), (new_order, *descendant_orders)) if (violation := dataclass_field_contract_violation(snapshot, before_order, after_order, dropped_by_symbol=dropped_on_adopter)) is not None), None)
                 if contract_violation is not None:
-                    refusals.append(f"{placement.label}: {contract_violation}")
+                    refusals.append(f'{placement.label}: {contract_violation}')
                     continue
                 kept_members = own_members - drop_members - replaced_old_members
-                moved = tuple(
-                    member
-                    for member in sorted(offered | drop_members)
-                    if not resolver.preserves(
-                        member,
-                        old_order=old_order,
-                        new_order=new_order,
-                        own_before=own_members,
-                        own_after=kept_members,
-                        dropped=member in drop_members,
-                        mixin_lineage=mixin_lineage,
-                    )
-                )
-                observed = tuple(
-                    member
-                    for member in moved
-                    if member in drop_members
-                    or (
-                        member not in admitted_dispatch_changes
-                        and _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member)
-                    )
-                )
+                moved = tuple((member for member in sorted(offered | drop_members) if not resolver.preserves(member, old_order=old_order, new_order=new_order, own_before=own_members, own_after=kept_members, dropped=member in drop_members, mixin_lineage=mixin_lineage)))
+                observed = tuple((member for member in moved if member in drop_members or (member not in admitted_dispatch_changes and _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member))))
                 if observed:
                     dispatch_change_refused = True
-                    refusals.append(
-                        f"{placement.label}: changes which class answers "
-                        + ", ".join(
-                            _winner_reads_described(
-                                snapshot,
-                                adopter_class,
-                                _reads__lineage,
-                                _reads__proofs,
-                                _reads__resolving,
-                                member,
-                                member in drop_members,
-                                _owner_transition(
-                                    resolver.answer(member, old_order, own_members),
-                                    resolver.answer(member, new_order, kept_members),
-                                ),
-                            )
-                            for member in observed
-                        )
-                    )
+                    refusals.append(f'{placement.label}: changes which class answers ' + ', '.join((_winner_reads_described(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member, member in drop_members, _owner_transition(resolver.answer(member, old_order, own_members), resolver.answer(member, new_order, kept_members))) for member in observed)))
                     continue
-                missing_attrs = _adopted_self_attribute_contract_missing_reads(snapshot, _self_attr_contract__class_nodes, _self_attr_contract__unscanned, _self_attr_contract__installed_cache, 
-                    adopter_symbol=adopter_symbol,
-                    old_order=old_order,
-                    new_order=new_order,
-                    overrides=overrides,
-                    own_before=own_members,
-                    own_after=kept_members,
-                    excluded_on_adopter=drop_members | replaced_old_members,
-                    offered=offered,
-                    drop_members=drop_members,
-                    mixin_lineage=mixin_lineage,
-                    resolver=resolver,
-                )
+                missing_attrs = _adopted_self_attribute_contract_missing_reads(snapshot, _self_attr_contract__class_nodes, _self_attr_contract__unscanned, _self_attr_contract__installed_cache, adopter_symbol=adopter_symbol, old_order=old_order, new_order=new_order, overrides=overrides, own_before=own_members, own_after=kept_members, excluded_on_adopter=drop_members | replaced_old_members, offered=offered, drop_members=drop_members, mixin_lineage=mixin_lineage, resolver=resolver)
                 if missing_attrs:
-                    refusals.append(
-                        f"{placement.label}: " + "; ".join(missing_attrs)
-                    )
+                    refusals.append(f'{placement.label}: ' + '; '.join(missing_attrs))
                     continue
                 for member in moved:
                     if member in admitted_dispatch_changes:
-                        CodemodProgress.phase(
-                            f"{member!r} changes MRO winner on {adopter_symbol!r} "
-                            f"({placement.label}) and was explicitly admitted via "
-                            "allow_dispatch_change_members"
-                        )
+                        CodemodProgress.phase(f'{member!r} changes MRO winner on {adopter_symbol!r} ({placement.label}) and was explicitly admitted via allow_dispatch_change_members')
                         continue
-                    CodemodProgress.phase(
-                        f"{member!r} changes MRO winner on {adopter_symbol!r} "
-                        f"({placement.label}), but every reader reads each class's "
-                        "own __dict__ (not blocking): "
-                        + (", ".join(_winner_reads_own_namespace(snapshot, adopter_class, _reads__lineage, _reads__proofs, member)) or "no reader")
-                    )
-                CodemodProgress.phase(
-                    f"Selected {placement.label} placement for {adopter_symbol!r}; "
-                    "source-C3 lookup candidates follow (an unreadable ancestor "
-                    "may answer the name; native dispatch and intended winner unproved)"
-                )
+                    CodemodProgress.phase(f"{member!r} changes MRO winner on {adopter_symbol!r} ({placement.label}), but every reader reads each class's own __dict__ (not blocking): " + (', '.join(tuple((where for proof in _winner_reads_proof(snapshot, adopter_class, _reads__lineage, _reads__proofs, member) for where in proof.own_namespace_reads()))) or 'no reader'))
+                CodemodProgress.phase(f'Selected {placement.label} placement for {adopter_symbol!r}; source-C3 lookup candidates follow (an unreadable ancestor may answer the name; native dispatch and intended winner unproved)')
                 for member in sorted(offered | drop_members):
                     before = resolver.answer(member, old_order, own_members)
                     after = resolver.answer(member, new_order, kept_members)
-                    change = "unchanged" if before == after else "changed"
-                    CodemodProgress.phase(
-                        f"{adopter_symbol}.{member}: {before!r} -> {after!r} "
-                        f"({change}; None means no indexed source candidate)"
-                    )
+                    CodemodProgress.phase(f"{adopter_symbol}.{member}: {before!r} -> {after!r} ({('unchanged' if before == after else 'changed')}; None means no indexed source candidate)")
                 placements[adopter_symbol] = placement
                 break
             else:
-                boundary_note = (
-                    " (AdoptMixinOperation preserves existing member dispatch by default; "
-                    "if this dispatch change is an intentional feature change, pass "
-                    "allow_dispatch_change_members=(...) "
-                    "or edit the class directly)"
-                    if dispatch_change_refused
-                    else ""
-                )
-                raise NeedsInput(
-                    f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} has no "
-                    "placement that keeps C3 and every member's owner: "
-                    + "; ".join(refusals)
-                    + boundary_note,
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} has no placement that keeps C3 and every member's owner: " + '; '.join(refusals) + (' (AdoptMixinOperation preserves existing member dispatch by default; if this dispatch change is an intentional feature change, pass allow_dispatch_change_members=(...) or edit the class directly)' if dispatch_change_refused else ''), NeededInput.PROOF)
         return placements
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if not self.adopters:
-            raise ValueError("AdoptMixinOperation requires at least one adopter target")
+            raise ValueError('AdoptMixinOperation requires at least one adopter target')
         mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         mixin_symbol = mixin_class.required_symbol(snapshot)
-        if "." in mixin_class.qualname:
-            raise ValueError("Adopted mixin base class must be a top-level declaration")
+        if '.' in mixin_class.qualname:
+            raise ValueError('Adopted mixin base class must be a top-level declaration')
         if mixin_symbol in BASES_READ_AT_CREATION:
-            raise ValueError(
-                f"Cannot adopt creation-time direct base {mixin_symbol!r}"
-            )
+            raise ValueError(f'Cannot adopt creation-time direct base {mixin_symbol!r}')
         drop_member_names = tuple(dict.fromkeys(self.drop_members))
         drop_member_set = frozenset(drop_member_names)
-        replace_pairs = _parse_replace_members(
-            tuple(dict.fromkeys(self.replace_members)), drop_member_set
-        )
-        replaced_old_names = frozenset(old for old, _new in replace_pairs)
+        replace_pairs = _parse_replace_members(tuple(dict.fromkeys(self.replace_members)), drop_member_set)
+        replaced_old_names = frozenset((old for old, _new in replace_pairs))
         for member_name in drop_member_names:
-            if not _mixin_provides_member(
-                snapshot, mixin_class, mixin_symbol, member_name
-            ):
-                raise ValueError(
-                    f"Cannot drop member {member_name!r}: mixin {mixin_symbol!r} "
-                    "does not declare or inherit it"
-                )
+            if not _mixin_provides_member(snapshot, mixin_class, mixin_symbol, member_name):
+                raise ValueError(f'Cannot drop member {member_name!r}: mixin {mixin_symbol!r} does not declare or inherit it')
         for old_name, new_name in replace_pairs:
-            if not _mixin_provides_member(
-                snapshot, mixin_class, mixin_symbol, new_name
-            ):
-                raise ValueError(
-                    f"Cannot replace {old_name!r} with {new_name!r}: mixin "
-                    f"{mixin_symbol!r} does not declare or inherit {new_name!r}"
-                )
-
+            if not _mixin_provides_member(snapshot, mixin_class, mixin_symbol, new_name):
+                raise ValueError(f'Cannot replace {old_name!r} with {new_name!r}: mixin {mixin_symbol!r} does not declare or inherit {new_name!r}')
         family_index = snapshot.required_class_family_index
         mixin_ancestors = frozenset(family_index.ancestor_symbols(mixin_symbol))
         adopter_classes: list[tuple[ResolvedClassTarget, str, bool]] = []
         seen_adopter_symbols: set[str] = set()
         for adopter_target in self.adopters:
-            adopter_class = ResolvedClassTarget.from_rewrite_target(
-                snapshot, adopter_target
-            )
+            adopter_class = ResolvedClassTarget.from_rewrite_target(snapshot, adopter_target)
             adopter_symbol = adopter_class.required_symbol(snapshot)
             if adopter_symbol in seen_adopter_symbols:
                 continue
             seen_adopter_symbols.add(adopter_symbol)
             if adopter_symbol == mixin_symbol:
-                raise ValueError(f"Cannot adopt {mixin_symbol!r} onto itself")
+                raise ValueError(f'Cannot adopt {mixin_symbol!r} onto itself')
             if adopter_symbol in mixin_ancestors:
-                raise ValueError(
-                    f"Adopting {mixin_symbol!r} onto its ancestor {adopter_symbol!r} "
-                    "would create an inheritance cycle"
-                )
-            already_inherits = mixin_symbol in family_index.ancestor_symbols(
-                adopter_symbol
-            )
-            if not already_inherits and _declared_below(mixin_class, adopter_class):
-                raise NeedsInput(
-                    f"Cannot adopt {mixin_class.qualname!r} (line {mixin_class.node.lineno}) "
-                    f"onto {adopter_class.qualname!r} (line {adopter_class.node.lineno}) "
-                    f"in {adopter_class.file_path!r} because {mixin_class.name!r} is "
-                    "declared below it",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise ValueError(f'Adopting {mixin_symbol!r} onto its ancestor {adopter_symbol!r} would create an inheritance cycle')
+            already_inherits = mixin_symbol in family_index.ancestor_symbols(adopter_symbol)
+            if not already_inherits and (mixin_class.file_path == adopter_class.file_path and mixin_class.node.lineno > adopter_class.node.lineno):
+                raise NeedsInput(f'Cannot adopt {mixin_class.qualname!r} (line {mixin_class.node.lineno}) onto {adopter_class.qualname!r} (line {adopter_class.node.lineno}) in {adopter_class.file_path!r} because {mixin_class.name!r} is declared below it', NeededInput.SOURCE_CHANGE)
             adopter_classes.append((adopter_class, adopter_symbol, already_inherits))
-
-        placements = self._proved_placements(
-            snapshot,
-            mixin_symbol=mixin_symbol,
-            adopters=tuple(
-                (adopter, sym, _class_body_member_names(adopter.node))
-                for adopter, sym, already in adopter_classes
-                if not already
-            ),
-            drop_members=drop_member_set,
-            replaced_old_members=replaced_old_names,
-        )
-
+        placements = self._proved_placements(snapshot, mixin_symbol=mixin_symbol, adopters=tuple(((adopter, sym, _class_body_member_names(adopter.node)) for adopter, sym, already in adopter_classes if not already)), drop_members=drop_member_set, replaced_old_members=replaced_old_names)
         import_edits: list[NominalSourceEdit] = []
         header_edits: list[NominalSourceEdit] = []
         member_edits: list[NominalSourceEdit] = []
@@ -1148,9 +926,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         removed_statements: list[tuple[str, ast.AST]] = []
         removed_statement_spans: dict[str, list[tuple[int, int]]] = {}
         removable_member_names = drop_member_set | replaced_old_names
-        adopter_keys = frozenset(
-            (adopter.file_path, adopter.qualname) for adopter, _, _ in adopter_classes
-        )
+        adopter_keys = frozenset(((adopter.file_path, adopter.qualname) for adopter, _, _ in adopter_classes))
         caller_spans: dict[tuple[str, int, int], str] = {}
         geometries: dict[str, SourceTextGeometry] = {}
 
@@ -1160,134 +936,50 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
                 geometries[file_path] = geom
             return geom
-
         if replace_pairs:
             RenamedMember.note_receiver_typing()
             for adopter_class, adopter_symbol, _already in adopter_classes:
-                stmt_by_name = {
-                    name: stmt
-                    for stmt in adopter_class.node.body
-                    if (name := _class_body_member_name_probe(stmt)) is not None
-                }
+                stmt_by_name = {name: stmt for stmt in adopter_class.node.body if (name := _class_body_member_name_probe(stmt)) is not None}
                 for old_name, new_name in replace_pairs:
                     declaration = stmt_by_name.get(old_name)
-                    if not isinstance(
-                        declaration,
-                        (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign),
-                    ):
+                    if not isinstance(declaration, (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign)):
                         continue
                     if new_name in stmt_by_name and new_name not in drop_member_set:
-                        raise NeedsInput(
-                            f"Cannot replace {adopter_symbol}.{old_name} with {new_name!r}: "
-                            f"{adopter_class.qualname!r} already declares {new_name!r}",
-                            NeededInput.SOURCE_CHANGE,
-                        )
-                    renamed = RenamedMember(
-                        snapshot, adopter_class, declaration, old_name, new_name
-                    )
-                    unadopted = tuple(
-                        f"{fp}:{body.name}"
-                        for fp, body in renamed.declaring_bodies
-                        if (fp, body.name) not in adopter_keys
-                    )
+                        raise NeedsInput(f'Cannot replace {adopter_symbol}.{old_name} with {new_name!r}: {adopter_class.qualname!r} already declares {new_name!r}', NeededInput.SOURCE_CHANGE)
+                    renamed = RenamedMember(snapshot, adopter_class, declaration, old_name, new_name)
+                    unadopted = tuple((f'{fp}:{body.name}' for fp, body in renamed.declaring_bodies if (fp, body.name) not in adopter_keys))
                     if unadopted:
-                        raise NeedsInput(
-                            f"Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs "
-                            "every subclass declaring it in --targets: "
-                            + ", ".join(unadopted),
-                            NeededInput.SOURCE_CHANGE,
-                        )
-                    NeedsInput.every(
-                        renamed.require_dispatch_inside_family,
-                        renamed.require_no_name_strings,
-                    )
+                        raise NeedsInput(f'Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs every subclass declaring it in --targets: ' + ', '.join(unadopted), NeededInput.SOURCE_CHANGE)
+                    NeedsInput.every(renamed.require_dispatch_inside_family, renamed.require_no_name_strings)
                     try:
                         uses = renamed.answering_calls()
                     except ValueError as error:
-                        raise NeedsInput(
-                            f"Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs {error}",
-                            NeededInput.SOURCE_CHANGE,
-                        ) from error
+                        raise NeedsInput(f'Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs {error}', NeededInput.SOURCE_CHANGE) from error
                     for use in uses:
-                        end = _geometry(use.file_path).required_node_offsets(
-                            use.attribute
-                        )[1]
+                        end = _geometry(use.file_path).required_node_offsets(use.attribute)[1]
                         key = (use.file_path, end - len(old_name), end)
                         existing = caller_spans.get(key)
                         if existing is not None and existing != new_name:
-                            raise NeedsInput(
-                                f"Conflicting replacements at {use.file_path}:{key[1]}..{key[2]}: "
-                                f"{existing!r} vs {new_name!r}",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                            raise NeedsInput(f'Conflicting replacements at {use.file_path}:{key[1]}..{key[2]}: {existing!r} vs {new_name!r}', NeededInput.SOURCE_CHANGE)
                         caller_spans[key] = new_name
-
         for adopter_class, adopter_symbol, already_inherits in adopter_classes:
             adopter_source = snapshot.sources_by_file_path[adopter_class.file_path]
             if not already_inherits:
-                adopter_header = ClassHeaderSpanSourceAuthority(
-                    adopter_class.node,
-                    adopter_source,
-                )
+                adopter_header = ClassHeaderSpanSourceAuthority(adopter_class.node, adopter_source)
                 if not adopter_header.can_rewrite:
-                    raise ValueError(
-                        f"Class header for {adopter_class.qualname!r} is not reconstructible"
-                    )
+                    raise ValueError(f'Class header for {adopter_class.qualname!r} is not reconstructible')
                 if adopter_class.file_path not in wired_import_files:
-                    import_source = ClassAuthorityReferenceProof.from_context(
-                        snapshot,
-                        mixin_class,
-                        adopter_class.file_path,
-                    ).required_import_source(snapshot)
-                    if (
-                        import_source is not None
-                        and snapshot.module_import_graph.import_would_create_cycle(
-                            importing_file_path=adopter_class.file_path,
-                            imported_file_path=mixin_class.file_path,
-                        )
-                    ):
-                        raise ValueError(
-                            f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} would "
-                            f"create a runtime import cycle between "
-                            f"{adopter_class.file_path!r} and {mixin_class.file_path!r}"
-                        )
+                    import_source = ClassAuthorityReferenceProof.from_context(snapshot, mixin_class, adopter_class.file_path).required_import_source(snapshot)
+                    if import_source is not None and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=adopter_class.file_path, imported_file_path=mixin_class.file_path):
+                        raise ValueError(f'Adopting {mixin_symbol!r} onto {adopter_symbol!r} would create a runtime import cycle between {adopter_class.file_path!r} and {mixin_class.file_path!r}')
                     if import_source is not None:
-                        import_edits.extend(
-                            self.required_import_mutations(
-                                adopter_class.file_path,
-                                import_source=import_source,
-                                default_rationale=(
-                                    f"Import adopted mixin {mixin_class.name!r}."
-                                ),
-                            )
-                        )
+                        import_edits.extend(self.required_import_mutations(adopter_class.file_path, import_source=import_source, default_rationale=f'Import adopted mixin {mixin_class.name!r}.'))
                     wired_import_files.add(adopter_class.file_path)
-
-                kept_base_items = tuple(
-                    item
-                    for item in adopter_header.base_items
-                    if item not in _OBJECT_BASE_SPELLINGS
-                )
-                new_base_items = placements[adopter_symbol].placed(
-                    mixin_class.name, kept_base_items
-                )
-                header_edits.extend(
-                    adopter_header.source_edits(
-                        adopter_header.with_base_items(new_base_items),
-                        file_path=adopter_class.file_path,
-                        rationale=self.rationale_text(
-                            f"Adopt mixin {mixin_class.name!r} on {adopter_class.qualname!r}."
-                        ),
-                    )
-                )
-
+                kept_base_items = tuple((item for item in adopter_header.base_items if item not in _OBJECT_BASE_SPELLINGS))
+                header_edits.extend(adopter_header.source_edits(adopter_header.with_base_items(placements[adopter_symbol].placed(mixin_class.name, kept_base_items)), file_path=adopter_class.file_path, rationale=self.rationale_text(f'Adopt mixin {mixin_class.name!r} on {adopter_class.qualname!r}.')))
             if not removable_member_names:
                 continue
-            matched_stmts = tuple(
-                stmt
-                for stmt in adopter_class.node.body
-                if _class_body_member_name_probe(stmt) in removable_member_names
-            )
+            matched_stmts = tuple((stmt for stmt in adopter_class.node.body if _class_body_member_name_probe(stmt) in removable_member_names))
             if not matched_stmts:
                 continue
             leaves_empty_body = len(matched_stmts) == len(adopter_class.node.body)
@@ -1296,83 +988,26 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             for idx, stmt in enumerate(matched_stmts):
                 removed_statements.append((adopter_class.file_path, stmt))
                 stmt_offsets = geometry.required_node_offsets(stmt)
-                removed_statement_spans.setdefault(adopter_class.file_path, []).append(
-                    stmt_offsets
-                )
-                member_name = _class_body_member_name_probe(stmt) or ""
-                rationale = self.rationale_text(
-                    f"Drop redundant {adopter_class.qualname}.{member_name} "
-                    f"now inherited from {mixin_class.name!r}."
-                )
+                removed_statement_spans.setdefault(adopter_class.file_path, []).append(stmt_offsets)
+                member_name = _class_body_member_name_probe(stmt) or ''
+                rationale = self.rationale_text(f'Drop redundant {adopter_class.qualname}.{member_name} now inherited from {mixin_class.name!r}.')
                 if leaves_empty_body and idx == 0:
                     span = geometry.node_line_span(SourceNodeSpan(stmt, Include))
                     indent = _statement_indent(source_lines, stmt)
-                    member_edits.append(
-                        SourceSpanEdit.from_replacement_lines(
-                            file_path=adopter_class.file_path,
-                            start_line=span.start_line,
-                            end_line=span.end_line,
-                            replacement_lines=(f"{indent}pass\n",),
-                            rationale=rationale,
-                        )
-                    )
+                    member_edits.append(SourceSpanEdit.from_replacement_lines(file_path=adopter_class.file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=(f'{indent}pass\n',), rationale=rationale))
                 else:
-                    member_edits.append(
-                        SourceSpanDeletion.for_statement_node(
-                            file_path=adopter_class.file_path,
-                            source=adopter_source,
-                            statement=stmt,
-                            rationale=rationale,
-                        )
-                    )
-
+                    member_edits.append(SourceSpanDeletion.for_statement_node(file_path=adopter_class.file_path, source=adopter_source, statement=stmt, rationale=rationale))
         caller_edits: list[NominalSourceEdit] = []
         if caller_spans:
             replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
             for (file_path, start, end), new_name in sorted(caller_spans.items()):
-                if any(
-                    rem_start <= start and end <= rem_end
-                    for rem_start, rem_end in removed_statement_spans.get(file_path, ())
-                ):
+                if any((rem_start <= start and end <= rem_end for rem_start, rem_end in removed_statement_spans.get(file_path, ()))):
                     continue
-                replacements_by_file.setdefault(file_path, []).append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start,
-                        end_offset=end,
-                        replacement_source=new_name,
-                    )
-                )
-            replace_rationale = self.rationale_text(
-                f"Rewrite callers to inherited member(s) on {mixin_class.name!r}."
-            )
+                replacements_by_file.setdefault(file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=new_name))
+            replace_rationale = self.rationale_text(f'Rewrite callers to inherited member(s) on {mixin_class.name!r}.')
             for file_path, file_replacements in sorted(replacements_by_file.items()):
-                caller_edits.extend(
-                    _geometry(file_path).physical_edits(
-                        file_path=file_path,
-                        replacements=file_replacements,
-                        rationale=replace_rationale,
-                    )
-                )
-
-        import_cleanup_edits = prune_imports_for_removed_statements(
-            snapshot,
-            removed_statements,
-            skip_files=frozenset((mixin_class.file_path,)),
-            rationale_for_name=lambda bound_name: self.rationale_text(
-                f"Remove unused import {bound_name!r} after adopting "
-                f"{mixin_class.name!r} and dropping redundant overrides."
-            ),
-        )
-        all_edits = (
-            *import_edits,
-            *header_edits,
-            *member_edits,
-            *caller_edits,
-            *import_cleanup_edits,
-        )
+                caller_edits.extend(_geometry(file_path).physical_edits(file_path=file_path, replacements=file_replacements, rationale=replace_rationale))
+        all_edits = (*import_edits, *header_edits, *member_edits, *caller_edits, *prune_imports_for_removed_statements(snapshot, removed_statements, skip_files=frozenset((mixin_class.file_path,)), rationale_for_name=lambda bound_name: self.rationale_text(f'Remove unused import {bound_name!r} after adopting {mixin_class.name!r} and dropping redundant overrides.')))
         if not all_edits:
-            raise ValueError(
-                f"All adopter targets already inherit {mixin_symbol!r} and have no "
-                "matching members to drop"
-            )
+            raise ValueError(f'All adopter targets already inherit {mixin_symbol!r} and have no matching members to drop')
         return all_edits

@@ -227,37 +227,4 @@ class DetectorRefactorCapability(DataclassJsonReport):
         return None if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) else NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
 
 
-@dataclass(frozen=True)
-class DetectorRefactorCapabilityReport(DataclassJsonReport):
-    """Complete capability inventory derived from registered detector leaves."""
-
-    capabilities: tuple[DetectorRefactorCapability, ...]
-
-    @classmethod
-    def from_registered_detectors(cls) -> DetectorRefactorCapabilityReport:
-        return cls(
-            tuple(
-                DetectorRefactorCapability(detector_type)
-                for detector_type in IssueDetector.registered_detector_types()
-            )
-        )
-
-    def contribution_count(self, role: DetectorContributionRole) -> int:
-        return sum(
-            capability.contribution_for(role) is not None
-            for capability in self.capabilities
-        )
-
-    @json_report_cached_property()
-    def contribution_summary(self) -> tuple[DetectorContributionSummary, ...]:
-        return tuple(
-            DetectorContributionSummary(
-                role=role,
-                description=role.description,
-                contract=NominalDeclarationIdentity.from_declaration(
-                    role.contract_type
-                ),
-                detector_count=self.contribution_count(role),
-            )
-            for role in DetectorContributionRole
-        )
+DetectorRefactorCapabilityReport = declare_record('DetectorRefactorCapabilityReport', [('capabilities', 'tuple[DetectorRefactorCapability, ...]')], _bases=(DataclassJsonReport,), namespace={'from_registered_detectors': classmethod(lambda cls: cls(tuple((DetectorRefactorCapability(detector_type) for detector_type in IssueDetector.registered_detector_types())))), 'contribution_count': lambda self, role: sum((capability.contribution_for(role) is not None for capability in self.capabilities)), 'contribution_summary': json_report_cached_property()(lambda self: tuple((DetectorContributionSummary(role=role, description=role.description, contract=NominalDeclarationIdentity.from_declaration(role.contract_type), detector_count=self.contribution_count(role)) for role in DetectorContributionRole)))})

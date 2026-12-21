@@ -43,17 +43,11 @@ _VERB_NAME_PATTERN = re.compile(
 @lru_cache(maxsize=1)
 def _query_verb_module_index() -> dict[str, str]:
     """Map each `QueryVerb.verb_name` to its module path without importing verb modules."""
-
     package_name = QueryVerb.__registry_config__.discovery_package
     if not package_name:
         return {}
-    verbs_dir = Path(__file__).resolve().parent / "query_verbs"
-    mapping: dict[str, str] = {}
-    for module_path in sorted(verbs_dir.glob("*.py")):
-        source = module_path.read_text(encoding="utf-8")
-        for match in _VERB_NAME_PATTERN.finditer(source):
-            mapping[match.group(1)] = f"{package_name}.{module_path.stem}"
-    return mapping
+    verbs_dir = Path(__file__).resolve().parent / 'query_verbs'
+    return {match.group(1): f'{package_name}.{module_path.stem}' for module_path in sorted(verbs_dir.glob('*.py')) for match in _VERB_NAME_PATTERN.finditer(module_path.read_text(encoding='utf-8'))}
 
 
 def resolve_query_verb(verb_name: str) -> type[QueryVerb] | None:
@@ -151,20 +145,16 @@ def _build_query_parser(
     return parser
 
 
-def parse_query_argv(
-    argv: Sequence[str],
-) -> tuple[type[QueryVerb], argparse.Namespace]:
+def parse_query_argv(argv: Sequence[str]) -> tuple[type[QueryVerb], argparse.Namespace]:
     """Parse `nra query` argv without exiting and resolve its `QueryVerb` class."""
-
     verbs = _verbs_for_argv(argv)
-    parser = _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser)
-    args = parser.parse_args(list(argv))
-    verb_cls = verbs.get(args.verb or "")
+    args = _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser).parse_args(list(argv))
+    verb_cls = verbs.get(args.verb or '')
     if verb_cls is None:
-        raise ValueError(f"Unknown query verb: {args.verb!r}")
+        raise ValueError(f'Unknown query verb: {args.verb!r}')
     normalize(args)
     verb_cls.resolve_root(args)
-    return verb_cls, args
+    return (verb_cls, args)
 
 
 def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> QueryResult | None:

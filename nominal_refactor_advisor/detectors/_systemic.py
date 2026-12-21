@@ -644,8 +644,7 @@ def _native_dataclass_namespace_cli_projections(source_module: SourceModule, syn
                 continue
             from_namespace_line, namespace_field_names = namespace_assignment
             dataclasses.append(_DataclassNamespaceProjection(file_path=file_path, line=parsed_class.lineno, class_name=parsed_class.name, field_names=field_names, namespace_field_names=namespace_field_names, from_namespace_line=from_namespace_line))
-        cli_statements = tuple((syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements() if b'ArgumentSpec' in syntax_index.source_for(node)))
-        cli_module = source_module.parsed_module(ast.Module(body=list(cli_statements), type_ignores=[]))
+        cli_module = source_module.parsed_module(ast.Module(body=list(tuple((syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements() if b'ArgumentSpec' in syntax_index.source_for(node)))), type_ignores=[]))
         cli_specs = tuple((_CliArgumentSpecProjection(file_path=file_path, name=name, line=line, field_names=field_names) for name, line, field_names in _cli_argument_spec_fields(cli_module)))
         return [] if not dataclasses and (not cli_specs) else [_DataclassNamespaceCliModuleProjection(dataclasses=tuple(dataclasses), cli_specs=cli_specs)]
     except (SyntaxError, UnicodeDecodeError, ValueError, TypeError):
@@ -686,15 +685,13 @@ SelfAttributeAuthority = declare_record('SelfAttributeAuthority', namespace={'at
 SELF_ATTRIBUTE_AUTHORITY = SelfAttributeAuthority()
 
 
-def _is_path_projection_part(node: ast.AST) -> bool:
-    return True if isinstance(node, ast.Constant) and isinstance(node.value, str) else all((isinstance(value, ast.Constant) or (isinstance(value, ast.FormattedValue) and SELF_ATTRIBUTE_AUTHORITY.attr_name(value.value) is not None) for value in node.values)) if isinstance(node, ast.JoinedStr) else False
 
 
 def _path_projection_base(returned: ast.AST) -> str | None:
     node = returned
     saw_path_part = False
     while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        if not _is_path_projection_part(node.right):
+        if not (True if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str) else all((isinstance(value, ast.Constant) or (isinstance(value, ast.FormattedValue) and SELF_ATTRIBUTE_AUTHORITY.attr_name(value.value) is not None) for value in node.right.values)) if isinstance(node.right, ast.JoinedStr) else False):
             return None
         saw_path_part = True
         node = node.left
@@ -1267,52 +1264,26 @@ def recovered_enum_sites(
     return sites
 
 
-def _external_enum_case_recovery_candidates(
-    context: CompactClassRepositoryContext,
-    config: DetectorConfig,
-) -> tuple[ExternalEnumCaseRecoveryCandidate, ...]:
+def _external_enum_case_recovery_candidates(context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ExternalEnumCaseRecoveryCandidate, ...]:
     enum_classes = unique_direct_enum_classes(context.class_index)
-    keyed_axis_names = {
-        spec.key_type_name
-        for spec in _compact_keyed_family_axis_specs_from_context(context)
-    }
-    sites_by_enum_name: dict[str, list[ExternalEnumCaseRecoverySite]] = defaultdict(
-        list
-    )
+    keyed_axis_names = {spec.key_type_name for spec in _compact_keyed_family_axis_specs_from_context(context)}
+    sites_by_enum_name: dict[str, list[ExternalEnumCaseRecoverySite]] = defaultdict(list)
     for projection in context.projections:
         for function in projection.closed_axis_branch_functions:
             if PythonSourcePathPolicy.is_test_path(Path(function.file_path)):
                 continue
-            for enum_name, site in recovered_enum_sites(
-                context.class_index, enum_classes, function
-            ).items():
+            for enum_name, site in recovered_enum_sites(context.class_index, enum_classes, function).items():
                 enum_class = enum_classes[enum_name]
-                if enum_name in keyed_axis_names or not site.case_names:
-                    continue
-                if (
-                    function.file_path == enum_class.file_path
-                    and function.qualname.startswith(f"{enum_class.qualname}.")
-                ):
+                if enum_name in keyed_axis_names or not site.case_names or (function.file_path == enum_class.file_path and function.qualname.startswith(f'{enum_class.qualname}.')):
                     continue
                 sites_by_enum_name[enum_name].append(site)
     candidates: list[ExternalEnumCaseRecoveryCandidate] = []
     for enum_name, sites in sites_by_enum_name.items():
-        case_names = sorted_tuple(
-            {case_name for site in sites for case_name in site.case_names}
-        )
+        case_names = sorted_tuple({case_name for site in sites for case_name in site.case_names})
         if len(case_names) < config.min_string_cases:
             continue
-        candidates.append(
-            ExternalEnumCaseRecoveryCandidate(
-                enum_class=enum_classes[enum_name],
-                sites=tuple(sites),
-                case_names=case_names,
-            )
-        )
-    return sorted_tuple(
-        candidates,
-        key=lambda candidate: candidate.enum_class.symbol,
-    )
+        candidates.append(ExternalEnumCaseRecoveryCandidate(enum_class=enum_classes[enum_name], sites=tuple(sites), case_names=case_names))
+    return sorted_tuple(candidates, key=lambda candidate: candidate.enum_class.symbol)
 
 
 def _target_has_external_enum_case_recovery(projections_by_family: dict[type[CollectedFamily], Sequence[object]], config: DetectorConfig) -> bool:
@@ -1361,110 +1332,65 @@ class ExternalEnumCaseRecoveryDetector(
     ) -> tuple[ExternalEnumCaseRecoveryCandidate, ...]:
         return _external_enum_case_recovery_candidates(context, config)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
         if not target_modules:
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
+        target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         enum_classes = unique_direct_enum_classes(class_index)
         if not enum_classes:
             return []
-        keyed_axis_names = {
-            spec.key_type_name for spec in _focused_keyed_family_axis_specs(modules)
-        }
-        active_enums = {
-            name: cls
-            for name, cls in enum_classes.items()
-            if name not in keyed_axis_names
-        }
+        keyed_axis_names = {spec.key_type_name for spec in _focused_keyed_family_axis_specs(modules)}
+        active_enums = {name: cls for name, cls in enum_classes.items() if name not in keyed_axis_names}
         if not active_enums:
             return []
-        candidate_enum_names: set[str] = {
-            name for name, cls in active_enums.items() if cls.file_path in target_paths
-        }
+        candidate_enum_names: set[str] = {name for name, cls in active_enums.items() if cls.file_path in target_paths}
         all_active_names = tuple(sorted(active_enums))
         target_projs_by_path: dict[str, tuple[CompactModuleClassProjection, ...]] = {}
         for mod in target_modules:
             if PythonSourcePathPolicy.is_test_path(mod.path):
                 continue
             src = mod.source
-            if not any(name in src for name in all_active_names) and "import *" not in src:
+            if not any((name in src for name in all_active_names)) and 'import *' not in src:
                 continue
             projs = tuple(collect_family_items(mod, CompactModuleClassProjectionFamily))
             target_projs_by_path[mod.file_path] = projs
             for proj in projs:
                 for function in proj.closed_axis_branch_functions:
-                    for enum_name, site in recovered_enum_sites(
-                        class_index, active_enums, function
-                    ).items():
+                    for enum_name, site in recovered_enum_sites(class_index, active_enums, function).items():
                         enum_class = active_enums[enum_name]
-                        if not site.case_names:
-                            continue
-                        if (
-                            function.file_path == enum_class.file_path
-                            and function.qualname.startswith(f"{enum_class.qualname}.")
-                        ):
+                        if not site.case_names or (function.file_path == enum_class.file_path and function.qualname.startswith(f'{enum_class.qualname}.')):
                             continue
                         candidate_enum_names.add(enum_name)
         if not candidate_enum_names:
             return []
         active_subset = {name: active_enums[name] for name in candidate_enum_names}
         subset_names = tuple(sorted(active_subset))
-        sites_by_enum_name: dict[str, list[ExternalEnumCaseRecoverySite]] = defaultdict(
-            list
-        )
+        sites_by_enum_name: dict[str, list[ExternalEnumCaseRecoverySite]] = defaultdict(list)
         for mod in modules:
             if PythonSourcePathPolicy.is_test_path(mod.path):
                 continue
             src = mod.source
-            if not any(name in src for name in subset_names) and "import *" not in src:
+            if not any((name in src for name in subset_names)) and 'import *' not in src:
                 continue
             cached_projs = target_projs_by_path.get(mod.file_path)
-            mod_projs = (
-                cached_projs
-                if cached_projs is not None
-                else tuple(
-                    collect_family_items(mod, CompactModuleClassProjectionFamily)
-                )
-            )
-            for proj in mod_projs:
+            for proj in cached_projs if cached_projs is not None else tuple(collect_family_items(mod, CompactModuleClassProjectionFamily)):
                 for function in proj.closed_axis_branch_functions:
-                    for enum_name, site in recovered_enum_sites(
-                        class_index, active_subset, function
-                    ).items():
+                    for enum_name, site in recovered_enum_sites(class_index, active_subset, function).items():
                         enum_class = active_subset[enum_name]
-                        if not site.case_names:
-                            continue
-                        if (
-                            function.file_path == enum_class.file_path
-                            and function.qualname.startswith(f"{enum_class.qualname}.")
-                        ):
+                        if not site.case_names or (function.file_path == enum_class.file_path and function.qualname.startswith(f'{enum_class.qualname}.')):
                             continue
                         sites_by_enum_name[enum_name].append(site)
         candidates: list[ExternalEnumCaseRecoveryCandidate] = []
         for enum_name, sites in sites_by_enum_name.items():
-            case_names = sorted_tuple(
-                {case_name for site in sites for case_name in site.case_names}
-            )
+            case_names = sorted_tuple({case_name for site in sites for case_name in site.case_names})
             if len(case_names) < config.min_string_cases:
                 continue
-            candidate = ExternalEnumCaseRecoveryCandidate(
-                enum_class=active_subset[enum_name],
-                sites=tuple(sites),
-                case_names=case_names,
-            )
-            if any(loc.file_path in target_paths for loc in candidate.evidence):
+            candidate = ExternalEnumCaseRecoveryCandidate(enum_class=active_subset[enum_name], sites=tuple(sites), case_names=case_names)
+            if any((loc.file_path in target_paths for loc in candidate.evidence)):
                 candidates.append(candidate)
-        return self._findings_for_candidates(
-            sorted_tuple(candidates, key=lambda c: c.enum_class.symbol),
-            config,
-        )
+        return self._findings_for_candidates(sorted_tuple(candidates, key=lambda c: c.enum_class.symbol), config)
 
     def _finding_for_candidate(
         self,
@@ -1645,47 +1571,16 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
         target_paths = frozenset((m.file_path for m in target_modules))
         return self._findings_from_class_index(CompactClassFamilyIndex.from_modules(tuple(modules)), target_paths=target_paths)
 
-    def _findings_from_class_index(
-        self,
-        class_index: CompactClassFamilyIndex,
-        *,
-        target_paths: frozenset[str] | None = None,
-    ) -> list[RefactorFinding]:
+    def _findings_from_class_index(self, class_index: CompactClassFamilyIndex, *, target_paths: frozenset[str] | None=None) -> list[RefactorFinding]:
         findings: list[RefactorFinding] = []
-        for indexed_class in sorted(
-            class_index.classes_by_symbol.values(), key=lambda item: item.symbol
-        ):
-            if not indexed_class.declares_autoregister_meta:
+        for indexed_class in sorted(class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
+            if not indexed_class.declares_autoregister_meta or (target_paths is not None and indexed_class.file_path not in target_paths):
                 continue
-            if target_paths is not None and indexed_class.file_path not in target_paths:
-                continue
-            repeated_fields = class_index.assignments_repeated_from_ancestors(
-                indexed_class.symbol,
-                INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
-            )
+            repeated_fields = class_index.assignments_repeated_from_ancestors(indexed_class.symbol, INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES)
             if not repeated_fields:
                 continue
-            field_list = ", ".join(repeated_fields)
-            findings.append(
-                self.build_finding(
-                    (
-                        f"`{indexed_class.simple_name}` repeats inherited AutoRegister "
-                        f"registry field(s) {field_list}."
-                    ),
-                    (
-                        SourceLocation(
-                            indexed_class.file_path,
-                            indexed_class.line,
-                            indexed_class.simple_name,
-                        ),
-                    ),
-                    metrics=MappingMetrics.from_field_names(
-                        mapping_site_count=len(repeated_fields),
-                        mapping_name=indexed_class.simple_name,
-                        field_names=repeated_fields,
-                    ),
-                )
-            )
+            field_list = ', '.join(repeated_fields)
+            findings.append(self.build_finding(f'`{indexed_class.simple_name}` repeats inherited AutoRegister registry field(s) {field_list}.', (SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.simple_name),), metrics=MappingMetrics.from_field_names(mapping_site_count=len(repeated_fields), mapping_name=indexed_class.simple_name, field_names=repeated_fields)))
         return findings
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
@@ -1800,59 +1695,18 @@ class AutoRegisterExplicitPriorityOrderingDetector(
             findings.append(self.build_finding(f'`{indexed_class.simple_name}` orders registered implementations through explicit class-level {axis_label} values.', (SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.simple_name), *evidence_sites), metrics=MappingMetrics(mapping_site_count=len(evidence_sites), field_count=len(evidence_sites), mapping_name=indexed_class.simple_name, field_names=order_axis_names)))
         return findings
 
-    def _finding_entries_from_class_index(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        class_index: CompactClassFamilyIndex,
-    ) -> list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]]:
+    def _finding_entries_from_class_index(self, projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]]:
         entries: list[tuple[str, tuple[SourceLocation, ...], MappingMetrics]] = []
-        for indexed_class in sorted(
-            class_index.classes_by_symbol.values(), key=lambda item: item.symbol
-        ):
+        for indexed_class in sorted(class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
             if not indexed_class.declares_autoregister_meta:
                 continue
             order_axis_sites = self._order_axis_sites(class_index, indexed_class)
-            order_axis_names = tuple(
-                axis_name
-                for axis_name, locations in order_axis_sites.items()
-                if locations
-            )
-            if not order_axis_names:
+            order_axis_names = tuple((axis_name for axis_name, locations in order_axis_sites.items() if locations))
+            if not order_axis_names or not self._sorts_registry_by_order_axis(indexed_class.simple_name, projections, order_axis_names):
                 continue
-            if not self._sorts_registry_by_order_axis(
-                indexed_class.simple_name,
-                projections,
-                order_axis_names,
-            ):
-                continue
-            evidence_sites = tuple(
-                location
-                for locations in order_axis_sites.values()
-                for location in locations
-            )
+            evidence_sites = tuple((location for locations in order_axis_sites.values() for location in locations))
             axis_label = _class_order_axis_label(order_axis_names)
-            entries.append(
-                (
-                    (
-                        f"`{indexed_class.simple_name}` orders registered implementations "
-                        f"through explicit class-level {axis_label} values."
-                    ),
-                    (
-                        SourceLocation(
-                            indexed_class.file_path,
-                            indexed_class.line,
-                            indexed_class.simple_name,
-                        ),
-                        *evidence_sites,
-                    ),
-                    MappingMetrics(
-                        mapping_site_count=len(evidence_sites),
-                        field_count=len(evidence_sites),
-                        mapping_name=indexed_class.simple_name,
-                        field_names=order_axis_names,
-                    ),
-                )
-            )
+            entries.append((f'`{indexed_class.simple_name}` orders registered implementations through explicit class-level {axis_label} values.', (SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.simple_name), *evidence_sites), MappingMetrics(mapping_site_count=len(evidence_sites), field_count=len(evidence_sites), mapping_name=indexed_class.simple_name, field_names=order_axis_names)))
         return entries
 
     def _order_axis_sites(
@@ -2192,125 +2046,37 @@ def _compact_registry_consumer_symbols(
     )
 
 
-def _compact_keyed_registry_axis_facts(
-    projections: Sequence[CompactModuleClassProjection],
-    config: DetectorConfig,
-    *,
-    class_index: CompactClassFamilyIndex | None = None,
-) -> tuple[KeyedRegistryAxisFact, ...]:
+def _compact_keyed_registry_axis_facts(projections: Sequence[CompactModuleClassProjection], config: DetectorConfig, *, class_index: CompactClassFamilyIndex | None=None) -> tuple[KeyedRegistryAxisFact, ...]:
     if class_index is None:
         class_index = build_compact_class_family_index(projections)
-    mapping_key_authority = CompactClassMappingKeyAuthority(
-        projections,
-        class_index,
-    )
-    registry_classes = tuple(
-        (indexed_class, binding)
-        for indexed_class in class_index.classes_by_symbol.values()
-        if (binding := indexed_class.keyed_registry_axis_binding) is not None
-    )
-    relevant_consumer_keys = frozenset(
-        (family_name, method_name)
-        for indexed_class, _ in registry_classes
-        for family_name in (
-            _compact_registry_class_display_name(indexed_class, class_index),
-        )
-        for method_name in indexed_class.keyed_registry_lookup_method_names
-    )
-    consumer_index = _compact_registry_consumer_index(
-        projections, relevant_consumer_keys
-    )
+    mapping_key_authority = CompactClassMappingKeyAuthority(projections, class_index)
+    registry_classes = tuple(((indexed_class, binding) for indexed_class in class_index.classes_by_symbol.values() if (binding := indexed_class.keyed_registry_axis_binding) is not None))
+    consumer_index = _compact_registry_consumer_index(projections, frozenset(((family_name, method_name) for indexed_class, _ in registry_classes for family_name in (_compact_registry_class_display_name(indexed_class, class_index),) for method_name in indexed_class.keyed_registry_lookup_method_names)))
     min_case_count = config.min_family_cases
     min_consumer_count = config.min_family_consumers
     facts: list[KeyedRegistryAxisFact] = []
-    for indexed_class, (key_type_name, registry_key_attr_name) in sorted(
-        registry_classes, key=lambda item: item[0].symbol
-    ):
+    for indexed_class, (key_type_name, registry_key_attr_name) in sorted(registry_classes, key=lambda item: item[0].symbol):
         if PythonSourcePathPolicy.is_test_path(Path(indexed_class.file_path)):
             continue
         family_name = _compact_registry_class_display_name(indexed_class, class_index)
         lookup_method_names = indexed_class.keyed_registry_lookup_method_names
-        consumer_symbols = _compact_registry_consumer_symbols(
-            consumer_index,
-            family_name=family_name,
-            lookup_method_names=lookup_method_names,
-        )
-        descendants = tuple(
-            descendant
-            for symbol in class_index.descendant_symbols(indexed_class.symbol)
-            if (descendant := class_index.class_for(symbol)) is not None
-        )
-        concrete_descendants = tuple(
-            descendant for descendant in descendants if not descendant.is_abstract
-        )
-        registered_case_names = sorted_tuple(
-            {
-                expression
-                for descendant in descendants
-                if (
-                    expression := descendant.assignments_by_name.get(
-                        registry_key_attr_name
-                    )
-                )
-                is not None
-            }
-        )
+        consumer_symbols = _compact_registry_consumer_symbols(consumer_index, family_name=family_name, lookup_method_names=lookup_method_names)
+        descendants = tuple((descendant for symbol in class_index.descendant_symbols(indexed_class.symbol) if (descendant := class_index.class_for(symbol)) is not None))
+        concrete_descendants = tuple((descendant for descendant in descendants if not descendant.is_abstract))
+        registered_case_names = sorted_tuple({expression for descendant in descendants if (expression := descendant.assignments_by_name.get(registry_key_attr_name)) is not None})
         key_entries = []
         unresolved_type_names = set()
         for descendant in concrete_descendants:
-            descendant_name = _compact_registry_class_display_name(
-                descendant,
-                class_index,
-            )
+            descendant_name = _compact_registry_class_display_name(descendant, class_index)
             try:
-                member = class_index.direct_or_absent_value_declaration(
-                    descendant.symbol, registry_key_attr_name
-                )
+                member = class_index.direct_or_absent_value_declaration(descendant.symbol, registry_key_attr_name)
                 if member is None:
                     continue
-                key_entries.append(
-                    (
-                        member.value.resolve_mapping_key(
-                            mapping_key_authority,
-                            descendant,
-                        ),
-                        member.expression,
-                        (descendant_name,),
-                    )
-                )
+                key_entries.append((member.value.resolve_mapping_key(mapping_key_authority, descendant), member.expression, (descendant_name,)))
             except (KeyError, ValueError):
                 unresolved_type_names.add(descendant_name)
-        injectivity_proof = InjectiveTypeRegistryProof.from_partially_resolved_key_entries(
-            key_axis_name=key_type_name,
-            key_entries=key_entries,
-            registered_type_names=tuple(
-                _compact_registry_class_display_name(descendant, class_index)
-                for descendant in concrete_descendants
-            ),
-            unresolved_type_names=unresolved_type_names,
-            reverse_lookup_names=indexed_class.keyed_registry_reverse_lookup_method_names,
-            consumer_symbols=consumer_symbols,
-        )
-        facts.append(
-            KeyedRegistryAxisFact(
-                file_path=indexed_class.file_path,
-                line=indexed_class.line,
-                class_name=family_name,
-                key_type_name=key_type_name,
-                registry_key_attr_name=registry_key_attr_name,
-                lookup_method_names=lookup_method_names,
-                registered_case_names=registered_case_names,
-                consumer_symbols=consumer_symbols,
-                missing_maturity_signals=_registry_maturity_missing_signals(
-                    registered_case_count=len(registered_case_names),
-                    lookup_method_names=lookup_method_names,
-                    consumer_count=len(consumer_symbols),
-                    min_case_count=min_case_count,
-                    min_consumer_count=min_consumer_count,
-                ),
-                injectivity_proof=injectivity_proof,
-            )
-        )
+        injectivity_proof = InjectiveTypeRegistryProof.from_partially_resolved_key_entries(key_axis_name=key_type_name, key_entries=key_entries, registered_type_names=tuple((_compact_registry_class_display_name(descendant, class_index) for descendant in concrete_descendants)), unresolved_type_names=unresolved_type_names, reverse_lookup_names=indexed_class.keyed_registry_reverse_lookup_method_names, consumer_symbols=consumer_symbols)
+        facts.append(KeyedRegistryAxisFact(file_path=indexed_class.file_path, line=indexed_class.line, class_name=family_name, key_type_name=key_type_name, registry_key_attr_name=registry_key_attr_name, lookup_method_names=lookup_method_names, registered_case_names=registered_case_names, consumer_symbols=consumer_symbols, missing_maturity_signals=_registry_maturity_missing_signals(registered_case_count=len(registered_case_names), lookup_method_names=lookup_method_names, consumer_count=len(consumer_symbols), min_case_count=min_case_count, min_consumer_count=min_consumer_count), injectivity_proof=injectivity_proof))
     return tuple(facts)
 
 
@@ -2493,8 +2259,7 @@ def _focused_keyed_registry_state(modules: ParsedModuleSet, min_family_cases: in
                 tokens.add(desc.simple_name)
     token_tuple = tuple(sorted(tokens))
     projs = tuple((proj for mod in modules if mod.file_path in involved_paths or any((tok in mod.source for tok in token_tuple)) or 'import *' in mod.source for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
-    cfg = DetectorConfig(min_family_cases=min_family_cases, min_family_consumers=min_family_consumers)
-    return (projs, _compact_keyed_registry_axis_facts(projs, cfg, class_index=class_index))
+    return (projs, _compact_keyed_registry_axis_facts(projs, DetectorConfig(min_family_cases=min_family_cases, min_family_consumers=min_family_consumers), class_index=class_index))
 
 
 class _CompactKeyedRegistryCandidateDetectorBase(
@@ -2731,10 +2496,7 @@ class RepeatedConcreteTypeCaseAnalysisDetector(
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         local_projections = tuple((item for m in modules if includes_path(m.path) for item in collect_family_items(m, CompactRemainingSystemicModuleProjectionFamily) if item.concrete_type_functions))
-        if not local_projections:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        return self._findings_for_candidates(_compact_repeated_concrete_type_case_candidates(local_projections, (), config, class_index=class_index), config)
+        return [] if not local_projections else self._findings_for_candidates(_compact_repeated_concrete_type_case_candidates(local_projections, (), config, class_index=CompactClassFamilyIndex.from_modules(tuple(modules))), config)
     finding_spec = high_confidence_spec(
         PatternId.NOMINAL_INTERFACE_WITNESS,
         "Repeated concrete-type recovery should become nominal family behavior",
@@ -2809,58 +2571,24 @@ class ImplicitSelfContractMixinDetector(
         CompactModuleClassProjectionFamily,
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         classes = class_index.classes_by_symbol
-        in_scope_syms = {
-            sym for sym, c in classes.items() if includes_path(Path(c.file_path))
-        }
+        in_scope_syms = {sym for sym, c in classes.items() if includes_path(Path(c.file_path))}
         if not in_scope_syms:
             return []
         candidate_mixin_syms = set(in_scope_syms)
         for sym in in_scope_syms:
             candidate_mixin_syms.update(class_index.ancestor_symbols(sym))
-        candidate_mixin_paths = {
-            classes[sym].file_path
-            for sym in candidate_mixin_syms
-            if sym in classes
-        }
-        cast_modules = [
-            m
-            for m in modules
-            if m.file_path in candidate_mixin_paths and "cast(" in m.source
-        ]
+        candidate_mixin_paths = {classes[sym].file_path for sym in candidate_mixin_syms if sym in classes}
+        cast_modules = [m for m in modules if m.file_path in candidate_mixin_paths and 'cast(' in m.source]
         if not cast_modules:
             return []
-        remaining_items = tuple(
-            item
-            for m in cast_modules
-            for item in collect_family_items(
-                m, CompactRemainingSystemicModuleProjectionFamily
-            )
-        )
+        remaining_items = tuple((item for m in cast_modules for item in collect_family_items(m, CompactRemainingSystemicModuleProjectionFamily)))
         if not remaining_items:
             return []
-        candidates = _compact_implicit_self_contract_mixin_candidates(
-            remaining_items,
-            (),
-            config,
-            class_index=class_index,
-        )
-        findings = self._findings_for_candidates(candidates, config)
-        return self._normalize_findings(
-            [
-                f
-                for f in findings
-                if any(includes_path(Path(loc.file_path)) for loc in f.evidence)
-            ],
-            config,
-        )
+        findings = self._findings_for_candidates(_compact_implicit_self_contract_mixin_candidates(remaining_items, (), config, class_index=class_index), config)
+        return self._normalize_findings([f for f in findings if any((includes_path(Path(loc.file_path)) for loc in f.evidence))], config)
     finding_spec = high_confidence_spec(
         PatternId.SHARED_ALGORITHM_AUTHORITY,
         "Concrete mixins should not hide consumer contracts behind `self`-casts",
@@ -3247,9 +2975,7 @@ class CompactDataclassNamespaceCliMirrorCandidateBase(
             if m.file_path not in seen_paths:
                 seen_paths.add(m.file_path)
                 relevant_modules.append(m)
-        projections = tuple((item for m in relevant_modules for item in collect_family_items(m, _DataclassNamespaceCliModuleProjectionFamily)))
-        candidates = _dataclass_namespace_cli_mirror_candidates_from_projections(projections)
-        findings = self._findings_for_candidates(candidates, config)
+        findings = self._findings_for_candidates(_dataclass_namespace_cli_mirror_candidates_from_projections(tuple((item for m in relevant_modules for item in collect_family_items(m, _DataclassNamespaceCliModuleProjectionFamily)))), config)
         return self._normalize_findings([f for f in findings if any((includes_path(Path(loc.file_path)) for loc in f.evidence))], config)
 
     def _candidates_from_compact_projections(self, projections: Sequence[_DataclassNamespaceCliModuleProjection], config: DetectorConfig) -> Sequence[DataclassNamespaceCliMirrorCandidate]:

@@ -164,8 +164,6 @@ def _is_none_const(node: ast.AST) -> bool:
     return False
 
 
-def _is_kw_only_annotation(annotation: ast.expr) -> bool:
-    return ExpressionReference.decoded(annotation).terminal_name == 'KW_ONLY'
 
 
 _NON_FIELD_ANNOTATION_NAMES = ("ClassVar", "InitVar")
@@ -316,7 +314,7 @@ def _extract_dataclass_fields(snapshot: CodemodSourceSnapshot, record_symbol: st
         for stmt in cls_node.body:
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                 continue
-            if _is_kw_only_annotation(stmt.annotation):
+            if ExpressionReference.decoded(stmt.annotation).terminal_name == 'KW_ONLY':
                 after_kw_only_sentinel = True
                 continue
             if _is_classvar_or_initvar(stmt.annotation):
@@ -558,25 +556,10 @@ class _CalleeCtorRewrite(_CtorRewrite):
     ) -> str:
         raise NotImplementedError
 
-    def replacement(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        subtype_name: str,
-        factory_name: str,
-    ) -> tuple[str, SourceTextSpanReplacement] | None:
+    def replacement(self, snapshot: CodemodSourceSnapshot, subtype_name: str, factory_name: str) -> tuple[str, SourceTextSpanReplacement] | None:
         source = snapshot.sources_by_file_path[self.file_path]
-        geom = SourceTextGeometry(source)
-        start, end = geom.required_node_offsets(self.callee)
-        return (
-            self.file_path,
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=self.replacement_callee(
-                    source[start:end], subtype_name, factory_name
-                ),
-            ),
-        )
+        start, end = SourceTextGeometry(source).required_node_offsets(self.callee)
+        return (self.file_path, SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_callee(source[start:end], subtype_name, factory_name)))
 
 
 _RewriteToSubtypeCtor = declare_record('_RewriteToSubtypeCtor', _bases=(_CalleeCtorRewrite,), namespace={'replacement_callee': lambda self, callee_source, subtype_name, factory_name: subtype_name, 'needed_cross_module_subtype_file': lambda self, record_file_path: None if self.file_path == record_file_path else self.file_path})
@@ -691,114 +674,56 @@ def _replace_call_mutates_predicate_fields(call: ast.Call, predicate_fields: fro
     return True if kw.splats else any((named.name in predicate_fields for named in kw.named))
 
 
-def _collect_closed_constructions(
-    snapshot: CodemodSourceSnapshot,
-    record_target: ResolvedClassTarget,
-    record_symbol: str,
-    fields: Sequence[_DataclassFieldSpec],
-    rewritten_pred: ast.expr,
-) -> tuple[_CtorRewrite, ...]:
+def _collect_closed_constructions(snapshot: CodemodSourceSnapshot, record_target: ResolvedClassTarget, record_symbol: str, fields: Sequence[_DataclassFieldSpec], rewritten_pred: ast.expr) -> tuple[_CtorRewrite, ...]:
     """Prove every reference to `record_symbol` is closed and classify every construction site."""
-
     record_module = snapshot.parsed_module_for_source_path(record_target.file_path)
     if _module_exports_name(record_module.module, record_target.qualname):
-        raise NeedsInput(
-            f"`{record_target.qualname}` is listed in `__all__`; construction sites are not closed",
-            NeededInput.PROOF,
-        )
-
-    init_field_names = frozenset(spec.name for spec in fields)
-    predicate_fields = frozenset(
-        node.id
-        for node in ast.walk(rewritten_pred)
-        if isinstance(node, ast.Name) and node.id in init_field_names
-    )
-
+        raise NeedsInput(f'`{record_target.qualname}` is listed in `__all__`; construction sites are not closed', NeededInput.PROOF)
+    init_field_names = frozenset((spec.name for spec in fields))
+    predicate_fields = frozenset((node.id for node in ast.walk(rewritten_pred) if isinstance(node, ast.Name) and node.id in init_field_names))
     bindings = snapshot.module_binding_proof
     raw_ctors: list[tuple[str, ast.Call, dict[str, ast.expr | None]]] = []
-
-    # Check classmethod `cls(...)` calls inside `record_target.node` and `dataclasses.replace` on `self`.
     record_bindings = ModuleNominalBindingAuthority(record_module)
     for stmt in FunctionDefinition.within(record_target.node.body):
-        is_classmethod = any(
-            (isinstance(dec, ast.Name) and dec.id == "classmethod")
-            or (isinstance(dec, ast.Attribute) and dec.attr == "classmethod")
-            for dec in stmt.decorator_list
-        )
+        is_classmethod = any((isinstance(dec, ast.Name) and dec.id == 'classmethod' or (isinstance(dec, ast.Attribute) and dec.attr == 'classmethod') for dec in stmt.decorator_list))
         positional = (*stmt.args.posonlyargs, *stmt.args.args)
         first_name = positional[0].arg if positional else None
         for body_stmt in stmt.body:
             for node in ast.walk(body_stmt):
                 if not isinstance(node, ast.Call):
                     continue
-                # Refuse `dataclasses.replace(self, ...)` when it mutates a predicate field.
                 callee_parts = ExpressionReference.decoded(node.func).attribute_chain
-                if (
-                    callee_parts is not None
-                    and record_bindings.snapshot_before(node.lineno)
-                    .reference_for(callee_parts)
-                    .has_bound_name("dataclasses.replace")
-                    and _replace_call_mutates_predicate_fields(node, predicate_fields)
-                ):
-                    raise NeedsInput(
-                        f"{record_target.file_path}:{node.lineno} calls `dataclasses.replace` on predicate field(s) inside `{record_target.qualname}`",
-                        NeededInput.PROOF,
-                    )
-                if (
-                    is_classmethod
-                    and first_name is not None
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == first_name
-                ):
+                if callee_parts is not None and record_bindings.snapshot_before(node.lineno).reference_for(callee_parts).has_bound_name('dataclasses.replace') and _replace_call_mutates_predicate_fields(node, predicate_fields):
+                    raise NeedsInput(f'{record_target.file_path}:{node.lineno} calls `dataclasses.replace` on predicate field(s) inside `{record_target.qualname}`', NeededInput.PROOF)
+                if is_classmethod and first_name is not None and isinstance(node.func, ast.Name) and (node.func.id == first_name):
                     bound = _bind_ctor_args(node, fields, record_target.file_path)
                     raw_ctors.append((record_target.file_path, node, bound))
-
-    record_short_name = record_target.qualname.rsplit(".", 1)[-1]
+    record_short_name = record_target.qualname.rsplit('.', 1)[-1]
     pending_replace_checks: list[tuple[str, ast.Call, ReceiverSpan]] = []
     for mod in snapshot.parsed_modules:
         has_record_name = record_short_name in mod.source
-        has_replace_name = "replace" in mod.source
-        if not has_record_name and not has_replace_name:
+        has_replace_name = 'replace' in mod.source
+        if not has_record_name and (not has_replace_name):
             continue
         node_index = mod.fact(ModuleNodeIndex)
-
         if has_replace_name:
             mod_bindings: ModuleNominalBindingAuthority | None = None
             for call in node_index.calls:
-                if not call.args or not _replace_call_mutates_predicate_fields(
-                    call, predicate_fields
-                ):
+                if not call.args or not _replace_call_mutates_predicate_fields(call, predicate_fields):
                     continue
                 callee_parts = ExpressionReference.decoded(call.func).attribute_chain
                 if callee_parts is None:
                     continue
                 if mod_bindings is None:
                     mod_bindings = ModuleNominalBindingAuthority(mod)
-                if (
-                    mod_bindings.snapshot_before(call.lineno)
-                    .reference_for(callee_parts)
-                    .has_bound_name("dataclasses.replace")
-                ):
-                    pending_replace_checks.append(
-                        (mod.file_path, call, ReceiverSpan.of(mod.file_path, call.args[0]))
-                    )
-
+                if mod_bindings.snapshot_before(call.lineno).reference_for(callee_parts).has_bound_name('dataclasses.replace'):
+                    pending_replace_checks.append((mod.file_path, call, ReceiverSpan.of(mod.file_path, call.args[0])))
         if not has_record_name:
             continue
-        candidates: tuple[ast.Name | ast.Attribute, ...] = (
-            *(
-                name_node
-                for name_node in node_index.names_by_id.get(record_short_name, ())
-                if isinstance(name_node.ctx, ast.Load)
-            ),
-            *node_index.attributes_by_attr.get(record_short_name, ()),
-        )
-        for node in candidates:
+        for node in (*(name_node for name_node in node_index.names_by_id.get(record_short_name, ()) if isinstance(name_node.ctx, ast.Load)), *node_index.attributes_by_attr.get(record_short_name, ())):
             if _is_in_annotation_or_type_check(node, node_index.parents):
                 continue
-            witness = bindings.reference_or_builtin_witness_at(
-                mod, node, line=node.lineno
-            )
+            witness = bindings.reference_or_builtin_witness_at(mod, node, line=node.lineno)
             if witness is None or witness.qualified_name != record_symbol:
                 continue
             parent = node_index.parents.get(node)
@@ -807,73 +732,33 @@ def _collect_closed_constructions(
                 raw_ctors.append((mod.file_path, parent, bound))
                 continue
             if isinstance(parent, ast.Attribute) and parent.value is node:
-                if parent.attr == "__new__":
-                    raise NeedsInput(
-                        f"{mod.file_path}:{node.lineno} accesses `{record_target.qualname}.__new__`",
-                        NeededInput.PROOF,
-                    )
+                if parent.attr == '__new__':
+                    raise NeedsInput(f'{mod.file_path}:{node.lineno} accesses `{record_target.qualname}.__new__`', NeededInput.PROOF)
                 continue
             binding_label = _class_attribute_binding_label(node, node_index.parents)
             if binding_label is not None:
-                raise NeedsInput(
-                    f"{mod.file_path}:{node.lineno} binds `{record_target.qualname}` on "
-                    f"`{binding_label}`; construction sites are not closed — bind a consumer-owned "
-                    f"`{record_target.qualname}` subtype on `{binding_label}` (and any matching "
-                    "generic base/accumulator type) and move the consumer policy onto that subtype",
-                    NeededInput.PROOF,
-                )
-            raise NeedsInput(
-                f"{mod.file_path}:{node.lineno} references `{record_target.qualname}` as a value; construction sites are not closed",
-                NeededInput.PROOF,
-            )
-
+                raise NeedsInput(f'{mod.file_path}:{node.lineno} binds `{record_target.qualname}` on `{binding_label}`; construction sites are not closed — bind a consumer-owned `{record_target.qualname}` subtype on `{binding_label}` (and any matching generic base/accumulator type) and move the consumer policy onto that subtype', NeededInput.PROOF)
+            raise NeedsInput(f'{mod.file_path}:{node.lineno} references `{record_target.qualname}` as a value; construction sites are not closed', NeededInput.PROOF)
     if pending_replace_checks:
-        replace_types = snapshot.type_checker.receiver_types(
-            tuple(dict.fromkeys(span for _, _, span in pending_replace_checks))
-        )
+        replace_types = snapshot.type_checker.receiver_types(tuple(dict.fromkeys((span for _, _, span in pending_replace_checks))))
         for file_path, call, span in pending_replace_checks:
             ans = replace_types.get(span)
-            if ans is not None and ans.reaches_method_owner(
-                frozenset((record_symbol,)),
-                file_path=file_path,
-                line=call.lineno,
-                method_name="__replace__",
-            ):
-                raise NeedsInput(
-                    f"{file_path}:{call.lineno} calls `dataclasses.replace` on predicate field(s) of `{record_target.qualname}`",
-                    NeededInput.PROOF,
-                )
-
+            if ans is not None and ans.reaches_method_owner(frozenset((record_symbol,)), file_path=file_path, line=call.lineno, method_name='__replace__'):
+                raise NeedsInput(f'{file_path}:{call.lineno} calls `dataclasses.replace` on predicate field(s) of `{record_target.qualname}`', NeededInput.PROOF)
     if not raw_ctors:
-        raise NeedsInput(
-            f"`{record_target.qualname}` has no scanned construction sites; cannot prove construction is closed",
-            NeededInput.PROOF,
-        )
-
-    # Batch type-checker queries for any parameter compared with None in the predicate.
+        raise NeedsInput(f'`{record_target.qualname}` has no scanned construction sites; cannot prove construction is closed', NeededInput.PROOF)
     none_params = _collect_none_check_param_names(rewritten_pred)
     pending_spans: list[ReceiverSpan] = []
     for file_path, _call, bound in raw_ctors:
         for param_name in none_params:
             arg = bound.get(param_name)
-            if (
-                arg is None
-                or _is_none_const(arg)
-                or isinstance(arg, _PROVABLY_NON_NONE_LITERAL_NODES)
-            ):
+            if arg is None or _is_none_const(arg) or isinstance(arg, _PROVABLY_NON_NONE_LITERAL_NODES):
                 continue
             pending_spans.append(ReceiverSpan.of(file_path, arg))
-    inferred_types = (
-        snapshot.type_checker.receiver_types(tuple(dict.fromkeys(pending_spans)))
-        if pending_spans
-        else {}
-    )
-
+    inferred_types = snapshot.type_checker.receiver_types(tuple(dict.fromkeys(pending_spans))) if pending_spans else {}
     rewrites: list[_CtorRewrite] = []
     for file_path, call, bound in raw_ctors:
-        static_res = _eval_predicate_statically(
-            rewritten_pred, bound, file_path, inferred_types
-        )
+        static_res = _eval_predicate_statically(rewritten_pred, bound, file_path, inferred_types)
         if static_res is False:
             rewrites.append(_KeepBaseCtor())
         elif static_res is True:
@@ -929,75 +814,25 @@ class _ConstantFalseAncestorDecl(_AncestorMemberDecl):
     def symbols_to_check(self, record_symbol: str) -> tuple[str, ...]:
         return (record_symbol, self.symbol)
 
-    def apply_delete(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        ancestor_methods: tuple[tuple[str, str], ...],
-        geometry,
-        add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[str, str], ...]:
+    def apply_delete(self, snapshot: CodemodSourceSnapshot, ancestor_methods: tuple[tuple[str, str], ...], geometry, add_span, dropped_by_file: dict[str, list[ast.AST]]) -> tuple[tuple[str, str], ...]:
         if ancestor_methods:
-            a_ls, a_end, a_indent = _statement_full_line_span(
-                geometry(self.target.file_path), self.stmt
-            )
-            add_span(
-                self.target.file_path,
-                a_ls,
-                a_end,
-                _indent_methods([r for _n, r in ancestor_methods], a_indent),
-            )
+            a_ls, a_end, a_indent = _statement_full_line_span(geometry(self.target.file_path), self.stmt)
+            add_span(self.target.file_path, a_ls, a_end, _indent_methods([r for _n, r in ancestor_methods], a_indent))
             dropped_by_file.setdefault(self.target.file_path, []).append(self.stmt)
             return ()
-        deletion = StatementDeletionSource(
-            source=snapshot.sources_by_file_path[self.target.file_path],
-            node=self.target.node,
-            file_path=self.target.file_path,
-        )
-        for span_repl in deletion.replacements_for_statements((self.stmt,)):
-            add_span(
-                self.target.file_path,
-                span_repl.start_offset,
-                span_repl.end_offset,
-                span_repl.replacement_source,
-            )
+        for span_repl in StatementDeletionSource(source=snapshot.sources_by_file_path[self.target.file_path], node=self.target.node, file_path=self.target.file_path).replacements_for_statements((self.stmt,)):
+            add_span(self.target.file_path, span_repl.start_offset, span_repl.end_offset, span_repl.replacement_source)
         dropped_by_file.setdefault(self.target.file_path, []).append(self.stmt)
         return ()
 
-    def apply_constantize_on_record(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        record_target: ResolvedClassTarget,
-        member_stmt: ast.FunctionDef,
-        record_methods: tuple[tuple[str, str], ...],
-        geometry,
-        add_span,
-        dropped_by_file: dict[str, list[ast.AST]],
-    ) -> tuple[tuple[str, str], ...]:
+    def apply_constantize_on_record(self, snapshot: CodemodSourceSnapshot, record_target: ResolvedClassTarget, member_stmt: ast.FunctionDef, record_methods: tuple[tuple[str, str], ...], geometry, add_span, dropped_by_file: dict[str, list[ast.AST]]) -> tuple[tuple[str, str], ...]:
         if record_methods:
-            line_start, end, indent = _statement_full_line_span(
-                geometry(record_target.file_path), member_stmt
-            )
-            add_span(
-                record_target.file_path,
-                line_start,
-                end,
-                _indent_methods([r for _n, r in record_methods], indent),
-            )
+            line_start, end, indent = _statement_full_line_span(geometry(record_target.file_path), member_stmt)
+            add_span(record_target.file_path, line_start, end, _indent_methods([r for _n, r in record_methods], indent))
             dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
             return ()
-        deletion = StatementDeletionSource(
-            source=snapshot.sources_by_file_path[record_target.file_path],
-            node=record_target.node,
-            file_path=record_target.file_path,
-        )
-        for span_repl in deletion.replacements_for_statements((member_stmt,)):
-            add_span(
-                record_target.file_path,
-                span_repl.start_offset,
-                span_repl.end_offset,
-                span_repl.replacement_source,
-            )
+        for span_repl in StatementDeletionSource(source=snapshot.sources_by_file_path[record_target.file_path], node=record_target.node, file_path=record_target.file_path).replacements_for_statements((member_stmt,)):
+            add_span(record_target.file_path, span_repl.start_offset, span_repl.end_offset, span_repl.replacement_source)
         dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
         return ()
 
@@ -1010,8 +845,7 @@ def _apply_delete_own_state_member(snapshot: CodemodSourceSnapshot, record_targe
         dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
         rem_record = ()
     else:
-        deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[record_target.file_path], node=record_target.node, file_path=record_target.file_path)
-        for span_repl in deletion.replacements_for_statements((member_stmt,)):
+        for span_repl in StatementDeletionSource(source=snapshot.sources_by_file_path[record_target.file_path], node=record_target.node, file_path=record_target.file_path).replacements_for_statements((member_stmt,)):
             add_span(record_target.file_path, span_repl.start_offset, span_repl.end_offset, span_repl.replacement_source)
         dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
     return (rem_record, ancestor_decl.apply_delete(snapshot, tuple(ancestor_methods_to_append), geometry, add_span, dropped_by_file))
@@ -1113,12 +947,10 @@ class _OwnStateConsumerProof(AnswerBranchPushProofABC):
         source_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         parsed_source = snapshot.parsed_module_for_source_path(self.source_path)
         if self.in_place_base_method:
-            header_text = _method_header_text(self.function, source_geom)
-            return ((), (_render_in_place_override(header_text, self.true_body),), ())
+            return ((), (_render_in_place_override(_method_header_text(self.function, source_geom), self.true_body),), ())
         site = self.branch_site.dispatch
         param_names = tuple((arg.param_name for arg in self.captured_args))
-        destinations = (base_owner_target,) if base_owner_target.file_path == record_target.file_path else (base_owner_target, record_target)
-        resolved_anns = ResolvedMethodAnnotations.for_push(snapshot, parsed_source, self.test_line, self.enclosure, self.function, self.outer_receiver_aliases, self.captured_args, destinations, propagates_function_return_type=site.propagates_function_return_type, is_void_method=site.is_void_method, constant_bool_return=site.returns_constant_bool, rationale=rationale)
+        resolved_anns = ResolvedMethodAnnotations.for_push(snapshot, parsed_source, self.test_line, self.enclosure, self.function, self.outer_receiver_aliases, self.captured_args, (base_owner_target,) if base_owner_target.file_path == record_target.file_path else (base_owner_target, record_target), propagates_function_return_type=site.propagates_function_return_type, is_void_method=site.is_void_method, constant_bool_return=site.returns_constant_bool, rationale=rationale)
         base_method = _render_method(site.kind, self.method_name, param_names, self.false_body, is_async=self.is_async, docstring=self.docstring, param_annotations=resolved_anns.param_map, return_annotation=resolved_anns.return_annotation)
         subtype_method = _render_method(site.kind, self.method_name, param_names, self.true_body, is_async=self.is_async, param_annotations=resolved_anns.param_map, return_annotation=resolved_anns.return_annotation)
         base_methods: list[tuple[str, str]] = [(self.method_name, base_method)]
@@ -1214,8 +1046,7 @@ def _prove_consumer(snapshot: CodemodSourceSnapshot, consumer: PushForeignAbsenc
         raise NeedsInput(f'branch subject `{ast.unparse(site.subject)}` at {source_path}:{consumer.test_line} is not safely rewritable', NeededInput.SOURCE_CHANGE)
     positional = (*function.args.posonlyargs, *function.args.args)
     first_param = positional[0].arg if positional else None
-    enclosure_symbol = enclosure.class_receiver_symbol(snapshot)
-    in_place = enclosure_symbol == record_symbol and base_owner_symbol == record_symbol and isinstance(site.subject, ast.Name) and (site.subject.id == first_param) and site.is_whole_function and (method_name == function.name)
+    in_place = enclosure.class_receiver_symbol(snapshot) == record_symbol and base_owner_symbol == record_symbol and isinstance(site.subject, ast.Name) and (site.subject.id == first_param) and site.is_whole_function and (method_name == function.name)
     if not in_place and site.checks_local_store_escapes:
         replaced_nodes = site.replaced_ast_nodes()
         if replaced_nodes:
@@ -1322,8 +1153,7 @@ class OwnStateBranchAnswerProof:
             case _:
                 raise NeedsInput(f'`{record_target.qualname}.{member_name}` is not a single pure boolean return expression', NeededInput.PROOF)
         is_property = bindings.decorated_by(member_stmt, PROPERTY_DECORATORS)
-        init_field_names = frozenset((spec.name for spec in fields))
-        rewritten_pred = _rewrite_predicate_to_params(pred_expr, init_field_names, record_target.qualname, member_name)
+        rewritten_pred = _rewrite_predicate_to_params(pred_expr, frozenset((spec.name for spec in fields)), record_target.qualname, member_name)
         ancestor_decl = _resolve_constant_false_ancestor(snapshot, record_symbol, member_name)
         base_owner_symbol = ancestor_decl.owner_symbol(record_symbol)
         base_owner_target = ancestor_decl.owner_target(record_target)
@@ -1387,26 +1217,14 @@ class OwnStateBranchAnswerProof:
         pred_src = ast.unparse(self.rewritten_predicate)
         return f"@classmethod\ndef {self.factory_name}({sig}) -> {ret_type}:\n{('\n'.join(prelude_lines) + '\n' if prelude_lines else '')}    return (\n        {self.subtype_name}({fwd})\n        if {pred_src}\n        else cls({fwd})\n    )"
 
-    def _render_subtype_class(
-        self,
-        record_source: str,
-        subtype_methods: Sequence[str],
-    ) -> str:
-        geom = SourceTextGeometry(record_source)
-        dec_start, dec_end = geom.required_node_offsets(self.record_decorator)
-        decorator_src = f"@{record_source[dec_start:dec_end]}"
-        lines = [
-            "",
-            "",
-            decorator_src,
-            f"class {self.subtype_name}({self.record_target.qualname}):",
-            f'    """{self.subtype_docstring}"""',
-        ]
+    def _render_subtype_class(self, record_source: str, subtype_methods: Sequence[str]) -> str:
+        dec_start, dec_end = SourceTextGeometry(record_source).required_node_offsets(self.record_decorator)
+        lines = ['', '', f'@{record_source[dec_start:dec_end]}', f'class {self.subtype_name}({self.record_target.qualname}):', f'    """{self.subtype_docstring}"""']
         for rendered in subtype_methods:
-            lines.append("")
+            lines.append('')
             for line in rendered.splitlines():
-                lines.append(f"    {line}" if line else "")
-        return "\n".join(lines) + "\n"
+                lines.append(f'    {line}' if line else '')
+        return '\n'.join(lines) + '\n'
 
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometries: dict[str, SourceTextGeometry] = {}
@@ -1421,16 +1239,14 @@ class OwnStateBranchAnswerProof:
         base_methods_to_append: list[tuple[str, str]] = []
         subtype_methods: list[str] = []
         for consumer in self.consumers:
-            c_geom = geometry(consumer.source_path)
-            start, end, replacement = consumer.consumer_replacement(c_geom)
+            start, end, replacement = consumer.consumer_replacement(geometry(consumer.source_path))
             add_span(consumer.source_path, start, end, replacement)
             base_rendered, sub_rendered, imports = consumer.render_methods_and_imports(snapshot, self.base_owner_target, self.record_target, rationale)
             base_methods_to_append.extend(base_rendered)
             subtype_methods.extend(sub_rendered)
             extra_edits.extend(imports)
         if not self.delete_member:
-            const_override = f'@property\ndef {self.member_name}(self) -> bool:\n    return True' if self.is_property else f'def {self.member_name}(self) -> bool:\n    return True'
-            subtype_methods.insert(0, const_override)
+            subtype_methods.insert(0, f'@property\ndef {self.member_name}(self) -> bool:\n    return True' if self.is_property else f'def {self.member_name}(self) -> bool:\n    return True')
         import_graph = snapshot.module_import_graph
         imported_subtype_files: set[str] = set()
         for rw in self.ctor_rewrites:

@@ -59,13 +59,7 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
         for cls_index, node in index.indexed_nodes_of_type(ast.ClassDef):
-            if not node.name.endswith('Mixin'):
-                continue
-            if node.keywords:
-                continue
-            if [base for base in base_names(node) if base not in _NEUTRAL_BASES]:
-                continue
-            if any(FunctionDefinition.within(node.body)):
+            if not node.name.endswith('Mixin') or node.keywords or [base for base in base_names(node) if base not in _NEUTRAL_BASES] or any(FunctionDefinition.within(node.body)):
                 continue
             _body_probe_has_assign, _body_probe_instance_fields = _mixin_body_summary_probe(node.body)
             if _body_probe_has_assign or len(_body_probe_instance_fields) != 1:

@@ -192,8 +192,7 @@ class _Closure:
         outside = own.nonlocal_names - enclosing_locals
         if outside:
             raise NeedsInput(f'{where}:{node.lineno} closure `{node.name}` rebinds {sorted(outside)} of a scope above the method', NeededInput.SOURCE_CHANGE)
-        header = _CapturedReferences.under(_expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)), enclosing_locals)
-        for reference in header.found:
+        for reference in _CapturedReferences.under(_expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)), enclosing_locals).found:
             raise NeedsInput(f"{where}:{reference.name.lineno} closure `{node.name}`'s decorator or default reads the local `{reference.name.id}`, which a method's header cannot see", NeededInput.SOURCE_CHANGE)
         references = _CapturedReferences.under(node.body, frozenset(enclosing_locals - own.local_names - own.global_names | own.nonlocal_names | _CLASS_CELL_NAMES))
         for line, name in references.unwritable:
@@ -360,25 +359,13 @@ class _Carve:
             yield start, end, f"{self.owner_variable}.{self.member(reference.name.id)}"
 
     def _declaration(self, geometry: SourceTextGeometry) -> tuple[int, int, str]:
-        top = self.enclosure.top(self.enclosing)
-        first_line = statement_start_line(top)
-        start = sum(len(line) for line in self.source.splitlines(keepends=True)[: first_line - 1])
-        assignments = "".join(
-            f"{_INDENT * 2}self.{self.member(name)} = {self.member(name)}\n"
-            for name in self.fields
-        )
-        parameters = ["self", "*", *(self._annotated(name) for name in self.fields)]
-        signature = _bracketed(_INDENT, "def __init__(", parameters, ") -> None:")
-        initializer = f"{signature}{assignments}" if self.fields else ""
-        methods = "\n".join(self._method(geometry, closure) for closure in self.closures)
-        return (
-            start,
-            start,
-            f"class {self.owner}:\n"
-            f'{_INDENT}"""The closures of `{self.enclosure.qualname(self.enclosing)}`: what they read and '
-            'rebind of it, as attributes."""\n\n'
-            f"{initializer}\n{methods}\n\n",
-        )
+        first_line = statement_start_line(self.enclosure.top(self.enclosing))
+        start = sum((len(line) for line in self.source.splitlines(keepends=True)[:first_line - 1]))
+        assignments = ''.join((f'{_INDENT * 2}self.{self.member(name)} = {self.member(name)}\n' for name in self.fields))
+        signature = _bracketed(_INDENT, 'def __init__(', ['self', '*', *(self._annotated(name) for name in self.fields)], ') -> None:')
+        initializer = f'{signature}{assignments}' if self.fields else ''
+        methods = '\n'.join((self._method(geometry, closure) for closure in self.closures))
+        return (start, start, f'class {self.owner}:\n{_INDENT}"""The closures of `{self.enclosure.qualname(self.enclosing)}`: what they read and rebind of it, as attributes."""\n\n{initializer}\n{methods}\n\n')
 
     def _annotated(self, name: str) -> str:
         attribute = self.member(name)
@@ -397,22 +384,20 @@ class _Carve:
         local: list[tuple[int, int, str]] = []
         for name in closure.references:
             name_start, name_end = geometry.required_node_offsets(name)
-            local.append((name_start - start, name_end - start, f"self.{self.member(name.id)}"))
+            local.append((name_start - start, name_end - start, f'self.{self.member(name.id)}'))
         for statement in _own_nonlocals(node):
             statement_start, statement_end = geometry.required_node_offsets(statement)
-            local.append(
-                (_line_start(self.source, statement_start) - start, _line_end(self.source, statement_end) - start, "")
-            )
-        header = re.search(rf"def\s+{re.escape(node.name)}\s*\(", self.source[start:end])
+            local.append((_line_start(self.source, statement_start) - start, (self.source.find('\n', statement_end) + 1 or len(self.source)) - start, ''))
+        header = re.search(f'def\\s+{re.escape(node.name)}\\s*\\(', self.source[start:end])
         if header is None:
             raise NeedsInput(f"{self.where}:{node.lineno} cannot locate `{node.name}`'s parameter list", NeededInput.SOURCE_CHANGE)
-        local.append((header.end(), header.end(), "self, " if _parameter_names(node) else "self"))
+        local.append((header.end(), header.end(), 'self, ' if _parameter_names(node) else 'self'))
         name_start = header.start() + header.group(0).index(node.name)
         local.append((name_start, name_start + len(node.name), self.member(node.name)))
         text = self.source[start:end]
         for local_start, local_end, replacement in sorted(local, key=lambda item: item[0], reverse=True):
             text = text[:local_start] + replacement + text[local_end:]
-        return _reindented(text, node.col_offset, f"{self.where}:{node.lineno}")
+        return _reindented(text, node.col_offset, f'{self.where}:{node.lineno}')
 
 
 def _bracketed(indent: str, opening: str, items: list[str], closing: str) -> str:
@@ -425,10 +410,6 @@ def _line_start(source: str, offset: int) -> int:
     return source.rfind("\n", 0, offset) + 1
 
 
-def _line_end(source: str, offset: int) -> int:
-    """The offset just past the end of the line holding `offset`, its newline included."""
-
-    return source.find("\n", offset) + 1 or len(source)
 
 
 def _reindented(text: str, column: int, where: str) -> str:

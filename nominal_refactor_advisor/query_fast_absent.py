@@ -196,17 +196,14 @@ def _extract_relevant_imports(raw: bytes, active_filter: _ImportFilter, context:
     effective_filter = active_filter.with_base_identifiers(_extract_class_base_identifiers(raw))
     results: list[tuple[str, _ImportFilter]] = []
     for match in _FROM_IMPORT_RE.finditer(raw):
-        raw_mod = match.group(1).decode('ascii', errors='ignore')
-        resolved = context.resolve(raw_mod)
+        resolved = context.resolve(match.group(1).decode('ascii', errors='ignore'))
         if not resolved:
             continue
-        names_blob = match.group(2).decode('ascii', errors='ignore')
-        matched, next_filter = effective_filter.match_from_import(names_blob)
+        matched, next_filter = effective_filter.match_from_import(match.group(2).decode('ascii', errors='ignore'))
         if matched:
             results.append((resolved, next_filter))
     for match in _PLAIN_IMPORT_RE.finditer(raw):
-        clause = match.group(1).decode('ascii', errors='ignore')
-        for part in clause.split(','):
+        for part in match.group(1).decode('ascii', errors='ignore').split(','):
             tokens = part.strip().split()
             if not tokens:
                 continue
@@ -280,11 +277,7 @@ class FastAbsentScope:
         results = [QueryResult.not_found(subject_kind, target, self.resolved_root, suggestions=_suggest_close_names(target, candidates, limit=8)) for target in targets]
         return results[0] if len(results) == 1 else QueryResult.from_batch(self.resolved_root, targets, results)
 
-    def external_modules_may_contain(
-        self,
-        seed_modules: Sequence[tuple[str, _ImportFilter]],
-        needles: tuple[tuple[str, bytes], ...],
-    ) -> bool:
+    def external_modules_may_contain(self, seed_modules: Sequence[tuple[str, _ImportFilter]], needles: tuple[tuple[str, bytes], ...]) -> bool:
         if not seed_modules:
             return False
         queue: deque[tuple[str, _ImportFilter]] = deque(seed_modules)
@@ -312,11 +305,7 @@ class FastAbsentScope:
                     return True
                 if _contains_any_token(ext_raw, needles):
                     return True
-                context = _ImportResolutionContext(
-                    module_name=mod_name,
-                    is_package_init=resolved_src.name == "__init__.py",
-                )
-                queue.extend(_extract_relevant_imports(ext_raw, active_filter, context))
+                queue.extend(_extract_relevant_imports(ext_raw, active_filter, _ImportResolutionContext(module_name=mod_name, is_package_init=resolved_src.name == '__init__.py')))
         return False
 
 

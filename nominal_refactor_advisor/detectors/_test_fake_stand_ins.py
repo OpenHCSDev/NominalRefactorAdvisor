@@ -250,23 +250,14 @@ _KW_ONLY_ANNOTATIONS = frozenset(
 )
 
 
-def _is_field_keyword_true(value: ast.expr | None, keyword_name: str) -> bool:
-    return False if not isinstance(value, ast.Call) else any((kw.arg == keyword_name and isinstance(kw.value, ast.Constant) and (kw.value.value is True) for kw in value.keywords))
 
 
-def _is_field_init_false(value: ast.expr | None) -> bool:
-    return False if not isinstance(value, ast.Call) else any((kw.arg == 'init' and isinstance(kw.value, ast.Constant) and (kw.value.value is False) for kw in value.keywords))
 
 
 def _is_field_defaulted(value: ast.expr) -> bool:
-    if isinstance(value, ast.Call) and isinstance(value.func, (ast.Name, ast.Attribute)):
-        if (value.func.id if isinstance(value.func, ast.Name) else value.func.attr) == 'field':
-            return any((kw.arg in {'default', 'default_factory'} for kw in value.keywords))
-    return True
+    return any((kw.arg in {'default', 'default_factory'} for kw in value.keywords)) if isinstance(value, ast.Call) and isinstance(value.func, (ast.Name, ast.Attribute)) and ((value.func.id if isinstance(value.func, ast.Name) else value.func.attr) == 'field') else True
 
 
-def _class_is_kw_only_dataclass(node: ast.ClassDef) -> bool:
-    return any((isinstance(decorator, ast.Call) and any((kw.arg == 'kw_only' and isinstance(kw.value, ast.Constant) and (kw.value.value is True) for kw in decorator.keywords)) for decorator in node.decorator_list))
 
 
 def _class_calls_inherited_init(node: ast.ClassDef) -> bool:
@@ -815,21 +806,20 @@ class _TestModuleFakeFlow:
             ancestor_node = self.scope.class_node(ancestor)
             if ancestor_node is None:
                 continue
-            kw_only_section = _class_is_kw_only_dataclass(ancestor_node)
+            kw_only_section = any((isinstance(decorator, ast.Call) and any((kw.arg == 'kw_only' and isinstance(kw.value, ast.Constant) and (kw.value.value is True) for kw in decorator.keywords)) for decorator in ancestor_node.decorator_list))
             for stmt in ancestor_node.body:
                 if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
                     continue
-                ann_head = stmt.annotation.value if isinstance(stmt.annotation, ast.Subscript) else stmt.annotation
-                ann_qname = ancestor_names.qualified(ann_head)
+                ann_qname = ancestor_names.qualified(stmt.annotation.value if isinstance(stmt.annotation, ast.Subscript) else stmt.annotation)
                 if ann_qname in _CLASSVAR_ANNOTATIONS:
                     continue
                 if ann_qname in _KW_ONLY_ANNOTATIONS:
                     kw_only_section = True
                     continue
-                if _is_field_init_false(stmt.value):
+                if False if not isinstance(stmt.value, ast.Call) else any((kw.arg == 'init' and isinstance(kw.value, ast.Constant) and (kw.value.value is False) for kw in stmt.value.keywords)):
                     ordered_fields.pop(stmt.target.id, None)
                     continue
-                field_kw_only = kw_only_section or _is_field_keyword_true(stmt.value, 'kw_only')
+                field_kw_only = kw_only_section or (False if not isinstance(stmt.value, ast.Call) else any((kw.arg == 'kw_only' and isinstance(kw.value, ast.Constant) and (kw.value.value is True) for kw in stmt.value.keywords)))
                 field_defaulted = any((_is_field_defaulted(value) for value in optional_values(stmt)))
                 arg_node = ast.arg(arg=stmt.target.id, annotation=stmt.annotation)
                 ordered_fields[stmt.target.id] = (arg_node, field_kw_only, field_defaulted, ancestor_module)
@@ -876,21 +866,11 @@ class _TestModuleFakeFlow:
             return
         for parameter, value in self.bound_arguments(call, callee):
             fakes = self.carried(value)
-            if not fakes:
+            if not fakes or (parameter is not None and self.declares_callable(callee, parameter)):
                 continue
-            if parameter is not None and self.declares_callable(callee, parameter):
-                continue
-            role = (
-                f"passed as self to `{callee.name}`"
-                if parameter is not None and parameter == callee.receiver_parameter
-                else f"passed as `{parameter}` to `{callee.name}`"
-                if parameter is not None
-                else f"passed to `{callee.name}`"
-            )
+            role = f'passed as self to `{callee.name}`' if parameter is not None and parameter == callee.receiver_parameter else f'passed as `{parameter}` to `{callee.name}`' if parameter is not None else f'passed to `{callee.name}`'
             for fake in fakes:
-                if parameter is not None and self.satisfies_declared_contract(
-                    fake, value, callee, parameter
-                ):
+                if parameter is not None and self.satisfies_declared_contract(fake, value, callee, parameter):
                     continue
                 self.uses[fake].append(FakeUse(call.lineno, role))
 
@@ -958,15 +938,9 @@ class _TestModuleFakeFlow:
         declaration = self.local_class(reference)
         return frozenset() if declaration is None else self._local_class_bases(declaration, visiting)
 
-    def _local_class_bases(
-        self,
-        declaration: ast.ClassDef,
-        visiting: frozenset[str],
-    ) -> frozenset[str]:
-        marker = f"<local>:{declaration.lineno}:{declaration.name}"
-        if marker in visiting or self._local_class_skips_production_initializer(
-            declaration
-        ):
+    def _local_class_bases(self, declaration: ast.ClassDef, visiting: frozenset[str]) -> frozenset[str]:
+        marker = f'<local>:{declaration.lineno}:{declaration.name}'
+        if marker in visiting or self._local_class_skips_production_initializer(declaration):
             return frozenset()
         seen = visiting | {marker}
         bases: set[str] = set()
@@ -977,9 +951,8 @@ class _TestModuleFakeFlow:
             nested_symbol = self.class_symbol(base)
             if nested_symbol is not None:
                 nested_bases = self.inherited_qualified_bases(base, seen)
-                if not nested_bases and not self.scope.declares(nested_symbol):
-                    if self._symbol_skips_production_initializer(nested_symbol):
-                        return frozenset()
+                if not nested_bases and (not self.scope.declares(nested_symbol)) and self._symbol_skips_production_initializer(nested_symbol):
+                    return frozenset()
                 bases.update(nested_bases)
                 continue
             nested_local = self.local_class(base)
@@ -1021,7 +994,6 @@ class _TestModuleFakeFlow:
     @cached_property
     def contract_inheritance_matches(self) -> dict[tuple[int, str], ContractInheritanceMatch]:
         """Map `(fake_call_line, lexical_symbol)` to a provable stateless-ABC inheritance match."""
-
         index = self.module.syntax_index
         candidates_by_fake: dict[ast.Call, set[str]] = defaultdict(set)
         blocked_fakes: set[ast.Call] = set()
@@ -1033,20 +1005,12 @@ class _TestModuleFakeFlow:
                 continue
             for parameter, value in self.bound_arguments(node, callee):
                 fakes = self.carried(value)
-                if not fakes:
-                    continue
-                if parameter is not None and self.declares_callable(callee, parameter):
+                if not fakes or (parameter is not None and self.declares_callable(callee, parameter)):
                     continue
                 for fake in fakes:
-                    if parameter is not None and self.satisfies_declared_contract(
-                        fake, value, callee, parameter
-                    ):
+                    if parameter is not None and self.satisfies_declared_contract(fake, value, callee, parameter):
                         continue
-                    if (
-                        parameter is None
-                        or self.references.imported_name_for_node(fake.func)
-                        in FakeConstructor.member_names()
-                    ):
+                    if parameter is None or self.references.imported_name_for_node(fake.func) in FakeConstructor.member_names():
                         blocked_fakes.add(fake)
                         continue
                     annotation = callee.annotation_for(parameter)
@@ -1054,17 +1018,13 @@ class _TestModuleFakeFlow:
                         blocked_fakes.add(fake)
                         continue
                     try:
-                        annotation_expr = ast.parse(annotation, mode="eval").body
+                        annotation_expr = ast.parse(annotation, mode='eval').body
                     except SyntaxError:
                         blocked_fakes.add(fake)
                         continue
                     in_container = not self._is_direct_fake_argument(fake, value)
-                    expected = CallableAnnotation(
-                        callee.owner_for(parameter).fact(QualifiedNames)
-                    ).declared_nominal_types(annotation_expr, allow_containers=in_container)
-                    abcs = tuple(
-                        sym for sym in expected if self._is_stateless_production_abc(sym)
-                    )
+                    expected = CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).declared_nominal_types(annotation_expr, allow_containers=in_container)
+                    abcs = tuple((sym for sym in expected if self._is_stateless_production_abc(sym)))
                     if len(abcs) != 1:
                         blocked_fakes.add(fake)
                         continue
@@ -1073,28 +1033,16 @@ class _TestModuleFakeFlow:
         for fake, contract_symbols in candidates_by_fake.items():
             if fake in blocked_fakes or len(contract_symbols) != 1:
                 continue
-            (contract_symbol,) = contract_symbols
+            contract_symbol, = contract_symbols
             required = self._abc_required_members(contract_symbol)
             provided = self._declared_class_members(fake.func)
-            if not (required <= provided):
-                continue
-            if not required and not (provided & self._protocol_required_members(contract_symbol)):
+            if not required <= provided or (not required and (not provided & self._protocol_required_members(contract_symbol))):
                 continue
             test_symbol = self.class_symbol(fake.func)
             if test_symbol is not None:
                 test_record = self.scope.index.classes_by_symbol.get(test_symbol)
-                test_node = (
-                    self.scope.class_node(test_record)
-                    if test_record is not None
-                    else None
-                )
-                if (
-                    test_record is None
-                    or test_node is None
-                    or test_record.module_name in self.scope.modules_by_name
-                    or test_node.bases
-                    or test_node.keywords
-                ):
+                test_node = self.scope.class_node(test_record) if test_record is not None else None
+                if test_record is None or test_node is None or test_record.module_name in self.scope.modules_by_name or test_node.bases or test_node.keywords:
                     continue
                 test_file_path = test_record.file_path
                 test_line = test_record.line
@@ -1111,14 +1059,7 @@ class _TestModuleFakeFlow:
             if node_index is None:
                 continue
             site_key = (fake.lineno, index.lexical_symbol(node_index))
-            matches[site_key] = ContractInheritanceMatch(
-                test_class_file_path=test_file_path,
-                test_class_line=test_line,
-                test_class_name=test_name,
-                contract_symbol=contract_symbol,
-                contract_file_path=contract_record.file_path,
-                contract_name=contract_record.simple_name,
-            )
+            matches[site_key] = ContractInheritanceMatch(test_class_file_path=test_file_path, test_class_line=test_line, test_class_name=test_name, contract_symbol=contract_symbol, contract_file_path=contract_record.file_path, contract_name=contract_record.simple_name)
         return matches
 
     def satisfies_declared_contract(self, fake: ast.Call, value: ast.expr, callee: _ProductionCallee, parameter: str) -> bool:
@@ -1278,8 +1219,7 @@ class _TestModuleFakeFlow:
         keywords = {keyword.arg for keyword in call.keywords}
         if call.args or not keywords <= _CALLBACK_MOCK_KEYWORDS:
             return False
-        keys = self.names_bound_to(call)
-        reads = tuple(self.attribute_reads(keys))
+        reads = tuple(self.attribute_reads(self.names_bound_to(call)))
         return False if any((name not in _RECORDING_MOCK_INTERFACE for name in reads)) else bool(keywords or reads)
 
     def names_bound_to(self, call: ast.Call) -> frozenset[tuple[int, str]]:
@@ -1375,11 +1315,8 @@ class CallableAnnotation:
             for member in members
         )
 
-    def declared_nominal_types(
-        self, annotation: ast.expr, *, allow_containers: bool = False
-    ) -> frozenset[str]:
+    def declared_nominal_types(self, annotation: ast.expr, *, allow_containers: bool=False) -> frozenset[str]:
         """Qualified nominal type names admitted by `annotation` (excluding `object` and `Any`)."""
-
         types: set[str] = set()
         for member in self.members(annotation):
             if member is None:
@@ -1390,23 +1327,11 @@ class CallableAnnotation:
                     if head_name and head_name not in _NON_NOMINAL_TYPE_NAMES:
                         types.add(head_name)
                     if allow_containers and head_name in _SEQUENCE_CONTAINER_ANNOTATIONS:
-                        items = inner.elts if isinstance(inner, ast.Tuple) else (inner,)
-                        for item in items:
-                            if not (
-                                isinstance(item, ast.Constant) and item.value is Ellipsis
-                            ):
-                                types.update(
-                                    self.declared_nominal_types(
-                                        item, allow_containers=True
-                                    )
-                                )
-                    elif allow_containers and head_name in _MAPPING_CONTAINER_ANNOTATIONS:
-                        if isinstance(inner, ast.Tuple) and len(inner.elts) == 2:
-                            types.update(
-                                self.declared_nominal_types(
-                                    inner.elts[1], allow_containers=True
-                                )
-                            )
+                        for item in inner.elts if isinstance(inner, ast.Tuple) else (inner,):
+                            if not (isinstance(item, ast.Constant) and item.value is Ellipsis):
+                                types.update(self.declared_nominal_types(item, allow_containers=True))
+                    elif allow_containers and head_name in _MAPPING_CONTAINER_ANNOTATIONS and isinstance(inner, ast.Tuple) and (len(inner.elts) == 2):
+                        types.update(self.declared_nominal_types(inner.elts[1], allow_containers=True))
                 case _:
                     qualified = self.names.qualified(member)
                     if qualified and qualified not in _NON_NOMINAL_TYPE_NAMES:
@@ -1416,17 +1341,14 @@ class CallableAnnotation:
     def members(self, annotation: ast.expr) -> Iterator[ast.expr | None]:
         match annotation:
             case ast.Constant(value=str() as text):
-                yield from self.members(ast.parse(text, mode="eval").body)
+                yield from self.members(ast.parse(text, mode='eval').body)
             case ast.Constant(value=None):
                 yield None
             case ast.BinOp(left=left, op=ast.BitOr(), right=right):
                 yield from self.members(left)
                 yield from self.members(right)
-            case ast.Subscript(value=head, slice=inner) if (
-                form := UnionForm.spelled(self.names.qualified(head))
-            ) is not None:
-                items = inner.elts if isinstance(inner, ast.Tuple) else (inner,)
-                for item in items:
+            case ast.Subscript(value=head, slice=inner) if (form := UnionForm.spelled(self.names.qualified(head))) is not None:
+                for item in inner.elts if isinstance(inner, ast.Tuple) else (inner,):
                     yield from self.members(item)
                 if form.admits_none:
                     yield None
@@ -1508,9 +1430,7 @@ class FakeStandInDetector(
         test_sites = tuple((site for site in all_sites if site.is_test))
         if not test_sites:
             return ()
-        class_index = typing.cast(CompactClassFamilyIndex, context or CompactClassFamilyIndex.from_projection_groups(projections_by_family))
-        import_aliases_by_module_name: dict[str, dict[str, str]] = {projection.module_name: dict(projection.import_aliases) for projection in CompactModuleClassProjectionFamily.modules_in(projections_by_family)}
-        scope, module_loader = _ProductionScope.from_compact_index(class_index, all_sites, import_aliases_by_module_name)
+        scope, module_loader = _ProductionScope.from_compact_index(typing.cast(CompactClassFamilyIndex, context or CompactClassFamilyIndex.from_projection_groups(projections_by_family)), all_sites, {projection.module_name: dict(projection.import_aliases) for projection in CompactModuleClassProjectionFamily.modules_in(projections_by_family)})
         candidates: list[FakeStandInCandidate] = []
         try:
             for site in test_sites:
@@ -1530,83 +1450,25 @@ class FakeStandInDetector(
     def _finding_for_candidate(self, candidate: FakeStandInCandidate) -> RefactorFinding:
         return self.build_finding(f"`{candidate.fake}` in `{candidate.symbol}` stands in for a production object: {candidate.uses[0].role}{(f' (+{len(candidate.uses) - 1} more site(s))' if len(candidate.uses) > 1 else '')}; build the production object instead.", (SourceLocation(candidate.file_path, candidate.line, candidate.symbol), *(SourceLocation(candidate.file_path, use.line, use.role) for use in candidate.uses[:5])))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation(
-                "fake stand-in synthesis requires a source selector context",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('fake stand-in synthesis requires a source selector context', (NeededInput.PROOF,))
         evidence = finding.primary_evidence
         if evidence is None:
-            return self.rejected_evaluation(
-                "fake stand-in finding has no primary source evidence",
-                (NeededInput.PROOF,),
-            )
-        scope = context.retained_operation_derivation(
-            ("fake_stand_in_scope",),
-            lambda: _ProductionScope.of(
-                ParsedModuleSet.of(
-                    context.parsed_module_for_source_path(path)
-                    for path in sorted(context.source_file_paths)
-                )
-            ),
-        )
-        flow = context.retained_operation_derivation(
-            ("fake_stand_in_flow", evidence.file_path),
-            lambda: _TestModuleFakeFlow(
-                context.parsed_module_for_source_path(evidence.file_path),
-                scope,
-            ),
-        )
-        match = flow.contract_inheritance_matches.get(
-            (evidence.line, evidence.subject_symbol)
-        )
+            return self.rejected_evaluation('fake stand-in finding has no primary source evidence', (NeededInput.PROOF,))
+        scope = context.retained_operation_derivation(('fake_stand_in_scope',), lambda: _ProductionScope.of(ParsedModuleSet.of((context.parsed_module_for_source_path(path) for path in sorted(context.source_file_paths)))))
+        match = context.retained_operation_derivation(('fake_stand_in_flow', evidence.file_path), lambda: _TestModuleFakeFlow(context.parsed_module_for_source_path(evidence.file_path), scope)).contract_inheritance_matches.get((evidence.line, evidence.subject_symbol))
         if match is None:
-            return self.rejected_evaluation(
-                "test stand-in does not satisfy a stateless production ABC contract; "
-                "build the production object or declare a conforming subclass in source",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        target = next(
-            (
-                digest
-                for digest in context.source_index.target_by_id.values()
-                if digest.node_kind is AstTargetNodeKind.CLASS
-                and digest.file_path == match.test_class_file_path
-                and digest.line == match.test_class_line
-                and digest.name == match.test_class_name
-            ),
-            None,
-        )
+            return self.rejected_evaluation('test stand-in does not satisfy a stateless production ABC contract; build the production object or declare a conforming subclass in source', (NeededInput.SOURCE_CHANGE,))
+        target = next((digest for digest in context.source_index.target_by_id.values() if digest.node_kind is AstTargetNodeKind.CLASS and digest.file_path == match.test_class_file_path and (digest.line == match.test_class_line) and (digest.name == match.test_class_name)), None)
         if target is None:
-            return self.rejected_evaluation(
-                f"could not index test class `{match.test_class_name}` at "
-                f"{match.test_class_file_path}:{match.test_class_line}",
-                (NeededInput.PROOF,),
-            )
-        operation = InheritDeclaredContractOperation(
-            target=SourceRewriteTarget(target_id=target.target_id),
-            contract_file_path=match.contract_file_path,
-            contract_name=match.contract_name,
-            rationale="",
-        )
+            return self.rejected_evaluation(f'could not index test class `{match.test_class_name}` at {match.test_class_file_path}:{match.test_class_line}', (NeededInput.PROOF,))
+        operation = InheritDeclaredContractOperation(target=SourceRewriteTarget(target_id=target.target_id), contract_file_path=match.contract_file_path, contract_name=match.contract_name, rationale='')
         try:
             operation.source_edits(context)
         except ValueError as refusal:
             return self.stopped_evaluation(refusal)
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-inherit-declared-contract",
-                reason=(
-                    f"Inherit stateless production contract `{match.contract_name}` "
-                    f"on `{match.test_class_name}`."
-                ),
-            ).with_operation(operation)
-        )
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-inherit-declared-contract', reason=f'Inherit stateless production contract `{match.contract_name}` on `{match.test_class_name}`.').with_operation(operation))
 
 
 __all__ = (

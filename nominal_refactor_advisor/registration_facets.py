@@ -71,67 +71,25 @@ def _compact_predicate_selected_methods(node: ast.ClassDef) -> tuple[tuple[int, 
         if shape is None:
             continue
         match_name, predicate_name, context_name = shape
-        if not SelectionGuardKind.proves_exact_selection({SelectionGuardKind.from_node(candidate.test, match_name) for candidate in _trim_leading_docstring(list(statement.body)) if isinstance(candidate, ast.If)}):
-            continue
-        if not any((isinstance(candidate, ast.Subscript) and isinstance(candidate.value, ast.Name) and (candidate.value.id == match_name) and isinstance(candidate.slice, ast.Constant) and (candidate.slice.value == 0) for candidate in ast.walk(statement))):
+        if not SelectionGuardKind.proves_exact_selection({SelectionGuardKind.from_node(candidate.test, match_name) for candidate in _trim_leading_docstring(list(statement.body)) if isinstance(candidate, ast.If)}) or not any((isinstance(candidate, ast.Subscript) and isinstance(candidate.value, ast.Name) and (candidate.value.id == match_name) and isinstance(candidate.slice, ast.Constant) and (candidate.slice.value == 0) for candidate in ast.walk(statement))):
             continue
         methods.append((statement.lineno, statement.name, predicate_name, context_name))
     return tuple(methods)
 
 
-def _compact_registered_type_match_shape(
-    method: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[str, str, str] | None:
-    parameter_names = {
-        argument.arg
-        for argument in (
-            *method.args.posonlyargs,
-            *method.args.args,
-            *method.args.kwonlyargs,
-        )
-        if argument.arg not in {"self", "cls"}
-    }
+def _compact_registered_type_match_shape(method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str, str] | None:
+    parameter_names = {argument.arg for argument in (*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs) if argument.arg not in {'self', 'cls'}}
     for statement in _trim_leading_docstring(list(method.body)):
-        if not (
-            isinstance(statement, ast.Assign)
-            and len(statement.targets) == 1
-            and isinstance(statement.targets[0], ast.Name)
-            and isinstance(statement.value, ast.ListComp)
-            and len(statement.value.generators) == 1
-        ):
+        if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and isinstance(statement.value, ast.ListComp) and (len(statement.value.generators) == 1)):
             continue
-        match_name = statement.targets[0].id
         comprehension = statement.value
         generator = comprehension.generators[0]
-        if not (
-            not generator.is_async
-            and isinstance(generator.target, ast.Name)
-            and isinstance(comprehension.elt, ast.Name)
-            and comprehension.elt.id == generator.target.id
-            and isinstance(generator.iter, ast.Call)
-            and not generator.iter.args
-            and not generator.iter.keywords
-            and isinstance(generator.iter.func, ast.Attribute)
-            and generator.iter.func.attr == "registered_types"
-            and isinstance(generator.iter.func.value, ast.Name)
-            and generator.iter.func.value.id == "cls"
-            and len(generator.ifs) == 1
-            and isinstance(generator.ifs[0], ast.Call)
-        ):
+        if not (not generator.is_async and isinstance(generator.target, ast.Name) and isinstance(comprehension.elt, ast.Name) and (comprehension.elt.id == generator.target.id) and isinstance(generator.iter, ast.Call) and (not generator.iter.args) and (not generator.iter.keywords) and isinstance(generator.iter.func, ast.Attribute) and (generator.iter.func.attr == 'registered_types') and isinstance(generator.iter.func.value, ast.Name) and (generator.iter.func.value.id == 'cls') and (len(generator.ifs) == 1) and isinstance(generator.ifs[0], ast.Call)):
             continue
         predicate = generator.ifs[0]
-        if not (
-            not predicate.keywords
-            and len(predicate.args) == 1
-            and isinstance(predicate.args[0], ast.Name)
-            and predicate.args[0].id in parameter_names
-            and isinstance(predicate.func, ast.Attribute)
-            and predicate.func.attr
-            and isinstance(predicate.func.value, ast.Name)
-            and predicate.func.value.id == generator.target.id
-        ):
+        if not (not predicate.keywords and len(predicate.args) == 1 and isinstance(predicate.args[0], ast.Name) and (predicate.args[0].id in parameter_names) and isinstance(predicate.func, ast.Attribute) and predicate.func.attr and isinstance(predicate.func.value, ast.Name) and (predicate.func.value.id == generator.target.id)):
             continue
-        return match_name, predicate.func.attr, predicate.args[0].id
+        return (statement.targets[0].id, predicate.func.attr, predicate.args[0].id)
     return None
 
 
@@ -233,56 +191,24 @@ def _compact_class_list_registry_names(node: ast.ClassDef) -> tuple[str, ...]:
     )
 
 
-def _compact_manual_subclass_registration_sites(
-    method: ast.FunctionDef | ast.AsyncFunctionDef,
-    registry_names: tuple[str, ...],
-    *,
-    owner_name: str,
-) -> tuple[CompactManualSubclassRegistrationSite, ...]:
+def _compact_manual_subclass_registration_sites(method: ast.FunctionDef | ast.AsyncFunctionDef, registry_names: tuple[str, ...], *, owner_name: str) -> tuple[CompactManualSubclassRegistrationSite, ...]:
     sites: dict[str, CompactManualSubclassRegistrationSite] = {}
 
-    def walk_statements(
-        statements: list[ast.stmt], guard_stack: tuple[ast.AST, ...]
-    ) -> None:
+    def walk_statements(statements: list[ast.stmt], guard_stack: tuple[ast.AST, ...]) -> None:
         for statement in statements:
             if isinstance(statement, ast.If):
                 walk_statements(statement.body, (*guard_stack, statement.test))
                 walk_statements(statement.orelse, guard_stack)
                 continue
             for subnode in ast.walk(statement):
-                registry_name = _compact_registration_append_registry_name(
-                    subnode, registry_names, owner_name
-                )
+                registry_name = None if not (isinstance(subnode, ast.Call) and len(subnode.args) == 1 and isinstance(subnode.func, ast.Attribute) and (subnode.func.attr == 'append') and isinstance(subnode.func.value, ast.Attribute) and (subnode.func.value.attr in registry_names) and isinstance(subnode.func.value.value, ast.Name) and (subnode.func.value.value.id in {'cls', 'type', owner_name}) and _compact_looks_like_cls_registration_value(subnode.args[0])) else subnode.func.value.attr
                 if registry_name is None:
                     continue
-                sites[registry_name] = CompactManualSubclassRegistrationSite(
-                    registry_name=registry_name,
-                    guard_summary=(
-                        " and ".join(ast.unparse(guard) for guard in guard_stack)
-                        if guard_stack
-                        else None
-                    ),
-                    selector_attr_name=next(
-                        (
-                            attr_name
-                            for guard in guard_stack
-                            if (attr_name := _compact_guarded_defined_attr_name(guard))
-                            is not None
-                        ),
-                        None,
-                    ),
-                    requires_concrete_subclass=any(
-                        _compact_guard_requires_concrete_subclass(guard)
-                        for guard in guard_stack
-                    ),
-                )
-
+                sites[registry_name] = CompactManualSubclassRegistrationSite(registry_name=registry_name, guard_summary=' and '.join((ast.unparse(guard) for guard in guard_stack)) if guard_stack else None, selector_attr_name=next((attr_name for guard in guard_stack if (attr_name := (_compact_class_dict_get_attr_name(guard) if isinstance(guard, ast.Call) else None if not (isinstance(guard, ast.Compare) and len(guard.ops) == 1 and isinstance(guard.ops[0], (ast.IsNot, ast.NotEq)) and (len(guard.comparators) == 1) and CompactValueExpression.project(guard.comparators[0]).value_is_none_literal) else _compact_class_dict_get_attr_name(guard.left))) is not None), None), requires_concrete_subclass=any((bool(isinstance(guard, ast.UnaryOp) and isinstance(guard.op, ast.Not) and isinstance(guard.operand, ast.Call) and isinstance(guard.operand.func, ast.Attribute) and isinstance(guard.operand.func.value, ast.Name) and (guard.operand.func.value.id == 'inspect') and (guard.operand.func.attr == 'isabstract') and (len(guard.operand.args) == 1) and isinstance(guard.operand.args[0], ast.Name) and (guard.operand.args[0].id == 'cls')) for guard in guard_stack)))
     walk_statements(_trim_leading_docstring(list(method.body)), ())
-    return tuple(sites[name] for name in sorted(sites))
+    return tuple((sites[name] for name in sorted(sites)))
 
 
-def _compact_registration_append_registry_name(node: ast.AST, registry_names: tuple[str, ...], owner_name: str) -> str | None:
-    return None if not (isinstance(node, ast.Call) and len(node.args) == 1 and isinstance(node.func, ast.Attribute) and (node.func.attr == 'append') and isinstance(node.func.value, ast.Attribute) and (node.func.value.attr in registry_names) and isinstance(node.func.value.value, ast.Name) and (node.func.value.value.id in {'cls', 'type', owner_name}) and _compact_looks_like_cls_registration_value(node.args[0])) else node.func.value.attr
 
 
 def _compact_looks_like_cls_registration_value(node: ast.AST) -> bool:
@@ -293,23 +219,8 @@ def _compact_class_dict_get_attr_name(node: ast.AST) -> str | None:
     return None if not (isinstance(node, ast.Call) and len(node.args) == 1 and isinstance(node.func, ast.Attribute) and (node.func.attr == 'get') and isinstance(node.func.value, ast.Attribute) and (node.func.value.attr == '__dict__') and isinstance(node.func.value.value, ast.Name) and (node.func.value.value.id == 'cls') and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)) else node.args[0].value
 
 
-def _compact_guarded_defined_attr_name(node: ast.AST) -> str | None:
-    return _compact_class_dict_get_attr_name(node) if isinstance(node, ast.Call) else None if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.IsNot, ast.NotEq)) and (len(node.comparators) == 1) and CompactValueExpression.project(node.comparators[0]).value_is_none_literal) else _compact_class_dict_get_attr_name(node.left)
 
 
-def _compact_guard_requires_concrete_subclass(node: ast.AST) -> bool:
-    return bool(
-        isinstance(node, ast.UnaryOp)
-        and isinstance(node.op, ast.Not)
-        and isinstance(node.operand, ast.Call)
-        and isinstance(node.operand.func, ast.Attribute)
-        and isinstance(node.operand.func.value, ast.Name)
-        and node.operand.func.value.id == "inspect"
-        and node.operand.func.attr == "isabstract"
-        and len(node.operand.args) == 1
-        and isinstance(node.operand.args[0], ast.Name)
-        and node.operand.args[0].id == "cls"
-    )
 
 
 def _compact_uses_named_registry(
@@ -460,30 +371,14 @@ def _class_direct_string_member_assignments(
     }
 
 
-def _module_string_enum_member_assignments(
-    parsed_module: ParsedModule,
-) -> dict[tuple[str, str], str]:
-    members: dict[tuple[str, str], str] = {}
-    for statement in parsed_module.module.body:
-        if not isinstance(statement, ast.ClassDef):
-            continue
-        if not PYTHON_ENUM_BASE_AUTHORITY.matches_any(
-            _terminal_reference_name(base) for base in statement.bases
-        ):
-            continue
-        for member_name, string_value in _class_direct_string_member_assignments(
-            statement
-        ).items():
-            members[(statement.name, member_name)] = string_value
-    return members
+def _module_string_enum_member_assignments(parsed_module: ParsedModule) -> dict[tuple[str, str], str]:
+    return {(statement.name, member_name): string_value for statement in parsed_module.module.body if not (not isinstance(statement, ast.ClassDef) or not PYTHON_ENUM_BASE_AUTHORITY.matches_any((_terminal_reference_name(base) for base in statement.bases))) for member_name, string_value in _class_direct_string_member_assignments(statement).items()}
 
 
-def _enum_member_value_reference(node: ast.AST | None) -> tuple[str, str] | None:
-    return None if not (isinstance(node, ast.Attribute) and node.attr == 'value' and isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name)) else (node.value.value.id, node.value.attr)
 
 
 def _autoregister_constant_name(node: ast.AST | None, parsed_module: ParsedModule) -> str | None:
-    return string_value if (string_value := _string_constant(node)) is not None else _module_string_enum_member_assignments(parsed_module).get(enum_ref) if (enum_ref := _enum_member_value_reference(node)) is not None else _module_string_constant_assignments(parsed_module).get(node.id) or node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) and node.attr == '__registry_key__' else None
+    return string_value if (string_value := _string_constant(node)) is not None else _module_string_enum_member_assignments(parsed_module).get(enum_ref) if (enum_ref := (None if not (isinstance(node, ast.Attribute) and node.attr == 'value' and isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name)) else (node.value.value.id, node.value.attr))) is not None else _module_string_constant_assignments(parsed_module).get(node.id) or node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) and node.attr == '__registry_key__' else None
 
 
 def _registry_family_key_attr_name(node: ast.AST | None) -> str | None:

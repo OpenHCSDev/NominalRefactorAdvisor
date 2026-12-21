@@ -410,15 +410,6 @@ ANY_SPELLINGS = _typing_names("Any")
 _EMPTY_EXPOSURE_INDEX = CompactRepositoryPublicExposureIndex(())
 
 
-def _is_installed_external_class(
-    qualified: str, scanned_roots: frozenset[str]
-) -> bool:
-    return (
-        qualified.partition(".")[0] not in scanned_roots
-        and is_nominal_non_protocol_class(
-            qualified, _EMPTY_EXPOSURE_INDEX
-        )
-    )
 
 
 @lru_cache(maxsize=16384)
@@ -901,9 +892,9 @@ class DeclaredReceiverTyping:
 
     def called_unscanned(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType:
         """A call of a name no scanned class binds: a declared function's return,
-            an installed external class constructor, or a method of the reference before it."""
+                an installed external class constructor, or a method of the reference before it."""
         function = self.qualified(module_name, parts)
-        return self.function_result(function) if function in self.function_returns else DeclaredForeignInstance((function,)) if self.resolve_external_constructors and _is_installed_external_class(function, self.scanned_roots) else self.reference(module_name, parts[:-1]).called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`{'.'.join(parts)}(...)` calls no scanned class or annotated function")
+        return self.function_result(function) if function in self.function_returns else DeclaredForeignInstance((function,)) if self.resolve_external_constructors and (function.partition('.')[0] not in self.scanned_roots and is_nominal_non_protocol_class(function, _EMPTY_EXPOSURE_INDEX)) else self.reference(module_name, parts[:-1]).called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`{'.'.join(parts)}(...)` calls no scanned class or annotated function")
 
     def awaited_called_reference(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType:
         """`await f(...)` or `await C.m(...)` for an `async def` function or method."""
@@ -1040,8 +1031,7 @@ class DeclaredReceiverTyping:
                     break
             if decl_expr is None:
                 continue
-            resolved = ancestor_typing.annotation_source_type(ancestor.module_name, decl_expr, scope)
-            for declared_item in resolved.declared_items():
+            for declared_item in ancestor_typing.annotation_source_type(ancestor.module_name, decl_expr, scope).declared_items():
                 matched_owners.append(ancestor_symbol)
                 inherited_types.append(declared_item)
         return self.joined(inherited_types) if inherited_types else UndeclaredType(f'`{param_name}` declares no annotation')
@@ -1867,7 +1857,7 @@ def _function_scope_facts_collector(_roots: Iterable[ast.AST]):
     for _node in _roots:
         match _node:
             case ast.Name():
-                if _store_or_del_context_probe(_node.ctx):
+                if is_ast(_node.ctx, (ast.Store, ast.Del)):
                     bound.add(_node.id)
             case ast.Assign():
                 _index_targets(_node.targets, _node)
@@ -1910,8 +1900,6 @@ def _function_scope_facts_collector(_roots: Iterable[ast.AST]):
     return (binding_lists, bound, globals_nonlocals)
 
 
-def _store_or_del_context_probe(node: ast.AST) -> bool:
-    return is_ast(node, (ast.Store, ast.Del))
 
 
 class AssignmentScopeReference(ForeignAdapter):
@@ -1978,28 +1966,13 @@ class ReceiverPathBuilder:
     ] = field(default_factory=dict)
     _loop_bound_names: dict[int, frozenset[str]] = field(default_factory=dict)
 
-    def _function_scope_facts(
-        self, function: FunctionNode
-    ) -> tuple[
-        dict[str, tuple[ast.AST, ...]],
-        frozenset[str],
-        frozenset[str],
-        frozenset[str],
-    ]:
+    def _function_scope_facts(self, function: FunctionNode) -> tuple[dict[str, tuple[ast.AST, ...]], frozenset[str], frozenset[str], frozenset[str]]:
         key = id(function)
         cached = self._function_scopes.get(key)
         if cached is not None:
             return cached
         _collector_binding_lists, _collector_bound, _collector_globals_nonlocals = _function_scope_facts_collector(_own_nodes(function))
-        bindings_by_name = {
-            name: tuple(nodes) for name, nodes in _collector_binding_lists.items()
-        }
-        facts = (
-            bindings_by_name,
-            frozenset(_collector_bound),
-            frozenset(_collector_globals_nonlocals),
-            _parameter_names(function.args),
-        )
+        facts = ({name: tuple(nodes) for name, nodes in _collector_binding_lists.items()}, frozenset(_collector_bound), frozenset(_collector_globals_nonlocals), _parameter_names(function.args))
         self._function_scopes[key] = facts
         return facts
 
@@ -2191,23 +2164,22 @@ class ReceiverPathBuilder:
 
     def _enclosing_loop_binding(self, function: FunctionNode, node: ast.AST, name: str, pending: Pending) -> ReceiverPath | None:
         """If `node` is evaluated directly inside a `for`/`async for` body in
-            `function` whose target binds `name` and whose body never rebinds or
-            deletes `name`, resolve `name` to that loop's target path rather than
-            merging unrelated sibling loops."""
+                `function` whose target binds `name` and whose body never rebinds or
+                deletes `name`, resolve `name` to that loop's target path rather than
+                merging unrelated sibling loops."""
         child = node
         current = self.parents.get(node)
         for _depth in range(len(self.parents) + 1):
             if current is None or current is function or isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.GeneratorExp)):
                 return None
-            if isinstance(current, (ast.For, ast.AsyncFor)) and any((statement is child for statement in current.body)):
-                if name in _target_names([current.target]):
-                    if name in self._loop_bound_names_for(current):
-                        return None
-                    key = (id(current), name)
-                    if key in pending:
-                        return None
-                    found = self._target_path(current.target, name, _element_thunk(self, current.iter, pending | {key}))
-                    return found[0] if found else None
+            if isinstance(current, (ast.For, ast.AsyncFor)) and any((statement is child for statement in current.body)) and (name in _target_names([current.target])):
+                if name in self._loop_bound_names_for(current):
+                    return None
+                key = (id(current), name)
+                if key in pending:
+                    return None
+                found = self._target_path(current.target, name, _element_thunk(self, current.iter, pending | {key}))
+                return found[0] if found else None
             child = current
             current = self.parents.get(current)
         return None

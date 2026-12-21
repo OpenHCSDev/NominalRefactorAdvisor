@@ -76,28 +76,7 @@ class RelativeSuffixSourcePathResolution(ResolvedSourcePathResolution):
         )
 
 
-@dataclass(frozen=True)
-class SourcePathCandidateSet:
-    """Reusable source-index candidate path set with derived projections."""
-
-    paths: tuple[str, ...]
-
-    @classmethod
-    def from_paths(cls, candidate_paths: tuple[str, ...]) -> SourcePathCandidateSet:
-        return _source_path_candidate_set(candidate_paths)
-
-    @cached_property
-    def normalized_rows(self) -> tuple[tuple[str, str], ...]:
-        return tuple(
-            (candidate, source_path_text(candidate)) for candidate in self.paths
-        )
-
-    @cached_property
-    def resolved_rows(self) -> tuple[tuple[str, str], ...]:
-        return tuple(
-            (candidate, resolved_source_path_text(candidate))
-            for candidate in self.paths
-        )
+SourcePathCandidateSet = declare_record('SourcePathCandidateSet', [('paths', 'tuple[str, ...]')], namespace={'from_paths': classmethod(lambda cls, candidate_paths: _source_path_candidate_set(candidate_paths)), 'normalized_rows': cached_property(lambda self: tuple(((candidate, source_path_text(candidate)) for candidate in self.paths))), 'resolved_rows': cached_property(lambda self: tuple(((candidate, resolved_source_path_text(candidate)) for candidate in self.paths)))})
 
 
 @lru_cache(maxsize=128)

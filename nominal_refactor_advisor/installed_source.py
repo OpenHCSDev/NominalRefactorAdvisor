@@ -114,8 +114,7 @@ class InstalledModule:
     @classmethod
     def cached_for_parse_cache(cls, *, parse_cache_dir: Path | None, use_parse_cache: bool, scanned: Path | None) -> AbstractContextManager[None]:
         """Use the collected-family cache directory derived from `parse_cache_dir` when unset."""
-        effective_parse_cache_dir = parse_cache_dir if parse_cache_dir is not None or not use_parse_cache else advisor_cache_layout.parse_cache_dir()
-        return cls.cached_if_unset(ParseCacheDirectory(parse_cache_dir=effective_parse_cache_dir, use_parse_cache=use_parse_cache).collected_family_cache_dir, scanned=scanned)
+        return cls.cached_if_unset(ParseCacheDirectory(parse_cache_dir=parse_cache_dir if parse_cache_dir is not None or not use_parse_cache else advisor_cache_layout.parse_cache_dir(), use_parse_cache=use_parse_cache).collected_family_cache_dir, scanned=scanned)
 
     @classmethod
     @contextmanager

@@ -20,23 +20,7 @@ def anchor(heading: str) -> str:
 Link = declare_record('Link', [('source', 'str'), ('target', 'str'), ('fragment', 'str')])
 
 
-@dataclass(frozen=True)
-class Document:
-    name: str
-    text: str
-    link_pattern: ClassVar[re.Pattern] = re.compile(r"\]\(([^)#\s]+\.md)(?:#([a-z0-9-]+))?\)")
-
-    @classmethod
-    def claims(cls, name: str) -> bool:
-        return False
-
-    @cached_property
-    def anchors(self) -> frozenset[str]:
-        return frozenset(anchor(h) for h in re.findall(r"^#{1,4} (.+)$", self.text, re.M))
-
-    @cached_property
-    def links(self) -> tuple[Link, ...]:
-        return tuple(Link(self.name, target, fragment) for target, fragment in self.link_pattern.findall(self.text))
+Document = declare_record('Document', [('name', 'str'), ('text', 'str'), ('link_pattern', 'ClassVar[re.Pattern]', re.compile('\\]\\(([^)#\\s]+\\.md)(?:#([a-z0-9-]+))?\\)'))], namespace={'claims': classmethod(lambda cls, name: False), 'anchors': cached_property(lambda self: frozenset((anchor(h) for h in re.findall('^#{1,4} (.+)$', self.text, re.M)))), 'links': cached_property(lambda self: tuple((Link(self.name, target, fragment) for target, fragment in self.link_pattern.findall(self.text))))})
 
 
 @dataclass(frozen=True)
@@ -61,19 +45,7 @@ class SurfaceDocument(Document):
         return None if header is None else frozenset(re.findall(r"\[(A\d+)\]", header))
 
 
-@dataclass(frozen=True)
-class AbstractionsDocument(Document):
-    """The shared-abstractions table: ID, name, builder, wave, users."""
-    row_pattern: ClassVar[re.Pattern] = re.compile(r"^\| \[(A\d+)\]\([^)]*\) \|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|", re.M)
-
-    @classmethod
-    def claims(cls, name: str) -> bool:
-        return bool(re.search(r"shared.abstractions", name, re.I))
-
-    @cached_property
-    def surfaces_by_abstraction(self) -> dict[str, frozenset[str]]:
-        return {row.group(1): frozenset(re.findall(r"\b([A-Z]+\d+)\b", row.group(2) + " " + row.group(3)))
-                for row in self.row_pattern.finditer(self.text)}
+AbstractionsDocument = declare_record('AbstractionsDocument', [('row_pattern', 'ClassVar[re.Pattern]', re.compile('^\\| \\[(A\\d+)\\]\\([^)]*\\) \\|[^|]*\\|([^|]*)\\|[^|]*\\|([^|]*)\\|', re.M))], _bases=(Document,), namespace={'claims': classmethod(lambda cls, name: bool(re.search('shared.abstractions', name, re.I))), 'surfaces_by_abstraction': cached_property(lambda self: {row.group(1): frozenset(re.findall('\\b([A-Z]+\\d+)\\b', row.group(2) + ' ' + row.group(3))) for row in self.row_pattern.finditer(self.text)})})
 
 
 D = TypeVar("D", bound=Document)

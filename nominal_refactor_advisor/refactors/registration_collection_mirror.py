@@ -273,8 +273,6 @@ class _EnumFamilyModel(_ClosedFamilyModel):
 _LocatedProjectionExpr = declare_record('_LocatedProjectionExpr', [('stmt', 'ast.stmt'), ('value', 'ast.expr'), ('enclosing_class_names', 'frozenset[str]'), ('at_module_top_level', 'bool'), ('order_independent', 'bool', False)])
 
 
-def _snake_case_name(raw: str) -> str:
-    return _CAMEL_BOUNDARY_RE.sub("_", raw).lower()
 
 
 def _class_keyword_literal_str(class_node: ast.ClassDef, kw_name: str) -> tuple[bool, str]:
@@ -373,45 +371,29 @@ def _enum_member_facts(class_node: ast.ClassDef) -> tuple[_FamilyMemberFact, ...
     return None if len(members) < 2 else tuple(members)
 
 
-def _declared_family_members(
-    authority_qualname: str,
-    root_node: ast.ClassDef,
-    descendants: Sequence[IndexedClass],
-) -> tuple[_FamilyMemberFact, ...]:
-    _, affix = _class_keyword_literal_str(root_node, "affix")
+def _declared_family_members(authority_qualname: str, root_node: ast.ClassDef, descendants: Sequence[IndexedClass]) -> tuple[_FamilyMemberFact, ...]:
+    _, affix = _class_keyword_literal_str(root_node, 'affix')
     seen_keys: set[str] = set()
     members: list[_FamilyMemberFact] = []
     for desc in descendants:
-        if _class_keyword_is_none(desc.node, "declared_name"):
+        if _class_keyword_is_none(desc.node, 'declared_name'):
             continue
-        has_explicit, explicit_name = _class_keyword_literal_str(desc.node, "declared_name")
+        has_explicit, explicit_name = _class_keyword_literal_str(desc.node, 'declared_name')
         if has_explicit:
             if not explicit_name:
-                raise NeedsInput(
-                    f"member `{desc.qualname}` declares a non-literal `declared_name`",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'member `{desc.qualname}` declares a non-literal `declared_name`', NeededInput.PROOF)
             key_str = explicit_name
         else:
             stem = desc.simple_name
-            if affix and stem.endswith(affix) and len(stem) > len(affix):
-                stem = stem[: -len(affix)]
-            key_str = _snake_case_name(stem)
+            if affix and stem.endswith(affix) and (len(stem) > len(affix)):
+                stem = stem[:-len(affix)]
+            key_str = _CAMEL_BOUNDARY_RE.sub('_', stem).lower()
         if key_str in seen_keys:
-            raise NeedsInput(
-                f"family `{authority_qualname}` has duplicate declared name {key_str!r}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'family `{authority_qualname}` has duplicate declared name {key_str!r}', NeededInput.PROOF)
         seen_keys.add(key_str)
-        attrs = _class_string_attr_assignments(desc.node)
-        members.append(
-            _FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs)
-        )
+        members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=_class_string_attr_assignments(desc.node)))
     if len(members) < 2:
-        raise NeedsInput(
-            f"family `{authority_qualname}` has fewer than 2 registered concrete members",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'family `{authority_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
     return tuple(members)
 
 
@@ -518,29 +500,17 @@ def _guaranteed_loaded_modules(
     return frozenset(all_loaded), frozenset(auth_loaded)
 
 
-def _collect_closed_descendants(
-    snapshot: CodemodSourceSnapshot,
-    class_index: ClassFamilyIndex,
-    authority_symbol: str,
-    authority_file_path: str,
-    authority_name: str,
-    proj_file: str,
-) -> list[IndexedClass]:
+def _collect_closed_descendants(snapshot: CodemodSourceSnapshot, class_index: ClassFamilyIndex, authority_symbol: str, authority_file_path: str, authority_name: str, proj_file: str) -> list[IndexedClass]:
     loaded_mods, _ = _guaranteed_loaded_modules(snapshot, authority_file_path, proj_file)
     graph = snapshot.module_import_graph
     descendants: list[IndexedClass] = []
     for sym, indexed in class_index.classes_by_symbol.items():
-        if sym == authority_symbol:
-            continue
-        if authority_symbol not in class_index.ancestor_symbols(sym):
+        if sym == authority_symbol or authority_symbol not in class_index.ancestor_symbols(sym):
             continue
         if indexed.file_path != authority_file_path and indexed.file_path != proj_file:
             desc_mod = graph.module_name_for_file_path(indexed.file_path)
             if desc_mod is None or desc_mod not in loaded_mods:
-                raise NeedsInput(
-                    f"family `{authority_name}` has descendant `{indexed.qualname}` in `{indexed.file_path}` not guaranteed imported by `{proj_file}`",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'family `{authority_name}` has descendant `{indexed.qualname}` in `{indexed.file_path}` not guaranteed imported by `{proj_file}`', NeededInput.PROOF)
         descendants.append(indexed)
     descendants.sort(key=lambda item: (item.file_path, item.node.lineno))
     return descendants
@@ -951,95 +921,44 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
     target: SourceRewriteTarget
     projection: FamilyCollectionProjectionSpec
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         authority = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         proj_file = self.projection.file_path
         proj_module = snapshot.module_nodes_by_file_path.get(proj_file)
         if proj_module is None or proj_file not in snapshot.sources_by_file_path:
-            raise NeedsInput(
-                f"projection source `{proj_file}` is unavailable",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'projection source `{proj_file}` is unavailable', NeededInput.PROOF)
         family = _resolve_closed_family_model(snapshot, authority, proj_file)
         located = _locate_projection_expr(proj_module, self.projection)
         if located.enclosing_class_names & family.member_class_names:
-            raise NeedsInput(
-                f"projection `{self.projection.symbol}` is evaluated inside `{family.authority_name}`'s own class body",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f"projection `{self.projection.symbol}` is evaluated inside `{family.authority_name}`'s own class body", NeededInput.SOURCE_CHANGE)
         same_file_end = family.last_end_line_in(proj_file)
-        if located.at_module_top_level and same_file_end and located.stmt.lineno <= same_file_end:
-            raise NeedsInput(
-                f"module-level `{self.projection.symbol}` appears before `{family.authority_name}` finishes declaring its members",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if located.at_module_top_level and same_file_end and (located.stmt.lineno <= same_file_end):
+            raise NeedsInput(f'module-level `{self.projection.symbol}` appears before `{family.authority_name}` finishes declaring its members', NeededInput.SOURCE_CHANGE)
         if located.at_module_top_level:
-            _, auth_loaded_mods = _guaranteed_loaded_modules(
-                snapshot, family.authority_file_path, proj_file
-            )
+            _, auth_loaded_mods = _guaranteed_loaded_modules(snapshot, family.authority_file_path, proj_file)
             graph = snapshot.module_import_graph
-            needs_proj_import_before = any(
-                member_file not in (family.authority_file_path, proj_file)
-                and (graph.module_name_for_file_path(member_file) or "") not in auth_loaded_mods
-                for member_file in family.member_file_paths
-            )
+            needs_proj_import_before = any((member_file not in (family.authority_file_path, proj_file) and (graph.module_name_for_file_path(member_file) or '') not in auth_loaded_mods for member_file in family.member_file_paths))
             has_later_import = False
             for stmt in proj_module.body:
                 match stmt:
-                    case ast.Import(lineno=lineno) | ast.ImportFrom(lineno=lineno) if (
-                        lineno >= located.stmt.lineno
-                    ):
+                    case ast.Import(lineno=lineno) | ast.ImportFrom(lineno=lineno) if lineno >= located.stmt.lineno:
                         has_later_import = True
                         break
             if needs_proj_import_before and has_later_import:
-                raise NeedsInput(
-                    f"module-level `{self.projection.symbol}` appears before all top-level imports complete in `{proj_file}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'module-level `{self.projection.symbol}` appears before all top-level imports complete in `{proj_file}`', NeededInput.SOURCE_CHANGE)
         for req_file, req_name in family.required_imports():
             if proj_file == req_file:
                 continue
             if _name_conflicts_in_module(snapshot, proj_file, req_file, req_name):
-                raise NeedsInput(
-                    f"authority name `{req_name}` conflicts with an existing binding in `{proj_file}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-
-        derived_rhs = _derive_collection_rhs(
-            located.value,
-            family,
-            order_independent=located.order_independent,
-        )
-        ast.parse(derived_rhs, mode="eval")
-
-        rationale = self.rationale_text(
-            f"Derive `{self.projection.symbol}` directly from `{family.authority_name}`."
-        )
+                raise NeedsInput(f'authority name `{req_name}` conflicts with an existing binding in `{proj_file}`', NeededInput.SOURCE_CHANGE)
+        derived_rhs = _derive_collection_rhs(located.value, family, order_independent=located.order_independent)
+        ast.parse(derived_rhs, mode='eval')
+        rationale = self.rationale_text(f'Derive `{self.projection.symbol}` directly from `{family.authority_name}`.')
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[proj_file])
         start, end = geometry.required_node_offsets(located.value)
-        body_edit = geometry.nominal_edit(
-            file_path=proj_file,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=derived_rhs,
-                ),
-            ),
-            rationale=rationale,
-        )
-        edits: list[NominalSourceEdit] = [body_edit]
+        edits: list[NominalSourceEdit] = [geometry.nominal_edit(file_path=proj_file, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=derived_rhs),), rationale=rationale)]
         for req_file, req_name in family.required_imports():
-            import_edit = _import_edit_for_class(
-                snapshot,
-                proj_file,
-                req_file,
-                req_name,
-                rationale,
-            )
+            import_edit = _import_edit_for_class(snapshot, proj_file, req_file, req_name, rationale)
             if import_edit is not None:
                 edits.append(import_edit)
         return tuple(edits)

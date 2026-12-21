@@ -35,8 +35,6 @@ def _is_trampoline_method_name(name: str) -> bool:
     )
 
 
-def _is_class_or_private_helper_param(name: str) -> bool:
-    return True if name.startswith('_') and name != '_' else len(name) >= 2 and name[0].isupper() and any((ch.islower() for ch in name))
 
 
 def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
@@ -77,12 +75,10 @@ def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
             return False
 
 
-def _is_delete_stmt(stmt: ast.stmt) -> bool:
-    return is_ast(stmt, ast.Delete)
 
 
 def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> bool:
-    body = [stmt for stmt in statements_after_docstring(method.body) if not _is_delete_stmt(stmt)]
+    body = [stmt for stmt in statements_after_docstring(method.body) if not is_ast(stmt, ast.Delete)]
     return True if not body else False if len(body) != 1 else _noop_stmt_probe(body[0], param_names)
 
 
@@ -98,12 +94,7 @@ class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         classes = tuple(index.indexed_nodes_of_type(ast.ClassDef))
         if not classes:
             return
-        noop_method_names: set[str] = set()
-        for _cls_index, class_node in classes:
-            for stmt in FunctionDefinition.within(class_node.body):
-                if _is_trampoline_method_name(stmt.name):
-                    if _is_noop_stub_method(stmt, frozenset(_non_receiver_param_names(stmt))):
-                        noop_method_names.add(stmt.name)
+        noop_method_names: set[str] = {stmt.name for _cls_index, class_node in classes for stmt in FunctionDefinition.within(class_node.body) if _is_trampoline_method_name(stmt.name) and _is_noop_stub_method(stmt, frozenset(_non_receiver_param_names(stmt)))}
         for cls_index, class_node in classes:
             cls_symbol = qualified(index.lexical_symbol(cls_index), class_node.name)
             for stmt in FunctionDefinition.within(class_node.body):
@@ -116,7 +107,7 @@ class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                     continue
                 if not _is_trampoline_method_name(name) or len(param_names) < _MIN_TRAMPOLINE_PARAMS:
                     continue
-                suspicious = tuple((param for param in param_names if _is_class_or_private_helper_param(param)))
+                suspicious = tuple((param for param in param_names if (True if param.startswith('_') and param != '_' else len(param) >= 2 and param[0].isupper() and any((ch.islower() for ch in param)))))
                 if suspicious:
                     yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('class-or-helper-bag', str(len(param_names)), ', '.join(suspicious[:6])))
                     continue

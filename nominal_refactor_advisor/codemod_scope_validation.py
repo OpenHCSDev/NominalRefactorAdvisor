@@ -185,28 +185,12 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
 
     def _check_local_read(self, node: ast.Name) -> None:
         name = node.id
-        if name not in self._local_vars:
-            return
-        if self._node_index.binder_of(node, name) is not self._fn:
+        if name not in self._local_vars or self._node_index.binder_of(node, name) is not self._fn:
             return
         if name in self._deleted:
-            self._issues.append(
-                LexicalScopeIssue(
-                    scope=self._scope_name,
-                    kind="read_after_delete",
-                    name=name,
-                    line=node.lineno,
-                )
-            )
+            self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='read_after_delete', name=name, line=node.lineno))
         elif name not in self._assigned:
-            self._issues.append(
-                LexicalScopeIssue(
-                    scope=self._scope_name,
-                    kind="unbound_local",
-                    name=name,
-                    line=node.lineno,
-                )
-            )
+            self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='unbound_local', name=name, line=node.lineno))
 
     def _visit_block(self, stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts:
@@ -487,15 +471,14 @@ class _ModuleScopeContext:
 
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
         """Undefined-name, unbound-local and read-after-del issues in `parsed`'s
-                statements, judged against this module context."""
+                    statements, judged against this module context."""
         tree = parsed.module
         node_index = parsed.fact(ModuleNodeIndex)
         tc_guards = _type_checking_guards(parsed, self.type_checking_references)
         skipped_node_ids = frozenset((id(descendant) for guard in tc_guards for stmt in guard.body for descendant in ast.walk(stmt)))
         issues: list[LexicalScopeIssue] = []
         if self.names_checked:
-            projection = ModuleLexicalDependencyProjection.from_module(tree)
-            for surface in projection.direct_external_bindings:
+            for surface in ModuleLexicalDependencyProjection.from_module(tree).direct_external_bindings:
                 if id(surface.reference) in skipped_node_ids:
                     continue
                 if surface.reference.id not in (self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals):

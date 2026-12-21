@@ -185,9 +185,8 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         if not watch_names:
             return {}
         class_index = scope_context.class_index
-        classes = class_index.classes_by_symbol
         definers_by_name: dict[str, set[str]] = defaultdict(set)
-        for sym, indexed in classes.items():
+        for sym, indexed in class_index.classes_by_symbol.items():
             for method_name in indexed.method_names:
                 if method_name in watch_names:
                     definers_by_name[method_name].add(sym)

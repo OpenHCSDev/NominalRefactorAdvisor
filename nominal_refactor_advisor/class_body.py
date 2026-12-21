@@ -241,27 +241,19 @@ class ClassBodyOverlap:
             ),
         )
 
-    def with_inherited(
-        self,
-        first_resolved: Mapping[str, ResolvedClassBodyDeclaration],
-        second_resolved: Mapping[str, ResolvedClassBodyDeclaration],
-        *,
-        first_ancestors: Collection[str] = (),
-        second_ancestors: Collection[str] = (),
-    ) -> ClassBodyOverlap:
+    def with_inherited(self, first_resolved: Mapping[str, ResolvedClassBodyDeclaration], second_resolved: Mapping[str, ResolvedClassBodyDeclaration], *, first_ancestors: Collection[str]=(), second_ancestors: Collection[str]=()) -> ClassBodyOverlap:
         """This overlap with the declarations one class makes and the other
-        inherits identically from an ancestor that is not the first's owner.
+            inherits identically from an ancestor that is not the first's owner.
 
-        Two classes inheriting one declaration from one ancestor share it
-        through that ancestor, which restates nothing; two ancestors making it
-        are their own overlap. Likewise, when one class inherits a declaration
-        from an ancestor that the second class also descends from (and redeclares
-        locally), the local copy is a restated override of that shared ancestor
-        rather than an unshared overlap between the two classes. So a declaration
-        counts only when one of the two classes makes it itself and the other's
-        copy has another owner that neither class already descends from.
-        """
-
+            Two classes inheriting one declaration from one ancestor share it
+            through that ancestor, which restates nothing; two ancestors making it
+            are their own overlap. Likewise, when one class inherits a declaration
+            from an ancestor that the second class also descends from (and redeclares
+            locally), the local copy is a restated override of that shared ancestor
+            rather than an unshared overlap between the two classes. So a declaration
+            counts only when one of the two classes makes it itself and the other's
+            copy has another owner that neither class already descends from.
+            """
         shared_names = first_resolved.keys() & second_resolved.keys()
         if self.shared:
             shared_names = shared_names - {shared.name for shared in self.shared}
@@ -271,49 +263,17 @@ class ClassBodyOverlap:
         first_symbol = self.first.symbol
         second_symbol = self.second.symbol
         for name in sorted(shared_names):
-            first, second = first_resolved[name], second_resolved[name]
-            if first.owner.symbol == second.owner.symbol:
-                continue
-            if (
-                first.owner.symbol != first_symbol
-                and second.owner.symbol != second_symbol
-            ):
-                continue
-            if (
-                first.owner.symbol in second_ancestors
-                or second.owner.symbol in first_ancestors
-            ):
+            first, second = (first_resolved[name], second_resolved[name])
+            if first.owner.symbol == second.owner.symbol or (first.owner.symbol != first_symbol and second.owner.symbol != second_symbol) or first.owner.symbol in second_ancestors or (second.owner.symbol in first_ancestors):
                 continue
             identical = first.declaration.same_declaration_as(second.declaration)
-            if not identical and not first.declaration.same_field_as(second.declaration):
+            if not identical and (not first.declaration.same_field_as(second.declaration)):
                 continue
-            inherited.append(
-                SharedClassBodyDeclaration(
-                    first.declaration.kind if identical else ClassBodyDeclarationKind.FIELD,
-                    name,
-                    first.declaration.line,
-                    second.declaration.line,
-                    first.owner,
-                    second.owner,
-                    declaration_differs=not identical,
-                )
-            )
+            inherited.append(SharedClassBodyDeclaration(first.declaration.kind if identical else ClassBodyDeclarationKind.FIELD, name, first.declaration.line, second.declaration.line, first.owner, second.owner, declaration_differs=not identical))
         if not inherited:
             return self
-        names = frozenset(shared.name for shared in inherited)
-        return ClassBodyOverlap(
-            first=self.first,
-            second=self.second,
-            shared=(*self.shared, *inherited),
-            divergent=self.divergent,
-            first_only=tuple(
-                declaration for declaration in self.first_only if declaration.name not in names
-            ),
-            second_only=tuple(
-                declaration for declaration in self.second_only if declaration.name not in names
-            ),
-            withheld=self.withheld,
-        )
+        names = frozenset((shared.name for shared in inherited))
+        return ClassBodyOverlap(first=self.first, second=self.second, shared=(*self.shared, *inherited), divergent=self.divergent, first_only=tuple((declaration for declaration in self.first_only if declaration.name not in names)), second_only=tuple((declaration for declaration in self.second_only if declaration.name not in names)), withheld=self.withheld)
 
     @property
     def inherited(self) -> tuple[SharedClassBodyDeclaration, ...]:
@@ -500,7 +460,7 @@ class ClassBodyIndex:
 
     def holders_for_identities(self, wanted_names: frozenset[str], wanted_identities: frozenset[ClassBodyDeclarationIdentity]) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
         """Exact holder tuples for `wanted_identities` without building full
-            `declarations_by_symbol` across every class when `holders` is uncached."""
+                    `declarations_by_symbol` across every class when `holders` is uncached."""
         if 'holders' in self.__dict__:
             return self.holders
         if not wanted_identities or not wanted_names:
@@ -528,16 +488,12 @@ class ClassBodyIndex:
                                 if identity in wanted_identities:
                                     found[identity].append(symbol)
                         continue
-                matching: dict[str, ClassBodyDeclarationDigest] = {}
-                for raw_decl in indexed_class.body_declarations:
-                    if raw_decl.name in wanted_names:
-                        matching[raw_decl.name] = raw_decl
+                matching: dict[str, ClassBodyDeclarationDigest] = {raw_decl.name: raw_decl for raw_decl in indexed_class.body_declarations if raw_decl.name in wanted_names}
                 if not matching:
                     continue
                 module_name = indexed_class.module_name
                 for raw_decl in matching.values():
-                    decl = self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)
-                    for identity in decl.identities:
+                    for identity in (self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)).identities:
                         if identity in wanted_identities:
                             found[identity].append(symbol)
             return {identity: tuple(symbols) for identity, symbols in found.items()}

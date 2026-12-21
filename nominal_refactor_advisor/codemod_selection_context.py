@@ -517,9 +517,7 @@ class DirectClassDeclarationAuthority:
     def declarations_by_name(self) -> dict[str, str]:
         declaration_by_name: dict[str, str] = {}
         for statement in self.node.body:
-            if not isinstance(statement, ast.AnnAssign):
-                continue
-            if not isinstance(statement.target, ast.Name):
+            if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name):
                 continue
             source_segment = self.source_segments.segment_for_node(statement)
             if source_segment is None:

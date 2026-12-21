@@ -109,27 +109,18 @@ _UNIFICATION_INCLUDED_FILES: frozenset[str] = frozenset({
 })
 
 
-def _package_source_content_digest(
-    *,
-    excluded_prefixes: tuple[str, ...] = (),
-    included_prefixes: tuple[str, ...] = (),
-    included_files: frozenset[str] | None = None,
-) -> str:
+def _package_source_content_digest(*, excluded_prefixes: tuple[str, ...]=(), included_prefixes: tuple[str, ...]=(), included_files: frozenset[str] | None=None) -> str:
     """Content-addressed digest of selected package Python sources (independent of sys.prefix and mtime)."""
     package = ChildSearchPath.package_directory()
     digest = hashlib.sha256()
-    for source in sorted(package.rglob("*.py")):
+    for source in sorted(package.rglob('*.py')):
         rel = source.relative_to(package).as_posix()
-        if included_files is not None and rel not in included_files:
+        if included_files is not None and rel not in included_files or (included_prefixes and (not rel.startswith(included_prefixes))) or (excluded_prefixes and rel.startswith(excluded_prefixes)):
             continue
-        if included_prefixes and not rel.startswith(included_prefixes):
-            continue
-        if excluded_prefixes and rel.startswith(excluded_prefixes):
-            continue
-        digest.update(rel.encode("utf-8"))
-        digest.update(b"\0")
+        digest.update(rel.encode('utf-8'))
+        digest.update(b'\x00')
         digest.update(source.read_bytes())
-        digest.update(b"\0")
+        digest.update(b'\x00')
     return digest.hexdigest()[:16]
 
 
@@ -290,10 +281,7 @@ class HeavyAnswer:
         """The answer a completed record carries: `finalize_execution_record` puts it there."""
         summary = record.results_summary
         if summary is None:
-            detail = f': {record.error}' if record.error else ''
-            raise RuntimeError(
-                f'Execution {record.execution_id} ended as {record.status} without a captured NRA exit{detail}'
-            )
+            raise RuntimeError(f"Execution {record.execution_id} ended as {record.status} without a captured NRA exit{(f': {record.error}' if record.error else '')}")
         return cls(**summary)
 
     def replay(self) -> int:

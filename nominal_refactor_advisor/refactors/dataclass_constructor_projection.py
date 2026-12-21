@@ -210,8 +210,7 @@ class DataclassConstructorProjectionDerivation(
         replacement_span = SourceTextSpan.from_offsets(offsets)
         if replacement_span.contains_comment(source):
             return None
-        authority_instance = ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments])
-        replacement_call = ast.Call(func=ast.Attribute(value=authority_instance, attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
+        replacement_call = ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments]), attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
         return replacement_span.replacement(source, PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
 
 

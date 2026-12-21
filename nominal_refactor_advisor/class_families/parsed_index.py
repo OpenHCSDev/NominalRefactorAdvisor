@@ -305,32 +305,18 @@ class ClassFamilyIndexBuilder:
 
     def build(self) -> ClassFamilyIndex:
         previous = self.previous
-        if previous is not None and not previous.index._has_ambiguous_symbols:
+        if previous is not None and (not previous.index._has_ambiguous_symbols):
             module_by_file_path = self.module_by_file_path
             prev_modules = previous.modules_by_file_path
             prev_classes = previous.index.classes_by_symbol
-            changed_modules = tuple(
-                module
-                for module in self.modules
-                if prev_modules.get(module.file_path) is not module
-            )
+            changed_modules = tuple((module for module in self.modules if prev_modules.get(module.file_path) is not module))
             removed_paths = prev_modules.keys() - module_by_file_path.keys()
             if len(changed_modules) + len(removed_paths) <= 64:
-                changed_paths = {module.file_path for module in changed_modules}
-                dropped_paths = changed_paths | removed_paths
-                new_records = tuple(
-                    record
-                    for module in changed_modules
-                    for record in module.fact(ModuleIndexedClasses).records
-                )
+                dropped_paths = {module.file_path for module in changed_modules} | removed_paths
+                new_records = tuple((record for module in changed_modules for record in module.fact(ModuleIndexedClasses).records))
                 new_symbols = {record.symbol for record in new_records}
                 if len(new_symbols) == len(new_records):
-                    dropped_symbols = {
-                        record.symbol
-                        for path in dropped_paths
-                        if path in prev_modules
-                        for record in prev_modules[path].fact(ModuleIndexedClasses).records
-                    }
+                    dropped_symbols = {record.symbol for path in dropped_paths if path in prev_modules for record in prev_modules[path].fact(ModuleIndexedClasses).records}
                     retained_keys = prev_classes.keys() - dropped_symbols
                     if retained_keys.isdisjoint(new_symbols):
                         known_symbols = frozenset(retained_keys | new_symbols)
@@ -341,42 +327,20 @@ class ClassFamilyIndexBuilder:
                             classes_by_symbol.pop(sym, None)
                         if moved_terminal_names:
                             for sym, prev_record in list(classes_by_symbol.items()):
-                                if any(
-                                    reference.resolved_parts[-1] in moved_terminal_names
-                                    for reference in prev_record.registry_facts.base_references
-                                ):
+                                if any((reference.resolved_parts[-1] in moved_terminal_names for reference in prev_record.registry_facts.base_references)):
                                     if unique_symbols_by_suffix is None:
-                                        unique_symbols_by_suffix = _unique_known_symbol_by_suffix(
-                                            known_symbols
-                                        )
-                                    classes_by_symbol[sym] = self.resolved_record(
-                                        prev_record,
-                                        known_symbols,
-                                        unique_symbols_by_suffix,
-                                    )
+                                        unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
+                                    classes_by_symbol[sym] = self.resolved_record(prev_record, known_symbols, unique_symbols_by_suffix)
                         for record in new_records:
                             if unique_symbols_by_suffix is None:
-                                unique_symbols_by_suffix = _unique_known_symbol_by_suffix(
-                                    known_symbols
-                                )
-                            classes_by_symbol[record.symbol] = self.resolved_record(
-                                record, known_symbols, unique_symbols_by_suffix
-                            )
-                        return self._finalize_index(
-                            classes_by_symbol,
-                            unique_symbols_by_suffix,
-                            moved_terminal_names,
-                            has_ambiguous=False,
-                        )
-
+                                unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
+                            classes_by_symbol[record.symbol] = self.resolved_record(record, known_symbols, unique_symbols_by_suffix)
+                        return self._finalize_index(classes_by_symbol, unique_symbols_by_suffix, moved_terminal_names, has_ambiguous=False)
         all_records = self.module_class_records()
-        unambiguous = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            all_records,
-            lambda record: record.symbol,
-        )
+        unambiguous = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(all_records, lambda record: record.symbol)
         has_ambiguous = len(unambiguous) != len(all_records)
         class_records = tuple(unambiguous.values())
-        known_symbols = frozenset(record.symbol for record in class_records)
+        known_symbols = frozenset((record.symbol for record in class_records))
         unique_symbols_by_suffix = None
         moved_terminal_names = self.moved_terminal_names(known_symbols)
         classes_by_symbol = {}
@@ -387,27 +351,14 @@ class ClassFamilyIndexBuilder:
             resolved: IndexedClass | None = None
             if previous is not None and prev_modules.get(record.file_path) is module_by_file_path[record.file_path]:
                 prev_record = prev_classes.get(record.symbol)
-                if prev_record is not None and (
-                    not moved_terminal_names
-                    or not any(
-                        reference.resolved_parts[-1] in moved_terminal_names
-                        for reference in record.registry_facts.base_references
-                    )
-                ):
+                if prev_record is not None and (not moved_terminal_names or not any((reference.resolved_parts[-1] in moved_terminal_names for reference in record.registry_facts.base_references))):
                     resolved = prev_record
             if resolved is None:
                 if unique_symbols_by_suffix is None:
                     unique_symbols_by_suffix = _unique_known_symbol_by_suffix(known_symbols)
-                resolved = self.resolved_record(
-                    record, known_symbols, unique_symbols_by_suffix
-                )
+                resolved = self.resolved_record(record, known_symbols, unique_symbols_by_suffix)
             classes_by_symbol[record.symbol] = resolved
-        return self._finalize_index(
-            classes_by_symbol,
-            unique_symbols_by_suffix,
-            moved_terminal_names,
-            has_ambiguous=has_ambiguous,
-        )
+        return self._finalize_index(classes_by_symbol, unique_symbols_by_suffix, moved_terminal_names, has_ambiguous=has_ambiguous)
 
     def _finalize_index(
         self,

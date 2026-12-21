@@ -137,8 +137,6 @@ def _singledispatch_register_owner(decorator: ast.expr) -> str:
     return _single_dispatch_attr_probe(unwrap.funcs[0] if unwrap.funcs else decorator)
 
 
-def _is_abstractmethod_decorator(decorator: ast.expr) -> bool:
-    return _name_or_attr_tail(decorator) == "abstractmethod"
 
 
 def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_string: bool=False):
@@ -153,8 +151,7 @@ def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_stri
         case ast.Constant() as node:
             if not allow_string:
                 return matched
-            text = str(node.value).strip()
-            matched = text.startswith((target_name, f'typing.{target_name}'))
+            matched = str(node.value).strip().startswith((target_name, f'typing.{target_name}'))
     return matched
 
 
@@ -208,11 +205,6 @@ def _extract_field_default(value: ast.expr) -> str:
     return _FieldDefaultProbe.of(value).summary
 
 
-def _factory_name(value: ast.expr) -> str:
-    """A `default_factory=` value as the dotted name it calls, or '' for a lambda or any other
-    expression."""
-
-    return ExpressionReference.decoded(value).qualified_name or ""
 
 
 def _dataclass_field_stmt_probe(_roots, items: list[DataclassFieldTuple], factories: list[DefaultFactoryTuple], init_vars: list[str], class_vars: list[str]):
@@ -235,7 +227,7 @@ def _dataclass_field_stmt_probe(_roots, items: list[DataclassFieldTuple], factor
                     return
                 defaults = tuple((_FieldDefaultProbe.of(value) for value in optional_values(node)))
                 _items.append((field_name, ast.unparse(node.annotation), ''.join((default.summary for default in defaults))))
-                _factories.extend(((field_name, factory.lineno, _factory_name(factory)) for default in defaults for factory in default.default_factories))
+                _factories.extend(((field_name, factory.lineno, ExpressionReference.decoded(factory).qualified_name or '') for default in defaults for factory in default.default_factories))
     for _item in _roots:
         _visit(_item)
 
@@ -264,11 +256,10 @@ class _ClassMemberStmtProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
 
     def _record_function(self, stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         is_prop = any((_is_property_decorator(d) for d in stmt.decorator_list))
-        is_abs = any((_is_abstractmethod_decorator(d) for d in stmt.decorator_list))
+        is_abs = any((_name_or_attr_tail(d) == 'abstractmethod' for d in stmt.decorator_list))
         is_cls = any((_decorator_label(d) == 'classmethod' for d in stmt.decorator_list))
         is_static = any((_decorator_label(d) == 'staticmethod' for d in stmt.decorator_list))
-        kind = 'property' if is_prop else 'classmethod' if is_cls else 'staticmethod' if is_static else 'method'
-        self._members.append((stmt.name, kind, stmt.lineno, _function_signature(stmt), is_abs, True))
+        self._members.append((stmt.name, 'property' if is_prop else 'classmethod' if is_cls else 'staticmethod' if is_static else 'method', stmt.lineno, _function_signature(stmt), is_abs, True))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._record_function(node)
@@ -291,9 +282,8 @@ class _ClassMemberStmtProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
             if not attr_name:
                 continue
             val_src = _extract_field_default(node.value)
-            sig = f"{attr_name} = {val_src}" if val_src else attr_name
-            self._members.append((attr_name, "attr", node.lineno, sig, False, False))
-            if attr_name == "__slots__":
+            self._members.append((attr_name, 'attr', node.lineno, f'{attr_name} = {val_src}' if val_src else attr_name, False, False))
+            if attr_name == '__slots__':
                 self._record_slots(node)
 
     def _record_slots(self, node: ast.Assign) -> None:
@@ -302,11 +292,6 @@ class _ClassMemberStmtProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
             self._members.append((slot, "slot", node.lineno, slot, False, False))
 
 
-def _method_digests(class_node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
-    """Each member's full-AST digest (methods: decorators, parameters and body without docstring;
-    fields/attributes: full annotation and value AST): equal digests are one declaration written
-    twice (`nra query shared-members`)."""
-    return tuple(_method_digest_probe(class_node.body))
 
 
 def _method_digest_probe(_roots: Iterable[ast.AST]):
@@ -320,7 +305,7 @@ def _method_digest_probe(_roots: Iterable[ast.AST]):
                 if attr_name:
                     digests.append((attr_name, _field_declaration_digest(_node)))
             case ast.Assign():
-                digest = _assign_declaration_digest(_node.value)
+                digest = hashlib.sha256(ast.dump(_node.value).encode()).hexdigest()[:16]
                 for target in _node.targets:
                     attr_name = _bare_name_id(target)
                     if attr_name:
@@ -340,8 +325,6 @@ def _field_declaration_digest(node: ast.AnnAssign) -> str:
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
-def _assign_declaration_digest(value: ast.expr) -> str:
-    return hashlib.sha256(ast.dump(value).encode()).hexdigest()[:16]
 
 
 
@@ -392,8 +375,6 @@ def _value_meaning_probe(node: ast.AST):
             return ''
 
 
-def _read_value_meaning(node: ast.AST) -> str:
-    return _value_meaning_probe(node)
 
 
 class _MethodStmtFieldProbe(ShallowAstNodeProbe):
@@ -423,7 +404,7 @@ class _MethodStmtFieldProbe(ShallowAstNodeProbe):
         self._record(attr_name, node.lineno, meaning)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        meaning = _read_value_meaning(node.value)
+        meaning = _value_meaning_probe(node.value)
         lineno = node.lineno
         for target in node.targets:
             attr_name = _read_self_attr(target)
@@ -499,11 +480,7 @@ def _class_instance_field_probe(_node: ast.AST):
 
 def _extract_instance_fields(cls_node: ast.ClassDef) -> tuple[InstanceFieldTuple, ...]:
     """Extract ``self.<attr>`` writes across all instance methods on ``cls_node``."""
-    out: list[InstanceFieldTuple] = []
-    for stmt in cls_node.body:
-        probe = _class_instance_field_probe(stmt)
-        out.extend(probe)
-    return tuple(out)
+    return tuple((_item for stmt in cls_node.body for _item in _class_instance_field_probe(stmt)))
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
     members: list[ClassMemberTuple] = []
@@ -573,16 +550,8 @@ def _extract_family_key_spec(class_node: ast.ClassDef) -> FamilyKeySpecTuple:
     return (affix, explicit_name, is_unnamed)
 
 
-def _extract_enum_member_values(
-    class_node: ast.ClassDef,
-    raw_bases: tuple[str, ...],
-) -> tuple[tuple[str, str], ...]:
-    if not any(b.rsplit(".", 1)[-1] in _ENUM_BASE_NAMES for b in raw_bases):
-        return ()
-    entries: list[tuple[str, str]] = []
-    for stmt in class_node.body:
-        entries.extend(_enum_member_assign_probe(stmt))
-    return tuple(entries)
+def _extract_enum_member_values(class_node: ast.ClassDef, raw_bases: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    return () if not any((b.rsplit('.', 1)[-1] in _ENUM_BASE_NAMES for b in raw_bases)) else tuple((_item for stmt in class_node.body for _item in _enum_member_assign_probe(stmt)))
 
 
 def _is_nominal_family_class(class_node: ast.ClassDef, raw_bases: tuple[str, ...]) -> bool:
@@ -737,8 +706,6 @@ def _type_checking_guard_test_probe(node: ast.AST):
             return False
 
 
-def _is_type_checking_guard_expr(expr: ast.expr) -> bool:
-    return _type_checking_guard_test_probe(expr)
 
 
 class _NestedImportCollector(FunctionDefVisitorMixin, AstNodeVisitor):
@@ -842,7 +809,7 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
         self.record_import_from(node, top_level=True)
 
     def visit_If(self, node: ast.If) -> None:
-        if _is_type_checking_guard_expr(node.test):
+        if _type_checking_guard_test_probe(node.test):
             prev = self._in_type_checking
             self._in_type_checking = True
             self.walk_top_level(node.body)
@@ -931,8 +898,6 @@ def _guard_test_probe_fn(_target: ast.AST):
     return is_guard
 
 
-def _is_guard_test(test: ast.expr) -> bool:
-    return _guard_test_probe_fn(test)
 
 
 def _pure_declaration_stmt_probe(node: ast.AST):
@@ -949,17 +914,13 @@ def _pure_declaration_stmt_probe(node: ast.AST):
             return False
 
 
-def _is_pure_declaration_stmt(stmt: ast.stmt) -> bool:
-    return _pure_declaration_stmt_probe(stmt)
 
 
 def _is_pure_declaration_if(stmt: ast.If) -> bool:
-    if _is_guard_test(stmt.test):
+    if _guard_test_probe_fn(stmt.test):
         return False
     branch_stmts = (*stmt.body, *stmt.orelse)
-    return bool(branch_stmts) and all(
-        _is_pure_declaration_stmt(child) for child in branch_stmts
-    )
+    return bool(branch_stmts) and all((_pure_declaration_stmt_probe(child) for child in branch_stmts))
 
 
 class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
@@ -1383,15 +1344,12 @@ def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: Query
     def _collect_classes(stmts: Sequence[ast.stmt], prefix: str) -> None:
         for cls_node in _collect_class_defs(stmts):
             qual = f'{prefix}.{cls_node.name}' if prefix else cls_node.name
-            fqn = f'{module_name}.{qual}'
             creation_store = CreatedClassStore.of_module_callees(cls_node, callees)
-            classes.append(_build_class_record(cls_node, module_name=module_name, qual=qual, top_bindings=top_bindings, local_top_level=local_top_level, free_names=free_name_facts.for_node(cls_node), member_types=collector.class_member_type_rows(fqn), subclass_hook_computes=creation_store.subclass_hook_bindings().computed or creation_store.instance_new_computes(), method_digests=_method_digests(cls_node)))
+            classes.append(_build_class_record(cls_node, module_name=module_name, qual=qual, top_bindings=top_bindings, local_top_level=local_top_level, free_names=free_name_facts.for_node(cls_node), member_types=collector.class_member_type_rows(f'{module_name}.{qual}'), subclass_hook_computes=creation_store.subclass_hook_bindings().computed or creation_store.instance_new_computes(), method_digests=tuple(_method_digest_probe(cls_node.body))))
             _collect_classes(cls_node.body, qual)
     _collect_classes(tuple((stmt for stmt, _guard in top_level_decls)), '')
     symbols: list[QuerySymbolRecord] = []
-    seen_symbol_names: set[str] = set()
-    handler_ordinals: dict[str, int] = defaultdict(int)
-    symbol_probe = _LexicalSymbolProbe(module_name=module_name, symbols=symbols, seen_names=seen_symbol_names, handler_ordinals=handler_ordinals, free_names=free_name_facts, source=source_text.text)
+    symbol_probe = _LexicalSymbolProbe(module_name=module_name, symbols=symbols, seen_names=set(), handler_ordinals=defaultdict(int), free_names=free_name_facts, source=source_text.text)
     for stmt, guard_free_names in top_level_decls:
         symbol_probe.visit_stmt(stmt, guard_free_names)
     for declaration in collector.nested_functions:

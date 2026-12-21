@@ -183,26 +183,13 @@ class StaleReferences:
         if cached is not None:
             return cached
         index = self.index
-        related = {
-            ancestor
-            for cls in (receiver, *(record.fqn for record in index.all_subclasses(receiver)))
-            for ancestor in index.c3_mro(cls)
-        }
-        scanned = frozenset(related & index.classes_by_fqn.keys())
-        names: set[str] = {
-            *_TYPE_OBJECT_MEMBERS,
-            *(name for cls in scanned for name in self._own_static_names(cls)),
-        }
-        if any(index.gains_members_outside_body(cls) for cls in scanned):
+        scanned = frozenset({ancestor for cls in (receiver, *(record.fqn for record in index.all_subclasses(receiver))) for ancestor in index.c3_mro(cls)} & index.classes_by_fqn.keys())
+        names: set[str] = {*_TYPE_OBJECT_MEMBERS, *(name for cls in scanned for name in self._own_static_names(cls))}
+        if any((index.gains_members_outside_body(cls) for cls in scanned)):
             entry = _FamilyMembers(frozenset(names), open_ended=True, scanned=scanned)
             self._static_families[receiver] = entry
             return entry
-        external = {
-            base
-            for cls in scanned
-            for base in index.classes_by_fqn[cls].resolved_bases
-            if base not in index.classes_by_fqn
-        }
+        external = {base for cls in scanned for base in index.classes_by_fqn[cls].resolved_bases if base not in index.classes_by_fqn}
         open_ended = False
         for cls in external:
             ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
@@ -210,20 +197,10 @@ class StaleReferences:
                 open_ended = True
                 continue
             names |= ancestry.member_names
-            open_ended |= not ancestry.proves_member_absence or any(
-                ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES
-                for ancestor in ancestry.qualified_names
-            )
-            if any(
-                ancestor in _ABC_BASE_QUALIFIED_NAMES
-                for ancestor in ancestry.qualified_names
-            ):
+            open_ended |= not ancestry.proves_member_absence or any((ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES for ancestor in ancestry.qualified_names))
+            if any((ancestor in _ABC_BASE_QUALIFIED_NAMES for ancestor in ancestry.qualified_names)):
                 names |= _ABC_META_MEMBERS
-        entry = _FamilyMembers(
-            frozenset(names),
-            open_ended=open_ended or bool(names & _DYNAMIC_ATTRIBUTE_HOOKS),
-            scanned=scanned,
-        )
+        entry = _FamilyMembers(frozenset(names), open_ended=open_ended or bool(names & _DYNAMIC_ATTRIBUTE_HOOKS), scanned=scanned)
         self._static_families[receiver] = entry
         return entry
 
@@ -331,27 +308,17 @@ class StaleReferences:
             mro = self.index.c3_mro(receiver)
         return MemberReadCoverage(location=f'{self.index.relpath(path)}:{line}', scope=scope, expr=f'{hint}.{member}', member=member, receiver=receiver, mro=mro, coverage=coverage)
 
-    def source_coverage(
-        self, path: str, first_line: int, last_line: int,
-    ) -> SourceMemberReadCoverage:
+    def source_coverage(self, path: str, first_line: int, last_line: int) -> SourceMemberReadCoverage:
         """Inspect only the recorded reads in the displayed source span, without parsing again."""
         index = self.index
         by_path = index.accesses_by_path(ReadAccess)
         reads: list[MemberReadCoverage] = []
         for site in by_path.get(path, ()):
             name, line, scope, _mode, hint, _loop, _receiver, _chain = site
-            if not first_line <= line <= last_line:
+            if not first_line <= line <= last_line or (name.startswith('__') and name.endswith('__')):
                 continue
-            if name.startswith("__") and name.endswith("__"):
-                continue
-            reads.append(self.read_coverage(
-                name, (path, line, scope, _mode, hint, _loop, index.resolve_access_receiver(site)),
-            ))
-        return SourceMemberReadCoverage(
-            location=f"{index.relpath(path)}:{first_line}-{last_line}",
-            indexed=path in index.field_accesses_by_path,
-            reads=tuple(reads),
-        )
+            reads.append(self.read_coverage(name, (path, line, scope, _mode, hint, _loop, index.resolve_access_receiver(site))))
+        return SourceMemberReadCoverage(location=f'{index.relpath(path)}:{first_line}-{last_line}', indexed=path in index.field_accesses_by_path, reads=tuple(reads))
 
     def _build_read(
         self, path: str, line: int, scope: str, hint: str, name: str, receiver: str
@@ -364,14 +331,8 @@ class StaleReferences:
             receiver=receiver,
         )
 
-    def reads(
-        self,
-        within: Collection[str] = (),
-        *,
-        include_site: Callable[[str, int], bool] | None = None,
-    ) -> tuple[StaleMemberRead, ...]:
+    def reads(self, within: Collection[str]=(), *, include_site: Callable[[str, int], bool] | None=None) -> tuple[StaleMemberRead, ...]:
         """Every stale read, or only those in the source files `within` names."""
-
         index = self.index
         files = frozenset(within)
         found: list[StaleMemberRead] = []
@@ -381,23 +342,21 @@ class StaleReferences:
                 rel_path = index.relpath(path)
                 for site in by_path.get(path, ()):
                     name, line, scope, _mode, hint, _loop, _receiver, _chain = site
-                    if name.startswith("__") and name.endswith("__"):
-                        continue
-                    if include_site is not None and not include_site(rel_path, line):
+                    if name.startswith('__') and name.endswith('__') or (include_site is not None and (not include_site(rel_path, line))):
                         continue
                     receiver = index.resolve_access_receiver(site)
                     if receiver not in index.classes_by_fqn:
                         continue
-                    if self._family_lacks(receiver, name) and not self._is_class_descriptor_member_read(hint, name):
+                    if self._family_lacks(receiver, name) and (not self._is_class_descriptor_member_read(hint, name)):
                         found.append(self._build_read(path, line, scope, hint, name, receiver))
             return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
-            if name.startswith("__") and name.endswith("__"):
+            if name.startswith('__') and name.endswith('__'):
                 continue
             for path, line, scope, _mode, hint, _loop, receiver in sites:
                 if receiver not in index.classes_by_fqn:
                     continue
-                if self.family(receiver).lacks(name) and not self._is_class_descriptor_member_read(hint, name):
+                if self.family(receiver).lacks(name) and (not self._is_class_descriptor_member_read(hint, name)):
                     found.append(self._build_read(path, line, scope, hint, name, receiver))
         return tuple(sorted(found, key=lambda read: read.location))
 

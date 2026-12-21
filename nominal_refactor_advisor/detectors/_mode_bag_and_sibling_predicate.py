@@ -96,21 +96,14 @@ class _ModeBagSignature:
         optional_names: set[str] = set()
         for index, arg in enumerate(all_args):
             param_name = arg.arg
-            if is_method and index == 0:
-                if param_name in _RECEIVER_NAMES:
-                    continue
+            if is_method and index == 0 and (param_name in _RECEIVER_NAMES):
+                continue
             if optional_annotation(arg.annotation):
                 optional_names.add(param_name)
                 continue
-            if _is_bool_annotation(arg.annotation) or _has_bool_default(
-                defaults.get(param_name)
-            ):
+            if _is_bool_annotation(arg.annotation) or _has_bool_default(defaults.get(param_name)):
                 bool_names.add(param_name)
-        return cls(
-            definition=definition,
-            bool_params=frozenset(bool_names),
-            optional_params=frozenset(optional_names),
-        )
+        return cls(definition=definition, bool_params=frozenset(bool_names), optional_params=frozenset(optional_names))
 
 
 def _single_param_is_none_probe(node: ast.AST):
@@ -132,17 +125,8 @@ def _single_target_assign_probe(node: ast.AST):
     return '' if node is None else _NameOnlyProbe.extract(node.targets[0]) if len(node.targets) == 1 else ''
 
 
-def _is_pure_default_fill_if(stmt: ast.If, param: str) -> bool:
-    """Exclude single-arm `if x is None: x = default` normalization guards."""
-    return False if stmt.orelse or len(stmt.body) != 1 or _single_param_is_none_probe(stmt.test) != param else _single_target_assign_probe(stmt.body[0]) == param
 
 
-def _is_pure_default_fill_ifexp(expr: ast.IfExp, param: str) -> bool:
-    """Exclude `x if x is not None else default` / `default if x is None else x`."""
-    return (
-        _NameOnlyProbe.extract(expr.body) == param
-        or _NameOnlyProbe.extract(expr.orelse) == param
-    )
 
 
 def _mode_bag_branch_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature):
@@ -155,7 +139,7 @@ def _mode_bag_branch_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature):
             case ast.If():
                 test_names = _referenced_names_collector_fn(_node.test)
                 hit_bools = test_names & _sig.bool_params
-                hit_opts = {opt for opt in test_names & _sig.optional_params if not _is_pure_default_fill_if(_node, opt)}
+                hit_opts = {opt for opt in test_names & _sig.optional_params if not (False if _node.orelse or len(_node.body) != 1 or _single_param_is_none_probe(_node.test) != opt else _single_target_assign_probe(_node.body[0]) == opt)}
                 if hit_bools or hit_opts:
                     branched_bools.update(hit_bools)
                     branched_optionals.update(hit_opts)
@@ -163,7 +147,7 @@ def _mode_bag_branch_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature):
             case ast.IfExp():
                 test_names = _referenced_names_collector_fn(_node.test)
                 hit_bools = test_names & _sig.bool_params
-                hit_opts = {opt for opt in test_names & _sig.optional_params if not _is_pure_default_fill_ifexp(_node, opt)}
+                hit_opts = {opt for opt in test_names & _sig.optional_params if not (_NameOnlyProbe.extract(_node.body) == opt or _NameOnlyProbe.extract(_node.orelse) == opt)}
                 if hit_bools or hit_opts:
                     branched_bools.update(hit_bools)
                     branched_optionals.update(hit_opts)
@@ -208,8 +192,6 @@ def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignatu
     return matches
 
 
-def _forwarded_mode_bag_calls(sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]) -> list[tuple[int, str, frozenset[str], frozenset[str]]]:
-    return _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, leaf_mode_bag_names)
 
 
 class ModeBagParametersDetector(PerModuleIssueDetector):
@@ -271,7 +253,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
         for sig in candidates:
             if id(sig.definition.node) in leaf_sigs:
                 continue
-            forwarded = _forwarded_mode_bag_calls(sig, frozen_leaf_names)
+            forwarded = _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, frozen_leaf_names)
             if not forwarded:
                 continue
             symbol = f'{module.module_name}.{sig.definition.qualname}'

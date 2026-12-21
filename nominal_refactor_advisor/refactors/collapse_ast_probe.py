@@ -56,9 +56,7 @@ _LEAF_AST_TYPES: frozenset[str] = frozenset(
 
 
 def _camel_to_snake(name: str) -> str:
-    stripped = name.lstrip('_')
-    s1 = _CAMEL_1.sub('\\1_\\2', stripped)
-    return f"_{_CAMEL_2.sub('\\1_\\2', s1).lower()}"
+    return f"_{_CAMEL_2.sub('\\1_\\2', _CAMEL_1.sub('\\1_\\2', name.lstrip('_'))).lower()}"
 
 
 def _base_spelling(expr: ast.expr) -> str:
@@ -218,11 +216,7 @@ def _rewrite_self_attrs_in_stmt_src(stmts: Sequence[ast.stmt], attr_replacements
         def visit_Return(self, node: ast.Return) -> ast.AST:
             self.generic_visit(node)
             return ast.Return(value=ast.parse(bare_return_replacement, mode='eval').body) if bare_return_replacement is not None and node.value is None else node
-    out: list[str] = []
-    for stmt in stmts:
-        cloned = _SelfRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(stmt)).body[0]))
-        out.append(ast.unparse(cloned))
-    return out
+    return [ast.unparse(_SelfRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(stmt)).body[0]))) for stmt in stmts]
 
 
 def _single_result_assign_rhs(stmts: Sequence[ast.stmt], res_attr: str, attr_map: dict[str, str]) -> str | None:
@@ -281,9 +275,8 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
     if cls_node.decorator_list or cls_node.keywords or len(cls_node.bases) != 1:
         return None
     base_name = _base_spelling(cls_node.bases[0])
-    is_shallow_base = base_name in _SHALLOW_BASE_NAMES
     is_visitor_base = base_name in _VISITOR_BASE_NAMES
-    if not is_shallow_base and (not is_visitor_base):
+    if not base_name in _SHALLOW_BASE_NAMES and (not is_visitor_base):
         return None
     init_fn: ast.FunctionDef | None = None
     generic_visit_fn: ast.FunctionDef | None = None
@@ -453,8 +446,7 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
             lines.append('')
             for an in ast_names:
                 lines.append(f'@{helper_name}.register(ast.{an})')
-            union_ann = ' | '.join((f'ast.{an}' for an in ast_names))
-            handler_params = [f'node: {union_ann}']
+            handler_params = [f"node: {' | '.join((f'ast.{an}' for an in ast_names))}"]
             for p_name, p_ann, _ in stored_params:
                 handler_params.append(f'{p_name}: {p_ann}' if p_ann else p_name)
             lines.append(f"def {helper_name}_{ast_names[0].lower()}({', '.join(handler_params)}){ret_ann_part}:")
@@ -658,14 +650,10 @@ def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None
         def visit_Return(self, node: ast.Return) -> ast.AST:
             self.generic_visit(node)
             return ast.Continue() if node.value is None else node
-    rewritten_core: list[str] = []
-    for st in core_stmts:
-        cloned = _DfsBodyRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0]))
-        rewritten_core.append(ast.unparse(cloned))
+    rewritten_core: list[str] = [ast.unparse(_DfsBodyRewriter().visit(ast.fix_missing_locations(ast.parse(ast.unparse(st)).body[0]))) for st in core_stmts]
     if single_attr:
         res_a, res_val, res_ann = default_attrs[0]
-        ret_ann = f' -> {res_ann}' if res_ann else ''
-        lines = [f'def {helper_name}({sig_str}){ret_ann}:', f"    _result{(f': {res_ann}' if res_ann else '')} = {ast.unparse(res_val)}", f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), '    return _result']
+        lines = [f"def {helper_name}({sig_str}){(f' -> {res_ann}' if res_ann else '')}:", f"    _result{(f': {res_ann}' if res_ann else '')} = {ast.unparse(res_val)}", f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), '    return _result']
         default_src = ast.unparse(res_val)
     else:
         lines = [f'def {helper_name}({sig_str}):', *(f"    _r_{a}{(f': {ann}' if ann else '')} = {ast.unparse(val)}" for a, val, ann in default_attrs), f'    for {vparam} in iter_ast_nodes(root, ast.{ast_type_name}):', *(f'        {sub}' for rs in rewritten_core for sub in rs.splitlines()), f"    return ({', '.join((f'_r_{a}' for a in res_attrs))})"]
@@ -813,10 +801,6 @@ def _render_call_expr(plan: _ProbePlan, node_expr_src: str, extra_args_src: Sequ
     return f'{wrap_kind}({expr})' if wrap_kind in {'tuple', 'bool', 'list'} else expr
 
 
-def _stmt_suites_of(node: ast.AST) -> tuple[list[ast.stmt], ...]:
-    """Return every direct statement list owned by `node` without `getattr`."""
-
-    return _stmt_suites_dispatch(node)
 
 
 def _stmt_suites_dispatch(node: ast.AST) -> tuple[list[ast.stmt], ...]:
@@ -903,8 +887,7 @@ def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassD
         handled_ref_ids.add(id(cls_ref))
     pending: list[ast.AST] = [tree]
     while pending:
-        cur = pending.pop()
-        for suite in _stmt_suites_of(cur):
+        for suite in _stmt_suites_dispatch(pending.pop()):
             idx = 0
             while idx < len(suite):
                 stmt = suite[idx]
@@ -1002,53 +985,37 @@ def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassD
 
 def _prune_unused_shallow_probe_import(source: str) -> str:
     """Remove `ShallowAstNodeProbe` from imports if no remaining `Name` references it."""
-
     tree = ast.parse(source)
     for name in collect_ast_nodes(tree, ast.Name):
-        if name.id == "ShallowAstNodeProbe":
+        if name.id == 'ShallowAstNodeProbe':
             return source
     line_starts = _compute_line_starts(source)
     edits: list[_SpanReplacement] = []
     for stmt in tree.body:
         imp_from = as_ast(stmt, ast.ImportFrom)
-        if imp_from is None or imp_from.module != "nominal_refactor_advisor.ast_projection":
+        if imp_from is None or imp_from.module != 'nominal_refactor_advisor.ast_projection':
             continue
-        names = [a for a in imp_from.names if a.name != "ShallowAstNodeProbe"]
+        names = [a for a in imp_from.names if a.name != 'ShallowAstNodeProbe']
         if len(names) == len(imp_from.names):
             continue
         start_off = _line_col_to_offset(line_starts, imp_from.lineno, 0)
         end_line = imp_from.end_lineno or imp_from.lineno
         end_off = line_starts[end_line] if end_line < len(line_starts) else len(source)
         if not names:
-            edits.append(_SpanReplacement(start_off, end_off, ""))
+            edits.append(_SpanReplacement(start_off, end_off, ''))
         else:
-            rendered = ", ".join(
-                f"{a.name} as {a.asname}" if a.asname else a.name for a in names
-            )
-            edits.append(
-                _SpanReplacement(
-                    start_off,
-                    end_off,
-                    f"from nominal_refactor_advisor.ast_projection import {rendered}\n",
-                )
-            )
+            edits.append(_SpanReplacement(start_off, end_off, f"from nominal_refactor_advisor.ast_projection import {', '.join((f'{a.name} as {a.asname}' if a.asname else a.name for a in names))}\n"))
     if not edits:
         return source
     updated = source
     for edit in sorted(edits, key=lambda e: e.start_offset, reverse=True):
-        updated = updated[: edit.start_offset] + edit.replacement + updated[edit.end_offset :]
+        updated = updated[:edit.start_offset] + edit.replacement + updated[edit.end_offset:]
     ast.parse(updated)
     return updated
 
 
-def _insert_imports_text(
-    tree: ast.Module,
-    source: str,
-    semantic_names: frozenset[str],
-    needs_singledispatch: bool,
-) -> str:
+def _insert_imports_text(tree: ast.Module, source: str, semantic_names: frozenset[str], needs_singledispatch: bool) -> str:
     """Add missing `semantic_match` / `functools.singledispatch` imports cleanly at module top."""
-
     existing_semantic: set[str] = set()
     has_singledispatch = False
     last_import_end = 0
@@ -1059,31 +1026,27 @@ def _insert_imports_text(
         if imp_from is not None:
             seen_import = True
             last_import_end = max(last_import_end, imp_from.end_lineno or imp_from.lineno)
-            if imp_from.module == "nominal_refactor_advisor.semantic_match":
-                existing_semantic.update(a.name for a in imp_from.names if a.asname is None)
-            elif imp_from.module == "functools":
-                if any(a.name == "singledispatch" and a.asname is None for a in imp_from.names):
-                    has_singledispatch = True
+            if imp_from.module == 'nominal_refactor_advisor.semantic_match':
+                existing_semantic.update((a.name for a in imp_from.names if a.asname is None))
+            elif imp_from.module == 'functools' and any((a.name == 'singledispatch' and a.asname is None for a in imp_from.names)):
+                has_singledispatch = True
         elif imp is not None:
             seen_import = True
             last_import_end = max(last_import_end, imp.end_lineno or imp.lineno)
         elif seen_import:
             break
-
     add_lines: list[str] = []
-    if needs_singledispatch and not has_singledispatch:
-        add_lines.append("from functools import singledispatch")
+    if needs_singledispatch and (not has_singledispatch):
+        add_lines.append('from functools import singledispatch')
     missing_sem = sorted(semantic_names - existing_semantic)
     if missing_sem:
-        joined = ", ".join(missing_sem)
-        add_lines.append(f"from nominal_refactor_advisor.semantic_match import {joined}")
+        add_lines.append(f"from nominal_refactor_advisor.semantic_match import {', '.join(missing_sem)}")
     if not add_lines:
         return source
-
     lines = source.splitlines(keepends=True)
     insert_idx = last_import_end
-    addition = "".join(f"{line}\n" for line in add_lines)
-    return "".join(lines[:insert_idx]) + addition + "".join(lines[insert_idx:])
+    addition = ''.join((f'{line}\n' for line in add_lines))
+    return ''.join(lines[:insert_idx]) + addition + ''.join(lines[insert_idx:])
 
 
 def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=None, externally_referenced: frozenset[str]=frozenset()) -> tuple[str, tuple[str, ...]]:
@@ -1101,11 +1064,7 @@ def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=N
         found_one = False
         for stmt in tree.body:
             cls_node = as_ast(stmt, ast.ClassDef)
-            if cls_node is None:
-                continue
-            if target_names is not None and cls_node.name not in target_names:
-                continue
-            if cls_node.name in externally_referenced:
+            if cls_node is None or (target_names is not None and cls_node.name not in target_names) or cls_node.name in externally_referenced:
                 continue
             plan = _inspect_probe_class(cls_node)
             if plan is None:
@@ -1115,10 +1074,7 @@ def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=N
                 continue
             line_starts = _compute_line_starts(current)
             cls_start_line, cls_end_line = _class_line_bounds(cls_node)
-            cls_start_off = _line_col_to_offset(line_starts, cls_start_line, 0)
-            cls_end_off = line_starts[cls_end_line] if cls_end_line < len(line_starts) else len(current)
-            cls_repl = f'{plan.helper_source}\n' if plan.helper_source else ''
-            all_edits = [*rewrites, _SpanReplacement(cls_start_off, cls_end_off, cls_repl)]
+            all_edits = [*rewrites, _SpanReplacement(_line_col_to_offset(line_starts, cls_start_line, 0), line_starts[cls_end_line] if cls_end_line < len(line_starts) else len(current), f'{plan.helper_source}\n' if plan.helper_source else '')]
             all_edits.sort(key=lambda e: (e.start_offset, e.end_offset), reverse=True)
             if any((all_edits[i].start_offset < all_edits[i + 1].end_offset for i in range(len(all_edits) - 1))):
                 continue
@@ -1136,8 +1092,7 @@ def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=N
             break
     if not collapsed:
         return (source, ())
-    final_tree = ast.parse(current)
-    current = _insert_imports_text(final_tree, current, frozenset(needed_semantic), needs_sd)
+    current = _insert_imports_text(ast.parse(current), current, frozenset(needed_semantic), needs_sd)
     current = _prune_unused_shallow_probe_import(current)
     ast.parse(current)
     return (current, tuple(collapsed))

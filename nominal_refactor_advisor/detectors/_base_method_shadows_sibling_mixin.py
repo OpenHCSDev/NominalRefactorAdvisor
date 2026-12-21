@@ -180,12 +180,10 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
         direct_bases = indexed_sub.resolved_base_symbols
         if len(direct_bases) < 2:
             continue
-        mro = c3_mros.get(sym, (sym,))
-        ancestors = mro[1:]
+        ancestors = c3_mros.get(sym, (sym,))[1:]
         if len(ancestors) < 2:
             continue
         own_methods = methods_by_symbol.get(sym, {})
-        own_bindings = indexed_sub.member_binding_names
         providers_by_method: dict[str, list[str]] = {}
         all_providers_by_method: dict[str, list[tuple[int, str, ClassMethodStubSite]]] = {}
         first_non_method_binding_idx: dict[str, int] = {}
@@ -203,7 +201,7 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
                 for binding_name in anc_cls.member_binding_names:
                     if binding_name not in ancestor_methods:
                         first_non_method_binding_idx.setdefault(binding_name, anc_idx)
-        own_member_names = frozenset(own_methods) | own_bindings
+        own_member_names = frozenset(own_methods) | indexed_sub.member_binding_names
         if not (indexed_sub.is_abstract or bool(indexed_sub.abstract_method_names) or 'affix' in indexed_sub.class_keyword_names or any((method_name not in own_member_names and method_name not in first_non_method_binding_idx and all((site.is_abstract for _, _, site in all_providers)) for method_name, all_providers in all_providers_by_method.items()))):
             for method_name, all_providers in sorted(all_providers_by_method.items()):
                 if method_name in own_member_names or len(all_providers) < 2:
@@ -235,28 +233,18 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
             winner_cls = class_index.classes_by_symbol.get(winner)
             if winner_cls is None:
                 continue
-            winner_methods = methods_by_symbol.get(winner, {})
-            winner_site = winner_methods[method_name]
-            if not winner_site.is_shadowing_base_default():
-                continue
-            if not (winner_cls.is_abstract or ((winner, method_name) in overridden_in_subclasses if overridden_in_subclasses is not None else _is_overridden_in_subclasses(class_index, winner, method_name, overridden_cache))):
+            winner_site = methods_by_symbol.get(winner, {})[method_name]
+            if not winner_site.is_shadowing_base_default() or not (winner_cls.is_abstract or ((winner, method_name) in overridden_in_subclasses if overridden_in_subclasses is not None else _is_overridden_in_subclasses(class_index, winner, method_name, overridden_cache))):
                 continue
             winner_mro = frozenset(c3_mros.get(winner, (winner,)))
             winner_is_indirect = winner not in direct_base_set
             winner_is_family_root = 'affix' in winner_cls.class_keyword_names
             for shadowed in providers[1:]:
-                if shadowed in winner_mro:
-                    continue
-                if any((winner in base_mro and shadowed in base_mro for base_mro in direct_base_mros)):
+                if shadowed in winner_mro or any((winner in base_mro and shadowed in base_mro for base_mro in direct_base_mros)):
                     continue
                 shadowed_cls = class_index.classes_by_symbol.get(shadowed)
-                if shadowed_cls is None:
+                if shadowed_cls is None or shadowed not in direct_base_set or (not winner_is_indirect and (not winner_is_family_root or 'affix' in shadowed_cls.class_keyword_names)):
                     continue
-                if shadowed not in direct_base_set:
-                    continue
-                if not winner_is_indirect:
-                    if not winner_is_family_root or 'affix' in shadowed_cls.class_keyword_names:
-                        continue
                 shadowed_site = methods_by_symbol[shadowed][method_name]
                 if not shadowed_site.is_shadowed_by_base_default(winner_site):
                     continue
@@ -329,9 +317,7 @@ class BaseMethodShadowsSiblingMixinDetector(
         authority = class_index.declared_mro_authority
         needed_symbols: set[str] = set()
         for sym, indexed in classes.items():
-            if len(indexed.resolved_base_symbols) < 2:
-                continue
-            if indexed.file_path not in in_scope_paths and (not any((anc in classes and classes[anc].file_path in in_scope_paths for anc in class_index.ancestor_symbols(sym)))):
+            if len(indexed.resolved_base_symbols) < 2 or (indexed.file_path not in in_scope_paths and (not any((anc in classes and classes[anc].file_path in in_scope_paths for anc in class_index.ancestor_symbols(sym))))):
                 continue
             mro_syms = tuple((decl.symbol for decl in authority.lookup_prefix(sym))) or (sym,)
             if len(mro_syms) < 3:

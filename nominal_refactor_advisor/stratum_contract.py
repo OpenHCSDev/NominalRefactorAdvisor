@@ -116,46 +116,19 @@ class StratumGraph:
         return cls(strata=tuple((by_name[name] for name in ordered_names)), by_name=by_name, allowed_closure=closure, rank_by_name={name: idx for idx, name in enumerate(ordered_names)}, forbidden_imports=tuple(forbidden_imports))
 
     @classmethod
-    def from_toml_table(
-        cls,
-        pyproject: Path,
-        strata_table: Mapping[str, Mapping[str, Sequence[str]]],
-        *,
-        forbidden_imports: Sequence[ModulePrefixForbiddenEdge] = (),
-    ) -> StratumGraph:
+    def from_toml_table(cls, pyproject: Path, strata_table: Mapping[str, Mapping[str, Sequence[str]]], *, forbidden_imports: Sequence[ModulePrefixForbiddenEdge]=()) -> StratumGraph:
         if not strata_table:
             return cls.empty(forbidden_imports=forbidden_imports)
         decls: list[StratumDeclaration] = []
         for raw_name, raw_body in strata_table.items():
             name = str(raw_name).strip()
             if not name:
-                raise ValueError(f"{pyproject}: empty stratum name in strata table")
-            raw_modules = raw_body.get("modules", ())
-            raw_allows = raw_body.get("allows", ())
-            raw_forbid = raw_body.get("forbid-external", ())
-            modules = tuple(
-                str(m).strip() for m in raw_modules if str(m).strip()
-            )
-            allows = tuple(
-                dict.fromkeys(str(a).strip() for a in raw_allows if str(a).strip())
-            )
-            forbid_external = frozenset(
-                str(e).strip().split(".", 1)[0]
-                for e in raw_forbid
-                if str(e).strip()
-            )
-            decls.append(
-                StratumDeclaration(
-                    name=name,
-                    modules=modules,
-                    allows=allows,
-                    forbid_external=forbid_external,
-                )
-            )
-        return cls.build(
-            decls,
-            forbidden_imports=forbidden_imports,
-        )
+                raise ValueError(f'{pyproject}: empty stratum name in strata table')
+            raw_modules = raw_body.get('modules', ())
+            raw_allows = raw_body.get('allows', ())
+            raw_forbid = raw_body.get('forbid-external', ())
+            decls.append(StratumDeclaration(name=name, modules=tuple((str(m).strip() for m in raw_modules if str(m).strip())), allows=tuple(dict.fromkeys((str(a).strip() for a in raw_allows if str(a).strip()))), forbid_external=frozenset((str(e).strip().split('.', 1)[0] for e in raw_forbid if str(e).strip()))))
+        return cls.build(decls, forbidden_imports=forbidden_imports)
 
     @property
     def is_empty(self) -> bool:
@@ -211,10 +184,7 @@ class StratumGraph:
 
     def legal_strata_for_deps(self, dep_strata: frozenset[str], external_roots: frozenset[str]) -> frozenset[str]:
         """Every declared stratum at or above all ``dep_strata`` and free of ``external_roots`` bans."""
-        if not self.strata:
-            return frozenset()
-        legal: set[str] = {decl.name for decl in self.strata if all((self.allows(decl.name, dep) for dep in dep_strata)) if not external_roots & decl.forbid_external}
-        return frozenset(legal)
+        return frozenset() if not self.strata else frozenset({decl.name for decl in self.strata if all((self.allows(decl.name, dep) for dep in dep_strata)) if not external_roots & decl.forbid_external})
 
     def min_legal_strata(self, dep_strata: frozenset[str], external_roots: frozenset[str]) -> tuple[str, ...]:
         """Minimal elements of ``legal_strata_for_deps`` in topological order."""

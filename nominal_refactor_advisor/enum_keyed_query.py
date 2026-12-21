@@ -249,31 +249,15 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         key_annotation, value_annotation = annotation.slice.elts
         return key_annotation, value_annotation, dict_witness
 
-    def _reverse_queries(
-        self,
-        owner: IndexedClass,
-        *,
-        map_method: _EnumKeyedMapMethod,
-        binding_proof: ModuleNominalBindingView,
-    ) -> tuple[_EnumKeyedReverseQuery, ...]:
+    def _reverse_queries(self, owner: IndexedClass, *, map_method: _EnumKeyedMapMethod, binding_proof: ModuleNominalBindingView) -> tuple[_EnumKeyedReverseQuery, ...]:
         queries = []
         for statement in owner.node.body:
-            if not isinstance(statement, ast.FunctionDef):
+            if not isinstance(statement, ast.FunctionDef) or statement is map_method.method:
                 continue
-            if statement is map_method.method:
-                continue
-            classmethod_witness = self._builtin_classmethod_witness(
-                owner,
-                statement,
-                binding_proof=binding_proof,
-            )
+            classmethod_witness = self._builtin_classmethod_witness(owner, statement, binding_proof=binding_proof)
             if classmethod_witness is None:
                 continue
-            query = self._reverse_query(
-                statement,
-                map_method.method.name,
-                classmethod_witness,
-            )
+            query = self._reverse_query(statement, map_method.method.name, classmethod_witness)
             if query is not None:
                 queries.append(query)
         return tuple(queries)
@@ -293,56 +277,15 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         key_target, value_target = generator.target.elts
         return None if tuple((node for node in ast.walk(method) if isinstance(node, ast.Name) and node.id == 'cls')) != (generator.iter.func.value.func.value,) or any((isinstance(node, ast.Name) and node.id == '__class__' or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super')) for node in ast.walk(method))) else _EnumKeyedReverseQuery(method=method, key_variable_name=key_target.id, value_variable_name=value_target.id, binding_witnesses=(classmethod_witness,))
 
-    def _direct_consumers(
-        self,
-        owner: IndexedClass,
-        *,
-        map_method: _EnumKeyedMapMethod,
-        reverse_method: ast.FunctionDef,
-        resolver: ModuleClassReferenceResolver,
-    ) -> tuple[EnumKeyedQueryConsumer, ...]:
+    def _direct_consumers(self, owner: IndexedClass, *, map_method: _EnumKeyedMapMethod, reverse_method: ast.FunctionDef, resolver: ModuleClassReferenceResolver) -> tuple[EnumKeyedQueryConsumer, ...]:
         consumers = []
         parent_index = self.module.syntax_index.parent_index
         for node in ast.walk(self.module.module):
-            if not (
-                isinstance(node, ast.Subscript)
-                and isinstance(node.slice, ast.expr)
-                and not any(
-                    isinstance(slice_node, ast.Slice)
-                    for slice_node in ast.walk(node.slice)
-                )
-                and self._is_map_call(
-                    node.value,
-                    owner=owner,
-                    map_method_name=map_method.method.name,
-                    resolver=resolver,
-                )
-            ):
+            if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.expr) and (not any((isinstance(slice_node, ast.Slice) for slice_node in ast.walk(node.slice)))) and self._is_map_call(node.value, owner=owner, map_method_name=map_method.method.name, resolver=resolver)) or reverse_method in parent_index.ancestors(node):
                 continue
-            if reverse_method in parent_index.ancestors(node):
-                continue
-            enclosing = next(
-                (
-                    ancestor
-                    for ancestor in FunctionDefinition.within(
-                        parent_index.ancestors(node)
-                    )
-                ),
-                None,
-            )
-            consumers.append(
-                EnumKeyedQueryConsumer(
-                    line=node.lineno,
-                    column=node.col_offset,
-                    owner_symbol=(
-                        owner.simple_name if enclosing is None else enclosing.name
-                    ),
-                )
-            )
-        return sorted_tuple(
-            consumers,
-            key=lambda consumer: (consumer.line, consumer.column),
-        )
+            enclosing = next((ancestor for ancestor in FunctionDefinition.within(parent_index.ancestors(node))), None)
+            consumers.append(EnumKeyedQueryConsumer(line=node.lineno, column=node.col_offset, owner_symbol=owner.simple_name if enclosing is None else enclosing.name))
+        return sorted_tuple(consumers, key=lambda consumer: (consumer.line, consumer.column))
 
     @staticmethod
     def _is_map_call(

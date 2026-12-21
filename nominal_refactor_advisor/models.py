@@ -818,13 +818,12 @@ def _default_pascal_name(raw: str, fallback: str = "Shared") -> str:
     return candidate
 
 
-def _default_snake_name(raw: str, fallback: str = "handle") -> str:
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw)
-    cleaned = re.sub(r"[^0-9A-Za-z]+", "_", spaced).strip("_").lower()
+def _default_snake_name(raw: str, fallback: str='handle') -> str:
+    cleaned = re.sub('[^0-9A-Za-z]+', '_', re.sub('([a-z0-9])([A-Z])', '\\1_\\2', raw)).strip('_').lower()
     if not cleaned or not cleaned[0].isalpha():
-        cleaned = f"{fallback}_{cleaned}" if cleaned else fallback
+        cleaned = f'{fallback}_{cleaned}' if cleaned else fallback
     if keyword.iskeyword(cleaned):
-        cleaned = f"{cleaned}_value"
+        cleaned = f'{cleaned}_value'
     return cleaned
 
 
@@ -886,8 +885,7 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
         base_short = (self.parent_qualname or self.declaring_qualname).rpartition('.')[2]
         member_pascal = _default_pascal_name(self.member_name, 'Shared')
         base_pascal = _default_pascal_name(base_short, 'Base')
-        stem = f'Shared{base_pascal}' if member_pascal.lower() in base_pascal.lower() else f'{member_pascal}{base_pascal}'
-        name = reserve_fresh_declaration_name(stem, used_names)
+        name = reserve_fresh_declaration_name(f'Shared{base_pascal}' if member_pascal.lower() in base_pascal.lower() else f'{member_pascal}{base_pascal}', used_names)
         return None if name is None else DefaultBasePickSpec(owner=self.declaring_qualname, name=name, judgement=_clean_pick_docstring(f'Shared {self.member_name} override beneath {base_short}.'))
 
 
@@ -982,8 +980,7 @@ class OwnTypeTestMetrics(ConsumerBasePickMetrics):
         snake = _default_snake_name(short, 'dispatch')
         preferred = snake if snake.startswith('handle_') else f'handle_{snake}'
         owner_short = prefix.rpartition('.')[2]
-        alternatives = (f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",) if owner_short else ()
-        name = reserve_fresh_declaration_name(preferred, used_names, alternatives=alternatives)
+        name = reserve_fresh_declaration_name(preferred, used_names, alternatives=(f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",) if owner_short else ())
         return None if name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Dispatch behavior for {short}.'))
 
 

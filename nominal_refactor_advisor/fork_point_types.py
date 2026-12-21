@@ -103,40 +103,16 @@ class ForkPointKey(ForkPointIdentity):
     mypy_options: str
 
     @classmethod
-    def of(
-        cls,
-        *,
-        repo_root: str,
-        fork_point: str,
-        base: SourceState,
-        code: str,
-        baseline_inputs: PythonModuleInputs | None = None,
-    ) -> ForkPointKey:
+    def of(cls, *, repo_root: str, fork_point: str, base: SourceState, code: str, baseline_inputs: PythonModuleInputs | None=None) -> ForkPointKey:
         TypeErrors.require_available()
         resolved_root = Path(repo_root).resolve()
         state = base.state
-        relative_state = tuple(
-            (_repo_relative_path(path, resolved_root), module_name, text)
-            for path, module_name, text in state
-        )
-        overridden = frozenset(path for path, _name, _text in state)
+        relative_state = tuple(((_repo_relative_path(path, resolved_root), module_name, text) for path, module_name, text in state))
+        overridden = frozenset((path for path, _name, _text in state))
         active_inputs = PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs
-        providers = tuple(
-            (_repo_relative_path(str(path), resolved_root), content, observed)
-            for path, content, observed in active_inputs.compiler_sources()
-            if str(path) not in overridden
-        )
-        sources = hashlib.blake2s(pickle.dumps((relative_state, providers)), digest_size=16)
-        options = cls._normalized_mypy_options_snapshot()
-        digest = hashlib.blake2s(repr(sorted(options.items())).encode(), digest_size=16)
-        return cls(
-            repo_root=repo_root,
-            fork_point=fork_point,
-            code=code,
-            working_directory=ExecutionWorkingDirectory.current(),
-            base_sources=sources.hexdigest(),
-            mypy_options=digest.hexdigest(),
-        )
+        sources = hashlib.blake2s(pickle.dumps((relative_state, tuple(((_repo_relative_path(str(path), resolved_root), content, observed) for path, content, observed in active_inputs.compiler_sources() if str(path) not in overridden)))), digest_size=16)
+        digest = hashlib.blake2s(repr(sorted(cls._normalized_mypy_options_snapshot().items())).encode(), digest_size=16)
+        return cls(repo_root=repo_root, fork_point=fork_point, code=code, working_directory=ExecutionWorkingDirectory.current(), base_sources=sources.hexdigest(), mypy_options=digest.hexdigest())
 
     _SEMANTIC_ENV_KEYS: ClassVar[tuple[str, ...]] = (
         "implementation_name",
@@ -169,28 +145,19 @@ class ForkPointKey(ForkPointIdentity):
     def _normalized_mypy_options_snapshot() -> dict[str, object]:
         """Snapshot `TypeErrors.options()` without ephemeral managed-runtime paths.
 
-        Every managed `nra install` creates a fresh `/runtimes/<hash>/bin/python` path
-        and writes `metadata_location` paths inside `environment.json` that embed that
-        directory even when third-party dependency versions and mypy are unchanged.
-        Replacing `python_executable` with a path-independent digest of the runtime's
-        installed third-party packages preserves exact dependency sensitivity while
-        stopping NRA code installs from busting every repository's persisted mypy
-        baseline cache and seed lineage.
-        """
+            Every managed `nra install` creates a fresh `/runtimes/<hash>/bin/python` path
+            and writes `metadata_location` paths inside `environment.json` that embed that
+            directory even when third-party dependency versions and mypy are unchanged.
+            Replacing `python_executable` with a path-independent digest of the runtime's
+            installed third-party packages preserves exact dependency sensitivity while
+            stopping NRA code installs from busting every repository's persisted mypy
+            baseline cache and seed lineage.
+            """
         options = dict(TypeErrors.options().snapshot())
         runtime = RuntimeRef.running()
-        if runtime.manifest_path.is_file() and options.get("python_executable") in {
-            str(runtime.python),
-            sys.executable,
-            str(Path(sys.executable).resolve()),
-        }:
+        if runtime.manifest_path.is_file() and options.get('python_executable') in {str(runtime.python), sys.executable, str(Path(sys.executable).resolve())}:
             manifest = runtime.manifest
-            env_digest = ForkPointKey._semantic_runtime_environment_digest(
-                runtime.environment_path,
-                manifest.package,
-                manifest.environment_sha256,
-            )
-            options["python_executable"] = f"nra-runtime-env:{env_digest}"
+            options['python_executable'] = f'nra-runtime-env:{ForkPointKey._semantic_runtime_environment_digest(runtime.environment_path, manifest.package, manifest.environment_sha256)}'
         return options
 
     @staticmethod
@@ -896,15 +863,7 @@ class ForkPointBuild(ABC):
 class NeverWarm(ForkPointBuild):
     """Outside the zygote: reuse or populate the disk baseline cache and build head incrementally."""
 
-    def start_compared(
-        self,
-        key: ForkPointKey,
-        head: SourceState,
-        base: SourceState,
-        *,
-        baseline_inputs: PythonModuleInputs | None = None,
-        on_finish: Callable[[], None] | None = None,
-    ) -> PendingTypeComparison:
+    def start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
         stored = ForkPointBaselineCache.for_key(key).load()
         if stored is not None:
             started = stored.start_incremental_head(head, base)
@@ -912,25 +871,15 @@ class NeverWarm(ForkPointBuild):
                 if on_finish is not None:
                     on_finish()
                 return ReadyTypeComparison(started, stored.base_errors)
-            return PendingIncrementalComparison(
-                started, stored.base_errors, on_finish=on_finish,
-            )
+            return PendingIncrementalComparison(started, stored.base_errors, on_finish=on_finish)
         TypeErrors.require_available()
-        request = pickle.dumps((
-            key,
-            head.state,
-            base.state,
-            PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs,
-        ))
-        child = PendingTypeErrorsChild(
-            _FORK_POINT_COMPARED_CHILD, request, "fork-point type-error comparison's",
-        )
+        child = PendingTypeErrorsChild(_FORK_POINT_COMPARED_CHILD, pickle.dumps((key, head.state, base.state, PythonModuleInputs.current() if baseline_inputs is None else baseline_inputs)), "fork-point type-error comparison's")
         if on_finish is not None:
             on_finish()
+
         def _wait() -> tuple[TypeErrors, TypeErrors]:
             head_map, base_map = pickle.loads(child.wait_bytes())
-            return TypeErrors(head_map), TypeErrors(base_map)
-
+            return (TypeErrors(head_map), TypeErrors(base_map))
         return PendingTypeComparison(_wait, child.terminate, ready_fn=child.ready)
 
     def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
@@ -1017,8 +966,7 @@ class WarmBuildSeedRequired(ForkPointBuild):
 
         def _wait() -> tuple[TypeErrors, TypeErrors]:
             try:
-                seeded = receive_build()
-                return seeded.start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=_release_once).wait()
+                return receive_build().start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=_release_once).wait()
             except BaseException:
                 _release_once()
                 raise
@@ -1159,16 +1107,9 @@ class ReadyWarmBuild(ForkPointBuild):
             return ReadyTypeComparison(started, base_errors)
         return PendingIncrementalComparison(started, base_errors, on_finish=on_finish, say_label=f'incremental head against cached baseline of fork point {key.fork_point[:8]}')
 
-    def compared(
-        self,
-        key: ForkPointKey,
-        head: SourceState,
-        base: SourceState,
-        *,
-        baseline_inputs: PythonModuleInputs | None = None,
-    ) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
+    def compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors, ForkPointSeed | None]:
         if key.cache_digest != self.key.cache_digest:
-            raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
+            raise ValueError(f'Baseline key mismatch: requested {key}, held {self.key}')
         started = perf_counter()
         if not self._has_persisted_baseline():
             cache = ForkPointBaselineCache.for_key(key)
@@ -1181,20 +1122,10 @@ class ReadyWarmBuild(ForkPointBuild):
             self.errors_path = cache.errors_path
             self._base_errors = stored.base_errors
             self.anchor_meta = stored.anchor_meta
-        base_errors = (
-            ForkPointBaselineCache.load_errors_from(key, self.errors_path)
-            if key.repo_root != self.key.repo_root and self.errors_path.is_file()
-            else self.base_errors
-        )
-        baseline = StoredForkPointBaseline(
-            key, base_errors, self.baseline_db, anchor_meta=self.anchor_meta
-        )
-        head_errors = baseline.head_errors(head, base, baseline_inputs=baseline_inputs)
-        _say(
-            f"incremental head against cached baseline of fork point "
-            f"{key.fork_point[:8]} in {perf_counter() - started:.2f} s"
-        )
-        return head_errors, base_errors, None
+        base_errors = ForkPointBaselineCache.load_errors_from(key, self.errors_path) if key.repo_root != self.key.repo_root and self.errors_path.is_file() else self.base_errors
+        head_errors = StoredForkPointBaseline(key, base_errors, self.baseline_db, anchor_meta=self.anchor_meta).head_errors(head, base, baseline_inputs=baseline_inputs)
+        _say(f'incremental head against cached baseline of fork point {key.fork_point[:8]} in {perf_counter() - started:.2f} s')
+        return (head_errors, base_errors, None)
 
 
 @dataclass
@@ -1286,8 +1217,7 @@ class WarmBuildPool:
         return ready
 
     def evict_idle(self, *, expired_only: bool, before_drop: Callable[[WarmBuildSlot], None]) -> bool:
-        idle = (slot for slot in self.slots.values() if not slot.users)
-        slot = min(idle, key=lambda item: item.last_used, default=None)
+        slot = min((slot for slot in self.slots.values() if not slot.users), key=lambda item: item.last_used, default=None)
         if slot is None or (expired_only and monotonic() - slot.last_used < _WARM_IDLE_SECONDS):
             return False
         before_drop(slot)
@@ -1337,69 +1267,30 @@ class ForkPointTypes:
         return (key, head.content_digest(), base.content_digest(), inputs_digest)
 
     @classmethod
-    def compared(
-        cls,
-        key: ForkPointKey,
-        head: SourceState,
-        base: SourceState,
-        *,
-        baseline_inputs: PythonModuleInputs | None = None,
-    ) -> tuple[TypeErrors, TypeErrors]:
+    def compared(cls, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> tuple[TypeErrors, TypeErrors]:
         if ResidentRepoStore.is_enabled():
-            inputs_digest = (
-                ""
-                if baseline_inputs is None
-                else hashlib.blake2b(pickle.dumps(baseline_inputs), digest_size=16).hexdigest()
-            )
-            cache_key = cls._resident_cache_key(key, head, base, inputs_digest)
-            cached: tuple[TypeErrors, TypeErrors] | None = (
-                ResidentRepoStore.get_type_comparison(*cache_key)
-            )
+            cache_key = cls._resident_cache_key(key, head, base, '' if baseline_inputs is None else hashlib.blake2b(pickle.dumps(baseline_inputs), digest_size=16).hexdigest())
+            cached: tuple[TypeErrors, TypeErrors] | None = ResidentRepoStore.get_type_comparison(*cache_key)
             if cached is not None:
                 return cached
-            head_errors, base_errors, _ = cls._active().compared(
-                key, head, base, baseline_inputs=baseline_inputs
-            )
+            head_errors, base_errors, _ = cls._active().compared(key, head, base, baseline_inputs=baseline_inputs)
             ResidentRepoStore.put_type_comparison(*cache_key, (head_errors, base_errors))
-            return head_errors, base_errors
-        head_errors, base_errors, _ = cls._active().compared(
-            key, head, base, baseline_inputs=baseline_inputs
-        )
-        return head_errors, base_errors
+            return (head_errors, base_errors)
+        head_errors, base_errors, _ = cls._active().compared(key, head, base, baseline_inputs=baseline_inputs)
+        return (head_errors, base_errors)
 
     @classmethod
-    def start_compared(
-        cls,
-        key: ForkPointKey,
-        head: SourceState,
-        base: SourceState,
-        *,
-        baseline_inputs: PythonModuleInputs | None = None,
-    ) -> PendingTypeComparison:
+    def start_compared(cls, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> PendingTypeComparison:
         if not ResidentRepoStore.is_enabled():
-            return cls._active().start_compared(
-                key, head, base, baseline_inputs=baseline_inputs
-            )
-        inputs_digest = (
-            ""
-            if baseline_inputs is None
-            else hashlib.blake2b(pickle.dumps(baseline_inputs), digest_size=16).hexdigest()
-        )
-        cache_key = cls._resident_cache_key(key, head, base, inputs_digest)
-        cached: tuple[TypeErrors, TypeErrors] | None = (
-            ResidentRepoStore.get_type_comparison(*cache_key)
-        )
+            return cls._active().start_compared(key, head, base, baseline_inputs=baseline_inputs)
+        cache_key = cls._resident_cache_key(key, head, base, '' if baseline_inputs is None else hashlib.blake2b(pickle.dumps(baseline_inputs), digest_size=16).hexdigest())
+        cached: tuple[TypeErrors, TypeErrors] | None = ResidentRepoStore.get_type_comparison(*cache_key)
         if cached is not None:
             return ReadyTypeComparison(cached[0], cached[1])
-        pending = cls._active().start_compared(
-            key, head, base, baseline_inputs=baseline_inputs
-        )
+        pending = cls._active().start_compared(key, head, base, baseline_inputs=baseline_inputs)
 
         def _wait_and_cache() -> tuple[TypeErrors, TypeErrors]:
             result = pending.wait()
             ResidentRepoStore.put_type_comparison(*cache_key, result)
             return result
-
-        return PendingTypeComparison(
-            _wait_and_cache, pending.terminate, ready_fn=pending.ready,
-        )
+        return PendingTypeComparison(_wait_and_cache, pending.terminate, ready_fn=pending.ready)

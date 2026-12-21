@@ -486,9 +486,8 @@ def _predicate_occurrence_collector(_roots: Iterable[ast.AST], target_key: str):
 
     def _check_test(test: ast.expr) -> None:
         candidate = _OuterNotStripper.strip(test)
-        if _nontrivial_predicate_probe(candidate):
-            if _normalize_predicate_key(candidate) == _target_key:
-                matches.append(candidate)
+        if _nontrivial_predicate_probe(candidate) and _normalize_predicate_key(candidate) == _target_key:
+            matches.append(candidate)
     for _root in _roots:
         for _node in iter_ast_non_nested(_root):
             match _node:
@@ -524,30 +523,21 @@ class _ClassNodeLocator(ast.NodeVisitor):
         return locator.node
 
 
-def _choose_helper_name(
-    predicate_text: str,
-    forbidden: frozenset[str],
-    explicit: str | None,
-) -> str:
+def _choose_helper_name(predicate_text: str, forbidden: frozenset[str], explicit: str | None) -> str:
     if explicit:
         if not explicit.isidentifier():
-            raise NeedsInput(f"helper name `{explicit}` is not a valid identifier", NeededInput.OPERATION)
+            raise NeedsInput(f'helper name `{explicit}` is not a valid identifier', NeededInput.OPERATION)
         if explicit in forbidden:
-            raise NeedsInput(f"helper name `{explicit}` already exists on the class hierarchy", NeededInput.OPERATION)
+            raise NeedsInput(f'helper name `{explicit}` already exists on the class hierarchy', NeededInput.OPERATION)
         return explicit
-    words = [
-        w.lower()
-        for w in _IDENT_WORDS_RE.findall(predicate_text)
-        if w.lower() not in _PREDICATE_NAME_STOPWORDS
-    ]
-    stem = "_".join(words[:2]) if words else "shared"
-    base = f"_matches_{stem}_predicate"
+    words = [w.lower() for w in _IDENT_WORDS_RE.findall(predicate_text) if w.lower() not in _PREDICATE_NAME_STOPWORDS]
+    base = f"_matches_{('_'.join(words[:2]) if words else 'shared')}_predicate"
     if not base.isidentifier():
-        base = "_matches_shared_predicate"
+        base = '_matches_shared_predicate'
     candidate = base
     counter = 2
     while candidate in forbidden:
-        candidate = f"{base}_{counter}"
+        candidate = f'{base}_{counter}'
         counter += 1
     return candidate
 
@@ -592,8 +582,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
                 matched_by_method.append((method, _method_binding_kind(method), occ))
         if len(matched_by_method) < 3:
             raise NeedsInput(f'fewer than 3 sibling methods on `{class_qualname}` match the target predicate', NeededInput.PROOF)
-        mod_bindings = {name for name, _ in CompactModuleClassHeader.from_module(parsed).import_aliases}
-        global_names = _BUILTIN_NAMES | mod_bindings | _collect_bound_names_in_stmts(parsed.module.body)
+        global_names = _BUILTIN_NAMES | {name for name, _ in CompactModuleClassHeader.from_module(parsed).import_aliases} | _collect_bound_names_in_stmts(parsed.module.body)
         canonical_expr: ast.expr | None = None
         canonical_free_locals: tuple[str, ...] | None = None
         uses_receiver = False
@@ -624,8 +613,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
                     raise NeedsInput(f'predicate free variables differ across sibling methods on `{class_qualname}` ({canonical_free_locals} vs {non_recv})', NeededInput.PROOF)
         assert canonical_expr is not None and canonical_free_locals is not None
         if uses_receiver and len(binding_types) > 1:
-            kinds = sorted((cls.__name__ for cls in binding_types))
-            raise NeedsInput(f'predicate uses receiver across mixed method kinds ({kinds}) on `{class_qualname}`', NeededInput.PROOF)
+            raise NeedsInput(f'predicate uses receiver across mixed method kinds ({sorted((cls.__name__ for cls in binding_types))}) on `{class_qualname}`', NeededInput.PROOF)
         class_index = snapshot.compact_class_index
         cls_sym = f'{parsed.module_name}.{class_qualname}'
         forbidden: set[str] = set()
@@ -642,11 +630,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         method_indent = line_text[:len(line_text) - len(line_text.lstrip(' \t'))]
         body_indent = method_indent + '    '
         params_list = list(canonical_free_locals)
-        param_ann_by_name: dict[str, str] = {}
-        for arg in (*first_method.args.posonlyargs, *first_method.args.args, *first_method.args.kwonlyargs):
-            for ann_expr in declared_annotations(arg):
-                ann_src = ast.get_source_segment(parsed.source, ann_expr) or ast.unparse(ann_expr)
-                param_ann_by_name[arg.arg] = ann_src
+        param_ann_by_name: dict[str, str] = {arg.arg: ast.get_source_segment(parsed.source, ann_expr) or ast.unparse(ann_expr) for arg in (*first_method.args.posonlyargs, *first_method.args.args, *first_method.args.kwonlyargs) for ann_expr in declared_annotations(arg)}
         typed_params = tuple((f'{p}: {param_ann_by_name[p]}' if p in param_ann_by_name else f'{p}: object' for p in params_list))
         helper_binding: MethodBindingKind = receiver_binding if uses_receiver else _StaticMethodBinding()
         dec_prefix = ''.join((f'{method_indent}{dec}\n' for dec in helper_binding.decorator_lines()))
@@ -656,9 +640,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
         span_edits: list[MultilineAstSpanEdit] = []
         for method, binding, exprs in matched_by_method:
             pos_args = tuple((a.arg for a in (*method.args.posonlyargs, *method.args.args)))
-            first_p = pos_args[0] if pos_args else cls_node.name
-            call_owner = binding.call_prefix(first_p, cls_node.name)
-            call_text = f'{call_owner}.{helper_name}({arg_call})'
+            call_text = f'{binding.call_prefix(pos_args[0] if pos_args else cls_node.name, cls_node.name)}.{helper_name}({arg_call})'
             for expr in exprs:
                 span = SourceByteSpan.from_node(expr)
                 if span is None:

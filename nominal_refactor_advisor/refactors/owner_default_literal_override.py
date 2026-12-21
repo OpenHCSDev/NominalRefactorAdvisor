@@ -157,8 +157,7 @@ def _init_body_constant_for_none_param(init_node: ast.FunctionDef, class_name: s
                         matched.add(found)
             case ast.If(test=test, body=body_stmts, orelse=else_stmts):
                 check = _is_param_none_check(test, param_name)
-                target_branch = body_stmts if check is True else else_stmts if check is False else ()
-                for branch_stmt in target_branch:
+                for branch_stmt in body_stmts if check is True else else_stmts if check is False else ():
                     match branch_stmt:
                         case ast.Assign(value=val) | ast.AnnAssign(value=ast.expr() as val):
                             found = _constant_ref_name(val, class_name, self_name, constants)
@@ -167,81 +166,46 @@ def _init_body_constant_for_none_param(init_node: ast.FunctionDef, class_name: s
     return next(iter(matched)) if len(matched) == 1 else None
 
 
-def _extract_class_owner_defaults(
-    class_node: ast.ClassDef,
-    owner_symbol: str,
-    owner_qualname: str,
-    owner_file_path: str,
-) -> dict[str, OwnerDefaultConstant]:
+def _extract_class_owner_defaults(class_node: ast.ClassDef, owner_symbol: str, owner_qualname: str, owner_file_path: str) -> dict[str, OwnerDefaultConstant]:
     constants = _class_scalar_constants(class_node)
     if not constants:
         return {}
-
     bound: dict[str, OwnerDefaultConstant] = {}
     init_node: ast.FunctionDef | None = None
     for stmt in class_node.body:
         match stmt:
-            case ast.FunctionDef(name="__init__"):
+            case ast.FunctionDef(name='__init__'):
                 init_node = stmt
-            case ast.AnnAssign(target=ast.Name(id=field_name), value=ast.expr() as val) if (
-                not field_name.startswith("_") and not _is_all_caps_constant_name(field_name)
-            ):
-                direct_const = _constant_ref_name(val, class_node.name, "self", constants)
+            case ast.AnnAssign(target=ast.Name(id=field_name), value=ast.expr() as val) if not field_name.startswith('_') and (not _is_all_caps_constant_name(field_name)):
+                direct_const = _constant_ref_name(val, class_node.name, 'self', constants)
                 if direct_const is not None:
                     const_line, const_val, const_repr = constants[direct_const]
-                    bound[field_name] = OwnerDefaultConstant(
-                        owner_symbol=owner_symbol,
-                        owner_qualname=owner_qualname,
-                        owner_file_path=owner_file_path,
-                        constant_line=const_line,
-                        constant_name=direct_const,
-                        param_name=field_name,
-                        literal_value=const_val,
-                        literal_repr=const_repr,
-                    )
-
+                    bound[field_name] = OwnerDefaultConstant(owner_symbol=owner_symbol, owner_qualname=owner_qualname, owner_file_path=owner_file_path, constant_line=const_line, constant_name=direct_const, param_name=field_name, literal_value=const_val, literal_repr=const_repr)
     if init_node is None:
         return bound
-
     pos_params = list(init_node.args.args[1:])
     pos_defaults = list(init_node.args.defaults)
     pos_offset = len(pos_params) - len(pos_defaults)
-    param_defaults: list[tuple[str, ast.expr]] = []
-    for index, default_expr in enumerate(pos_defaults):
-        param_defaults.append((pos_params[pos_offset + index].arg, default_expr))
-    for kw_arg, kw_default in zip(
-        init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True
-    ):
+    param_defaults: list[tuple[str, ast.expr]] = [(pos_params[pos_offset + index].arg, default_expr) for index, default_expr in enumerate(pos_defaults)]
+    for kw_arg, kw_default in zip(init_node.args.kwonlyargs, init_node.args.kw_defaults, strict=True):
         if kw_default is not None:
             param_defaults.append((kw_arg.arg, kw_default))
-
     for param_name, default_expr in param_defaults:
-        if param_name.startswith("_"):
+        if param_name.startswith('_'):
             continue
-        matched_const = _constant_ref_name(default_expr, class_node.name, "self", constants)
+        matched_const = _constant_ref_name(default_expr, class_node.name, 'self', constants)
         if matched_const is None:
             match default_expr:
                 case ast.Constant(value=None):
-                    matched_const = _init_body_constant_for_none_param(
-                        init_node, class_node.name, param_name, constants
-                    )
+                    matched_const = _init_body_constant_for_none_param(init_node, class_node.name, param_name, constants)
         if matched_const is None:
-            conventional_name = f"DEFAULT_{param_name.upper()}"
+            conventional_name = f'DEFAULT_{param_name.upper()}'
             if conventional_name in constants:
                 matched_const = conventional_name
         if matched_const is None:
             continue
         const_line, const_val, const_repr = constants[matched_const]
-        bound[param_name] = OwnerDefaultConstant(
-            owner_symbol=owner_symbol,
-            owner_qualname=owner_qualname,
-            owner_file_path=owner_file_path,
-            constant_line=const_line,
-            constant_name=matched_const,
-            param_name=param_name,
-            literal_value=const_val,
-            literal_repr=const_repr,
-        )
+        bound[param_name] = OwnerDefaultConstant(owner_symbol=owner_symbol, owner_qualname=owner_qualname, owner_file_path=owner_file_path, constant_line=const_line, constant_name=matched_const, param_name=param_name, literal_value=const_val, literal_repr=const_repr)
     return bound
 
 
@@ -253,9 +217,7 @@ def _reference_parts(expr: ast.expr) -> tuple[str, ...] | None:
 def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tuple[OwnerDefaultLiteralOverrideSite, ...]:
     """Find consumer constructor calls overriding an owner class default constant with a bare literal."""
     parsed_tuple = tuple(modules)
-    headers = CompactModuleClassHeader.from_modules(parsed_tuple)
-    class_index = CompactClassFamilyIndex.from_modules(parsed_tuple)
-    class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
+    class_resolver = CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(parsed_tuple), CompactClassFamilyIndex.from_modules(parsed_tuple))
     defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
     for module in parsed_tuple:
         if _is_test_path(module.file_path):
@@ -352,8 +314,7 @@ def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, c
             if line_start != -1 and call_src[line_start + 1:rel_start].strip() == '':
                 return (call_start + line_start, call_start + comma_offset, '')
         return (call_start + rel_start, call_start + comma_offset, '')
-    before = call_src[:rel_start]
-    before_rstripped = before.rstrip(' \t\r\n')
+    before_rstripped = call_src[:rel_start].rstrip(' \t\r\n')
     return (call_start + (len(before_rstripped) - 1), call_start + rel_end, '') if before_rstripped.endswith(',') else (kw_start, kw_end, '')
 
 
@@ -368,79 +329,28 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
     target: SourceRewriteTarget
     site: OwnerDefaultCallSiteSpec
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         owner = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        owner_defaults = _extract_class_owner_defaults(
-            owner.node,
-            owner_symbol=owner.qualname,
-            owner_qualname=owner.qualname,
-            owner_file_path=owner.file_path,
-        )
-        owner_default = owner_defaults.get(self.site.param_name)
+        owner_default = _extract_class_owner_defaults(owner.node, owner_symbol=owner.qualname, owner_qualname=owner.qualname, owner_file_path=owner.file_path).get(self.site.param_name)
         if owner_default is None or owner_default.constant_name != self.site.constant_name:
-            raise NeedsInput(
-                f"owner `{owner.qualname}` no longer binds `{self.site.param_name}` to `{self.site.constant_name}`",
-                NeededInput.PROOF,
-            )
-
+            raise NeedsInput(f'owner `{owner.qualname}` no longer binds `{self.site.param_name}` to `{self.site.constant_name}`', NeededInput.PROOF)
         call_module = snapshot.module_nodes_by_file_path.get(self.site.file_path)
         call_source = snapshot.sources_by_file_path.get(self.site.file_path)
         if call_module is None or call_source is None:
-            raise NeedsInput(
-                f"call source `{self.site.file_path}` is unavailable",
-                NeededInput.PROOF,
-            )
-        call_node, target_kw = _locate_call_with_keyword(
-            call_module, self.site.line, self.site.param_name
-        )
+            raise NeedsInput(f'call source `{self.site.file_path}` is unavailable', NeededInput.PROOF)
+        call_node, target_kw = _locate_call_with_keyword(call_module, self.site.line, self.site.param_name)
         decoded_arg = _decode_scalar_literal(target_kw.value)
         if decoded_arg is None:
-            raise NeedsInput(
-                f"keyword `{self.site.param_name}` at {self.site.file_path}:{self.site.line} is not a bare scalar literal",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'keyword `{self.site.param_name}` at {self.site.file_path}:{self.site.line} is not a bare scalar literal', NeededInput.PROOF)
         arg_value, arg_repr = decoded_arg
         if not _scalar_values_equal(arg_value, owner_default.literal_value):
-            raise NeedsInput(
-                f"call at {self.site.file_path}:{self.site.line} passes bare literal "
-                f"`{arg_repr}` for `{self.site.param_name}`, overriding `{owner.qualname}."
-                f"{owner_default.constant_name} = {owner_default.literal_repr}` "
-                f"({owner.file_path}:{owner_default.constant_line}, TIME-7); remove the "
-                f"override to inherit the owner default or declare a named constant/policy on `{owner.qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'call at {self.site.file_path}:{self.site.line} passes bare literal `{arg_repr}` for `{self.site.param_name}`, overriding `{owner.qualname}.{owner_default.constant_name} = {owner_default.literal_repr}` ({owner.file_path}:{owner_default.constant_line}, TIME-7); remove the override to inherit the owner default or declare a named constant/policy on `{owner.qualname}`', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(call_source)
-        start_offset, end_offset, replacement = _remove_keyword_arg_source(
-            call_source, geometry, call_node, target_kw
-        )
+        start_offset, end_offset, replacement = _remove_keyword_arg_source(call_source, geometry, call_node, target_kw)
         call_start, call_end = geometry.required_node_offsets(call_node)
-        rewritten_call = (
-            call_source[call_start:start_offset]
-            + replacement
-            + call_source[end_offset:call_end]
-        )
-        ast.parse(rewritten_call, mode="eval")
-
-        rationale = self.rationale_text(
-            f"Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`."
-        )
-        return (
-            geometry.nominal_edit(
-                file_path=self.site.file_path,
-                replacements=(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start_offset,
-                        end_offset=end_offset,
-                        replacement_source=replacement,
-                    ),
-                ),
-                rationale=rationale,
-            ),
-        )
+        ast.parse(call_source[call_start:start_offset] + replacement + call_source[end_offset:call_end], mode='eval')
+        rationale = self.rationale_text(f'Drop redundant `{self.site.param_name}={arg_repr}` matching `{owner.qualname}.{self.site.constant_name}`.')
+        return (geometry.nominal_edit(file_path=self.site.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement),), rationale=rationale),)
 
 
 

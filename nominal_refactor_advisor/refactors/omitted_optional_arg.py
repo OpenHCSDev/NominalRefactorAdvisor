@@ -97,9 +97,8 @@ _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _annotation_is_builtin_scalar(annotation: ast.expr) -> bool:
-    stripped = _STRING_LITERAL_RE.sub("", ast.unparse(annotation))
-    tokens = _IDENT_TOKEN_RE.findall(stripped)
-    return bool(tokens) and all(token in _SCALAR_ANNOTATION_TOKENS for token in tokens)
+    tokens = _IDENT_TOKEN_RE.findall(_STRING_LITERAL_RE.sub('', ast.unparse(annotation)))
+    return bool(tokens) and all((token in _SCALAR_ANNOTATION_TOKENS for token in tokens))
 
 
 def _is_eligible_kwarg(kwarg: ast.arg) -> bool:
@@ -286,10 +285,7 @@ def _extract_target_names(target: ast.expr) -> tuple[str, ...]:
         case ast.Name(id=name):
             return (name,)
         case ast.Tuple(elts=elts) | ast.List(elts=elts):
-            names: list[str] = []
-            for elt in elts:
-                names.extend(_extract_target_names(elt))
-            return tuple(names)
+            return tuple((_item for elt in elts for _item in _extract_target_names(elt)))
         case ast.Starred(value=inner):
             return _extract_target_names(inner)
         case _:
@@ -416,14 +412,7 @@ def _header_calls(stmt: ast.stmt) -> list[ast.Call]:
         case ast.For(iter=expr) | ast.AsyncFor(iter=expr):
             return _calls_in_statement_without_nested_defs(ast.Expr(value=expr))
         case ast.With(items=items) | ast.AsyncWith(items=items):
-            calls: list[ast.Call] = []
-            for item in items:
-                calls.extend(
-                    _calls_in_statement_without_nested_defs(
-                        ast.Expr(value=item.context_expr)
-                    )
-                )
-            return calls
+            return [_item for item in items for _item in _calls_in_statement_without_nested_defs(ast.Expr(value=item.context_expr))]
         case _:
             return []
 
@@ -602,70 +591,32 @@ def _explicit_keyword_names(call: ast.Call) -> frozenset[str] | None:
     return frozenset(names)
 
 
-def _inspect_calls(
-    calls: Sequence[ast.Call],
-    *,
-    module: ParsedModule,
-    function: FunctionNode,
-    caller_symbol: str,
-    enclosing_class: _EnclosingClass,
-    has_self: bool,
-    has_cls: bool,
-    bound_locals: frozenset[str],
-    bound_self_attrs: frozenset[str],
-    assigned_locals: frozenset[str],
-    assigned_self_attrs: frozenset[str],
-    catalog: OptionalKwargMethodCatalog,
-    class_index: CompactClassFamilyIndex,
-    class_resolver: CompactClassReferenceResolver,
-    out: list[OmittedOptionalArgSite],
-) -> None:
+def _inspect_calls(calls: Sequence[ast.Call], *, module: ParsedModule, function: FunctionNode, caller_symbol: str, enclosing_class: _EnclosingClass, has_self: bool, has_cls: bool, bound_locals: frozenset[str], bound_self_attrs: frozenset[str], assigned_locals: frozenset[str], assigned_self_attrs: frozenset[str], catalog: OptionalKwargMethodCatalog, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver, out: list[OmittedOptionalArgSite]) -> None:
     for call in calls:
         if not isinstance(call.func, ast.Attribute):
             continue
         method_name = call.func.attr
-        if method_name.startswith("_") or method_name == function.name:
+        if method_name.startswith('_') or method_name == function.name:
             continue
         passed_keywords = _explicit_keyword_names(call)
         if passed_keywords is None:
             continue
-        receiver_symbol = _resolve_receiver_class(
-            call.func.value,
-            module.module_name,
-            enclosing_class,
-            has_self,
-            has_cls,
-            class_index,
-            class_resolver,
-        )
+        receiver_symbol = _resolve_receiver_class(call.func.value, module.module_name, enclosing_class, has_self, has_cls, class_index, class_resolver)
         if receiver_symbol is None:
             continue
         method_info = catalog.resolve_method(class_index, receiver_symbol, method_name)
         if method_info is None:
             continue
         for param_name in method_info.optional_kwonly_names:
-            if param_name in passed_keywords:
-                continue
-            if param_name in assigned_locals or param_name in assigned_self_attrs:
+            if param_name in passed_keywords or param_name in assigned_locals or param_name in assigned_self_attrs:
                 continue
             if param_name in bound_locals:
                 binding_source = param_name
             elif has_self and param_name in bound_self_attrs:
-                binding_source = f"self.{param_name}"
+                binding_source = f'self.{param_name}'
             else:
                 continue
-            out.append(
-                OmittedOptionalArgSite(
-                    caller_file_path=module.file_path,
-                    caller_symbol=caller_symbol,
-                    caller_function=function,
-                    call=call,
-                    call_line=call.lineno,
-                    callee=method_info,
-                    omitted_param=param_name,
-                    binding_source=binding_source,
-                )
-            )
+            out.append(OmittedOptionalArgSite(caller_file_path=module.file_path, caller_symbol=caller_symbol, caller_function=function, call=call, call_line=call.lineno, callee=method_info, omitted_param=param_name, binding_source=binding_source))
 
 
 def find_omitted_optional_args_in_module(
@@ -736,8 +687,7 @@ def insert_keyword_argument(geometry: SourceTextGeometry, call: ast.Call, param_
 
     def inserted(offset: int, text: str) -> SourceTextSpanReplacement:
         return SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=text)
-    opening = geometry.call_argument_span(call).start_offset
-    last_nl = source.rfind('\n', opening, close_offset)
+    last_nl = source.rfind('\n', geometry.call_argument_span(call).start_offset, close_offset)
     close_indent = source[last_nl + 1:close_offset]
     own_line = last_nl >= 0 and (not close_indent.strip())
     arg_indent = f'{close_indent}    '
@@ -767,8 +717,7 @@ class PassAvailableOptionalArgProof:
         if len(matches) != 1:
             raise NeedsInput(f'expected one omitted optional arg `{param_name}` at {file_path}:{call_line}, found {len(matches)}', NeededInput.PROOF)
         site = matches[0]
-        geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-        return cls(site=site, replacement=insert_keyword_argument(geometry, site.call, site.omitted_param, site.binding_source))
+        return cls(site=site, replacement=insert_keyword_argument(SourceTextGeometry(snapshot.sources_by_file_path[file_path]), site.call, site.omitted_param, site.binding_source))
 
     def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.caller_file_path]).nominal_edit(file_path=self.site.caller_file_path, replacements=(self.replacement,), rationale=rationale),)

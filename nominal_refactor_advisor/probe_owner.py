@@ -410,20 +410,15 @@ class MethodOwnerReceiverProof:
     _nominal_cache: dict[str, bool] | None = None
 
     def _collect_installed_ancestors(self, seed_names: set[str], target: set[str]) -> None:
-        pending = [
-            name
-            for name in seed_names
-            if name != "builtins.object" and name not in self.class_index.classes_by_symbol
-        ]
+        pending = [name for name in seed_names if name != 'builtins.object' and name not in self.class_index.classes_by_symbol]
         seen: set[str] = set(pending)
         while pending:
-            current = pending.pop()
-            decl = installed_class_declarations_declaration(current, _EMPTY_EXPOSURE_INDEX)
+            decl = installed_class_declarations_declaration(pending.pop(), _EMPTY_EXPOSURE_INDEX)
             if decl is None:
                 continue
             for ref in decl.base_references:
                 base_name = ref.qualified_name
-                if base_name == "builtins.object":
+                if base_name == 'builtins.object':
                     continue
                 target.add(base_name)
                 if base_name not in seen and base_name not in self.class_index.classes_by_symbol:
@@ -509,19 +504,14 @@ class MethodOwnerReceiverProof:
     @classmethod
     def _is_unshadowed_imported_module(cls, parsed_module: ParsedModule, receiver_expr: ast.expr) -> bool:
         """True when `receiver_expr` is an unshadowed `import`-bound module (or submodule
-            chain such as `email.message`), which can never be an instance of a scanned class."""
+                    chain such as `email.message`), which can never be an instance of a scanned class."""
         root: ast.expr = receiver_expr
         while isinstance(root, ast.Attribute):
             root = root.value
         if not isinstance(root, ast.Name):
             return False
         name = root.id
-        imported_roots: set[str] = set()
-        for statement in parsed_module.module.body:
-            if isinstance(statement, ast.Import):
-                for alias in statement.names:
-                    imported_roots.add(alias.asname or alias.name.split('.', 1)[0])
-        if name not in imported_roots:
+        if name not in {alias.asname or alias.name.split('.', 1)[0] for statement in parsed_module.module.body if isinstance(statement, ast.Import) for alias in statement.names}:
             return False
         non_import_collector = ScopeBindingCollector()
         for statement in parsed_module.module.body:
@@ -591,9 +581,8 @@ class MethodOwnerReceiverProof:
 
     def declared_verdict(self, parsed_module: ParsedModule, receiver_expr: ast.expr, *, method_name: str) -> bool | None:
         """Fast static verdict on whether `receiver_expr.<method_name>` can reach
-            `self.reaching_symbols`, before falling back to mypy."""
-        declared = ProbeOwnerResolver.of(parsed_module).builder.path_of(receiver_expr).declared(self.declared_typing)
-        verdict = declared.reaches_method_owner(self.reaching_symbols, self._reaching_ancestors(), self._is_nominal_class)
+                `self.reaching_symbols`, before falling back to mypy."""
+        verdict = ProbeOwnerResolver.of(parsed_module).builder.path_of(receiver_expr).declared(self.declared_typing).reaches_method_owner(self.reaching_symbols, self._reaching_ancestors(), self._is_nominal_class)
         return verdict if verdict is not None else False if self._is_unshadowed_imported_module(parsed_module, receiver_expr) or self._is_disjoint_super_receiver(parsed_module, receiver_expr) else False if self._is_order_compared_non_call(parsed_module, receiver_expr, method_name) else None
 
     def reaches(

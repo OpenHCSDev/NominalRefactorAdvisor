@@ -121,93 +121,37 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
     def factory(self, source_type: str) -> str:
         return self.factory_name or f"from_{self.parameter(source_type)}"
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         target = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         symbol = target.required_symbol(snapshot)
-        source_type, constructions = self._chosen_group(
-            snapshot, self._constructions(snapshot, symbol), symbol
-        )
+        source_type, constructions = self._chosen_group(snapshot, self._constructions(snapshot, symbol), symbol)
         bundle = frozenset.intersection(*(site.copied for site in constructions))
         if len(bundle) < 2:
-            raise NeedsInput(
-                f"Folding {symbol!r} needs at least two fields copied from a `{source_type}` "
-                f"`{self.source_name}` at every such construction; they share {sorted(bundle)}",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'Folding {symbol!r} needs at least two fields copied from a `{source_type}` `{self.source_name}` at every such construction; they share {sorted(bundle)}', NeededInput.SOURCE_CHANGE)
         required = self._required_fields(snapshot, target, symbol, bundle, self.factory(source_type))
         construction_edits: list[NominalSourceEdit] = []
         refused: list[ValueError] = []
         for site in constructions:
             if site.call.args or CallKeywords.of(site.call.keywords).entries != CallKeywords.of(site.call.keywords).named:
-                refused.append(
-                    NeedsInput(
-                        f"Folding needs {site.where} to pass {symbol!r} keywords only",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                )
+                refused.append(NeedsInput(f'Folding needs {site.where} to pass {symbol!r} keywords only', NeededInput.SOURCE_CHANGE))
                 continue
             unpassed = sorted(frozenset(required) - site.passes())
             if unpassed:
-                refused.append(
-                    NeedsInput(
-                        f"Folding needs {site.where} to pass {', '.join(unpassed)}, which {symbol!r} requires",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                )
+                refused.append(NeedsInput(f"Folding needs {site.where} to pass {', '.join(unpassed)}, which {symbol!r} requires", NeededInput.SOURCE_CHANGE))
                 continue
-            source = site.parsed.source
             segments = site.parsed.source_segments
-            span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(site.statement, Include))
-            text = "".join(segments.lines[span.start_line - 1 : span.end_line])
+            span = SourceTextGeometry(site.parsed.source).node_line_span(SourceNodeSpan(site.statement, Include))
+            text = ''.join(segments.lines[span.start_line - 1:span.end_line])
             call_text = segments.segment_for_node(site.call)
             if call_text is None or text.count(call_text) != 1:
-                refused.append(
-                    NeedsInput(
-                        f"{site.where} needs its construction on lines of its own",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                )
+                refused.append(NeedsInput(f'{site.where} needs its construction on lines of its own', NeededInput.SOURCE_CHANGE))
                 continue
-            replaced = text.replace(
-                call_text,
-                site.replacement(
-                    segments.segment_for_node(site.call.func) or ast.unparse(site.call.func),
-                    self.factory(source_type), self.source_name, bundle, frozenset(required),
-                ),
-            )
-            construction_edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=site.parsed.file_path,
-                    start_line=span.start_line,
-                    end_line=span.end_line,
-                    replacement_lines=tuple(replaced.splitlines(keepends=True)),
-                    rationale=self.rationale_text(
-                        f"Build {target.qualname!r} from `{self.source_name}` through `{self.factory(source_type)}`."
-                    ),
-                )
-            )
+            replaced = text.replace(call_text, site.replacement(segments.segment_for_node(site.call.func) or ast.unparse(site.call.func), self.factory(source_type), self.source_name, bundle, frozenset(required)))
+            construction_edits.append(SourceSpanEdit.from_replacement_lines(file_path=site.parsed.file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=tuple(replaced.splitlines(keepends=True)), rationale=self.rationale_text(f'Build {target.qualname!r} from `{self.source_name}` through `{self.factory(source_type)}`.')))
             if site.passes() - bundle - frozenset(required):
-                construction_edits.extend(
-                    self.required_import_mutations(
-                        site.parsed.file_path,
-                        import_source="from dataclasses import replace",
-                        default_rationale="`replace` applies the keywords the bundle does not carry.",
-                    )
-                )
+                construction_edits.extend(self.required_import_mutations(site.parsed.file_path, import_source='from dataclasses import replace', default_rationale='`replace` applies the keywords the bundle does not carry.'))
         NeedsInput.refuse_all(refused)
-        return (
-            self._factory_edit(snapshot, target, source_type, bundle, required),
-            *self.required_import_mutations(
-                target.file_path,
-                import_source="from typing import Self",
-                default_rationale="The factory returns `Self`.",
-            ),
-            *self._source_type_import(snapshot, target, source_type),
-            *construction_edits,
-        )
+        return (self._factory_edit(snapshot, target, source_type, bundle, required), *self.required_import_mutations(target.file_path, import_source='from typing import Self', default_rationale='The factory returns `Self`.'), *self._source_type_import(snapshot, target, source_type), *construction_edits)
 
     def _constructions(self, snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[_Construction, ...]:
         proof = snapshot.module_binding_proof

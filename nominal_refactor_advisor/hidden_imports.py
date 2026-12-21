@@ -146,26 +146,15 @@ class ImportedBinding:
 
 def _declared_global_names(module: ParsedModule) -> frozenset[str]:
     """Collect all names declared via `global` in statement blocks without building `syntax_index`."""
-
-    if "global" not in module.source:
+    if 'global' not in module.source:
         return frozenset()
     names: set[str] = set()
     stack: list[Sequence[ast.stmt]] = [module.module.body]
     while stack:
-        stmts = stack.pop()
-        for stmt in stmts:
+        for stmt in stack.pop():
             if isinstance(stmt, ast.Global):
                 names.update(stmt.names)
-            elif isinstance(
-                stmt,
-                (
-                    ast.FunctionDef,
-                    ast.AsyncFunctionDef,
-                    ast.ClassDef,
-                    ast.With,
-                    ast.AsyncWith,
-                ),
-            ):
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith)):
                 stack.append(stmt.body)
             elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                 stack.append(stmt.body)
@@ -199,22 +188,10 @@ class RuntimeBindings:
     def of(cls, module: ParsedModule) -> RuntimeBindings:
         body = module.module.body
         guards = TypeCheckingGuardProjection.from_module(module.module).guards
-        runtime = (
-            *(statement for statement in body if statement not in guards),
-            *(statement for guard in guards for statement in guard.orelse),
-        )
-        others, sole = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(runtime)
+        others, sole = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings((*(statement for statement in body if statement not in guards), *(statement for guard in guards for statement in guard.orelse)))
         direct = {name: statement for name, statement in sole.items() if statement in body}
         declared_global = _declared_global_names(module)
-        return cls(
-            frozenset(
-                binding
-                for statement in {id(statement): statement for statement in direct.values()}.values()
-                for binding in ImportedBinding.of(module, statement)
-                if binding.bound in direct
-            ),
-            others | (sole.keys() - direct.keys()) | declared_global | (BUILTIN_NAMES - direct.keys()),
-        )
+        return cls(frozenset((binding for statement in {id(statement): statement for statement in direct.values()}.values() for binding in ImportedBinding.of(module, statement) if binding.bound in direct)), others | sole.keys() - direct.keys() | declared_global | BUILTIN_NAMES - direct.keys())
 
     def with_promoted(self, bindings: tuple[ImportedBinding, ...]) -> RuntimeBindings:
         return RuntimeBindings(self.imported | frozenset(bindings), self.other)
@@ -697,27 +674,13 @@ def _applicable_forbidden_edge_candidates(
     return tuple(result)
 
 
-def _forbidden_edge_violation(
-    importing_module: str,
-    targets: frozenset[str],
-    bindings: tuple[ImportedBinding, ...],
-    known: frozenset[str],
-    reachable_from: Callable[[str], frozenset[str]],
-    reaches: Callable[[str, str], bool],
-    top_level_by_module: Mapping[str, tuple[str, ...]],
-    applicable_candidates: tuple[tuple[str, tuple[ForbiddenImportEdge, ...]], ...],
-) -> tuple[str, str, ForbiddenImportEdge] | None:
+def _forbidden_edge_violation(importing_module: str, targets: frozenset[str], bindings: tuple[ImportedBinding, ...], known: frozenset[str], reachable_from: Callable[[str], frozenset[str]], reaches: Callable[[str, str], bool], top_level_by_module: Mapping[str, tuple[str, ...]], applicable_candidates: tuple[tuple[str, tuple[ForbiddenImportEdge, ...]], ...]) -> tuple[str, str, ForbiddenImportEdge] | None:
     """Return ``(importer, loaded, edge)`` if promoting ``targets`` into
     ``importing_module`` would make ``importer`` (``importing_module`` or a
     module that already loads it) transitively load ``loaded`` across ``edge``."""
-
     if not applicable_candidates:
         return None
-    active_edges: list[tuple[str, ForbiddenImportEdge]] = []
-    for candidate, matched_edges in applicable_candidates:
-        if candidate == importing_module or reaches(candidate, importing_module):
-            for edge in matched_edges:
-                active_edges.append((candidate, edge))
+    active_edges: list[tuple[str, ForbiddenImportEdge]] = [(candidate, edge) for candidate, matched_edges in applicable_candidates if candidate == importing_module or reaches(candidate, importing_module) for edge in matched_edges]
     if not active_edges:
         return None
     triggered = known_import_targets(targets, known) - {importing_module}
@@ -734,7 +697,7 @@ def _forbidden_edge_violation(
     for importer, edge in active_edges:
         for loaded_mod in ordered_loaded:
             if edge.forbids(loaded_mod):
-                return importer, loaded_mod, edge
+                return (importer, loaded_mod, edge)
     return None
 
 
@@ -823,27 +786,9 @@ class HiddenImportPlan(ParsedModuleSetFact):
     def derive(cls, modules: ParsedModuleSet) -> HiddenImportPlan:
         graph = SourceModuleImportGraph.of_modules(modules)
         known = graph.known_module_names
-        top_level_by_module = {
-            module.module_name: top_level_imported_modules(module)
-            for module in modules
-        }
-        unscanned_by_module = {
-            module_name: tuple(
-                sorted(
-                    imported
-                    for imported in imported_modules
-                    if imported not in known
-                )
-            )
-            for module_name, imported_modules in top_level_by_module.items()
-        }
-        forbidden_edges = _forbidden_edges_for_paths(
-            module.file_path for module in modules
-        )
-        applicable_forbidden_candidates = _applicable_forbidden_edge_candidates(
-            known,
-            forbidden_edges,
-        )
+        top_level_by_module = {module.module_name: top_level_imported_modules(module) for module in modules}
+        unscanned_by_module = {module_name: tuple(sorted((imported for imported in imported_modules if imported not in known))) for module_name, imported_modules in top_level_by_module.items()}
+        applicable_forbidden_candidates = _applicable_forbidden_edge_candidates(known, _forbidden_edges_for_paths((module.file_path for module in modules)))
         accepted: list[HiddenImport] = []
         refused: list[HiddenImportRefusal] = []
         scopes: dict[str, RuntimeBindings] = {}
@@ -857,46 +802,22 @@ class HiddenImportPlan(ParsedModuleSetFact):
                 try:
                     exports.require_bound(hidden.bindings)
                     hidden.require_promotable(scope)
-                    already_bound = bool(hidden.bindings) and all(
-                        scope.already_bound(binding) for binding in hidden.bindings
-                    )
+                    already_bound = bool(hidden.bindings) and all((scope.already_bound(binding) for binding in hidden.bindings))
                 except NeedsInput as need:
                     refused.append(UnpromotableImport(hidden, need))
                     continue
                 if already_bound:
                     accepted.append(hidden)
                     continue
-                reaching = next(
-                    (
-                        back
-                        for target in sorted(hidden.targets)
-                        if (back := graph.reaching_back(module.module_name, target)) is not None
-                    ),
-                    None,
-                )
+                reaching = next((back for target in sorted(hidden.targets) if (back := graph.reaching_back(module.module_name, target)) is not None), None)
                 if reaching is not None:
                     refused.append(ClosesCycle(hidden, reaching))
                     continue
-                bridge = unscanned_same_package_bridge(
-                    module.module_name,
-                    hidden.targets,
-                    known,
-                    graph.reachable_modules,
-                    unscanned_by_module,
-                )
+                bridge = unscanned_same_package_bridge(module.module_name, hidden.targets, known, graph.reachable_modules, unscanned_by_module)
                 if bridge is not None:
                     refused.append(UnscannedImportBridge(hidden, *bridge))
                     continue
-                violation = _forbidden_edge_violation(
-                    module.module_name,
-                    hidden.targets,
-                    hidden.bindings,
-                    known,
-                    graph.reachable_modules,
-                    lambda src, dst: dst in graph.reachable_modules(src),
-                    top_level_by_module,
-                    applicable_forbidden_candidates,
-                )
+                violation = _forbidden_edge_violation(module.module_name, hidden.targets, hidden.bindings, known, graph.reachable_modules, lambda src, dst: dst in graph.reachable_modules(src), top_level_by_module, applicable_forbidden_candidates)
                 if violation is not None:
                     refused.append(CrossesForbiddenImportEdge(hidden, *violation))
                     continue
@@ -1200,8 +1121,7 @@ class CompactHiddenImportPlan:
             mod = projection.module_name
             mod_idx = mod_to_idx[mod]
             mod_bit = 1 << mod_idx
-            importing_top = mod.partition('.')[0]
-            top_unscanned_mask = unscanned_mask_by_top.get(importing_top, 0)
+            top_unscanned_mask = unscanned_mask_by_top.get(mod.partition('.')[0], 0)
             scope = exports_by_module[mod]
             accepted_lines: list[int] = []
             cycle_reaching: list[str] = []

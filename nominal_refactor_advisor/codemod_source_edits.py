@@ -166,24 +166,7 @@ class SourceNodeDecoratorPolicy(Case):
 Exclude = declare_member('Exclude', (SourceNodeDecoratorPolicy,), value='exclude', includes_decorators=False, node_start_line=classmethod(lambda cls, node, self: node.lineno))
 
 
-class Include(SourceNodeDecoratorPolicy):
-    value = "include"
-    includes_decorators = True
-
-    @classmethod
-    def validate_replacement(
-        cls,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> None:
-        pass
-
-    @classmethod
-    def region_start(cls, node: Callable[[], ast.stmt]) -> int | None:
-        return cls.start_line(node())
-
-    @classmethod
-    def start_line(cls, node: ast.stmt) -> int:
-        return statement_start_line(node)
+Include = declare_member('Include', (SourceNodeDecoratorPolicy,), value='include', includes_decorators=True, validate_replacement=classmethod(lambda cls, node: None), region_start=classmethod(lambda cls, node: cls.start_line(node())), start_line=classmethod(lambda cls, node: statement_start_line(node)))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1366,7 +1349,6 @@ class SourceTextReplacement(CodemodPayloadRecord):
 
     def exact_match_offset(self, source: str, *, subject: str) -> int:
         """Return the sole match offset or reject an unproved transformation."""
-
         match_count = 0
         match_offset = -1
         search_offset = 0
@@ -1376,15 +1358,7 @@ class SourceTextReplacement(CodemodPayloadRecord):
             match_count += 1
             search_offset = candidate_offset + 1
         if match_count != 1:
-            excerpt = (
-                self.old_source
-                if len(self.old_source) <= 120
-                else f"{self.old_source[:117]}..."
-            )
-            raise ValueError(
-                f"Expected exactly one match for source text {excerpt!r} in {subject!r}; "
-                f"found {match_count}"
-            )
+            raise ValueError(f"Expected exactly one match for source text {(self.old_source if len(self.old_source) <= 120 else f'{self.old_source[:117]}...')!r} in {subject!r}; found {match_count}")
         return match_offset
 
 
@@ -1584,13 +1558,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         """
         return self.exact_span_index(replacements).project(spans)
 
-    def enclosing_header_lines_for_insertion(
-        self,
-        insertion_line: int,
-        inserted_lines: tuple[str, ...],
-        *,
-        module_node: ast.Module | None = None,
-    ) -> tuple[int, ...]:
+    def enclosing_header_lines_for_insertion(self, insertion_line: int, inserted_lines: tuple[str, ...], *, module_node: ast.Module | None=None) -> tuple[int, ...]:
         """Return header lines of enclosing compound blocks required by an indented insertion."""
         min_indent = _insertion_indentation(inserted_lines)
         if min_indent <= 0:
@@ -1601,9 +1569,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
                 parsed = ast.parse(self.source)
             except SyntaxError:
                 return ()
-        return _enclosing_compound_header_lines(
-            parsed, self.lines, insertion_line, min_indent
-        )
+        return tuple(sorted(_enclosing_block_collector(parsed, self.lines, insertion_line, min_indent)))
 
     def physical_edit_projections(self, *, file_path: str, replacements: Iterable[SourceTextSpanReplacement], rationale: str='', module_node: ast.Module | None=None) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
         """Retain the exact inputs of each physical edit for provenance consumers."""
@@ -1614,8 +1580,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             insertion_line = self._line_start_insertion_line(replacement)
             if insertion_line is not None:
                 inserted_lines = tuple(replacement.replacement_source.splitlines(keepends=True))
-                enclosing_headers = self.enclosing_header_lines_for_insertion(insertion_line, inserted_lines, module_node=module_node)
-                insertions.append((SourceInsertion(file_path=file_path, insertion_line=insertion_line, inserted_lines=inserted_lines, enclosing_header_lines=enclosing_headers, rationale=rationale), (replacement,)))
+                insertions.append((SourceInsertion(file_path=file_path, insertion_line=insertion_line, inserted_lines=inserted_lines, enclosing_header_lines=self.enclosing_header_lines_for_insertion(insertion_line, inserted_lines, module_node=module_node), rationale=rationale), (replacement,)))
                 continue
             start_line = self.line_number_for_offset(replacement.start_offset)
             end_line = self.line_number_for_offset(max(replacement.start_offset, replacement.end_offset - 1))
@@ -1976,8 +1941,7 @@ class SourceTargetEditor:
 
     def replacement_source(self, replacements: Iterable[SourceEditWindowABC]) -> str:
         lines = self.target_lines
-        ordered_windows = self.ordered_windows(replacements)
-        for window in reversed(ordered_windows):
+        for window in reversed(self.ordered_windows(replacements)):
             replacement = window.physical_edit
             lines[replacement.start_line - self.start_line:replacement.end_line - self.start_line + 1] = list(replacement.replacement_lines)
         return ''.join(lines)
@@ -1995,8 +1959,7 @@ class SourceTargetEditor:
 
     def exact_text_patch(self, patch: SourceTextPatch, *, rationale: str='') -> PhysicalSourceEdit:
         """Apply ordered exact transformations as one target-level rewrite."""
-        target_source = ''.join(self.target_lines)
-        return self.minimal_replacement_edit(patch.apply(target_source, subject=self.target.qualname), rationale=rationale or f'Patch exact source text inside {self.target.qualname!r}.')
+        return self.minimal_replacement_edit(patch.apply(''.join(self.target_lines), subject=self.target.qualname), rationale=rationale or f'Patch exact source text inside {self.target.qualname!r}.')
 
     def minimal_replacement_edit(
         self,
@@ -2155,20 +2118,7 @@ SourceRewriteDelta = declare_record('SourceRewriteDelta', [('operation', 'ClassV
 PlannedSourceRewrite = declare_record('PlannedSourceRewrite', [('target_id', 'str')], _bases=(SourceRewriteDelta,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SimulatedSourceRewrite(
-    SourceTargetSpan,
-    SourceRewriteDelta,
-    DataclassJsonReport,
-):
-    """Resolved source span and replacement preview for one planned rewrite."""
-
-    replacement_source: str = json_report_field(included=False)
-    original_source: str = json_report_field(included=False)
-
-    @json_report_property(field_name="operation")
-    def report_operation(self) -> RewriteOperation:
-        return self.operation
+SimulatedSourceRewrite = declare_record('SimulatedSourceRewrite', [('replacement_source', 'str', json_report_field(included=False)), ('original_source', 'str', json_report_field(included=False))], _bases=(SourceTargetSpan, SourceRewriteDelta, DataclassJsonReport), kw_only=True, namespace={'report_operation': json_report_property(field_name='operation')(lambda self: self.operation)})
 
 
 ResolvedSourceRewrite = declare_record('ResolvedSourceRewrite', [('rewrite', 'PlannedSourceRewrite'), ('target', 'AstTargetDigest')])
@@ -2205,18 +2155,8 @@ class PlannedRewriteSelectionAuthority:
 
     source_index: SourceIndex
 
-    def resolved_rewrites(
-        self,
-        rewrites: Iterable[PlannedSourceRewrite],
-    ) -> tuple[ResolvedSourceRewrite, ...]:
-        resolved = tuple(
-            ResolvedSourceRewrite(
-                rewrite=rewrite,
-                target=self.required_target(rewrite),
-            )
-            for rewrite in self.coalesced_exact_rewrites(rewrites)
-        )
-        ordered = sorted_tuple(resolved, key=self.resolved_sort_key)
+    def resolved_rewrites(self, rewrites: Iterable[PlannedSourceRewrite]) -> tuple[ResolvedSourceRewrite, ...]:
+        ordered = sorted_tuple(tuple((ResolvedSourceRewrite(rewrite=rewrite, target=self.required_target(rewrite)) for rewrite in self.coalesced_exact_rewrites(rewrites))), key=self.resolved_sort_key)
         self.require_disjoint(ordered)
         return ordered
 
@@ -2402,5 +2342,3 @@ def _gap_preserves_block(lines: Sequence[str], end_lineno: int, insertion_line: 
     return True
 
 
-def _enclosing_compound_header_lines(tree: ast.Module, lines: Sequence[str], insertion_line: int, min_indent: int) -> tuple[int, ...]:
-    return tuple(sorted(_enclosing_block_collector(tree, lines, insertion_line, min_indent)))

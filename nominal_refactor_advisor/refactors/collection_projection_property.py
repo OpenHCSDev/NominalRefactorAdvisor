@@ -52,24 +52,17 @@ def _descriptor_class_source(name: str) -> str:
     )
 
 
-def _canonical_descriptor_ast_dump(name: str) -> str:
-    return ast.dump(ast.parse(_descriptor_class_source(name)).body[0], include_attributes=False)
 
 
-def _decorated_start_offset(
-    geometry: SourceTextGeometry, node: ast.FunctionDef | ast.ClassDef
-) -> int:
-    first_node: ast.AST = node.decorator_list[0] if node.decorator_list else node
-    raw_start, _ = geometry.required_node_offsets(first_node)
+def _decorated_start_offset(geometry: SourceTextGeometry, node: ast.FunctionDef | ast.ClassDef) -> int:
+    raw_start, _ = geometry.required_node_offsets(node.decorator_list[0] if node.decorator_list else node)
     if node.decorator_list:
-        at_pos = geometry.source.rfind("@", 0, raw_start)
+        at_pos = geometry.source.rfind('@', 0, raw_start)
         if at_pos >= 0:
             return at_pos
     return raw_start
 
 
-def _line_start_before(source: str, offset: int) -> int:
-    return source.rfind("\n", 0, offset) + 1
 
 
 @dataclass(frozen=True)
@@ -90,12 +83,10 @@ class _ProjectedPropertySpec:
         return f'{self.property_name} = {descriptor_name}({collection_fn}, {project_fn})' if self.container_name == 'tuple' else f'{self.property_name} = {descriptor_name}({collection_fn}, {project_fn}, {self.container_name})'
 
 
-def _is_single_self_parameter(args: ast.arguments) -> bool:
-    return False if args.posonlyargs or args.kwonlyargs or args.defaults else len(args.args) == 1 and (not variadic_parameters(args))
 
 
 def _extract_projected_property(stmt: ast.stmt, geometry: SourceTextGeometry) -> _ProjectedPropertySpec | None:
-    if not isinstance(stmt, ast.FunctionDef) or len(stmt.decorator_list) != 1 or ExpressionReference.decoded(stmt.decorator_list[0]).terminal_name != 'property' or (not _is_single_self_parameter(stmt.args)) or (len(stmt.body) != 1):
+    if not isinstance(stmt, ast.FunctionDef) or len(stmt.decorator_list) != 1 or ExpressionReference.decoded(stmt.decorator_list[0]).terminal_name != 'property' or (not (False if stmt.args.posonlyargs or stmt.args.kwonlyargs or stmt.args.defaults else len(stmt.args.args) == 1 and (not variadic_parameters(stmt.args)))) or (len(stmt.body) != 1):
         return None
     self_param = stmt.args.args[0].arg
     match stmt.body[0]:
@@ -119,20 +110,11 @@ def _has_property_accessor_override(
     return False
 
 
-def _choose_descriptor_name(
-    module: ast.Module,
-) -> tuple[str, bool]:
+def _choose_descriptor_name(module: ast.Module) -> tuple[str, bool]:
     """Return `(descriptor_name, needs_insertion)` for the module-level descriptor."""
-
     for stmt in module.body:
-        if (
-            isinstance(stmt, ast.ClassDef)
-            and stmt.name == _DEFAULT_DESCRIPTOR_NAME
-            and ast.dump(stmt, include_attributes=False)
-            == _canonical_descriptor_ast_dump(_DEFAULT_DESCRIPTOR_NAME)
-        ):
-            return _DEFAULT_DESCRIPTOR_NAME, False
-
+        if isinstance(stmt, ast.ClassDef) and stmt.name == _DEFAULT_DESCRIPTOR_NAME and (ast.dump(stmt, include_attributes=False) == ast.dump(ast.parse(_descriptor_class_source(_DEFAULT_DESCRIPTOR_NAME)).body[0], include_attributes=False)):
+            return (_DEFAULT_DESCRIPTOR_NAME, False)
     used_names: set[str] = set()
     for node in ast.walk(module):
         match node:
@@ -141,16 +123,8 @@ def _choose_descriptor_name(
             case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                 used_names.add(name)
             case ast.alias(name=name, asname=asname):
-                used_names.add(asname or name.split(".", 1)[0])
-
-    return (
-        require_fresh_declaration_name(
-            _DEFAULT_DESCRIPTOR_NAME,
-            used_names,
-            kind="descriptor class",
-        ),
-        True,
-    )
+                used_names.add(asname or name.split('.', 1)[0])
+    return (require_fresh_declaration_name(_DEFAULT_DESCRIPTOR_NAME, used_names, kind='descriptor class'), True)
 
 
 @dataclass(frozen=True)
@@ -266,8 +240,7 @@ class CollectionProjectionDescriptorProof:
         geometry = SourceTextGeometry(source)
         replacements: list[SourceTextSpanReplacement] = []
         if self.needs_descriptor_insertion:
-            class_start = _decorated_start_offset(geometry, self.target_class.node)
-            insert_offset = _line_start_before(source, class_start)
+            insert_offset = source.rfind('\n', 0, _decorated_start_offset(geometry, self.target_class.node)) + 1
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=f'{_descriptor_class_source(self.descriptor_name)}\n\n'))
         for spec in self.properties:
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=spec.start_offset, end_offset=spec.end_offset, replacement_source=spec.rendered_binding(self.descriptor_name)))

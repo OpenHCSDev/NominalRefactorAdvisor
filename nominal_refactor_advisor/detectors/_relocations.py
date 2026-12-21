@@ -365,38 +365,6 @@ def _top_level_imported_modules_by_name(
         return result
 
 
-def _focused_relocation_index(
-    modules: ParsedModuleSet,
-    class_index: CompactClassFamilyIndex,
-    consumer_modules: Sequence[ConsumerShapesModule],
-    shape_modules: Sequence[object],
-    *,
-    include_imported_modules: bool,
-) -> RelocationIndex:
-    reads: dict[str, list[BranchRead]] = defaultdict(list)
-    calls: dict[str, list[LambdaCall]] = defaultdict(list)
-    for module in consumer_modules:
-        for read in module.branch_reads:
-            reads[read.member].append(read)
-        for call in module.lambda_calls:
-            calls[call.member].append(call)
-    shapes: dict[str, ClassShape] = {
-        shape.symbol: shape
-        for module in ClassShapeFamily.modules_in({ClassShapeFamily: shape_modules})
-        for shape in module.classes
-    }
-    imported = (
-        _top_level_imported_modules_by_name(modules)
-        if include_imported_modules
-        else {}
-    )
-    return RelocationIndex(
-        MemberFamilies(class_index, shapes),
-        dict(reads),
-        dict(calls),
-        DeclaredReceiverTyping.from_modules(modules, class_index),
-        imported,
-    )
 
 
 class RelocationDetector(
@@ -502,29 +470,16 @@ class RelocationDetector(
     def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics:
         return EmptyFindingMetrics()
 
-    def findings_from_sites(
-        self, sites: Iterable[RestatingSite], context: RelocationIndex
-    ) -> list[RefactorFinding]:
+    def findings_from_sites(self, sites: Iterable[RestatingSite], context: RelocationIndex) -> list[RefactorFinding]:
         groups: dict[tuple[str, str, str], list[RestatingSite]] = defaultdict(list)
         for site in sites:
             groups[self.group_of(site, context)].append(site)
         findings = []
         for _key, group in sorted(groups.items()):
-            ordered = sorted(group, key=attrgetter("file_path", "lineno"))
+            ordered = sorted(group, key=attrgetter('file_path', 'lineno'))
             if not self.admits(ordered, context):
                 continue
-            summary = (
-                f"{self.describe(ordered, context)} {self.restated.fact} "
-                f"Owner: {self.owner(ordered, context)} "
-                f"Factoring: {self.restated.factoring} {self.restated.recipe_status}"
-            )
-            findings.append(
-                self.build_finding(
-                    summary,
-                    self.evidence(ordered, context),
-                    metrics=self.metrics_for(ordered, context),
-                )
-            )
+            findings.append(self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), metrics=self.metrics_for(ordered, context)))
         return findings
 
 
@@ -1138,18 +1093,8 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple(
-            site
-            for item in scope_context.target_items_by_family.get(
-                ChurchDispatchSiteFamily, ()
-            )
-            if isinstance(item, RestatingSiteModule)
-            for site in item.sites
-        )
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_sites = tuple((site for item in scope_context.target_items_by_family.get(ChurchDispatchSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))
         if not target_sites:
             return {}
         class_index = scope_context.class_index
@@ -1164,33 +1109,18 @@ class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
                 continue
             seen_pairs.add(pair)
             lineage = (class_sym, *class_index.ancestor_symbols(class_sym))
-            declaring_ancestors = [
-                anc
-                for anc in lineage
-                if anc in classes and member in classes[anc].member_binding_names
-            ]
-            for anc in declaring_ancestors:
+            for anc in [anc for anc in lineage if anc in classes and member in classes[anc].member_binding_names]:
                 needed_mods.add(classes[anc].module_name)
                 for desc in class_index.descendant_symbols(anc):
                     desc_cls = classes.get(desc)
-                    if (
-                        desc_cls is not None
-                        and member in desc_cls.member_binding_names
-                    ):
+                    if desc_cls is not None and member in desc_cls.member_binding_names:
                         needed_mods.add(desc_cls.module_name)
                         for desc_anc in class_index.ancestor_symbols(desc):
                             desc_anc_cls = classes.get(desc_anc)
-                            if (
-                                desc_anc_cls is not None
-                                and member in desc_anc_cls.member_binding_names
-                            ):
+                            if desc_anc_cls is not None and member in desc_anc_cls.member_binding_names:
                                 needed_mods.add(desc_anc_cls.module_name)
         needed_frozen = frozenset(needed_mods)
-        return {
-            ChurchDispatchSiteFamily: needed_frozen,
-            ClassShapeFamily: needed_frozen,
-            ConsumerShapeFamily: frozenset(),
-        }
+        return {ChurchDispatchSiteFamily: needed_frozen, ClassShapeFamily: needed_frozen, ConsumerShapeFamily: frozenset()}
 
     restated = RestatedFact(
         fact="The method Church-encodes an `isinstance` branch across the family (`select_*(a, b)` or `when_<Subclass>(action)`): overrides never read receiver state and only pick or invoke caller-supplied branch arguments, so every caller still owns both branches outside the lattice.",
@@ -1240,12 +1170,7 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
         (ObservationTag.ATTRIBUTE_PROBE, ObservationTag.BRANCH_DISPATCH),
     )
 
-    def _enrich_with_relocation_hints(
-        self,
-        findings: list[RefactorFinding],
-        sites: Sequence[RestatingSite],
-        modules: ParsedModuleSet,
-    ) -> list[RefactorFinding]:
+    def _enrich_with_relocation_hints(self, findings: list[RefactorFinding], sites: Sequence[RestatingSite], modules: ParsedModuleSet) -> list[RefactorFinding]:
         if not findings:
             return findings
         reader_index = MemberReaderIndex.from_modules(modules)
@@ -1255,19 +1180,11 @@ class OptionalFieldTrampolineDetector(SingleFamilyRestatedFactDetector):
         for finding in findings:
             loc = finding.evidence[0] if finding.evidence else None
             site = sites_by_key.get((loc.file_path, loc.line, loc.symbol)) if loc is not None else None
-            owner_mod = module_by_path.get(loc.file_path, "") if loc is not None else ""
+            owner_mod = module_by_path.get(loc.file_path, '') if loc is not None else ''
             if site is not None and owner_mod:
-                attrs = tuple(
-                    part.strip() for part in site.detail[1].split(",") if part.strip()
-                )
-                method_name = site.symbol.rpartition(".")[2]
-                hint = reader_index.relocation_hint_for_members(
-                    (*attrs, method_name),
-                    owner_mod,
-                    local_fix_label="splitting `T | None` in place or adding a callback trampoline",
-                )
+                hint = reader_index.relocation_hint_for_members((*tuple((part.strip() for part in site.detail[1].split(',') if part.strip())), site.symbol.rpartition('.')[2]), owner_mod, local_fix_label='splitting `T | None` in place or adding a callback trampoline')
                 if hint:
-                    enriched.append(replace(finding, summary=f"{finding.summary} {hint}"))
+                    enriched.append(replace(finding, summary=f'{finding.summary} {hint}'))
                     continue
             enriched.append(finding)
         return enriched
@@ -1295,11 +1212,7 @@ class _IteratedAbsenceContext:
         return cls.from_index_and_items(CompactClassFamilyIndex.from_projection_groups(projections_by_family), ZeroOneIterableClassFamily.modules_in(projections_by_family))
 
     @classmethod
-    def from_index_and_items(
-        cls,
-        index: CompactClassFamilyIndex,
-        iter_modules: Iterable[ZeroOneIterableModule],
-    ) -> _IteratedAbsenceContext:
+    def from_index_and_items(cls, index: CompactClassFamilyIndex, iter_modules: Iterable[ZeroOneIterableModule]) -> _IteratedAbsenceContext:
         info_by_symbol: dict[str, ZeroOneIterableClassInfo] = {}
         return_types: dict[str, str] = {}
         for module in iter_modules:
@@ -1307,19 +1220,11 @@ class _IteratedAbsenceContext:
                 info_by_symbol[info.symbol] = info
             for fn_symbol, target_symbol in module.return_types:
                 return_types[fn_symbol] = target_symbol
-
         wrapper_classes: set[str] = set()
         wrapper_factories: set[tuple[str, str]] = set()
         seen_roots: set[str] = set()
-
         for symbol in sorted(info_by_symbol):
-            ancestors = tuple(
-                anc
-                for anc in index.ancestor_symbols(symbol)
-                if anc in info_by_symbol
-            )
-            roots = ancestors or (symbol,)
-            for root in roots:
+            for root in tuple((anc for anc in index.ancestor_symbols(symbol) if anc in info_by_symbol)) or (symbol,):
                 if root in seen_roots:
                     continue
                 seen_roots.add(root)
@@ -1343,17 +1248,8 @@ class _IteratedAbsenceContext:
                         continue
                     for factory_name in member_info.none_factories:
                         wrapper_factories.add((member, factory_name))
-
-        wrapper_producers = {
-            fn_symbol: target
-            for fn_symbol, target in return_types.items()
-            if target in wrapper_classes
-        }
-        return cls(
-            wrapper_classes=frozenset(wrapper_classes),
-            wrapper_factories=frozenset(wrapper_factories),
-            wrapper_producers=wrapper_producers,
-        )
+        wrapper_producers = {fn_symbol: target for fn_symbol, target in return_types.items() if target in wrapper_classes}
+        return cls(wrapper_classes=frozenset(wrapper_classes), wrapper_factories=frozenset(wrapper_factories), wrapper_producers=wrapper_producers)
 
     def matches(self, site: RestatingSite) -> bool:
         callee_symbol, method_name, iter_kind, _display, _loop_kind = site.detail

@@ -132,8 +132,6 @@ def _pascal_token(raw_name: str) -> str:
     return re.sub(r"[^0-9A-Za-z]", "", joined)
 
 
-def _to_snake_module(pascal_name: str) -> str:
-    return re.sub('(?<!^)(?=[A-Z])', '_', pascal_name).lower() or 'shared_bases'
 
 
 class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
@@ -146,21 +144,17 @@ class SharedKind(LabelledKind, metaclass=AutoRegisterMeta):
     @classmethod
     def existing_pure_owner(cls, index: RepositoryQueryIndex, block: SharedBlock, import_cache: dict[str, frozenset[str]]) -> str | None:
         """Return a top-level class in `block.classes` declaring ONLY `block.declarations`
-            with no import cycle against the adopting classes (zero-new-class `adopt-mixin`)."""
+                with no import cycle against the adopting classes (zero-new-class `adopt-mixin`)."""
         decl_names = frozenset((d.name for d in block.declarations))
         if not decl_names:
             return None
         candidates: list[tuple[int, int, str]] = []
         for fqn in block.classes:
             rec = index.classes_by_fqn.get(fqn)
-            if rec is None or '.' in rec.local_qualname:
-                continue
-            if frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != decl_names:
+            if rec is None or '.' in rec.local_qualname or frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != decl_names:
                 continue
             other_mods = {index.classes_by_fqn[other].owner_module for other in block.classes if other != fqn and other in index.classes_by_fqn} - {rec.owner_module}
-            if other_mods and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods:
-                continue
-            if any((fqn in index.c3_mro(other) for other in block.classes if other != fqn)):
+            if other_mods and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods or any((fqn in index.c3_mro(other) for other in block.classes if other != fqn)):
                 continue
             candidates.append((len(rec.resolved_bases), rec.stop_line - rec.start_line, fqn))
         if not candidates:
@@ -279,10 +273,9 @@ class _MemberDeclarations(SharedKind):
         for idx, member in enumerate(ordered):
             name, _kind, line, _sig, _abstract, is_function = member
             if not is_function:
-                locs[(name, line)] = 1
+                locs[name, line] = 1
                 continue
-            next_line = ordered[idx + 1][2] if idx + 1 < len(ordered) else class_stop + 1
-            locs[(name, line)] = max(1, next_line - line)
+            locs[name, line] = max(1, (ordered[idx + 1][2] if idx + 1 < len(ordered) else class_stop + 1) - line)
         return locs
 
     @classmethod
@@ -743,7 +736,7 @@ class SharedDeclarations:
             ordered_fqns = (*anchor_fqns, *(fqn for fqn in classes if fqn not in anchor_set))
             return (Path(index.module_source_path(anchor_mod)), tuple((_sel(fqn) for fqn in ordered_fqns)))
         parent_dirs = [str(Path(index.module_source_path(m)).parent) for m in src_mods]
-        return (Path(os.path.commonpath(parent_dirs)) / f'{_to_snake_module(target_name)}.py', tuple((_sel(fqn) for fqn in classes)))
+        return (Path(os.path.commonpath(parent_dirs)) / f"{re.sub('(?<!^)(?=[A-Z])', '_', target_name).lower() or 'shared_bases'}.py", tuple((_sel(fqn) for fqn in classes)))
 
     def _destination_and_ordered_sources(
         self,
@@ -761,20 +754,12 @@ class SharedDeclarations:
             preferred_modules=preferred_modules,
         )
 
-    def chain_step_pairs(
-        self,
-        blocks: Sequence[SharedBlock],
-        *,
-        limit: ResultLimit,
-    ) -> list[tuple[SharedBlock, list[str]]]:
+    def chain_step_pairs(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[tuple[SharedBlock, list[str]]]:
         """Emit `(block, step_args)` pairs for top non-overlapping blocks."""
-        used_names: set[str] = {
-            record.local_qualname.rsplit(".", 1)[-1]
-            for record in self.index.classes_by_fqn.values()
-        }
+        used_names: set[str] = {record.local_qualname.rsplit('.', 1)[-1] for record in self.index.classes_by_fqn.values()}
         for mod in self.index.modules:
             for sym in mod.symbols:
-                if "." not in sym.local_qualname:
+                if '.' not in sym.local_qualname:
                     used_names.add(sym.local_qualname)
         import_cache: dict[str, frozenset[str]] = {}
         claimed_cells: set[tuple[str, Declaration]] = set()
@@ -789,43 +774,15 @@ class SharedDeclarations:
                 continue
             pure_owner = self.kind.existing_pure_owner(self.index, block, import_cache)
             if pure_owner is not None:
-                adopters = tuple(
-                    self._selector(fqn) for fqn in block.classes if fqn != pure_owner
-                )
+                adopters = tuple((self._selector(fqn) for fqn in block.classes if fqn != pure_owner))
                 if adopters:
-                    step = [
-                        AdoptMixinArguments.verb_name,
-                        "--base",
-                        self._selector(pure_owner),
-                        "--targets",
-                        *adopters,
-                        "--drop-member",
-                        ",".join(item.name for item in block.declarations),
-                    ]
-                    pairs.append((block, step))
+                    pairs.append((block, [AdoptMixinArguments.verb_name, '--base', self._selector(pure_owner), '--targets', *adopters, '--drop-member', ','.join((item.name for item in block.declarations))]))
                     claimed_cells |= cells
                     continue
             target_name = self._synthesize_target_name(block.declarations, used_names)
-            preferred_mods = self.kind.preferred_destination_modules(
-                self.index, block.declarations
-            )
-            dest_path, ordered_sources = self._destination_and_ordered_sources(
-                block.classes,
-                target_name,
-                import_cache,
-                preferred_modules=preferred_mods,
-            )
-            pairs.append(
-                (
-                    block,
-                    self.kind.chain_step_args(
-                        block.declarations,
-                        ordered_sources,
-                        f"{dest_path}:{target_name}",
-                        partial=len(block.classes) >= 3,
-                    ),
-                )
-            )
+            preferred_mods = self.kind.preferred_destination_modules(self.index, block.declarations)
+            dest_path, ordered_sources = self._destination_and_ordered_sources(block.classes, target_name, import_cache, preferred_modules=preferred_mods)
+            pairs.append((block, self.kind.chain_step_args(block.declarations, ordered_sources, f'{dest_path}:{target_name}', partial=len(block.classes) >= 3)))
             claimed_cells |= cells
         return pairs
 
@@ -922,5 +879,4 @@ class SharedMembersQueryVerb(
             steps = grid.chain_steps(blocks, limit=args.limit)
             plan_payload: dict[str, object] = {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'steps': steps, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --plan -'}
             return QueryResult.from_lines([json.dumps({'steps': steps}, indent=2)], plan_payload)
-        suppressed_note = f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else ''
-        return QueryResult.from_lines([cls.heading(index, args), f'  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{suppressed_note}', *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})
+        return QueryResult.from_lines([cls.heading(index, args), f"  summary: kind={args.kind.label} classes={len(classes)} shared declarations={len(grid.columns)} blocks={len(blocks)} copies={sum((block.copies for block in blocks))}{(f' suppressed_2_leaf_classitis={grid.suppressed_classitis_blocks}' if grid.suppressed_classitis_blocks else '')}", *([f'  stopped after {grid.max_extents} class sets: blocks below are incomplete'] if grid.truncated else []), *(line for block in args.limit.take(blocks) for line in block.lines()), *args.limit.more(len(blocks), '  ')], {'root': str(index.root), 'kind': args.kind.label, 'in_subtrees': list(cls.scoped_subtrees(args)), 'suppressed_classitis_blocks': grid.suppressed_classitis_blocks, 'blocks': [block.to_payload() for block in blocks]})

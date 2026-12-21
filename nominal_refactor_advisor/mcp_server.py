@@ -61,8 +61,7 @@ class _McpOutputFormat(ABC, metaclass=AutoRegisterMeta):
         normalized = raw_name.strip().lower() or _TextOutputFormat.format_name
         chosen = cls.__registry__.get(normalized)
         if chosen is None:
-            known = ", ".join(sorted(cls.__registry__))
-            raise ValueError(f"Parameter 'format' must be one of: {known}")
+            raise ValueError(f"Parameter 'format' must be one of: {', '.join(sorted(cls.__registry__))}")
         return chosen
 
     @classmethod
@@ -507,12 +506,9 @@ class NraMcpServer:
         self._entries: OrderedDict[tuple[str, bool], RepositoryQueryIndex] = OrderedDict()
 
     def _run_one_query(self, tool_args: _NraQueryToolArgs) -> tuple[QueryResult, bool, int]:
-        argv = tool_args.to_argv()
-        verb_cls, parsed = parse_query_argv(argv)
-        root_path = verb_cls.resolve_root(parsed)
-        index, warm_hit = self.get(root_path, include_tests=bool(parsed.include_tests))
-        siblings = tuple((self.get(Path(sibling_root), include_tests=bool(parsed.include_tests))[0] for sibling_root in parsed.with_roots))
-        return (execute_query_with_index(index, verb_cls, parsed, siblings), warm_hit, len(index.modules))
+        verb_cls, parsed = parse_query_argv(tool_args.to_argv())
+        index, warm_hit = self.get(verb_cls.resolve_root(parsed), include_tests=bool(parsed.include_tests))
+        return (execute_query_with_index(index, verb_cls, parsed, tuple((self.get(Path(sibling_root), include_tests=bool(parsed.include_tests))[0] for sibling_root in parsed.with_roots))), warm_hit, len(index.modules))
 
     def execute_nra_query(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
@@ -647,64 +643,51 @@ class NraMcpServer:
 
     def execute_nra_check(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         try:
-            paths = _optional_str_tuple(raw_args, "paths")
-            root = _optional_str(raw_args, "root", ".").strip() or "."
-            diff_base = _optional_str(raw_args, "diff_base", "").strip()
-            raw_fail_on_new = raw_args.get("fail_on_new")
-            fail_on_new = (
-                bool(diff_base)
-                if raw_fail_on_new is None
-                else _optional_bool(raw_args, "fail_on_new", False)
-            )
-            class_complete = _optional_bool(raw_args, "class_complete", False)
-            pattern_classes = _optional_str_tuple(raw_args, "pattern_classes")
-            expect_zero = _optional_bool(raw_args, "expect_zero", False)
-            raw_findings = _optional_bool(raw_args, "raw_findings", False)
-            with_roots = _optional_str_tuple(raw_args, "with_roots")
-            synthesize_plan = _optional_bool(raw_args, "synthesize_plan", False)
-            synthesize_class_plan = _optional_bool(raw_args, "synthesize_class_plan", False)
-            search_refactors = _optional_bool(raw_args, "search_refactors", False)
-            apply = _optional_bool(raw_args, "apply", False)
-            extra_args = _optional_str_tuple(raw_args, "extra_args")
-            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
-            if apply and not (synthesize_plan or synthesize_class_plan):
-                raise ValueError(
-                    "apply=true requires synthesize_plan=true or synthesize_class_plan=true"
-                )
+            paths = _optional_str_tuple(raw_args, 'paths')
+            root = _optional_str(raw_args, 'root', '.').strip() or '.'
+            diff_base = _optional_str(raw_args, 'diff_base', '').strip()
+            fail_on_new = bool(diff_base) if raw_args.get('fail_on_new') is None else _optional_bool(raw_args, 'fail_on_new', False)
+            class_complete = _optional_bool(raw_args, 'class_complete', False)
+            pattern_classes = _optional_str_tuple(raw_args, 'pattern_classes')
+            expect_zero = _optional_bool(raw_args, 'expect_zero', False)
+            raw_findings = _optional_bool(raw_args, 'raw_findings', False)
+            with_roots = _optional_str_tuple(raw_args, 'with_roots')
+            synthesize_plan = _optional_bool(raw_args, 'synthesize_plan', False)
+            synthesize_class_plan = _optional_bool(raw_args, 'synthesize_class_plan', False)
+            search_refactors = _optional_bool(raw_args, 'search_refactors', False)
+            apply = _optional_bool(raw_args, 'apply', False)
+            extra_args = _optional_str_tuple(raw_args, 'extra_args')
+            output_format = _McpOutputFormat.decode(_optional_str(raw_args, 'format', ''))
+            if apply and (not (synthesize_plan or synthesize_class_plan)):
+                raise ValueError('apply=true requires synthesize_plan=true or synthesize_class_plan=true')
         except ValueError as exc:
-            return {
-                "content": [{"type": "text", "text": f"nra_check error: {exc}"}],
-                "isError": True,
-            }
-
-        argv: list[str] = ["nra", *paths]
+            return {'content': [{'type': 'text', 'text': f'nra_check error: {exc}'}], 'isError': True}
+        argv: list[str] = ['nra', *paths]
         if diff_base:
-            argv.extend(("--diff-base", diff_base))
+            argv.extend(('--diff-base', diff_base))
         if fail_on_new:
-            argv.append("--fail-on-new")
+            argv.append('--fail-on-new')
         if class_complete:
-            argv.append("--class-complete")
+            argv.append('--class-complete')
         if pattern_classes:
-            argv.extend(("--class", ",".join(pattern_classes)))
+            argv.extend(('--class', ','.join(pattern_classes)))
         if expect_zero:
-            argv.append("--expect-zero")
+            argv.append('--expect-zero')
         if raw_findings:
-            argv.append("--raw-findings")
+            argv.append('--raw-findings')
         for extra_root in with_roots:
-            argv.extend(("--with", extra_root))
+            argv.extend(('--with', extra_root))
         if synthesize_plan:
-            argv.append("--codemod-synthesize-plan")
+            argv.append('--codemod-synthesize-plan')
         if synthesize_class_plan:
-            argv.append("--codemod-synthesize-class-plan")
+            argv.append('--codemod-synthesize-class-plan')
         if search_refactors:
-            argv.append("--search-refactors")
+            argv.append('--search-refactors')
         if apply:
-            argv.append("--codemod-apply")
+            argv.append('--codemod-apply')
         argv.extend(output_format.codemod_cli_flags())
         argv.extend(extra_args)
-        return self._run_cli_in_root(
-            "nra_check", root, argv, apply=apply, meta_extra={"diff_base": diff_base}
-        )
+        return self._run_cli_in_root('nra_check', root, argv, apply=apply, meta_extra={'diff_base': diff_base})
 
     def execute_nra_fix(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         try:
@@ -759,8 +742,7 @@ class NraMcpServer:
             return None if not request.has_id else {'jsonrpc': '2.0', 'id': request.id, 'error': {'code': _JSONRPC_INTERNAL_ERROR, 'message': f'{type(exc).__name__}: {exc}'}}
         if not request.has_id or result is None:
             return None
-        metadata = _JsonValueAdapter.decode(result.get('_meta', {})).as_mapping('MCP result metadata')
-        result['_meta'] = {**metadata, 'nra_runtime': self.runtime_metadata}
+        result['_meta'] = {**_JsonValueAdapter.decode(result.get('_meta', {})).as_mapping('MCP result metadata'), 'nra_runtime': self.runtime_metadata}
         return {'jsonrpc': '2.0', 'id': request.id, 'result': result}
 
     def serve_stdio(

@@ -195,59 +195,34 @@ class TypeOnlyRead:
         return False
 
     @staticmethod
-    def lower_base(
-        snapshot: CodemodSourceSnapshot,
-        imports: ModuleImportGraph,
-        hub: str,
-        name: str,
-        reader: str,
-        *,
-        file_path: str = "",
-        hub_module: str = "",
-    ) -> tuple[str, str]:
+    def lower_base(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, hub: str, name: str, reader: str, *, file_path: str='', hub_module: str='') -> tuple[str, str]:
         """The nearest contract base along the class's MRO declared in another
-        scanned module that the reader can import at runtime without a cycle.
+            scanned module that the reader can import at runtime without a cycle.
 
-        An annotation says which type a value is; a base that only supplies code
-        cannot say it, so only a contract base is named: one declaring an
-        abstract member, or a registry family's class (its root or a member).
-        Raises `NoLowerBase` when no base sits below the reader, and
-        `BaseIsImplementationMixin` when only mixins do."""
-
+            An annotation says which type a value is; a base that only supplies code
+            cannot say it, so only a contract base is named: one declaring an
+            abstract member, or a registry family's class (its root or a member).
+            Raises `NoLowerBase` when no base sits below the reader, and
+            `BaseIsImplementationMixin` when only mixins do."""
         index = snapshot.compact_class_index
         authority = index.mro_authority
-        symbol = f"{hub}.{name}"
+        symbol = f'{hub}.{name}'
         mro = authority.resolve(symbol).mro_type
         declarations = mro.declarations if mro is not None else authority.lookup_prefix(symbol)
         mixins: list[str] = []
         for declaration in declarations:
-            if declaration.symbol == symbol or "." in declaration.qualname:
+            if declaration.symbol == symbol or '.' in declaration.qualname:
                 continue
             module = declaration.module_name
-            if module in (hub, reader) or module not in imports.imports:
-                continue
-            if imports.reaches(module, reader):
+            if module in (hub, reader) or module not in imports.imports or imports.reaches(module, reader):
                 continue
             if not declares(index.class_for(declaration.symbol) or declaration):
                 mixins.append(declaration.symbol)
                 continue
-            return module, declaration.qualname
+            return (module, declaration.qualname)
         if mixins:
-            raise BaseIsImplementationMixin(
-                reader,
-                name,
-                tuple(mixins),
-                file_path=file_path,
-                hub=hub_module or hub,
-                owner=hub,
-            )
-        raise NoLowerBase(
-            reader,
-            name,
-            file_path=file_path,
-            hub=hub_module or hub,
-            owner=hub,
-        )
+            raise BaseIsImplementationMixin(reader, name, tuple(mixins), file_path=file_path, hub=hub_module or hub, owner=hub)
+        raise NoLowerBase(reader, name, file_path=file_path, hub=hub_module or hub, owner=hub)
 
 
 PROTOCOL = f"{typing.Protocol.__module__}.{typing.Protocol.__qualname__}"
@@ -309,24 +284,18 @@ class AnnotationReferences:
 
     def retyped(self, source: str, name: str, base: str) -> str:
         """`source` with each reference naming `base` instead of `name`."""
-
         lines = source.splitlines(keepends=True)
-        spans: list[tuple[int, int, int, str]] = []
-        for node in self.names:
-            spans.append((node.lineno, node.col_offset, node.end_col_offset or node.col_offset, base))
+        spans: list[tuple[int, int, int, str]] = [(node.lineno, node.col_offset, node.end_col_offset or node.col_offset, base) for node in self.names]
         for node in self.strings:
             line = lines[node.lineno - 1].encode()
             if node.end_lineno != node.lineno:
                 continue
-            literal = line[node.col_offset : node.end_col_offset].decode()
-            spans.append(
-                (node.lineno, node.col_offset, node.end_col_offset or node.col_offset,
-                 re.sub(rf"\b{re.escape(name)}\b", base, literal))
-            )
+            literal = line[node.col_offset:node.end_col_offset].decode()
+            spans.append((node.lineno, node.col_offset, node.end_col_offset or node.col_offset, re.sub(f'\\b{re.escape(name)}\\b', base, literal)))
         for lineno, start, end, text in sorted(spans, reverse=True):
             encoded = lines[lineno - 1].encode()
             lines[lineno - 1] = (encoded[:start] + text.encode() + encoded[end:]).decode()
-        return "".join(lines)
+        return ''.join(lines)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -625,22 +594,14 @@ def _require_valid_contract_pick(contract_name: str, docstring: str) -> None:
         )
 
 
-def _is_abc_compatible_metaclass(
-    snapshot: CodemodSourceSnapshot,
-    metaclass_name: str | None,
-    *,
-    decl: CompactIndexedClass | None = None,
-) -> bool:
+def _is_abc_compatible_metaclass(snapshot: CodemodSourceSnapshot, metaclass_name: str | None, *, decl: CompactIndexedClass | None=None) -> bool:
     if metaclass_name is None or metaclass_name in COMPATIBLE_ABC_METACLASSES:
         return True
     resolved_start = metaclass_name
-    if "." not in resolved_start and decl is not None and decl.file_path in snapshot.module_nodes_by_file_path:
+    if '.' not in resolved_start and decl is not None and (decl.file_path in snapshot.module_nodes_by_file_path):
         parsed = snapshot.parsed_module_for_source_path(decl.file_path)
         class_node = _top_level_class_node(snapshot, decl.file_path, decl.qualname)
-        line = class_node.lineno if class_node is not None else 1
-        witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            parsed, ast.Name(id=resolved_start, ctx=ast.Load()), line=line
-        )
+        witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(parsed, ast.Name(id=resolved_start, ctx=ast.Load()), line=class_node.lineno if class_node is not None else 1)
         if witness is not None:
             resolved_start = witness.qualified_name
     index = snapshot.compact_class_index
@@ -654,9 +615,7 @@ def _is_abc_compatible_metaclass(
         seen.add(current)
         if current in COMPATIBLE_ABC_METACLASSES:
             return True
-        target = index.class_for(current) or installed_class_declarations_declaration(
-            current, exposure
-        )
+        target = index.class_for(current) or installed_class_declarations_declaration(current, exposure)
         if target is None:
             return False
         for ref in target.base_references:
@@ -841,9 +800,7 @@ def _resolve_annotation_imports(snapshot: CodemodSourceSnapshot, imports: Module
                     cur = cur.value
                 if isinstance(cur, ast.Name):
                     root_name = cur.id
-            if root_name is None or root_name in builtin_names or root_name in bound_type_params:
-                continue
-            if root_name in seen_locals:
+            if root_name is None or root_name in builtin_names or root_name in bound_type_params or (root_name in seen_locals):
                 continue
             seen_locals.add(root_name)
             explicit = _explicit_import_in_module(parsed_decl.module, identity, root_name)
@@ -915,11 +872,7 @@ def _extract_contract_members(snapshot: CodemodSourceSnapshot, imports: ModuleIm
     mro = authority.resolve(owner_symbol).mro_type
     declarations = mro.declarations if mro is not None else authority.lookup_prefix(owner_symbol)
     scanned_decls = [decl for decl in declarations if decl.file_path in snapshot.module_nodes_by_file_path]
-    extracted: list[ContractMember] = []
-    for member_name in member_names:
-        member = _extract_one_contract_member(snapshot, imports, owner_symbol, scanned_decls, member_name, dest_module=dest_module, forbidden_modules=forbidden_modules)
-        extracted.append(member)
-    return tuple(extracted)
+    return tuple((_extract_one_contract_member(snapshot, imports, owner_symbol, scanned_decls, member_name, dest_module=dest_module, forbidden_modules=forbidden_modules) for member_name in member_names))
 
 
 def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_symbol: str, scanned_decls: list[CompactIndexedClass], member_name: str, *, dest_module: str, forbidden_modules: frozenset[str]) -> ContractMember:
@@ -936,8 +889,7 @@ def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: Modul
                 is_classmethod = False
                 is_staticmethod = False
                 for dec in stmt.decorator_list:
-                    dec_expr = dec.func if isinstance(dec, ast.Call) else dec
-                    witness = bindings.reference_or_builtin_witness_at(parsed_decl, dec_expr, line=dec.lineno)
+                    witness = bindings.reference_or_builtin_witness_at(parsed_decl, dec.func if isinstance(dec, ast.Call) else dec, line=dec.lineno)
                     qname = witness.qualified_name if witness is not None else ''
                     if qname in PROPERTY_DECORATORS:
                         is_property = True
@@ -960,8 +912,7 @@ def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: Modul
                 elif is_staticmethod:
                     stub_decorators.append(ast.Name(id='staticmethod', ctx=ast.Load()))
                 stub_decorators.append(ast.Name(id='abstractmethod', ctx=ast.Load()))
-                stub_cls = ast.AsyncFunctionDef if isinstance(stmt, ast.AsyncFunctionDef) else ast.FunctionDef
-                stub_node = stub_cls(name=stmt.name, args=_stub_arguments(stmt.args), body=[ast.Expr(value=ast.Constant(value=...))], decorator_list=stub_decorators, returns=copy.deepcopy(stmt.returns), type_params=copy.deepcopy(stmt.type_params))
+                stub_node = (ast.AsyncFunctionDef if isinstance(stmt, ast.AsyncFunctionDef) else ast.FunctionDef)(name=stmt.name, args=_stub_arguments(stmt.args), body=[ast.Expr(value=ast.Constant(value=...))], decorator_list=stub_decorators, returns=copy.deepcopy(stmt.returns), type_params=copy.deepcopy(stmt.type_params))
                 ast.fix_missing_locations(stub_node)
                 return ContractMember(name=member_name, source=ast.unparse(stub_node), is_abstract=True, required_imports=req_imports, read_modules=read_mods)
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == member_name):
@@ -994,20 +945,15 @@ def _name_bound_in_module(snapshot: CodemodSourceSnapshot, module_name: str, sym
     source = snapshot.module_import_graph.unique_source_file_for_module_name(module_name)
     if source is None:
         return False
-    module = snapshot.module_nodes_by_file_path[source.file_path]
-    for stmt in module.body:
+    for stmt in snapshot.module_nodes_by_file_path[source.file_path].body:
         match stmt:
             case ast.ClassDef(name=n) | ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) if n == symbol:
                 return True
-            case ast.Assign(targets=targets) if any(
-                isinstance(t, ast.Name) and t.id == symbol for t in targets
-            ):
+            case ast.Assign(targets=targets) if any((isinstance(t, ast.Name) and t.id == symbol for t in targets)):
                 return True
             case ast.AnnAssign(target=ast.Name(id=n)) | ast.TypeAlias(name=ast.Name(id=n)) if n == symbol:
                 return True
-            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases) if any(
-                (a.asname or a.name) == symbol for a in aliases
-            ):
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases) if any(((a.asname or a.name) == symbol for a in aliases)):
                 return True
     return False
 
@@ -1119,26 +1065,18 @@ def _render_contract_class(
 
 
 def _render_new_contract_module(contract_name: str, docstring: str, members: tuple[ContractMember, ...]) -> str:
-    needs_abstractmethod = any((m.is_abstract for m in members))
-    abc_import = 'from abc import ABC, abstractmethod\n' if needs_abstractmethod else 'from abc import ABC\n'
+    abc_import = 'from abc import ABC, abstractmethod\n' if any((m.is_abstract for m in members)) else 'from abc import ABC\n'
     extra_imports = sorted({imp for m in members for imp in m.required_imports})
     return '\n'.join([f'"""{docstring.strip()}"""', '', 'from __future__ import annotations', '', abc_import.rstrip('\n'), *(imp.rstrip('\n') for imp in extra_imports), '', '']) + _render_contract_class(contract_name, docstring, members)
 
 
 def _insert_class_after_imports(source: str, file_path: str, class_source: str) -> str:
-    module = ast.parse(source)
-    insertion_line = ModuleImportInsertionPoint(source, file_path, module).line_number
-    spacing = DestinationInsertionSpacing.from_source(
-        source,
-        insertion_line,
-        inserted_source_is_import_block=False,
-        boundary=SourceInsertionBoundary.TWO_BLANK_LINES,
-    )
+    insertion_line = ModuleImportInsertionPoint(source, file_path, ast.parse(source)).line_number
+    spacing = DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False, boundary=SourceInsertionBoundary.TWO_BLANK_LINES)
     lines = source.splitlines(keepends=True)
-    block = f"{spacing.leading_separator}{class_source.strip(chr(10))}{spacing.trailing_separator}"
-    idx = max(0, min(len(lines), insertion_line - 1))
-    lines.insert(idx, block)
-    return "".join(lines)
+    block = f'{spacing.leading_separator}{class_source.strip(chr(10))}{spacing.trailing_separator}'
+    lines.insert(max(0, min(len(lines), insertion_line - 1)), block)
+    return ''.join(lines)
 
 
 RemoveGuardedImportOperation = declare_record('RemoveGuardedImportOperation', [('module_name', 'str'), ('name', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, self.operation_key()), module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale or f'Drop guarded import of `{self.name}`.'),)})
@@ -1178,8 +1116,7 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
         return (Path(pkg_file.file_path).parent / f"{stem}.py").as_posix(), True
 
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
-        snapshot = context.execution_snapshot()
-        dest_path, is_new = self._destination_file_path(snapshot)
+        dest_path, is_new = self._destination_file_path(context.execution_snapshot())
         return () if not is_new else (SourceFileCreation.from_operation(self, requested_path=dest_path, source_index=context.source_index, source=''),)
 
     @property
@@ -1191,8 +1128,7 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
 
     def _build_state(self, snapshot: CodemodSourceSnapshot, owner_file_path: str, owner_module: str, dest_path: str, dest_is_new: bool, member_names: tuple[str, ...]) -> CodemodSourceSnapshot:
         imports = ModuleImportGraph(snapshot.module_import_graph.import_edges_by_module)
-        reader_modules = tuple((snapshot.parsed_module_for_source_path(path).module_name for path in self.readers))
-        forbidden = frozenset((owner_module, *reader_modules))
+        forbidden = frozenset((owner_module, *tuple((snapshot.parsed_module_for_source_path(path).module_name for path in self.readers))))
         members = _extract_contract_members(snapshot, imports, f'{owner_module}.{self.class_name}', member_names, dest_module=self.destination_module, forbidden_modules=forbidden)
         overlay: dict[str, str] = {}
         for path in self.readers:
@@ -1205,11 +1141,8 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
         if dest_is_new:
             overlay[dest_path] = _render_new_contract_module(self.contract_name, self.docstring, members)
         else:
-            dest_src = overlay.get(dest_path, snapshot.sources_by_file_path[dest_path])
-            class_src = _render_contract_class(self.contract_name, self.docstring, members)
-            overlay[dest_path] = _insert_class_after_imports(dest_src, dest_path, class_src)
-            needs_abstractmethod = any((m.is_abstract for m in members))
-            abc_imp = 'from abc import ABC, abstractmethod\n' if needs_abstractmethod else 'from abc import ABC\n'
+            overlay[dest_path] = _insert_class_after_imports(overlay.get(dest_path, snapshot.sources_by_file_path[dest_path]), dest_path, _render_contract_class(self.contract_name, self.docstring, members))
+            abc_imp = 'from abc import ABC, abstractmethod\n' if any((m.is_abstract for m in members)) else 'from abc import ABC\n'
             steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=dest_path), import_source=abc_imp))
             for req_imp in sorted({imp for m in members for imp in m.required_imports}):
                 steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=dest_path), import_source=req_imp))

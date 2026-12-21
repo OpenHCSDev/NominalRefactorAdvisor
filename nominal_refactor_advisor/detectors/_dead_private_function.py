@@ -302,8 +302,7 @@ class DeadPrivateFunctionDetector(
                 continue
             seen_keys.add(key)
             candidates.append((evidence.file_path, name))
-        candidate_names = frozenset((name for _, name in candidates))
-        probe = _PrivateHelperReferenceProbe(candidate_names)
+        probe = _PrivateHelperReferenceProbe(frozenset((name for _, name in candidates)))
         for module in snapshot.module_nodes_by_file_path.values():
             probe.visit(module)
         if probe.referenced:
@@ -396,8 +395,7 @@ class DeadPrivateMethodDetector(
                 continue
             seen_keys.add(key)
             candidates.append(key)
-        candidate_names = frozenset((method_name for _, _, method_name in candidates))
-        probe = _PrivateHelperReferenceProbe(candidate_names)
+        probe = _PrivateHelperReferenceProbe(frozenset((method_name for _, _, method_name in candidates)))
         for module in snapshot.module_nodes_by_file_path.values():
             probe.visit(module)
         if probe.referenced:

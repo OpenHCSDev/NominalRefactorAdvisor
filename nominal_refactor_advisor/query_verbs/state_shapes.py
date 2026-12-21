@@ -359,31 +359,16 @@ class _SlotCollector:
     def class_groups(self) -> Iterable[StateSlotGroup]:
         ledger = self._ledger()
         for owner, written_slots in ledger.slots.items():
-            inherited = {
-                slot
-                for ancestor in self.index.c3_mro(owner)[1:]
-                for slot in ledger.slots.get(ancestor, ())
-            }
-            owner_slots = written_slots - inherited
+            owner_slots = written_slots - {slot for ancestor in self.index.c3_mro(owner)[1:] for slot in ledger.slots.get(ancestor, ())}
             if len(owner_slots) < 2:
                 continue
             by_token = _by_leading_word(owner_slots)
             role_word = _class_role_word(owner)
-            groups: dict[str, tuple[type[_StateOwnerForm], frozenset[str]]] = {
-                token: (
-                    _InheritedFields if self.index.all_subclasses(owner) else _LooseInstanceFields,
-                    token_slots,
-                )
-                for token, token_slots in by_token.items()
-            }
+            groups: dict[str, tuple[type[_StateOwnerForm], frozenset[str]]] = {token: (_InheritedFields if self.index.all_subclasses(owner) else _LooseInstanceFields, token_slots) for token, token_slots in by_token.items()}
             if role_word and role_word not in by_token:
                 groups[role_word] = (_DeclaredStateClass, frozenset(owner_slots))
             for token, (form, token_slots) in groups.items():
-                yield StateSlotGroup.of(
-                    owner, form, token, token_slots, ledger.locations.get(owner, ""),
-                    ledger.methods(ledger.writers, owner, token_slots),
-                    ledger.methods(ledger.readers, owner, token_slots),
-                )
+                yield StateSlotGroup.of(owner, form, token, token_slots, ledger.locations.get(owner, ''), ledger.methods(ledger.writers, owner, token_slots), ledger.methods(ledger.readers, owner, token_slots))
 
     def closure_groups(self) -> Iterable[StateSlotGroup]:
         scoped = [
@@ -510,12 +495,7 @@ class ValueTypeRestatement(TextReportRow):
         ]
 
 
-def find_value_type_restatements(
-    index: RepositoryQueryIndex,
-    subtrees: Sequence[str],
-    *,
-    target_filter: str,
-) -> list[ValueTypeRestatement]:
+def find_value_type_restatements(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str) -> list[ValueTypeRestatement]:
     """Prefixed slot groups (`owner_file_path`, `owner_line`, `owner_symbol`) holding every field
     of a small declared dataclass (`SourceLocation(file_path, line, symbol)`): the value type
     exists, and each owner spells it out field by field instead of holding one.
@@ -524,7 +504,6 @@ def find_value_type_restatements(
     field typed with it, or a subclass of it); two private records that happen to share field
     names are a coincidence, not an owner. Among several with the same fields, the most used
     one is the owner."""
-
     uses: Counter[str] = Counter()
     for record in index.classes_by_fqn.values():
         for value_type, _elem in index.class_member_types(record.fqn).values():
@@ -533,52 +512,20 @@ def find_value_type_restatements(
             uses[ancestor] += 1
     value_types: dict[str, frozenset[str]] = {}
     for record in index.classes_by_fqn.values():
-        fields = frozenset(
-            field[0]
-            for ancestor in index.c3_mro(record.fqn)
-            if (anc := index.classes_by_fqn.get(ancestor)) is not None
-            for field in anc.dataclass_fields
-        )
-        if uses[record.fqn] and _identifies_a_role(fields):
+        fields = frozenset((field[0] for ancestor in index.c3_mro(record.fqn) if (anc := index.classes_by_fqn.get(ancestor)) is not None for field in anc.dataclass_fields))
+        if uses[record.fqn] and (_MIN_SHARED_WORDS <= len(fields) <= _MAX_VALUE_TYPE_FIELDS and (not fields <= _GENERIC_FIELD_NAMES)):
             value_types[record.fqn] = fields
     collector = _SlotCollector(index, tuple(subtrees))
     restated: dict[str, list[StateSlotGroup]] = defaultdict(list)
-    spelled_out = (
-        group
-        for slot_group in (*collector.class_groups(), *collector.closure_groups())
-        for group in slot_group.form.spelled_out_fields(slot_group)
-    )
-    for group in spelled_out:
-        matches = [
-            fqn for fqn, fields in value_types.items()
-            if fields <= group.suffixes
-            and 2 * len(fields) >= len(group.slots)
-            and group.owner not in (fqn, *index.c3_mro(group.owner)[1:])
-        ]
+    for group in (group for slot_group in (*collector.class_groups(), *collector.closure_groups()) for group in slot_group.form.spelled_out_fields(slot_group)):
+        matches = [fqn for fqn, fields in value_types.items() if fields <= group.suffixes and 2 * len(fields) >= len(group.slots) and (group.owner not in (fqn, *index.c3_mro(group.owner)[1:]))]
         if matches:
-            best = max(matches, key=lambda fqn: (len(value_types[fqn]), uses[fqn], fqn))
-            restated[best].append(group)
-    rows = [
-        ValueTypeRestatement(
-            location=_class_location(index, fqn),
-            value_type=fqn,
-            uses=uses[fqn],
-            fields=tuple(sorted(value_types[fqn])),
-            restated_by=tuple(
-                f"{group.token}_* in {group.owner_name} ({group.location}): {', '.join(group.slots)}"
-                for group in sorted(groups, key=lambda group: group.owner)
-            ),
-        )
-        for fqn, groups in restated.items()
-        if not target_filter or target_filter in fqn or any(target_filter in g.owner for g in groups)
-    ]
+            restated[max(matches, key=lambda fqn: (len(value_types[fqn]), uses[fqn], fqn))].append(group)
+    rows = [ValueTypeRestatement(location=_class_location(index, fqn), value_type=fqn, uses=uses[fqn], fields=tuple(sorted(value_types[fqn])), restated_by=tuple((f"{group.token}_* in {group.owner_name} ({group.location}): {', '.join(group.slots)}" for group in sorted(groups, key=lambda group: group.owner)))) for fqn, groups in restated.items() if not target_filter or target_filter in fqn or any((target_filter in g.owner for g in groups))]
     rows.sort(key=lambda row: (-len(row.restated_by), row.value_type))
     return rows
 
 
-def _identifies_a_role(fields: frozenset[str]) -> bool:
-    """Small enough to be a value type, with at least one field more specific than `name`."""
-    return _MIN_SHARED_WORDS <= len(fields) <= _MAX_VALUE_TYPE_FIELDS and not fields <= _GENERIC_FIELD_NAMES
 
 
 def _class_location(index: RepositoryQueryIndex, cls_fqn: str) -> str:
@@ -736,18 +683,11 @@ class ConverterChainRow(QueryReportRow):
         return None if not all((self.executable, self.file_path, self.local_qualname)) else ('collapse-converter-chain', self.file_path, self.local_qualname)
 
     def lines(self) -> list[str]:
-        tag = "proved" if self.executable else "speculative lead"
-        out = [
-            f"  [converter_chain ({tag})] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  "
-            f"({len(self.copied_fields)} copied field(s), ~-{self.estimated_removable_loc} prod LOC)",
-            f"    fields: {', '.join(self.copied_fields[:8])}",
-        ]
+        out = [f"  [converter_chain ({('proved' if self.executable else 'speculative lead')})] {self.converter} ({self.location}): {self.source_type} -> {self.target_type}  ({len(self.copied_fields)} copied field(s), ~-{self.estimated_removable_loc} prod LOC)", f"    fields: {', '.join(self.copied_fields[:8])}"]
         if self.chain_step():
-            out.append(
-                f"    Preview: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}"
-            )
+            out.append(f'    Preview: nra codemod collapse-converter-chain {self.file_path} {self.local_qualname}')
         elif self.local_qualname:
-            out.append(f"    Inspect: nra query symbol {self.local_qualname}")
+            out.append(f'    Inspect: nra query symbol {self.local_qualname}')
         return out
 
 
@@ -826,10 +766,7 @@ def _common_ancestor_field_names(
     return inherited
 
 
-def _prefix_filter_shared_name_pairs(
-    name_sets: list[frozenset[str]],
-    min_shared: int,
-) -> list[tuple[int, int, int]]:
+def _prefix_filter_shared_name_pairs(name_sets: list[frozenset[str]], min_shared: int) -> list[tuple[int, int, int]]:
     """Return ``(idx_a, idx_b, shared_count)`` for all pairs with ``>= min_shared`` common names.
 
     Uses exact frequency-ordered prefix filtering: sorting each set's names by ascending
@@ -846,8 +783,7 @@ def _prefix_filter_shared_name_pairs(
         prefix_len = len(names) - eff_min + 1
         if prefix_len <= 0:
             continue
-        ordered = sorted(names, key=lambda fn: (field_freq[fn], fn))
-        for fname in ordered[:prefix_len]:
+        for fname in sorted(names, key=lambda fn: (field_freq[fn], fn))[:prefix_len]:
             prefix_postings[fname].append(idx_c)
     candidate_pairs: set[tuple[int, int]] = set()
     for ids in prefix_postings.values():
@@ -861,33 +797,24 @@ def _prefix_filter_shared_name_pairs(
     return matched
 
 
-def find_dto_overlap_clusters(
-    index: RepositoryQueryIndex,
-    subtrees: Sequence[str] = (),
-    *,
-    target_filter: str = "",
-    min_shared: int = 3,
-    min_jaccard: float = 0.50,
-) -> list[DtoOverlapCluster]:
+def find_dto_overlap_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str]=(), *, target_filter: str='', min_shared: int=3, min_jaccard: float=0.5) -> list[DtoOverlapCluster]:
     """Detect unrelated dataclass/TypedDict types with high (field, type) Jaccard overlap."""
     candidates: list[tuple[str, frozenset[tuple[str, str]], int]] = []
     for fqn, record in index.classes_by_fqn.items():
         rel_path = index.relpath(index.module_source_path(record.owner_module))
-        if subtrees and not matches_subtrees(rel_path, tuple(subtrees)):
+        if subtrees and (not matches_subtrees(rel_path, tuple(subtrees))):
             continue
         typed_fields = _dto_typed_fields(index, fqn)
         if len(typed_fields) < min_shared:
             continue
         span_loc = max(record.line_span[1] - record.line_span[0] + 1, len(typed_fields) + 2)
         candidates.append((fqn, typed_fields, span_loc))
-
     candidates.sort(key=lambda item: item[0])
     adj: dict[str, set[str]] = defaultdict(set)
     pair_jaccards: dict[tuple[str, str], float] = {}
     fields_by_fqn = {fqn: fields for fqn, fields, _loc in candidates}
     loc_by_fqn = {fqn: span_loc for fqn, _fields, span_loc in candidates}
-
-    name_sets = [frozenset(n for n, _t in fields) for _fqn, fields, _loc in candidates]
+    name_sets = [frozenset((n for n, _t in fields)) for _fqn, fields, _loc in candidates]
     mro_cache: dict[int, frozenset[str]] = {}
     anc_field_cache: dict[str, frozenset[str]] = {}
     for idx_a, idx_b, shared_name_count in _prefix_filter_shared_name_pairs(name_sets, min_shared):
@@ -906,14 +833,10 @@ def find_dto_overlap_clusters(
         if fqn_a in mro_b:
             continue
         common_ancestors = (mro_a & mro_b) - {fqn_a, fqn_b}
-        inherited_common = (
-            _common_ancestor_field_names(index, common_ancestors, anc_field_cache)
-            if common_ancestors
-            else set()
-        )
+        inherited_common = _common_ancestor_field_names(index, common_ancestors, anc_field_cache) if common_ancestors else set()
         if inherited_common:
-            pair_fields_a = frozenset((n, t) for n, t in fields_a if n not in inherited_common)
-            pair_fields_b = frozenset((n, t) for n, t in fields_b if n not in inherited_common)
+            pair_fields_a = frozenset(((n, t) for n, t in fields_a if n not in inherited_common))
+            pair_fields_b = frozenset(((n, t) for n, t in fields_b if n not in inherited_common))
             pair_names_a = name_sets[idx_a] - inherited_common
             pair_names_b = name_sets[idx_b] - inherited_common
             pair_shared_name_count = len(pair_names_a & pair_names_b)
@@ -939,8 +862,7 @@ def find_dto_overlap_clusters(
             jaccard = name_jacc
         adj[fqn_a].add(fqn_b)
         adj[fqn_b].add(fqn_a)
-        pair_jaccards[(fqn_a, fqn_b)] = jaccard
-
+        pair_jaccards[fqn_a, fqn_b] = jaccard
     visited: set[str] = set()
     rows: list[DtoOverlapCluster] = []
     for fqn, _fields, _loc in candidates:
@@ -956,22 +878,15 @@ def find_dto_overlap_clusters(
             comp.append(cur)
             stack.extend(adj[cur] - visited)
         comp_set = set(comp)
-        comp = [c for c in comp if not any(anc in comp_set for anc in index.c3_mro(c)[1:])]
+        comp = [c for c in comp if not any((anc in comp_set for anc in index.c3_mro(c)[1:]))]
         if len(comp) < 2:
             continue
         comp.sort()
-        if target_filter and not any(target_filter in c for c in comp):
+        if target_filter and (not any((target_filter in c for c in comp))):
             continue
         comp_common_ancestors = set.intersection(*(set(index.c3_mro(c)[1:]) for c in comp))
-        comp_inherited = (
-            _common_ancestor_field_names(index, comp_common_ancestors, anc_field_cache)
-            if comp_common_ancestors
-            else set()
-        )
-        field_sets = [
-            frozenset((n, t) for n, t in fields_by_fqn[c] if n not in comp_inherited)
-            for c in comp
-        ]
+        comp_inherited = _common_ancestor_field_names(index, comp_common_ancestors, anc_field_cache) if comp_common_ancestors else set()
+        field_sets = [frozenset(((n, t) for n, t in fields_by_fqn[c] if n not in comp_inherited)) for c in comp]
         shared = set.intersection(*(set(s) for s in field_sets))
         union = set.union(*(set(s) for s in field_sets))
         if len(shared) < min_shared:
@@ -981,27 +896,12 @@ def find_dto_overlap_clusters(
             shared_labels = tuple(shared_names_only)
             diff_labels = tuple(diff_names_only)
         else:
-            shared_labels = tuple(sorted(f"{n}: {t}" for n, t in shared))
-            diff_labels = tuple(sorted(f"{n}: {t}" for n, t in (union - shared)))
-        jacc_vals = [
-            pair_jaccards[(a, b)]
-            for i, a in enumerate(comp)
-            for b in comp[i + 1 :]
-            if (a, b) in pair_jaccards
-        ]
+            shared_labels = tuple(sorted((f'{n}: {t}' for n, t in shared)))
+            diff_labels = tuple(sorted((f'{n}: {t}' for n, t in union - shared)))
+        jacc_vals = [pair_jaccards[a, b] for i, a in enumerate(comp) for b in comp[i + 1:] if (a, b) in pair_jaccards]
         avg_jacc = sum(jacc_vals) / len(jacc_vals) if jacc_vals else 0.0
-        spans = sorted(loc_by_fqn[c] for c in comp)
-        est_loc = sum(spans[:-1])
-        rows.append(
-            DtoOverlapCluster(
-                location=_class_location(index, comp[0]),
-                classes=tuple(comp),
-                shared_fields=shared_labels,
-                differing_fields=diff_labels,
-                jaccard=round(avg_jacc, 2),
-                estimated_removable_loc=est_loc,
-            )
-        )
+        est_loc = sum(sorted((loc_by_fqn[c] for c in comp))[:-1])
+        rows.append(DtoOverlapCluster(location=_class_location(index, comp[0]), classes=tuple(comp), shared_fields=shared_labels, differing_fields=diff_labels, jaccard=round(avg_jacc, 2), estimated_removable_loc=est_loc))
     rows.sort(key=lambda r: (-r.estimated_removable_loc, -r.jaccard, r.location))
     return rows
 
@@ -1026,32 +926,20 @@ _FileAstFacts = tuple[tuple[_NonlocalFact, ...], tuple[_ConverterCallFact, ...]]
 _FILE_AST_FACTS_MEMO: dict[tuple[str, str, int, int], _FileAstFacts] = {}
 
 
-def _file_ast_content_key(source_path: str, import_name: str, raw_bytes: bytes) -> str:
-    return f"{import_name}\x00{('1' if Path(source_path).name == '__init__.py' else '0')}\x00{hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()}"
 
 
-def _extract_file_ast_facts_from_bytes(
-    source_path: str,
-    import_name: str,
-    raw_bytes: bytes,
-) -> _FileAstFacts:
+def _extract_file_ast_facts_from_bytes(source_path: str, import_name: str, raw_bytes: bytes) -> _FileAstFacts:
     try:
-        source_text = raw_bytes.decode("utf-8")
+        source_text = raw_bytes.decode('utf-8')
         tree = ast.parse(source_text)
     except (SyntaxError, UnicodeDecodeError):
         return ((), ())
-
     nonlocal_facts: tuple[_NonlocalFact, ...] = ()
-    if "nonlocal " in source_text:
+    if 'nonlocal ' in source_text:
         nl_visitor = _NonlocalVisitor([import_name], {})
         nl_visitor.walk_body(tree.body)
-        nonlocal_facts = tuple(
-            (owner, tuple(sorted(names)), tuple(sorted(writers)), line)
-            for owner, (names, writers, line) in nl_visitor.found.items()
-        )
-
-    _conv_scanner_facts = _raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(source_path, import_name, tree))
-    return nonlocal_facts, tuple(_conv_scanner_facts)
+        nonlocal_facts = tuple(((owner, tuple(sorted(names)), tuple(sorted(writers)), line) for owner, (names, writers, line) in nl_visitor.found.items()))
+    return (nonlocal_facts, tuple(_raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(source_path, import_name, tree))))
 
 
 def _record_file_ast_facts(
@@ -1065,12 +953,7 @@ def _record_file_ast_facts(
     result[key[0]] = facts
 
 
-def _resolve_file_ast_fact_misses(
-    conn: sqlite3.Connection,
-    misses: Sequence[tuple[str, str, int, int]],
-    result: dict[str, _FileAstFacts],
-    chunk_size: int = 500,
-) -> tuple[list[tuple[str, str, int, int, bytes]], list[tuple[str, bytes]]]:
+def _resolve_file_ast_fact_misses(conn: sqlite3.Connection, misses: Sequence[tuple[str, str, int, int]], result: dict[str, _FileAstFacts], chunk_size: int=500) -> tuple[list[tuple[str, str, int, int, bytes]], list[tuple[str, bytes]]]:
     pending: list[tuple[tuple[str, str, int, int], str, bytes]] = []
     for key in misses:
         src_path, import_name, _mtime_ns, _size = key
@@ -1079,19 +962,13 @@ def _resolve_file_ast_fact_misses(
         except OSError:
             _record_file_ast_facts(key, ((), ()), result)
             continue
-        pending.append((key, _file_ast_content_key(src_path, import_name, raw_bytes), raw_bytes))
-
+        pending.append((key, f"{import_name}\x00{('1' if Path(src_path).name == '__init__.py' else '0')}\x00{hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()}", raw_bytes))
     content_rows: dict[str, bytes] = {}
-    unique_keys = list(dict.fromkeys(ckey for _, ckey, _ in pending))
+    unique_keys = list(dict.fromkeys((ckey for _, ckey, _ in pending)))
     for offset in range(0, len(unique_keys), chunk_size):
-        chunk = unique_keys[offset : offset + chunk_size]
-        placeholders = ",".join("?" for _ in chunk)
-        for ckey, blob in conn.execute(
-            f"SELECT content_key, payload FROM content_facts WHERE content_key IN ({placeholders})",
-            chunk,
-        ):
+        chunk = unique_keys[offset:offset + chunk_size]
+        for ckey, blob in conn.execute(f"SELECT content_key, payload FROM content_facts WHERE content_key IN ({','.join(('?' for _ in chunk))})", chunk):
             content_rows[ckey] = blob
-
     to_store_files: list[tuple[str, str, int, int, bytes]] = []
     to_store_content: list[tuple[str, bytes]] = []
     resolved_in_batch: dict[str, tuple[_FileAstFacts, bytes]] = {}
@@ -1112,12 +989,10 @@ def _resolve_file_ast_fact_misses(
             resolved_in_batch[ckey] = (facts, blob)
         to_store_files.append((src_path, import_name, mtime_ns, size, blob))
         _record_file_ast_facts(key, facts, result)
-    return to_store_files, to_store_content
+    return (to_store_files, to_store_content)
 
 
-def _load_file_ast_facts_batch(
-    modules: Sequence[tuple[str, str]],
-) -> dict[str, _FileAstFacts]:
+def _load_file_ast_facts_batch(modules: Sequence[tuple[str, str]]) -> dict[str, _FileAstFacts]:
     if not modules:
         return {}
     result: dict[str, _FileAstFacts] = {}
@@ -1134,42 +1009,22 @@ def _load_file_ast_facts_batch(
             result[src_path] = cached
         else:
             need_db.append(key)
-
     if not need_db:
         return result
-
     cache_dir = default_query_index_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    db_path = cache_dir / "state_shapes_ast_v3.sqlite"
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("PRAGMA synchronous=OFF")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS file_facts ("
-            "source_path TEXT PRIMARY KEY, "
-            "import_name TEXT NOT NULL, "
-            "mtime_ns INTEGER NOT NULL, "
-            "size INTEGER NOT NULL, "
-            "payload BLOB NOT NULL)"
-        )
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS content_facts ("
-            "content_key TEXT PRIMARY KEY, "
-            "payload BLOB NOT NULL)"
-        )
+    with sqlite3.connect(cache_dir / 'state_shapes_ast_v3.sqlite') as conn:
+        conn.execute('PRAGMA synchronous=OFF')
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE IF NOT EXISTS file_facts (source_path TEXT PRIMARY KEY, import_name TEXT NOT NULL, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, payload BLOB NOT NULL)')
+        conn.execute('CREATE TABLE IF NOT EXISTS content_facts (content_key TEXT PRIMARY KEY, payload BLOB NOT NULL)')
         paths_only = [item[0] for item in need_db]
         db_rows: dict[str, tuple[str, int, int, bytes]] = {}
         chunk_size = 500
         for offset in range(0, len(paths_only), chunk_size):
-            chunk = paths_only[offset : offset + chunk_size]
-            placeholders = ",".join("?" for _ in chunk)
-            for spath, imp, mt, sz, blob in conn.execute(
-                f"SELECT source_path, import_name, mtime_ns, size, payload "
-                f"FROM file_facts WHERE source_path IN ({placeholders})",
-                chunk,
-            ):
+            chunk = paths_only[offset:offset + chunk_size]
+            for spath, imp, mt, sz, blob in conn.execute(f"SELECT source_path, import_name, mtime_ns, size, payload FROM file_facts WHERE source_path IN ({','.join(('?' for _ in chunk))})", chunk):
                 db_rows[spath] = (imp, mt, sz, blob)
-
         path_misses: list[tuple[str, str, int, int]] = []
         for key in need_db:
             src_path, import_name, mtime_ns, size = key
@@ -1178,22 +1033,12 @@ def _load_file_ast_facts_batch(
                 _record_file_ast_facts(key, pickle.loads(db_row[3]), result)
             else:
                 path_misses.append(key)
-
         if path_misses:
-            to_store_files, to_store_content = _resolve_file_ast_fact_misses(
-                conn, path_misses, result, chunk_size=chunk_size
-            )
+            to_store_files, to_store_content = _resolve_file_ast_fact_misses(conn, path_misses, result, chunk_size=chunk_size)
             if to_store_content:
-                conn.executemany(
-                    "INSERT OR REPLACE INTO content_facts (content_key, payload) VALUES (?, ?)",
-                    to_store_content,
-                )
+                conn.executemany('INSERT OR REPLACE INTO content_facts (content_key, payload) VALUES (?, ?)', to_store_content)
             if to_store_files:
-                conn.executemany(
-                    "INSERT OR REPLACE INTO file_facts "
-                    "(source_path, import_name, mtime_ns, size, payload) VALUES (?, ?, ?, ?, ?)",
-                    to_store_files,
-                )
+                conn.executemany('INSERT OR REPLACE INTO file_facts (source_path, import_name, mtime_ns, size, payload) VALUES (?, ?, ?, ?, ?)', to_store_files)
             conn.commit()
     return result
 
@@ -1220,8 +1065,7 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
         _active_fn = fn
         _active_fn_id = _next_fn_id
         all_params = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
-        in_cls = bool(_class_stack and all_params)
-        _self_param = all_params[0].arg if in_cls and _is_instance_method(fn) else ''
+        _self_param = all_params[0].arg if bool(_class_stack and all_params) and _is_instance_method(fn) else ''
         param_types: dict[str, tuple[str, ...]] = {}
         for param in all_params:
             for ann_expr in declared_annotations(param):
@@ -1229,8 +1073,7 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
                 if ann:
                     param_types[param.arg] = ann
         _param_types = param_types
-        self_field_elems = collect_class_body_field_facts(_class_node_stack[-1]).field_iterable_elems if _class_node_stack and _self_param else {}
-        bindings = _LocalBindingCollector.collect_for_function(fn, module_context=_module_context, self_param=_self_param, self_field_iterable_elems=self_field_elems)
+        bindings = _LocalBindingCollector.collect_for_function(fn, module_context=_module_context, self_param=_self_param, self_field_iterable_elems=collect_class_body_field_facts(_class_node_stack[-1]).field_iterable_elems if _class_node_stack and _self_param else {})
         _local_bindings = bindings
         _local_shadowed = tuple(sorted(bindings.shadowed_names))
         visit_children(fn, _visit)
@@ -1271,14 +1114,13 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
             copied_lines.update(range(kw.lineno, _node_end_line(kw) + 1))
         copy_span_loc = max(len(copied_lines) - 1, 1)
         owner_cls = '.'.join(_class_stack)
-        conv_fqn = f'{_import_name}.{owner_cls}.{fn.name}' if owner_cls else f'{_import_name}.{fn.name}'
         root_name = src_parts[0]
         is_self_root = bool(_self_param and root_name == _self_param)
         root_type_parts = tuple(_class_stack) if is_self_root else _resolve_root_type_parts(root_name, node.lineno)
         copied_names = tuple(dict.fromkeys((name for name, _ in copied_pairs)))
         copied_set = frozenset(copied_names)
         override_names = tuple((name for name in named_kw_names if name not in copied_set))
-        facts.append((_active_fn_id, conv_fqn, node.lineno, copy_span_loc, callee_parts, src_parts, is_self_root, root_type_parts, copied_names, override_names, is_sub, has_pos_or_splat, _local_shadowed))
+        facts.append((_active_fn_id, f'{_import_name}.{owner_cls}.{fn.name}' if owner_cls else f'{_import_name}.{fn.name}', node.lineno, copy_span_loc, callee_parts, src_parts, is_self_root, root_type_parts, copied_names, override_names, is_sub, has_pos_or_splat, _local_shadowed))
 
     def _visit(_node):
         match _node:
@@ -1344,32 +1186,13 @@ def _ordered_dataclass_field_owners_on_mro(
     return tuple(owners.items())
 
 
-def _all_dataclass_fields_on_mro(index: RepositoryQueryIndex, cls_fqn: str) -> frozenset[str]:
-    return frozenset(name for name, _owner in _ordered_dataclass_field_owners_on_mro(index, cls_fqn))
 
 
 def _is_imported_non_class_root(index: RepositoryQueryIndex, mod_bindings: Mapping[str, str], root_name: str, *, has_local_type: bool) -> bool:
     return False if has_local_type or root_name not in mod_bindings else mod_bindings[root_name] not in index.classes_by_fqn
 
 
-def _prove_converter_call_executable(
-    index: RepositoryQueryIndex,
-    *,
-    target_source_path: str,
-    target_import_name: str,
-    proved_target_fqn: str,
-    target_fqn: str,
-    source_fqn: str,
-    copied_names: tuple[str, ...],
-    override_names: tuple[str, ...],
-    copy_span_loc: int,
-    min_copied_fields: int,
-    is_sub: bool,
-    has_pos_or_splat: bool,
-    local_shadowed: tuple[str, ...],
-    mod_bindings: dict[str, str],
-    has_project_dataclass: bool,
-) -> tuple[bool, int]:
+def _prove_converter_call_executable(index: RepositoryQueryIndex, *, target_source_path: str, target_import_name: str, proved_target_fqn: str, target_fqn: str, source_fqn: str, copied_names: tuple[str, ...], override_names: tuple[str, ...], copy_span_loc: int, min_copied_fields: int, is_sub: bool, has_pos_or_splat: bool, local_shadowed: tuple[str, ...], mod_bindings: dict[str, str], has_project_dataclass: bool) -> tuple[bool, int]:
     if is_sub or has_pos_or_splat:
         return (False, copy_span_loc)
     if not source_fqn or proved_target_fqn != target_fqn:
@@ -1380,22 +1203,18 @@ def _prove_converter_call_executable(
         return (False, copy_span_loc)
     if not target_rec.is_dataclass_class or not source_rec.is_dataclass_class:
         return (False, copy_span_loc)
-    if any(m[0] == "__init__" for m in target_rec.members) or any(
-        m[0] == "__init__" for m in source_rec.members
-    ):
+    if any((m[0] == '__init__' for m in target_rec.members)) or any((m[0] == '__init__' for m in source_rec.members)):
         return (False, copy_span_loc)
     target_sig = index.dataclass_init_signature(target_fqn)
     source_sig = index.dataclass_init_signature(source_fqn)
     if target_sig is None or source_sig is None:
         return (False, copy_span_loc)
     target_init_fields = target_sig.accepted_keywords
-    source_all_fields = _all_dataclass_fields_on_mro(index, source_fqn) | source_sig.accepted_keywords
-    shared_fields = source_all_fields & target_init_fields
+    shared_fields = (frozenset((name for name, _owner in _ordered_dataclass_field_owners_on_mro(index, source_fqn))) | source_sig.accepted_keywords) & target_init_fields
     copied_set = frozenset(copied_names)
     override_set = frozenset(override_names)
     if not copied_set.issubset(shared_fields) or not override_set.issubset(target_init_fields):
         return (False, copy_span_loc)
-
     if not has_project_dataclass:
         return (False, copy_span_loc)
     proj_mod, proj_fn = CONSTRUCTOR_DATACLASS_PROJECTOR
@@ -1403,9 +1222,8 @@ def _prove_converter_call_executable(
     if proj_fn in shadowed_set:
         return (False, copy_span_loc)
     existing_binding = mod_bindings.get(proj_fn)
-    if existing_binding is not None and existing_binding != f"{proj_mod}.{proj_fn}":
+    if existing_binding is not None and existing_binding != f'{proj_mod}.{proj_fn}':
         return (False, copy_span_loc)
-
     omitted_set = shared_fields - (copied_set | override_set)
     adjusted_loc = copy_span_loc
     if omitted_set:
@@ -1417,29 +1235,17 @@ def _prove_converter_call_executable(
             owner_rec = index.classes_by_fqn.get(owner_fqn)
             if owner_rec is None:
                 return (False, copy_span_loc)
-            owner_path = index.module_source_path(owner_rec.owner_module)
-            omitted_specs.append(
-                (fname, owner_path, owner_rec.owner_module, owner_rec.local_qualname)
-            )
+            omitted_specs.append((fname, index.module_source_path(owner_rec.owner_module), owner_rec.owner_module, owner_rec.local_qualname))
         if len(omitted_specs) != len(omitted_set):
             return (False, copy_span_loc)
         target_ctx = _load_module_default_context(target_source_path, target_import_name)
         if target_ctx is None:
             return (False, copy_span_loc)
         runtime_only_bindings = {k: v[0] for k, v in target_ctx.top_imports.items()}
-        resolved_defs, _reason = resolve_omitted_dataclass_field_defaults(
-            omitted_specs,
-            copied_count=len(copied_names),
-            min_copied_fields=min_copied_fields,
-            target_file_path=target_source_path,
-            target_runtime_bindings=runtime_only_bindings,
-            target_top_defs=target_ctx.top_defs,
-            local_shadowed=shadowed_set,
-        )
+        resolved_defs, _reason = resolve_omitted_dataclass_field_defaults(omitted_specs, copied_count=len(copied_names), min_copied_fields=min_copied_fields, target_file_path=target_source_path, target_runtime_bindings=runtime_only_bindings, target_top_defs=target_ctx.top_defs, local_shadowed=shadowed_set)
         if resolved_defs is None:
             return (False, copy_span_loc)
         adjusted_loc = max(copy_span_loc - len(resolved_defs), 1)
-
     return (True, adjusted_loc)
 
 
@@ -1467,8 +1273,7 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
             except (OSError, SyntaxError, UnicodeDecodeError):
                 calls_by_path[src_path] = ()
                 continue
-            _scanner_facts = _raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(src_path, import_name, tree), min_fields=min_copied_fields)
-            calls_by_path[src_path] = tuple(_scanner_facts)
+            calls_by_path[src_path] = tuple(_raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(src_path, import_name, tree), min_fields=min_copied_fields))
     else:
         facts_by_path = _load_file_ast_facts_batch([(src_path, import_name) for src_path, import_name, _rel in scoped_modules])
         calls_by_path = {src_path: facts_by_path[src_path][1] for src_path, _imp, _rel in scoped_modules}
@@ -1483,14 +1288,11 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
             leaf_name = callee_parts[-1]
             proved_target_fqn = _resolve_class_parts_in_module(index, import_name, mod_bindings, callee_parts)
             target_fqn = proved_target_fqn or dto_short_names.get(leaf_name, '')
-            if not target_fqn:
-                continue
-            if _is_imported_non_class_root(index, mod_bindings, src_parts[0], has_local_type=bool(is_self_root or root_type_parts)):
+            if not target_fqn or _is_imported_non_class_root(index, mod_bindings, src_parts[0], has_local_type=bool(is_self_root or root_type_parts)):
                 continue
             root_cls_fqn = _resolve_class_parts_in_module(index, import_name, mod_bindings, root_type_parts, is_self=is_self_root)
             if root_cls_fqn and len(src_parts) > 1:
-                chain = f'@T:{root_cls_fqn}|' + '|'.join((f'.{attr}' for attr in src_parts[1:]))
-                resolved_chain = index.resolve_receiver_chain(chain)
+                resolved_chain = index.resolve_receiver_chain(f'@T:{root_cls_fqn}|' + '|'.join((f'.{attr}' for attr in src_parts[1:])))
                 source_fqn = resolved_chain if resolved_chain in index.classes_by_fqn else ''
             else:
                 source_fqn = root_cls_fqn
@@ -1508,8 +1310,7 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
                 total_loc = sum((r.estimated_removable_loc for r in proved_rows))
                 rows.append(ConverterChainRow(location=best.location, converter=best.converter, source_type=best.source_type, target_type=best.target_type, copied_fields=best.copied_fields, estimated_removable_loc=total_loc, file_path=best.file_path, local_qualname=best.local_qualname, executable=True))
             else:
-                best_spec = max(fn_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)))
-                rows.append(best_spec)
+                rows.append(max(fn_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields))))
     rows.sort(key=lambda r: (0 if r.executable else 1, -r.estimated_removable_loc, -len(r.copied_fields), r.location))
     return rows
 
@@ -1614,10 +1415,8 @@ def _select_provable_dto_hoist_group(index: RepositoryQueryIndex, bucket_classes
         field_set = frozenset(fields_tuple)
         for cls_fqn in group_cls:
             rec = index.classes_by_fqn[cls_fqn]
-            if not rec.kw_only_default:
-                if any((sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple)):
-                    if any((df[0] not in field_set and (not df[2]) for df in rec.dataclass_fields)):
-                        return False
+            if not rec.kw_only_default and any((sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple)) and any((df[0] not in field_set and (not df[2]) for df in rec.dataclass_fields)):
+                return False
         return True
 
     def _common_identical_fields(group_cls: tuple[str, ...]) -> tuple[str, ...]:
@@ -1684,11 +1483,7 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
             if cls_fqn in claimed_classes:
                 continue
             rec = index.classes_by_fqn.get(cls_fqn)
-            if rec is None:
-                continue
-            if not rec.is_dataclass_class or '.' in rec.local_qualname:
-                continue
-            if len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor:
+            if rec is None or not rec.is_dataclass_class or '.' in rec.local_qualname or (len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor):
                 continue
             by_dc_mode[rec.is_frozen, rec.kw_only_default].append(cls_fqn)
         ordered_buckets = [bucket for bucket in sorted(by_dc_mode.values(), key=len, reverse=True) if len(bucket) >= 2]
@@ -1715,10 +1510,7 @@ def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[
         group_tuple, shared_names = selected_group
         if pure_owner is not None:
             owner_rec = index.classes_by_fqn[pure_owner]
-            owner_sel = f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}'
-            adopters = tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in group_tuple if f != pure_owner))
-            step: tuple[str, ...] = ('adopt-mixin', '--base', owner_sel, '--targets', *adopters, '--drop-member', ','.join(shared_names))
-            results.append((dto, 'adopt-mixin', step))
+            results.append((dto, 'adopt-mixin', ('adopt-mixin', '--base', f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}', '--targets', *tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in group_tuple if f != pure_owner)), '--drop-member', ','.join(shared_names))))
             claimed_classes.update(group_tuple)
             continue
         stem = ''.join((_pascal_token(n) for n in shared_names[:2])) or 'SharedDto'

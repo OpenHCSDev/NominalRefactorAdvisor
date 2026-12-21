@@ -169,17 +169,8 @@ class ModuleTypeArguments:
 
     def string_spellings(self) -> tuple[str, ...]:
         """String annotations that subscript a class losing parameters: no resolver reads them."""
-
-        names = "|".join(
-            re.escape(declaration.source_class.name) for declaration in self.declarations.values()
-        )
-        pattern = re.compile(rf"\b(?:{names})\s*\[")
-        return tuple(
-            f"{self.file_path}:{node.lineno}"
-            for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path])
-            if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and pattern.search(node.value)
-        )
+        pattern = re.compile(f"\\b(?:{'|'.join((re.escape(declaration.source_class.name) for declaration in self.declarations.values()))})\\s*\\[")
+        return tuple((f'{self.file_path}:{node.lineno}' for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path]) if isinstance(node, ast.Constant) and isinstance(node.value, str) and pattern.search(node.value)))
 
 
 @dataclass(frozen=True, kw_only=True)

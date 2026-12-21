@@ -217,28 +217,16 @@ class TwinIdentityUses:
 
     def rebased_orders(self) -> Iterator[str]:
         """A class listing the deleted twin as a base beside the kept one or a
-        subclass of it: the rebase would repeat a base or break C3."""
-
+            subclass of it: the rebase would repeat a base or break C3."""
         for site in self.sites():
             if not site.is_base or site.symbol != self.dropped_symbol:
                 continue
-            resolver = self.snapshot.class_reference_resolver_for_module(
-                site.source.parsed_module
-            ).reference_resolution
-            ancestors = site.source.parsed_module.syntax_index.parent_index.ancestors(site.node)
-            for header in tuple(ClassDefinition.within(ancestors))[:1]:
-                resolved = (
-                    (base, symbol)
-                    for base in header.bases
-                    if (symbol := resolver.symbol_for_node(base)) is not None
-                )
+            resolver = self.snapshot.class_reference_resolver_for_module(site.source.parsed_module).reference_resolution
+            for header in tuple(ClassDefinition.within(site.source.parsed_module.syntax_index.parent_index.ancestors(site.node)))[:1]:
+                resolved = ((base, symbol) for base in header.bases if (symbol := resolver.symbol_for_node(base)) is not None)
                 for base, symbol in resolved:
                     if self.repeats_kept(symbol):
-                        yield (
-                            f"{site.location} `{header.name}` lists `{ast.unparse(base)}` "
-                            f"beside `{ast.unparse(site.node)}`: rebasing would repeat "
-                            f"`{self.kept_symbol}` in its bases"
-                        )
+                        yield f'{site.location} `{header.name}` lists `{ast.unparse(base)}` beside `{ast.unparse(site.node)}`: rebasing would repeat `{self.kept_symbol}` in its bases'
 
     def repeats_kept(self, base_symbol: str) -> bool:
         """Whether a base beside the deleted twin is the kept twin or below it."""

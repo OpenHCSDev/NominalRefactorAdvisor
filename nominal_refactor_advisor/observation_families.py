@@ -360,16 +360,10 @@ class KnownClassFamilyShapeSpec(RegistrationShapeSpec):
 
 
 class AssignmentRegistrationShapeSpec(KnownClassFamilyShapeSpec):
-    def collect_with_known_class_family(
-        self,
-        parsed_module: ParsedModule,
-        known_class_family: AstNameFamily,
-    ) -> list[RegistrationShape]:
+    def collect_with_known_class_family(self, parsed_module: ParsedModule, known_class_family: AstNameFamily) -> list[RegistrationShape]:
         shapes: list[RegistrationShape] = []
         for _node_index, node in parsed_module.syntax_index.indexed_nodes_of_type(ast.Assign):
-            if not isinstance(node.value, ast.Name):
-                continue
-            if known_class_family.matching_name(node.value) is None:
+            if not isinstance(node.value, ast.Name) or known_class_family.matching_name(node.value) is None:
                 continue
             for target in node.targets:
                 registry_name = ExpressionReference.decoded(target).terminal_name
@@ -378,69 +372,36 @@ class AssignmentRegistrationShapeSpec(KnownClassFamilyShapeSpec):
                 key_fingerprint = _registration_key_fingerprint(target)
                 if key_fingerprint is None:
                     continue
-                shapes.append(
-                    RegistrationShape.from_assignment(
-                        parsed_module, node, registry_name, key_fingerprint
-                    )
-                )
+                shapes.append(RegistrationShape.from_assignment(parsed_module, node, registry_name, key_fingerprint))
         return shapes
 
 
 class CallRegistrationShapeSpec(KnownClassFamilyShapeSpec):
-    def collect_with_known_class_family(
-        self,
-        parsed_module: ParsedModule,
-        known_class_family: AstNameFamily,
-    ) -> list[RegistrationShape]:
+    def collect_with_known_class_family(self, parsed_module: ParsedModule, known_class_family: AstNameFamily) -> list[RegistrationShape]:
         shapes: list[RegistrationShape] = []
-        for observation in _iter_attribute_family_calls(
-            parsed_module, REGISTRATION_CALL_FAMILY
-        ):
+        for observation in _iter_attribute_family_calls(parsed_module, REGISTRATION_CALL_FAMILY):
             node = observation.call
             assert isinstance(node.func, ast.Attribute)
             registry_name = ExpressionReference.decoded(node.func.value).terminal_name
-            if registry_name is None:
-                continue
-            if not node.args:
+            if registry_name is None or not node.args:
                 continue
             class_name = _class_name_from_expr(node.args[0], known_class_family)
             if class_name is None:
                 continue
-            key_source = node.args[1] if len(node.args) >= 2 else node.args[0]
-            key_fingerprint = root_agnostic_expression_fingerprint(key_source)
-            shapes.append(
-                RegistrationShape.from_registration_call(
-                    parsed_module, node, registry_name, class_name, key_fingerprint
-                )
-            )
+            shapes.append(RegistrationShape.from_registration_call(parsed_module, node, registry_name, class_name, root_agnostic_expression_fingerprint(node.args[1] if len(node.args) >= 2 else node.args[0])))
         return shapes
 
 
 class DecoratorRegistrationShapeSpec(RegistrationShapeSpec):
     def collect(self, parsed_module: ParsedModule) -> list[RegistrationShape]:
         shapes: list[RegistrationShape] = []
-        for node, decorator, _matched_name in _iter_class_decorator_family_calls(
-            parsed_module, REGISTRATION_DECORATOR_FAMILY
-        ):
+        for node, decorator, _matched_name in _iter_class_decorator_family_calls(parsed_module, REGISTRATION_DECORATOR_FAMILY):
             if not decorator.args:
                 continue
             registry_name = ExpressionReference.decoded(decorator.args[0]).terminal_name
             if registry_name is None:
                 continue
-            key_expr = (
-                decorator.args[1]
-                if len(decorator.args) >= 2
-                else ast.Constant(value=node.name)
-            )
-            shapes.append(
-                RegistrationShape.from_decorator(
-                    parsed_module,
-                    node,
-                    decorator,
-                    registry_name,
-                    root_agnostic_expression_fingerprint(key_expr),
-                )
-            )
+            shapes.append(RegistrationShape.from_decorator(parsed_module, node, decorator, registry_name, root_agnostic_expression_fingerprint(decorator.args[1] if len(decorator.args) >= 2 else ast.Constant(value=node.name))))
         return shapes
 
 
@@ -553,12 +514,7 @@ class FieldObservationSpec(AutoRegisteredModuleShapeSpec[FieldObservation]):
 
 class ClassObservationSpec(FieldObservationSpec):
     def collect(self, parsed_module: ParsedModule) -> list[FieldObservation]:
-        observations: list[FieldObservation] = []
-        for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module):
-            observations.extend(
-                self.collect_for_class(parsed_module, class_observation)
-            )
-        return observations
+        return [_item for class_observation in CLASS_OBSERVATION_PROJECTION.project(parsed_module) for _item in self.collect_for_class(parsed_module, class_observation)]
 
     @abstractmethod
     def collect_for_class(
@@ -588,25 +544,7 @@ class DataclassBodyFieldObservationSpec(ClassObservationSpec):
         return observations
 
 
-class InitAssignmentFieldObservationSpec(ClassObservationSpec):
-    def collect_for_class(
-        self,
-        parsed_module: ParsedModule,
-        class_observation: ClassAstObservation,
-    ) -> list[FieldObservation]:
-        observations: list[FieldObservation] = []
-        for stmt in class_observation.node.body:
-            if not isinstance(stmt, ast.FunctionDef) or stmt.name != "__init__":
-                continue
-            observations.extend(
-                _init_field_observations(
-                    parsed_module,
-                    class_observation.node.name,
-                    class_observation.is_dataclass_family,
-                    stmt,
-                )
-            )
-        return observations
+InitAssignmentFieldObservationSpec = declare_member('InitAssignmentFieldObservationSpec', (ClassObservationSpec,), collect_for_class=lambda self, parsed_module, class_observation: [_item for stmt in class_observation.node.body if not (not isinstance(stmt, ast.FunctionDef) or stmt.name != '__init__') for _item in _init_field_observations(parsed_module, class_observation.node.name, class_observation.is_dataclass_family, stmt)])
 
 
 BuilderCallShapeFamily = declare_member('BuilderCallShapeFamily', (SingleSpecCollectedFamily[BuilderCallShape], ShapeFamily[BuilderCallShape]), item_type=BuilderCallShape, spec=_BUILDER_CALL_SHAPE_SPEC)
@@ -728,13 +666,8 @@ def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpress
     module_targets = {local_name: binding.qualified_name for local_name, binding in parsed_module.fact(ModuleImportBindings).bindings.items() if binding.kind.binds_module}
     index = parsed_module.syntax_index
     shapes: list[ModuleExpressionShape] = []
-    candidate_nodes = sorted((*index.indexed_nodes_of_type(ast.Tuple), *((sub_index, sub_node) for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript) if not _is_runtime_process_state_subscript(sub_node, module_targets)), *((cmp_index, cmp_node) for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare) if not _is_runtime_platform_compare(cmp_node, module_targets))))
-    for node_index, node in candidate_nodes:
-        if node_index in index.type_expression_node_indices:
-            continue
-        if sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1:
-            continue
-        if not _reads_only_modules(node, module_names):
+    for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Tuple), *((sub_index, sub_node) for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript) if not _is_runtime_process_state_subscript(sub_node, module_targets)), *((cmp_index, cmp_node) for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare) if not _is_runtime_platform_compare(cmp_node, module_targets)))):
+        if node_index in index.type_expression_node_indices or sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1 or (not _reads_only_modules(node, module_names)):
             continue
         parent = index.parent_node(node_index)
         match parent:
@@ -814,8 +747,7 @@ class TypeArgumentResolver:
 
     def simple_assignment_for(self, binding: ast.AST) -> AssignmentStatement | None:
         """Decode a simple name binding; destructuring and other bindings stay open."""
-        parent = self.parsed_module.syntax_index.parent_by_node.get(binding)
-        assignment = AssignmentStatement.decoded(parent)
+        assignment = AssignmentStatement.decoded(self.parsed_module.syntax_index.parent_by_node.get(binding))
         return assignment if assignment is not None and assignment.targets == (binding,) else None
 
     @cached_property
@@ -972,9 +904,7 @@ class EnclosingScope:
     @staticmethod
     def _function_bindings(function: ast.FunctionDef | ast.AsyncFunctionDef, module_identity: PythonModulePathIdentity) -> tuple[frozenset[str], dict[str, tuple[str | None, ...]]]:
         bound, imported = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(function.body)
-        shadowed = frozenset(bound | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function))
-        origins_by_name: dict[str, tuple[str | None, ...]] = {name: tuple((origin.qualified_name for origin in ImportBoundNameProjection(statement).origins(module_identity) if origin.bound_name == name)) for name, statement in imported.items()}
-        return (shadowed, origins_by_name)
+        return (frozenset(bound | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function)), {name: tuple((origin.qualified_name for origin in ImportBoundNameProjection(statement).origins(module_identity) if origin.bound_name == name)) for name, statement in imported.items()})
 
     @classmethod
     def at_functions(
@@ -1376,8 +1306,7 @@ def _installed_function_returns_object(qualified_name: str) -> bool:
         module_name, sep, func_name = current.rpartition('.')
         if not sep or not module_name:
             return False
-        aliases = import_aliases_map(module_name)
-        followed = aliases.get(func_name)
+        followed = import_aliases_map(module_name).get(func_name)
         if followed is not None and followed != current:
             current = followed
             continue

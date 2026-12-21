@@ -81,27 +81,13 @@ class RefactorRecipeOperation(
     ) -> tuple[NominalSourceEdit, ...]:
         raise NotImplementedError
 
-    def originated_edits(
-        self,
-        context: CodemodSelectorContext,
-        *,
-        recipe_id: str,
-        plan_item_index: int,
-    ) -> tuple[NominalSourceEdit, ...]:
-        origin = SourceEditOrigin(
-            recipe_id=recipe_id,
-            plan_item_declaration=type(self).__name__,
-            plan_item_index=plan_item_index,
-        )
+    def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]:
+        origin = SourceEditOrigin(recipe_id=recipe_id, plan_item_declaration=type(self).__name__, plan_item_index=plan_item_index)
         try:
             edits = self.source_edits(context)
         except ValueError as error:
-            rationale_note = f", rationale={self.rationale!r}" if self.rationale else ""
-            raise ValueError(
-                f"recipe {recipe_id!r} op[{plan_item_index}] "
-                f"({type(self).__name__}{rationale_note}): {error}"
-            ) from error
-        return tuple(edit.with_origin(origin) for edit in edits)
+            raise ValueError(f"recipe {recipe_id!r} op[{plan_item_index}] ({type(self).__name__}{(f', rationale={self.rationale!r}' if self.rationale else '')}): {error}") from error
+        return tuple((edit.with_origin(origin) for edit in edits))
 
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         return ()

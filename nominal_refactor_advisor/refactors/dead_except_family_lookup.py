@@ -33,8 +33,6 @@ DEAD_CATCH_NAME = "KeyError"
 DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
 
 
-def _lookup_definition(root: ast.AST, line: int) -> list[ast.FunctionDef]:
-    return [node for node in iter_ast_nodes(root, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line]
 
 
 class _RaisedClassNames(ast.NodeVisitor):
@@ -95,10 +93,7 @@ def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
 
 
 def _handler_at_line(root: ast.AST, line: int) -> list[tuple[ast.Try, ast.ExceptHandler]]:
-    _result: list[tuple[ast.Try, ast.ExceptHandler]] = []
-    for node in iter_ast_nodes(root, ast.Try):
-        _result.extend(((node, handler) for handler in node.handlers if handler.lineno == line))
-    return _result
+    return [_item for node in iter_ast_nodes(root, ast.Try) for _item in ((node, handler) for handler in node.handlers if handler.lineno == line)]
 
 
 class _CaughtClasses(ShallowAstNodeProbe):
@@ -123,34 +118,20 @@ class RaisedLookupError:
     declaring_file_path: str | None
 
     @classmethod
-    def of_family(
-        cls, snapshot: CodemodSourceSnapshot, family_symbol: str
-    ) -> RaisedLookupError:
-        reached = snapshot.compact_class_index.declared_member(
-            family_symbol, LOOKUP_NAME
-        ).answer(DefiningDef())
+    def of_family(cls, snapshot: CodemodSourceSnapshot, family_symbol: str) -> RaisedLookupError:
+        reached = snapshot.compact_class_index.declared_member(family_symbol, LOOKUP_NAME).answer(DefiningDef())
         if len(reached) != 1:
-            raise NeedsInput(
-                f"`{family_symbol}.{LOOKUP_NAME}` does not reach one readable `def`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        ((owner, line),) = reached
+            raise NeedsInput(f'`{family_symbol}.{LOOKUP_NAME}` does not reach one readable `def`', NeededInput.SOURCE_CHANGE)
+        (owner, line), = reached
         module = cls.module_source(snapshot, owner)
-        definitions = _lookup_definition(module, line)
+        definitions = [node for node in iter_ast_nodes(module, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line]
         if len(definitions) != 1:
-            raise NeedsInput(
-                f"`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}', NeededInput.PROOF)
         raised = _RaisedClassNames()
         raised.visit(definitions[0])
         name = raised.sole_live_name()
         if name is None:
-            raise NeedsInput(
-                f"`{owner.qualname}.{LOOKUP_NAME}` does not raise exactly one error class "
-                f"other than {DEAD_CATCH_NAME}: {sorted(map(str, raised.names))}",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{owner.qualname}.{LOOKUP_NAME}` does not raise exactly one error class other than {DEAD_CATCH_NAME}: {sorted(map(str, raised.names))}', NeededInput.SOURCE_CHANGE)
         return cls.declared_in(snapshot, module, owner, name)
 
     @staticmethod
@@ -202,10 +183,9 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
             raise NeedsInput(f'the lookups in the `try` at line {try_node.lineno} raise different errors: {sorted((error.name for error in raised))}', NeededInput.SOURCE_CHANGE)
         error, = raised
         dead, sole = self.dead_catch(handler)
-        replacement = f'({DEAD_CATCH_NAME}, {error.name})' if _lookups_other_sources and sole else f'{DEAD_CATCH_NAME}, {error.name}' if _lookups_other_sources else error.name
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
         start, end = geometry.required_node_offsets(dead)
-        header_edit = geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=self.rationale_text(f'Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of `{DEAD_CATCH_NAME}`, which it never does.'))
+        header_edit = geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'({DEAD_CATCH_NAME}, {error.name})' if _lookups_other_sources and sole else f'{DEAD_CATCH_NAME}, {error.name}' if _lookups_other_sources else error.name),), rationale=self.rationale_text(f'Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of `{DEAD_CATCH_NAME}`, which it never does.'))
         return (*self.declared_name_import_edits(snapshot, source_path, error.name, error.import_source(snapshot, source_path), self.rationale_text(f'Import `{error.name}`.')), header_edit)
 
     def guarded_handler(self, function: ast.AST) -> tuple[ast.Try, ast.ExceptHandler]:

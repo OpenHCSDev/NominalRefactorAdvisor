@@ -91,16 +91,10 @@ class StoredRecords:
 
     def annotated_fields(self, record: str) -> Iterator[tuple[str, ast.expr]]:
         indexed = self.snapshot.compact_class_index.classes_by_symbol[record]
-        node = ResolvedClassTarget.from_rewrite_target(
-            self.snapshot,
-            SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname),
-        ).node
-        for statement in node.body:
+        for statement in ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.body:
             match statement:
-                case ast.AnnAssign(target=ast.Name(id=field), annotation=annotation) if (
-                    not self.is_class_variable(annotation)
-                ):
-                    yield field, annotation
+                case ast.AnnAssign(target=ast.Name(id=field), annotation=annotation) if not self.is_class_variable(annotation):
+                    yield (field, annotation)
 
     @classmethod
     def held_values(cls, annotation: ast.expr) -> ast.expr:

@@ -105,20 +105,12 @@ class EmptyLiteralTargetCallSiteFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "with " not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'with ' not in parsed_module.source:
             return
         visitor = _TargetContextVisitor()
         visitor.visit(parsed_module.module)
         for call_node, method_name in visitor.empty_calls:
-            yield cls.site(
-                parsed_module,
-                call_node,
-                method_name,
-                method_name,
-                (ast.unparse(call_node),),
-            )
+            yield cls.site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
 
 
 class EmptyLiteralTargetCallDetector(

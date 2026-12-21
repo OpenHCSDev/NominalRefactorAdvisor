@@ -76,10 +76,10 @@ ImportedModuleOrigin = declare_record('ImportedModuleOrigin', [('module_name', '
 
 def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
     """Return dotted module names for Python files changed since `base_commit`."""
-    diff_out = _git(repo_root, "diff", "--name-only", base_commit, "--", "*.py")
+    diff_out = _git(repo_root, 'diff', '--name-only', base_commit, '--', '*.py')
     if not diff_out:
         return frozenset()
-    source_bases = tuple(base.resolve() for base in DeclaredRoot.source_bases(repo_root))
+    source_bases = tuple((base.resolve() for base in DeclaredRoot.source_bases(repo_root)))
     names: set[str] = set()
     for rel in diff_out.splitlines():
         if not rel.strip():
@@ -87,12 +87,11 @@ def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
         full = (repo_root / rel).resolve()
         for source_base in source_bases:
             if full.is_relative_to(source_base):
-                rel_mod = full.relative_to(source_base)
-                parts = list(rel_mod.with_suffix("").parts)
-                if parts and parts[-1] == "__init__":
+                parts = list(full.relative_to(source_base).with_suffix('').parts)
+                if parts and parts[-1] == '__init__':
                     parts = parts[:-1]
                 if parts:
-                    names.add(".".join(parts))
+                    names.add('.'.join(parts))
     return frozenset(names)
 
 

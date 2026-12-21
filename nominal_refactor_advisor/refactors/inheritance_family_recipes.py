@@ -99,8 +99,6 @@ def _prove_operations_recipe(
     return synthesizer.executable_evaluation(recipe)
 
 
-def _delete_base_op(target: SourceRewriteTarget, rationale: str) -> DeleteUnusedBaseOperation:
-    return DeleteUnusedBaseOperation(target=target, rationale=rationale)
 
 
 def _collapse_base_op(
@@ -129,63 +127,31 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(
             "single_field_marker_mixin",
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "collapsing a redundant mixin requires source context and class evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('collapsing a redundant mixin requires source context and class evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
-        index = snapshot.overlap_class_index
         primary = finding.evidence[0]
-        sym = index.symbol_for(
-            file_path=primary.file_path, qualname=_class_qualname(primary.symbol)
-        )
+        sym = snapshot.overlap_class_index.symbol_for(file_path=primary.file_path, qualname=_class_qualname(primary.symbol))
         if sym is None or sym not in family_index.classes_by_symbol:
-            return self.rejected_evaluation(
-                f"`{primary.symbol}` is not a scanned class in current source",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation(f'`{primary.symbol}` is not a scanned class in current source', (NeededInput.PROOF,))
         cls_info = family_index.classes_by_symbol[sym]
-        if finding.detector_id == "mro_depth_ceiling":
+        if finding.detector_id == 'mro_depth_ceiling':
             return self._evaluate_mro_collapse(finding, sym, context)
-        non_neutral = tuple(
-            base for base in cls_info.resolved_base_symbols if base not in _INERT_BASES
-        )
+        non_neutral = tuple((base for base in cls_info.resolved_base_symbols if base not in _INERT_BASES))
         target = SourceRewriteTarget.for_symbol(cls_info.file_path, cls_info.qualname)
         if not non_neutral:
-            op: RefactorRecipeOperation = _delete_base_op(target, (
-                    f"Delete redundant mixin `{cls_info.qualname}` and remove it "
-                    "from subclass base lists."
-                ))
+            op: RefactorRecipeOperation = DeleteUnusedBaseOperation(target=target, rationale=f'Delete redundant mixin `{cls_info.qualname}` and remove it from subclass base lists.')
         elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
             parent_cls = family_index.classes_by_symbol[non_neutral[0]]
-            op = _collapse_base_op(target, SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), (
-                    f"Collapse single-parent mixin `{cls_info.qualname}` into "
-                    f"`{parent_cls.qualname}`."
-                ))
+            op = _collapse_base_op(target, SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), f'Collapse single-parent mixin `{cls_info.qualname}` into `{parent_cls.qualname}`.')
         else:
-            return self.rejected_evaluation(
-                f"`{cls_info.qualname}` carries multiple non-neutral bases "
-                f"({', '.join(non_neutral)}); fold its members into its consumer directly",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        return _prove_operations_recipe(
-            self,
-            recipe_id=f"{finding.stable_id}-collapse-redundant-mixin",
-            reason=f"Collapse redundant mixin `{cls_info.qualname}` out of the hierarchy.",
-            operations=(op,),
-            context=context,
-        )
+            return self.rejected_evaluation(f"`{cls_info.qualname}` carries multiple non-neutral bases ({', '.join(non_neutral)}); fold its members into its consumer directly", (NeededInput.SOURCE_CHANGE,))
+        return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-collapse-redundant-mixin', reason=f'Collapse redundant mixin `{cls_info.qualname}` out of the hierarchy.', operations=(op,), context=context)
 
     def _evaluate_mro_collapse(self, finding: RefactorFinding, leaf_sym: str, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
-        snapshot = context.execution_snapshot()
-        family_index = snapshot.required_class_family_index
+        family_index = context.execution_snapshot().required_class_family_index
         operations: list[RefactorRecipeOperation] = []
         for anc_sym in family_index.ancestor_symbols(leaf_sym):
             if anc_sym == leaf_sym or anc_sym not in family_index.classes_by_symbol:
@@ -231,9 +197,8 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
                 sym: str | None = owner_cand
             else:
                 sym = index.symbol_for(file_path=loc.file_path, qualname=owner_cand)
-            if sym is not None and sym in family_index.classes_by_symbol:
-                if sym not in resolved_syms:
-                    resolved_syms.append(sym)
+            if sym is not None and sym in family_index.classes_by_symbol and (sym not in resolved_syms):
+                resolved_syms.append(sym)
         if len(resolved_syms) < 2:
             return self.rejected_evaluation('fewer than 2 evidence classes resolved in current source snapshot', (NeededInput.PROOF,))
         if finding.detector_id == 'under_hoisted_capability':
@@ -276,8 +241,7 @@ class SiblingHierarchyHoistFindingRecipeSynthesizer(
         promote_ops: list[RefactorRecipeOperation] = []
         for sym in resolved_syms:
             sib_cls = family_index.classes_by_symbol[sym]
-            sib_parsed = snapshot.parsed_module_for_source_path(sib_cls.file_path)
-            sib_node = _ClassNodeLocator.find(sib_parsed.module, sib_cls.qualname)
+            sib_node = _ClassNodeLocator.find(snapshot.parsed_module_for_source_path(sib_cls.file_path).module, sib_cls.qualname)
             if sib_node is None:
                 return promoted
             method_node = _DirectMethodFinder.find(sib_node, shared_method)
@@ -335,32 +299,18 @@ class ParallelUnrootedFamilyStandaloneSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("parallel_unrooted_family")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         initial = super().evaluate_recipe_for_finding(finding, context)
         if initial.candidate_recipes or context is None:
             return initial
         if not finding.evidence:
             return initial
-        if "lacks authority evidence" not in initial.rejection_reason:
+        if 'lacks authority evidence' not in initial.rejection_reason:
             return initial
         loc = finding.evidence[0]
-        snapshot = context.execution_snapshot()
-        repo_sym = snapshot.overlap_class_index.symbol_for(
-            file_path=loc.file_path, qualname=_class_qualname(loc.symbol)
-        )
+        repo_sym = context.execution_snapshot().overlap_class_index.symbol_for(file_path=loc.file_path, qualname=_class_qualname(loc.symbol))
         authority_loc = replace(loc, symbol=repo_sym) if repo_sym is not None else loc
-        return super().evaluate_recipe_for_finding(
-            replace(
-                finding,
-                authority_evidence=authority_loc,
-                evidence=(authority_loc, *finding.evidence[1:]),
-            ),
-            context,
-        )
+        return super().evaluate_recipe_for_finding(replace(finding, authority_evidence=authority_loc, evidence=(authority_loc, *finding.evidence[1:])), context)
 
 
 def _earlier_same_name_class_line(
@@ -424,8 +374,7 @@ class BaseMethodShadowsSiblingMixinStandaloneSynthesizer(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 3:
             return self.rejected_evaluation('reordering shadowed bases requires source context and subclass/base/mixin evidence', (NeededInput.PROOF,))
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
+        index = context.execution_snapshot().overlap_class_index
         sub_ev, base_ev, mixin_ev = (finding.evidence[0], finding.evidence[1], finding.evidence[2])
         sub_qualname, _, method_name = sub_ev.symbol.rpartition('.')
         base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=_class_qualname(base_ev.symbol))
@@ -471,10 +420,8 @@ class OrphanedNoOpHookStandaloneSynthesizer(
         owner_symbol, _, method_name = hook_loc.symbol.rpartition('.')
         if not owner_symbol or not method_name:
             return self.rejected_evaluation(f'hook evidence `{hook_loc.symbol}` does not name `Class.method`', (NeededInput.PROOF,))
-        snapshot = context.execution_snapshot()
-        owner_cls = snapshot.required_class_family_index.class_for(owner_symbol)
-        owner_qualname = owner_cls.qualname if owner_cls is not None else owner_symbol
-        return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-delete-orphaned-noop-hook', reason=f'Delete unoverridden no-op hook `{hook_loc.symbol}` and its pure dead calls.', operations=(DeleteOrphanedNoOpHookOperation(target=SourceRewriteTarget(file_path=hook_loc.file_path, qualname=owner_qualname), method_name=method_name, rationale=f'Delete unoverridden no-op hook `{hook_loc.symbol}` and its dead calls.'),), context=context)
+        owner_cls = context.execution_snapshot().required_class_family_index.class_for(owner_symbol)
+        return _prove_operations_recipe(self, recipe_id=f'{finding.stable_id}-delete-orphaned-noop-hook', reason=f'Delete unoverridden no-op hook `{hook_loc.symbol}` and its pure dead calls.', operations=(DeleteOrphanedNoOpHookOperation(target=SourceRewriteTarget(file_path=hook_loc.file_path, qualname=owner_cls.qualname if owner_cls is not None else owner_symbol), method_name=method_name, rationale=f'Delete unoverridden no-op hook `{hook_loc.symbol}` and its dead calls.'),), context=context)
 
 
 class FirstPartyDefensiveShimStandaloneSynthesizer(

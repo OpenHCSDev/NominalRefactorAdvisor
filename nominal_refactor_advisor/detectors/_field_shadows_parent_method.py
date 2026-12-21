@@ -153,30 +153,17 @@ def _find_shadowed_ancestor_method(member_name: str, ancestors: Sequence[Compact
     return None
 
 
-def _in_focused_symbols(class_index: CompactClassFamilyIndex, symbol: str, focused_symbols: frozenset[str]) -> bool:
-    return True if symbol in focused_symbols else any((anc_symbol in focused_symbols for anc_symbol in class_index.ancestor_symbols(symbol)))
 
 
-def find_field_shadows_parent_method(
-    class_index: CompactClassFamilyIndex,
-    *,
-    target_symbols: frozenset[str] | None = None,
-) -> tuple[FieldShadowsParentMethodSite, ...]:
+def find_field_shadows_parent_method(class_index: CompactClassFamilyIndex, *, target_symbols: frozenset[str] | None=None) -> tuple[FieldShadowsParentMethodSite, ...]:
     """Find subclass fields and class attributes shadowing non-property ancestor methods."""
-
-    if target_symbols is not None and not target_symbols:
+    if target_symbols is not None and (not target_symbols):
         return ()
-
     callable_cache: dict[str, dict[str, CompactCallableMemberDeclaration]] = {}
     data_cache: dict[str, frozenset[str]] = {}
     sites: list[FieldShadowsParentMethodSite] = []
-
     for symbol, indexed in sorted(class_index.classes_by_symbol.items()):
-        if target_symbols is not None and not _in_focused_symbols(
-            class_index, symbol, target_symbols
-        ):
-            continue
-        if not indexed.base_references:
+        if target_symbols is not None and (not (True if symbol in target_symbols else any((anc_symbol in target_symbols for anc_symbol in class_index.ancestor_symbols(symbol))))) or not indexed.base_references:
             continue
         own_members = _own_non_callable_members(indexed)
         if not own_members:
@@ -185,26 +172,11 @@ def find_field_shadows_parent_method(
         if not ancestors:
             continue
         for member_name, field_line, member_kind_label in own_members:
-            matched = _find_shadowed_ancestor_method(
-                member_name, ancestors, callable_cache, data_cache
-            )
+            matched = _find_shadowed_ancestor_method(member_name, ancestors, callable_cache, data_cache)
             if matched is None:
                 continue
             ancestor, callable_decl, ancestor_kind_label = matched
-            sites.append(
-                FieldShadowsParentMethodSite(
-                    subclass_file_path=indexed.file_path,
-                    subclass_qualname=indexed.qualname,
-                    field_line=field_line,
-                    member_name=member_name,
-                    member_kind_label=member_kind_label,
-                    ancestor_file_path=ancestor.file_path,
-                    ancestor_qualname=ancestor.qualname,
-                    ancestor_method_line=callable_decl.line,
-                    ancestor_method_kind_label=ancestor_kind_label,
-                    ancestor_is_abstract=member_name in ancestor.abstract_method_names,
-                )
-            )
+            sites.append(FieldShadowsParentMethodSite(subclass_file_path=indexed.file_path, subclass_qualname=indexed.qualname, field_line=field_line, member_name=member_name, member_kind_label=member_kind_label, ancestor_file_path=ancestor.file_path, ancestor_qualname=ancestor.qualname, ancestor_method_line=callable_decl.line, ancestor_method_kind_label=ancestor_kind_label, ancestor_is_abstract=member_name in ancestor.abstract_method_names))
     sites.sort(key=FieldShadowsParentMethodSite.sort_key)
     return tuple(sites)
 

@@ -88,15 +88,11 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 if len(matched_wires) >= min_overlap:
                     roster_hits.append((mod_rel, lineno, scope, kind, tuple(sorted(matched_wires)), len(raw_keys), tuple(extra_keys), via_member_attr))
         roster_hits.sort(key=lambda item: (-len(item[4]), item[0], item[1]))
-        family_lineage = frozenset(index.c3_mro(family_cls.fqn))
-        family_descendants = frozenset((sub.fqn for sub in index.all_subclasses(family_cls.fqn)))
-        excluded_fqns = family_lineage | family_descendants
+        excluded_fqns = frozenset(index.c3_mro(family_cls.fqn)) | frozenset((sub.fqn for sub in index.all_subclasses(family_cls.fqn)))
         member_name_set = frozenset(member_names)
         colliding_families: list[tuple[str, str, int, tuple[str, ...], int]] = []
         for cand_fqn, cand_names in index.family_roots_member_names.items():
-            if cand_fqn in excluded_fqns:
-                continue
-            if family_cls.fqn in index.c3_mro(cand_fqn):
+            if cand_fqn in excluded_fqns or family_cls.fqn in index.c3_mro(cand_fqn):
                 continue
             overlap = tuple(sorted(member_name_set & set(cand_names)))
             if len(overlap) >= min_overlap:
@@ -110,15 +106,12 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ''
         lines = [f'FAMILY KEYS {family_cls.fqn} ({rel_file}:{family_cls.start_line}) — {len(member_names)} member names', f'  members: {member_preview}', f'  dict / literal rosters intersecting >= {min_overlap} names ({len(roster_hits)}{scope_note}):']
         limit = args.limit
-        shown_rosters = limit.take(roster_hits)
-        for r_file, r_line, r_scope, r_kind, r_matched, r_total, r_extra, r_via_attr in shown_rosters:
-            kind_tag = f'{r_kind}:member.declared_name' if r_via_attr else r_kind
+        for r_file, r_line, r_scope, r_kind, r_matched, r_total, r_extra, r_via_attr in limit.take(roster_hits):
             extra_note = f" (+{len(r_extra)} other: {', '.join(r_extra[:4])})" if r_extra else ''
-            lines.append(f"    {r_file}:{r_line}  in {r_scope}  [{kind_tag}]  {len(r_matched)}/{r_total} matched: {', '.join(r_matched)}{extra_note}")
+            lines.append(f"    {r_file}:{r_line}  in {r_scope}  [{(f'{r_kind}:member.declared_name' if r_via_attr else r_kind)}]  {len(r_matched)}/{r_total} matched: {', '.join(r_matched)}{extra_note}")
         lines.extend(limit.more(len(roster_hits), '    '))
         lines.append(f'  colliding sibling families ({len(colliding_families)}):')
-        shown_fams = limit.take(colliding_families)
-        for c_fqn, c_file, c_line, c_overlap, c_total in shown_fams:
+        for c_fqn, c_file, c_line, c_overlap, c_total in limit.take(colliding_families):
             lines.append(f"    {c_fqn}  ({c_file}:{c_line})  {len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}")
         lines.extend(limit.more(len(colliding_families), '    '))
         if roster_hits or colliding_families:

@@ -62,16 +62,8 @@ class ClassHeaderSourceSpan:
 
     @cached_property
     def declaration_prefix(self) -> str:
-        boundary = next(
-            token
-            for token in self.outer_tokens
-            if token.type == tokenize.OP and token.string in {"(", ":"}
-        )
-        line, column = boundary.start
-        return (
-            "".join(self.source_lines[self.start_line - 1 : self.start_line + line - 2])
-            + self.source_lines[self.start_line + line - 2][:column]
-        ).strip()
+        line, column = next((token for token in self.outer_tokens if token.type == tokenize.OP and token.string in {'(', ':'})).start
+        return (''.join(self.source_lines[self.start_line - 1:self.start_line + line - 2]) + self.source_lines[self.start_line + line - 2][:column]).strip()
 
     @property
     def source(self) -> str:
@@ -279,25 +271,17 @@ class SourceLineSegmentAuthority:
 
     source: str
 
-    def decorated_node_start_line(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
-    ) -> int:
+    def decorated_node_start_line(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
         """Recover exact decorator markers omitted by AST expression positions."""
         if not node.decorator_list:
             return node.lineno
         first = node.decorator_list[0]
-        position = (
-            first.lineno,
-            SourceByteSpan.character_column(
-                self.lines[first.lineno - 1], first.col_offset
-            ),
-        )
-        token_index = bisect_left(self.tokens, position, key=attrgetter("start"))
-        for index in range(token_index - 1, -1, -1):
+        position = (first.lineno, SourceByteSpan.character_column(self.lines[first.lineno - 1], first.col_offset))
+        for index in range(bisect_left(self.tokens, position, key=attrgetter('start')) - 1, -1, -1):
             token = self.tokens[index]
             if token.exact_type == tokenize.AT:
                 return token.start[0]
-        raise ValueError("Decorated declaration has no source decorator marker")
+        raise ValueError('Decorated declaration has no source decorator marker')
 
     @cached_property
     def layout(self) -> SourceTextLayout:

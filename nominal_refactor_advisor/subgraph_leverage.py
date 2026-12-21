@@ -76,34 +76,20 @@ def _graph_maps(graph: SourceModuleImportGraph, repo_root: Path) -> tuple[dict[s
 CoRelocationCluster = declare_record('CoRelocationCluster', [('source_package', 'str'), ('target_package', 'str'), ('moved_count', 'int'), ('sibling_paths', 'tuple[str, ...]'), ('total_cluster_size', 'int')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f'Moved {self.moved_count} module(s) to `{self.target_package}/`, leaving {len(self.sibling_paths)} closed sibling(s) in `{self.source_package}/` that depend on `{self.target_package}/` with 0 remaining external/lower callers — relocate the whole {self.total_cluster_size}-module cluster.'})
 
 
-def compute_co_relocation_clusters(
-    *,
-    head_import_graph: SourceModuleImportGraph,
-    base_import_graph: SourceModuleImportGraph,
-    repo_root: Path,
-    changed_files: Sequence[str],
-) -> tuple[CoRelocationCluster, ...]:
+def compute_co_relocation_clusters(*, head_import_graph: SourceModuleImportGraph, base_import_graph: SourceModuleImportGraph, repo_root: Path, changed_files: Sequence[str]) -> tuple[CoRelocationCluster, ...]:
     """Find closed sibling subgraphs left behind when a diff moves modules or cuts cross-pkg edges."""
-
     head_m2p, head_p2m, head_fwd, head_rev = _graph_maps(head_import_graph, repo_root)
     base_m2p, _base_p2m, base_fwd, _base_rev = _graph_maps(base_import_graph, repo_root)
-
     added_mods = frozenset(head_m2p) - frozenset(base_m2p)
     removed_mods = frozenset(base_m2p) - frozenset(head_m2p)
     changed_set = frozenset(changed_files)
-
     moved_into_pkg: dict[str, int] = defaultdict(int)
     for m in added_mods:
-        if head_m2p[m].endswith("/__init__.py") or head_m2p[m] == "__init__.py":
+        if head_m2p[m].endswith('/__init__.py') or head_m2p[m] == '__init__.py':
             continue
         moved_into_pkg[_package_of_module(m, head_m2p[m])] += 1
-
     pair_sources: set[tuple[str, str]] = set()
-    removed_pkgs = {
-        _package_of_module(m, base_m2p[m])
-        for m in removed_mods
-        if not (base_m2p[m].endswith("/__init__.py") or base_m2p[m] == "__init__.py")
-    }
+    removed_pkgs = {_package_of_module(m, base_m2p[m]) for m in removed_mods if not (base_m2p[m].endswith('/__init__.py') or base_m2p[m] == '__init__.py')}
     for dst_pkg in moved_into_pkg:
         for src_pkg in removed_pkgs:
             if src_pkg != dst_pkg:
@@ -112,37 +98,24 @@ def compute_co_relocation_clusters(
             src_pkg = _package_of_module(m)
             if src_pkg == dst_pkg:
                 continue
-            if any(_package_of_module(d) == dst_pkg for d in deps):
+            if any((_package_of_module(d) == dst_pkg for d in deps)):
                 pair_sources.add((src_pkg, dst_pkg))
-
     for rel in changed_set:
         changed_mod = head_p2m.get(rel)
         if changed_mod is None or changed_mod not in base_fwd:
             continue
         src_pkg = _package_of_module(changed_mod, rel)
-        cut_deps = base_fwd[changed_mod] - head_fwd.get(changed_mod, frozenset())
-        for dep in cut_deps:
+        for dep in base_fwd[changed_mod] - head_fwd.get(changed_mod, frozenset()):
             dst_pkg = _package_of_module(dep)
             if dst_pkg != src_pkg:
                 pair_sources.add((src_pkg, dst_pkg))
-
     clusters: list[CoRelocationCluster] = []
     for src_pkg, dst_pkg in sorted(pair_sources):
-        src_mods = {
-            m for m, rp in head_m2p.items()
-            if not (rp.endswith("/__init__.py") or rp == "__init__.py")
-            and _package_of_module(m, rp) == src_pkg
-        }
-        dst_mods = {
-            m for m, rp in head_m2p.items()
-            if _package_of_module(m, rp) == dst_pkg
-        }
+        src_mods = {m for m, rp in head_m2p.items() if not (rp.endswith('/__init__.py') or rp == '__init__.py') and _package_of_module(m, rp) == src_pkg}
+        dst_mods = {m for m, rp in head_m2p.items() if _package_of_module(m, rp) == dst_pkg}
         if not src_mods or not dst_mods:
             continue
-
-        reaches_dst: set[str] = {
-            m for m in src_mods if head_fwd.get(m, frozenset()) & dst_mods
-        }
+        reaches_dst: set[str] = {m for m in src_mods if head_fwd.get(m, frozenset()) & dst_mods}
         growing = True
         while growing:
             growing = False
@@ -150,7 +123,6 @@ def compute_co_relocation_clusters(
                 if head_fwd.get(m, frozenset()) & reaches_dst:
                     reaches_dst.add(m)
                     growing = True
-
         closed = set(reaches_dst)
         pruning = True
         while pruning:
@@ -160,29 +132,12 @@ def compute_co_relocation_clusters(
                 if head_rev.get(m, frozenset()) - allowed_callers:
                     closed.remove(m)
                     pruning = True
-
         if not closed:
             continue
         moved_count = moved_into_pkg.get(dst_pkg, 0)
-        sibling_paths = tuple(sorted(head_m2p[m] for m in closed))
-        clusters.append(
-            CoRelocationCluster(
-                source_package=src_pkg,
-                target_package=dst_pkg,
-                moved_count=moved_count,
-                sibling_paths=sibling_paths,
-                total_cluster_size=moved_count + len(sibling_paths),
-            )
-        )
-
-    clusters.sort(
-        key=lambda c: (
-            -c.total_cluster_size,
-            -len(c.sibling_paths),
-            c.source_package,
-            c.target_package,
-        )
-    )
+        sibling_paths = tuple(sorted((head_m2p[m] for m in closed)))
+        clusters.append(CoRelocationCluster(source_package=src_pkg, target_package=dst_pkg, moved_count=moved_count, sibling_paths=sibling_paths, total_cluster_size=moved_count + len(sibling_paths)))
+    clusters.sort(key=lambda c: (-c.total_cluster_size, -len(c.sibling_paths), c.source_package, c.target_package))
     return tuple(clusters)
 
 
@@ -312,8 +267,6 @@ def compute_layer_hub_ranking(
 # ---------------------------------------------------------------------------
 
 
-def _extract_base_name(expr: ast.expr) -> str:
-    return ast.unparse(expr).split("[", 1)[0].rsplit(".", 1)[-1]
 
 
 def _expr_kind_probe(_roots: Iterable[ast.AST]):
@@ -408,7 +361,7 @@ class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._candidate_method_seams: list[tuple[str, str]] = []
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if {_extract_base_name(b) for b in node.bases} & _SEAM_BASE_NAMES or node.name.endswith(_SEAM_SUFFIXES):
+        if {ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] for b in node.bases} & _SEAM_BASE_NAMES or node.name.endswith(_SEAM_SUFFIXES):
             self.class_seams.add(node.name)
         self._class_stack.append(node.name)
         for item in node.body:
@@ -559,43 +512,29 @@ def _hierarchy_component_names(
     return frozenset(names)
 
 
-def partition_partial_class_survivors(
-    *,
-    unchanged_findings: Sequence[RefactorFinding],
-    gone_findings: Sequence[RefactorFinding],
-    changed_file_set: frozenset[str],
-    import_only_changed_files: frozenset[str],
-    head_import_graph: SourceModuleImportGraph,
-    head_class_index: CompactClassFamilyIndex,
-    repo_root: Path,
-) -> tuple[tuple[RefactorFinding, ...], int]:
+def partition_partial_class_survivors(*, unchanged_findings: Sequence[RefactorFinding], gone_findings: Sequence[RefactorFinding], changed_file_set: frozenset[str], import_only_changed_files: frozenset[str], head_import_graph: SourceModuleImportGraph, head_class_index: CompactClassFamilyIndex, repo_root: Path) -> tuple[tuple[RefactorFinding, ...], int]:
     """Scope PARTIAL CLASS FIX to the touched type hierarchy or 1-hop import neighborhood.
 
     Returns `(scoped_blocking_survivors, unrelated_skipped_count)`.
     """
-
     if not gone_findings:
-        return (), 0
-
+        return ((), 0)
     head_m2p, head_p2m, head_fwd, head_rev = _graph_maps(head_import_graph, repo_root)
 
     def _is_specific_relation_context(ctx: str) -> bool:
         stripped = ctx.strip()
         return bool(stripped) and len(stripped.split()) <= 2
-
     gone_by_detector: dict[str, list[RefactorFinding]] = defaultdict(list)
     for f in gone_findings:
-        if f.detector_id.endswith("_lead"):
+        if f.detector_id.endswith('_lead'):
             continue
         gone_by_detector[f.detector_id].append(f)
     if not gone_by_detector:
-        return (), 0
-
+        return ((), 0)
     rel_ctx_by_det: dict[str, set[str]] = defaultdict(set)
     class_comp_by_det: dict[str, set[str]] = defaultdict(set)
     gone_files_by_det: dict[str, set[str]] = defaultdict(set)
     neighbor_files_by_det: dict[str, set[str]] = defaultdict(set)
-
     for det_id, items in gone_by_detector.items():
         seed_classes: set[str] = set()
         for f in items:
@@ -612,27 +551,13 @@ def partition_partial_class_survivors(
                         if nb_path:
                             neighbor_files_by_det[det_id].add(nb_path)
         if seed_classes:
-            class_comp_by_det[det_id].update(
-                _hierarchy_component_names(head_class_index, seed_classes)
-            )
-
+            class_comp_by_det[det_id].update(_hierarchy_component_names(head_class_index, seed_classes))
     scoped: list[RefactorFinding] = []
     unrelated_count = 0
-
     for finding in unchanged_findings:
         det_id = finding.detector_id
-        if det_id not in gone_by_detector:
+        if det_id not in gone_by_detector or not any((loc.file_path in changed_file_set and (not (finding.pattern_id is PatternId.DEAD_MODULE and loc.file_path in import_only_changed_files)) for loc in finding.evidence)):
             continue
-        if not any(
-            loc.file_path in changed_file_set
-            and not (
-                finding.pattern_id is PatternId.DEAD_MODULE
-                and loc.file_path in import_only_changed_files
-            )
-            for loc in finding.evidence
-        ):
-            continue
-
         surv_classes = _extract_finding_classes(finding)
         gone_classes = class_comp_by_det[det_id]
         if surv_classes and gone_classes:
@@ -641,24 +566,18 @@ def partition_partial_class_survivors(
             else:
                 unrelated_count += 1
             continue
-
-        if (
-            _is_specific_relation_context(finding.relation_context)
-            and finding.relation_context in rel_ctx_by_det[det_id]
-        ):
+        if _is_specific_relation_context(finding.relation_context) and finding.relation_context in rel_ctx_by_det[det_id]:
             scoped.append(finding)
             continue
-
         surv_files = {loc.file_path for loc in finding.evidence}
         if surv_files & neighbor_files_by_det[det_id]:
-            if (surv_classes or gone_classes) and not (surv_files & gone_files_by_det[det_id]):
+            if (surv_classes or gone_classes) and (not surv_files & gone_files_by_det[det_id]):
                 unrelated_count += 1
             else:
                 scoped.append(finding)
         else:
             unrelated_count += 1
-
-    return tuple(scoped), unrelated_count
+    return (tuple(scoped), unrelated_count)
 
 
 # ---------------------------------------------------------------------------
@@ -680,12 +599,7 @@ def _reverse_adjacency(
     return rev
 
 
-def _reverse_reachable(
-    rev: Mapping[str, Sequence[str]],
-    seeds: Iterable[str],
-    *,
-    blocked: frozenset[str] = frozenset(),
-) -> set[str]:
+def _reverse_reachable(rev: Mapping[str, Sequence[str]], seeds: Iterable[str], *, blocked: frozenset[str]=frozenset()) -> set[str]:
     visited: set[str] = set()
     queue: deque[str] = deque()
     for seed in seeds:
@@ -693,8 +607,7 @@ def _reverse_reachable(
             visited.add(seed)
             queue.append(seed)
     while queue:
-        node = queue.popleft()
-        for caller in rev.get(node, ()):
+        for caller in rev.get(queue.popleft(), ()):
             if caller not in blocked and caller not in visited:
                 visited.add(caller)
                 queue.append(caller)
@@ -796,63 +709,39 @@ class TransitiveTaintReport(DataclassJsonReport):
         return f'TRANSITIVE TAINT: 0 files in `{self.from_label}` transitively depend on `{self.to_label}` (out of {self.total_from_modules}).' if hub_n == 0 or tainted_n == 0 else f'TRANSITIVE TAINT: These {hub_n} hub(s) are the ONLY reason {tainted_n} file(s) in `{self.from_label}` transitively depend on `{self.to_label}` — fix those {hub_n} instead of touching `{self.from_label}`.' if cleared_total >= tainted_n else f'TRANSITIVE TAINT: Top {hub_n} hub(s) clear {cleared_total}/{tainted_n} tainted file(s) in `{self.from_label}` that transitively depend on `{self.to_label}`.'
 
 
-def _beats_best_hub(score: tuple[int, int, int], cand: str, best_score: tuple[int, int, int], best_node: str) -> bool:
-    return score > best_score if score != best_score else cand < best_node
 
 
-def compute_transitive_taint(
-    upstream: Mapping[str, Sequence[str] | frozenset[str]],
-    *,
-    from_prefixes: Sequence[str],
-    to_prefixes: Sequence[str],
-    from_label: str,
-    to_label: str,
-    top_hubs: int = 5,
-) -> TransitiveTaintReport:
+def compute_transitive_taint(upstream: Mapping[str, Sequence[str] | frozenset[str]], *, from_prefixes: Sequence[str], to_prefixes: Sequence[str], from_label: str, to_label: str, top_hubs: int=5) -> TransitiveTaintReport:
     """Identify the smallest set of bottleneck hubs tainting `from_prefixes` with `to_prefixes`."""
-
     all_modules = sorted(upstream.keys())
-    to_nodes = frozenset(m for m in all_modules if _matches_any_prefix(m, to_prefixes))
-    from_nodes = tuple(
-        m for m in all_modules
-        if _matches_any_prefix(m, from_prefixes) and m not in to_nodes
-    )
+    to_nodes = frozenset((m for m in all_modules if _matches_any_prefix(m, to_prefixes)))
+    from_nodes = tuple((m for m in all_modules if _matches_any_prefix(m, from_prefixes) and m not in to_nodes))
     tainted: list[str] = []
     selected_hubs: list[TransitiveTaintHub] = []
-
     if to_nodes and from_nodes:
         rev = _reverse_adjacency(upstream)
         can_reach_to = _reverse_reachable(rev, to_nodes)
-        tainted = sorted(m for m in from_nodes if m in can_reach_to)
-
+        tainted = sorted((m for m in from_nodes if m in can_reach_to))
     if tainted:
         forward_from_tainted: dict[str, set[str]] = {}
         for src in tainted:
             seen: set[str] = {src}
             q: deque[str] = deque([src])
             while q:
-                cur = q.popleft()
-                for nxt in upstream.get(cur, ()):
+                for nxt in upstream.get(q.popleft(), ()):
                     if nxt not in seen and nxt in can_reach_to:
                         seen.add(nxt)
                         q.append(nxt)
             forward_from_tainted[src] = seen
-
         pass_sources_by_node: dict[str, list[str]] = defaultdict(list)
         for src, reached in forward_from_tainted.items():
             for node in reached:
                 if node not in to_nodes:
                     pass_sources_by_node[node].append(src)
-
         from_set = frozenset(from_nodes)
-        candidate_pool = sorted(
-            pass_sources_by_node.keys(),
-            key=lambda n: (n in from_set, -len(pass_sources_by_node[n]), n),
-        )[:40]
-
+        candidate_pool = sorted(pass_sources_by_node.keys(), key=lambda n: (n in from_set, -len(pass_sources_by_node[n]), n))[:40]
         blocked: set[str] = set()
         remaining_tainted = set(tainted)
-
         for _ in range(max(top_hubs, 1)):
             if not remaining_tainted:
                 break
@@ -861,46 +750,24 @@ def compute_transitive_taint(
             for cand in candidate_pool:
                 if cand in blocked:
                     continue
-                still_reaching = _reverse_reachable(
-                    rev, to_nodes, blocked=frozenset(blocked | {cand})
-                )
-                newly_cleared = sum(1 for s in remaining_tainted if s not in still_reaching)
-                passing = sum(1 for s in remaining_tainted if cand in forward_from_tainted[s])
+                still_reaching = _reverse_reachable(rev, to_nodes, blocked=frozenset(blocked | {cand}))
+                newly_cleared = sum((1 for s in remaining_tainted if s not in still_reaching))
+                passing = sum((1 for s in remaining_tainted if cand in forward_from_tainted[s]))
                 if newly_cleared <= 0 and passing <= 0:
                     continue
-                non_source_bonus = 1 if cand not in from_set else 0
-                score = (newly_cleared, non_source_bonus, passing)
-                if best_node is None or _beats_best_hub(score, cand, best_score, best_node):
+                score = (newly_cleared, 1 if cand not in from_set else 0, passing)
+                if best_node is None or (score > best_score if score != best_score else cand < best_node):
                     best_node = cand
                     best_score = score
-
             if best_node is None or best_score[0] <= 0:
                 break
             blocked.add(best_node)
             still_reaching = _reverse_reachable(rev, to_nodes, blocked=frozenset(blocked))
-            cleared_now = sorted(s for s in remaining_tainted if s not in still_reaching)
+            cleared_now = sorted((s for s in remaining_tainted if s not in still_reaching))
             remaining_tainted -= set(cleared_now)
-            direct_targets = tuple(
-                sorted(dst for dst in upstream.get(best_node, ()) if dst in to_nodes)[:4]
-            )
-            selected_hubs.append(
-                TransitiveTaintHub(
-                    hub_module=best_node,
-                    exclusive_clear_count=len(cleared_now),
-                    passing_source_count=len(pass_sources_by_node[best_node]),
-                    total_tainted_sources=len(tainted),
-                    sample_tainted_sources=tuple(cleared_now[:5]),
-                    sample_targets=direct_targets,
-                )
-            )
-
-    return TransitiveTaintReport(
-        from_label=from_label,
-        to_label=to_label,
-        tainted_sources=tuple(tainted),
-        total_from_modules=len(from_nodes),
-        hubs=tuple(selected_hubs),
-    )
+            direct_targets = tuple(sorted((dst for dst in upstream.get(best_node, ()) if dst in to_nodes))[:4])
+            selected_hubs.append(TransitiveTaintHub(hub_module=best_node, exclusive_clear_count=len(cleared_now), passing_source_count=len(pass_sources_by_node[best_node]), total_tainted_sources=len(tainted), sample_tainted_sources=tuple(cleared_now[:5]), sample_targets=direct_targets))
+    return TransitiveTaintReport(from_label=from_label, to_label=to_label, tainted_sources=tuple(tainted), total_from_modules=len(from_nodes), hubs=tuple(selected_hubs))
 
 
 @dataclass(frozen=True)
@@ -956,18 +823,10 @@ def compute_clean_siblings(upstream: Mapping[str, Sequence[str] | frozenset[str]
     return CleanSiblingCluster(package_prefix=package_prefixes[0] if package_prefixes else '', avoid_label=avoid_label, target_stratum=target_stratum, touched_modules=tuple(sorted(touched_set)), clean_sibling_modules=clean, tainted_sibling_modules=tainted)
 
 
-def compute_proactive_stratum_nudges(
-    *,
-    head_import_graph: SourceModuleImportGraph,
-    repo_root: Path,
-    changed_files: Sequence[str],
-    stratum_graph: StratumGraph,
-) -> tuple[tuple[CleanSiblingCluster, ...], tuple[TransitiveTaintReport, ...]]:
+def compute_proactive_stratum_nudges(*, head_import_graph: SourceModuleImportGraph, repo_root: Path, changed_files: Sequence[str], stratum_graph: StratumGraph) -> tuple[tuple[CleanSiblingCluster, ...], tuple[TransitiveTaintReport, ...]]:
     """Use declared StratumGraph rules to emit proactive clean-sibling & taint-hub nudges on any diff."""
-
     if not stratum_graph.has_strata or not changed_files:
-        return (), ()
-
+        return ((), ())
     mod_to_path, path_to_mod, fwd, _rev = _graph_maps(head_import_graph, repo_root)
     resolved_root = repo_root.resolve()
     normalized_changed: list[str] = []
@@ -980,106 +839,49 @@ def compute_proactive_stratum_nudges(
                 normalized_changed.append(p.as_posix())
         else:
             normalized_changed.append(p.as_posix())
-    touched_mods = sorted(
-        path_to_mod[rel] for rel in normalized_changed if rel in path_to_mod
-    )
+    touched_mods = sorted((path_to_mod[rel] for rel in normalized_changed if rel in path_to_mod))
     if not touched_mods:
-        return (), ()
-
-    # Build stratum -> prefixes lookup
-    stratum_prefixes: dict[str, tuple[str, ...]] = {
-        decl.name: decl.modules for decl in stratum_graph.strata
-    }
-
-    # 1. Proactive clean-sibling clusters in packages touched by this diff
+        return ((), ())
+    stratum_prefixes: dict[str, tuple[str, ...]] = {decl.name: decl.modules for decl in stratum_graph.strata}
     touched_by_pkg: dict[str, list[str]] = defaultdict(list)
     for mod in touched_mods:
-        pkg = _package_of_module(mod, mod_to_path.get(mod, ""))
+        pkg = _package_of_module(mod, mod_to_path.get(mod, ''))
         if pkg:
             touched_by_pkg[pkg].append(mod)
-
     clean_clusters: list[CleanSiblingCluster] = []
     for pkg, pkg_touched in sorted(touched_by_pkg.items()):
         pkg_stratum = stratum_graph.stratum_for_module(pkg_touched[0])
         if pkg_stratum is None:
             continue
-        # Find lower strata allowed by pkg_stratum that forbid pkg_stratum
-        lower_candidates = [
-            other.name
-            for other in stratum_graph.strata
-            if other.name != pkg_stratum
-            and stratum_graph.allows(pkg_stratum, other.name)
-            and not stratum_graph.allows(other.name, pkg_stratum)
-        ]
+        lower_candidates = [other.name for other in stratum_graph.strata if other.name != pkg_stratum and stratum_graph.allows(pkg_stratum, other.name) and (not stratum_graph.allows(other.name, pkg_stratum))]
         if not lower_candidates:
             continue
         target_stratum = lower_candidates[0]
-        # Forbidden prefixes for target_stratum: any stratum target_stratum cannot depend on
-        forbidden_strata = [
-            other.name
-            for other in stratum_graph.strata
-            if other.name != target_stratum
-            and not stratum_graph.allows(target_stratum, other.name)
-        ]
-        forbidden_prefixes = tuple(
-            p for sname in forbidden_strata for p in stratum_prefixes.get(sname, ())
-        )
+        forbidden_strata = [other.name for other in stratum_graph.strata if other.name != target_stratum and (not stratum_graph.allows(target_stratum, other.name))]
+        forbidden_prefixes = tuple((p for sname in forbidden_strata for p in stratum_prefixes.get(sname, ())))
         if not forbidden_prefixes:
             continue
-        external_forbidden_names = [
-            sname
-            for sname in forbidden_strata
-            if sname != pkg_stratum and stratum_graph.allows(pkg_stratum, sname)
-        ]
-        avoid_label = (
-            external_forbidden_names[0]
-            if external_forbidden_names
-            else (forbidden_strata[0] if forbidden_strata else pkg_stratum)
-        )
-        # Only count modules outside pkg itself as forbidden targets if pkg sits inside pkg_stratum
-        external_avoid_prefixes = tuple(
-            p for p in forbidden_prefixes if p != pkg and not pkg.startswith(f"{p}.")
-        )
+        external_forbidden_names = [sname for sname in forbidden_strata if sname != pkg_stratum and stratum_graph.allows(pkg_stratum, sname)]
+        external_avoid_prefixes = tuple((p for p in forbidden_prefixes if p != pkg and (not pkg.startswith(f'{p}.'))))
         if not external_avoid_prefixes:
             continue
-        cluster = compute_clean_siblings(
-            fwd,
-            package_prefixes=(pkg,),
-            avoid_prefixes=external_avoid_prefixes,
-            avoid_label=avoid_label,
-            target_stratum=target_stratum,
-            touched_modules=pkg_touched,
-        )
+        cluster = compute_clean_siblings(fwd, package_prefixes=(pkg,), avoid_prefixes=external_avoid_prefixes, avoid_label=external_forbidden_names[0] if external_forbidden_names else forbidden_strata[0] if forbidden_strata else pkg_stratum, target_stratum=target_stratum, touched_modules=pkg_touched)
         if len(cluster.clean_sibling_modules) >= 2:
             clean_clusters.append(cluster)
-
-    # 2. Proactive transitive taint hubs for forbidden stratum pairs touched by this diff
-    touched_strata = {
-        s for m in touched_mods if (s := stratum_graph.stratum_for_module(m)) is not None
-    }
+    touched_strata = {s for m in touched_mods if (s := stratum_graph.stratum_for_module(m)) is not None}
     taint_reports: list[TransitiveTaintReport] = []
     seen_pairs: set[tuple[str, str]] = set()
     for decl in stratum_graph.strata:
         for other in stratum_graph.strata:
-            if decl.name == other.name or stratum_graph.allows(decl.name, other.name):
-                continue
-            if decl.name not in touched_strata and other.name not in touched_strata:
+            if decl.name == other.name or stratum_graph.allows(decl.name, other.name) or (decl.name not in touched_strata and other.name not in touched_strata):
                 continue
             pair = (decl.name, other.name)
             if pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
-            report = compute_transitive_taint(
-                fwd,
-                from_prefixes=decl.modules,
-                to_prefixes=other.modules,
-                from_label=decl.name,
-                to_label=other.name,
-                top_hubs=5,
-            )
+            report = compute_transitive_taint(fwd, from_prefixes=decl.modules, to_prefixes=other.modules, from_label=decl.name, to_label=other.name, top_hubs=5)
             if report.tainted_sources and report.hubs:
                 taint_reports.append(report)
-
     clean_clusters.sort(key=lambda c: (-len(c.clean_sibling_modules), c.package_prefix))
     taint_reports.sort(key=lambda r: (-len(r.tainted_sources), r.from_label, r.to_label))
-    return tuple(clean_clusters), tuple(taint_reports)
+    return (tuple(clean_clusters), tuple(taint_reports))

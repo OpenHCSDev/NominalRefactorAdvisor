@@ -68,12 +68,10 @@ class SourceInsertionBoundary(AttributedStrEnum):
         if self is SourceInsertionBoundary.PRESERVE:
             return (*preceding_lines, *inserted_lines)
         preceding_content = _without_trailing_blank_lines(preceding_lines)
-        inserted_content = _without_leading_blank_lines(inserted_lines)
+        inserted_content = inserted_lines[next((index for index, line in enumerate(inserted_lines) if line.strip()), len(inserted_lines)):]
         return (*preceding_content, *inserted_content) if not preceding_content or not inserted_content else (*preceding_content, *('\n' for _ in range(self.required_blank_line_count)), *inserted_content)
 
 
-def _without_leading_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
-    return lines[next((index for index, line in enumerate(lines) if line.strip()), len(lines)):]
 
 
 def _without_trailing_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:

@@ -64,9 +64,7 @@ class RedundantTypeCheckDetector(
             return []
         projections = CompactModuleClassHeader.from_modules(tuple(modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        class_resolver = CompactClassReferenceResolver.from_index(projections, class_index)
-        modules_by_name = {module.module_name: module for module in modules}
-        resolver = DeclaredAttributeContractResolver(class_index, class_resolver, _LazyTypeCheckModules(target_checks, modules_by_name))
+        resolver = DeclaredAttributeContractResolver(class_index, CompactClassReferenceResolver.from_index(projections, class_index), _LazyTypeCheckModules(target_checks, {module.module_name: module for module in modules}))
         findings: list[RefactorFinding] = []
         for module in target_modules:
             for check in target_checks[module.module_name].checks:

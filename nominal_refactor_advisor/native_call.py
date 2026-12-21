@@ -837,12 +837,7 @@ class NativeDataclassDefinitionApplicationABC(
     def require_processor_at_application(self) -> None:
         environment = self.application.environment
         namespace = environment.initial.namespace_for_storage(vars(dataclasses))
-        value = NamespaceMemberInventory(
-            environment.kernel,
-            namespace,
-            self.application.application_prefix,
-        ).require_member(self.processor_declaration.declaration.__name__)
-        value.require_native_identity(self.processor_declaration)
+        NamespaceMemberInventory(environment.kernel, namespace, self.application.application_prefix).require_member(self.processor_declaration.declaration.__name__).require_native_identity(self.processor_declaration)
 
     def require_factory_activation(self) -> None:
         """Require any earlier factory call before using its captured options."""
@@ -897,34 +892,19 @@ class NativeDataclassFactoryCall(NativeTypeCapture, NativeCallAuthority):
 
     def require_closed(self) -> None:
         with ScanCache.scope():
-            binding = self.bound_arguments
             declaration = self.python_definition
             if not isinstance(declaration, ast.FunctionDef):
-                raise ValueError(
-                    "Native factory requires a synchronous function declaration"
-                )
-            # The native protocol distinguishes its first positional input by None.
-            # Its spelling, default, and remaining options belong to the declaration.
+                raise ValueError('Native factory requires a synchronous function declaration')
             parameter = FunctionParameterSource.from_arguments(declaration.args)[0]
-            argument = binding.argument_for(parameter.argument.arg)
+            argument = self.bound_arguments.argument_for(parameter.argument.arg)
             if argument is None:
-                defaults = tuple(
-                    default
-                    for default in self.python_defaults
-                    if default.parameter_name == parameter.argument.arg
-                )
+                defaults = tuple((default for default in self.python_defaults if default.parameter_name == parameter.argument.arg))
                 if len(defaults) != 1:
-                    raise ValueError(
-                        "Native dataclass factory default remains unproved"
-                    )
+                    raise ValueError('Native dataclass factory default remains unproved')
                 defaults[0].require_constant_contents(None)
             else:
-                self.environment.kernel._read_use(
-                    argument.values[0], self.context, frozenset()
-                ).require_constant_contents(None)
-            NativeReturnedClosureFactorySource(
-                self.python_source
-            ).require_returned_closure(parameter.argument.arg)
+                self.environment.kernel._read_use(argument.values[0], self.context, frozenset()).require_constant_contents(None)
+            NativeReturnedClosureFactorySource(self.python_source).require_returned_closure(parameter.argument.arg)
 
 
 @dataclass(frozen=True, eq=False)
@@ -1113,23 +1093,15 @@ class CopiedNativeNamespace(
     names = AliasProperty[frozenset[NativeDictionaryKey]]("initial_names")
 
     @classmethod
-    def from_call(
-        cls,
-        environment: NativeReferenceEnvironment,
-        operation: SourceFlowOperation,
-    ) -> CopiedNativeNamespace:
+    def from_call(cls, environment: NativeReferenceEnvironment, operation: SourceFlowOperation) -> CopiedNativeNamespace:
         """Require the canonical result of an independently admitted native copy."""
-        context = environment.context_for_owner(operation.owner)
-        authority = environment.call_authority(context, operation.event)
-        if (
-            not isinstance(authority, NativeDictCopyCall)
-            or authority.operation is not operation
-        ):
-            raise ValueError("Selected call is not an admitted native dictionary copy")
+        authority = environment.call_authority(environment.context_for_owner(operation.owner), operation.event)
+        if not isinstance(authority, NativeDictCopyCall) or authority.operation is not operation:
+            raise ValueError('Selected call is not an admitted native dictionary copy')
         authority.require_closed()
         result = environment.capture_value(operation.node)
         if not isinstance(result, cls):
-            raise ValueError("Selected call has no canonical copied namespace")
+            raise ValueError('Selected call has no canonical copied namespace')
         result.require_closed()
         return result
 

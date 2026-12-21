@@ -59,11 +59,9 @@ _SOLO_POSONLY_SLASH_RE = re.compile(r"[ \t\r\n]*/[ \t]*(?:,[ \t]*)?\n?")
 
 
 def _camel_to_snake(name: str) -> str:
-    leading = "_" if name.startswith("_") else ""
-    stripped = name.lstrip("_")
-    step1 = _CAMEL_BOUNDARY_1.sub(r"\1_\2", stripped)
-    snake = _CAMEL_BOUNDARY_2.sub(r"\1_\2", step1).lower()
-    return f"{leading}{snake}" if leading else snake
+    leading = '_' if name.startswith('_') else ''
+    snake = _CAMEL_BOUNDARY_2.sub('\\1_\\2', _CAMEL_BOUNDARY_1.sub('\\1_\\2', name.lstrip('_'))).lower()
+    return f'{leading}{snake}' if leading else snake
 
 
 def _prefixed_member_name(prefix: str, member_name: str) -> str:
@@ -313,10 +311,9 @@ class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor)
         super().visit(node)
 
     def _visit_nested_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if self._receiver:
-            if self._receiver in {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *((node.args.vararg,) if node.args.vararg else ()), *((node.args.kwarg,) if node.args.kwarg else ()))}:
-                self.refusal = f'nested function `{node.name}` rebinds `{self._receiver}`'
-                return
+        if self._receiver and self._receiver in {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *((node.args.vararg,) if node.args.vararg else ()), *((node.args.kwarg,) if node.args.kwarg else ()))}:
+            self.refusal = f'nested function `{node.name}` rebinds `{self._receiver}`'
+            return
         self._nested_depth += 1
         self.generic_visit(node)
         self._nested_depth -= 1
@@ -431,39 +428,19 @@ class _ConstantRhsRewriteProbe(ast.NodeVisitor):
             self.span_edits.append(_TextSpanEdit.for_node(node, self._name_map[node.id]))
 
 
-def _visit_method_parts(
-    probe: _MethodBodySafetyAndRewriteProbe,
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    strip_lines: frozenset[int],
-    *,
-    class_name: str,
-    own_member_names: frozenset[str],
-    name_map: Mapping[str, str],
-) -> None:
+def _visit_method_parts(probe: _MethodBodySafetyAndRewriteProbe, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, strip_lines: frozenset[int], *, class_name: str, own_member_names: frozenset[str], name_map: Mapping[str, str]) -> None:
     """Visit non-stripped decorators, defaults (class scope), annotations, and body."""
     for dec in fn_node.decorator_list:
         if dec.lineno not in strip_lines:
             probe.visit(dec)
-    all_args = (
-        *fn_node.args.posonlyargs,
-        *fn_node.args.args,
-        *fn_node.args.kwonlyargs,
-        *((fn_node.args.vararg,) if fn_node.args.vararg else ()),
-        *((fn_node.args.kwarg,) if fn_node.args.kwarg else ()),
-    )
-    for arg in all_args:
+    for arg in (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs, *((fn_node.args.vararg,) if fn_node.args.vararg else ()), *((fn_node.args.kwarg,) if fn_node.args.kwarg else ())):
         ann = arg.annotation
         if ann:
             probe.visit(ann)
     ret = fn_node.returns
     if ret:
         probe.visit(ret)
-    # Method defaults evaluate in class-body scope (so bare own-member names resolve to the class).
-    rhs_probe = _ConstantRhsRewriteProbe(
-        class_name=class_name,
-        own_member_names=own_member_names,
-        name_map=name_map,
-    )
+    rhs_probe = _ConstantRhsRewriteProbe(class_name=class_name, own_member_names=own_member_names, name_map=name_map)
     for default in fn_node.args.defaults:
         rhs_probe.visit(default)
     for kw_def in fn_node.args.kw_defaults:
@@ -697,17 +674,9 @@ class _MethodLocalNamesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.names: set[str] = set()
 
     def _collect_args(self, args: ast.arguments, *, skip_receiver: bool) -> None:
-        all_args = (
-            *args.posonlyargs,
-            *args.args,
-            *args.kwonlyargs,
-            *((args.vararg,) if args.vararg else ()),
-            *((args.kwarg,) if args.kwarg else ()),
-        )
-        for idx, arg in enumerate(all_args):
-            if skip_receiver and idx == 0:
-                if arg.arg == self._receiver:
-                    continue
+        for idx, arg in enumerate((*args.posonlyargs, *args.args, *args.kwonlyargs, *((args.vararg,) if args.vararg else ()), *((args.kwarg,) if args.kwarg else ()))):
+            if skip_receiver and idx == 0 and (arg.arg == self._receiver):
+                continue
             self.names.add(arg.arg)
 
     def collect_method(self, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -766,8 +735,7 @@ def _char_offset(offsets: Sequence[int], lineno: int, col: int) -> int:
 def _receiver_removal_span(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, line_offsets: Sequence[int], member_start_offset: int, raw_member_text: str) -> tuple[int, int]:
     """Return `(rel_start, rel_end)` to delete leading `self`/`cls` (and solo `, /`) in `raw_member_text`."""
     posonly = fn_node.args.posonlyargs
-    pos = (*posonly, *fn_node.args.args)
-    first_arg = pos[0]
+    first_arg = (*posonly, *fn_node.args.args)[0]
     end_lineno = first_arg.end_lineno
     end_col = first_arg.end_col_offset
     if end_lineno is None or end_col is None:
@@ -780,10 +748,9 @@ def _receiver_removal_span(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, line
     if comma_match is not None:
         cursor = comma_match.end()
         line_before_start = raw_member_text.rfind('\n', 0, rel_start)
-        if line_before_start != -1 and (not raw_member_text[line_before_start + 1:rel_start].strip()):
-            if raw_member_text.startswith('\n', cursor):
-                rel_start = line_before_start + 1
-                cursor += 1
+        if line_before_start != -1 and (not raw_member_text[line_before_start + 1:rel_start].strip()) and raw_member_text.startswith('\n', cursor):
+            rel_start = line_before_start + 1
+            cursor += 1
     if len(posonly) == 1:
         slash_match = _SOLO_POSONLY_SLASH_RE.match(raw_member_text, cursor)
         if slash_match is not None:
@@ -876,8 +843,7 @@ def _rewrite_import_from_replacing_class(imp_from: ast.ImportFrom, *, class_name
     for alias in imp_from.names:
         if alias.name == class_name:
             continue
-        rendered = f'{alias.name} as {alias.asname}' if alias.asname else alias.name
-        remaining_aliases.append(rendered)
+        remaining_aliases.append(f'{alias.name} as {alias.asname}' if alias.asname else alias.name)
         existing_local.add(alias.asname or alias.name)
     for name in sorted(dict.fromkeys(replacement_names)):
         if name not in existing_local:
@@ -927,34 +893,21 @@ def _module_uses_name_outside_lines(
 ModuleNamespaceBindings = declare_record('ModuleNamespaceBindings', [('local_names', 'frozenset[str]'), ('module_aliases', 'frozenset[str]'), ('matching_imports', 'tuple[ast.ImportFrom, ...]'), ('refusal', 'str', '')], slots=True)
 
 
-def collect_module_namespace_class_bindings(
-    tree: ast.Module,
-    *,
-    module_name: str,
-    file_path: str,
-    source_module: str,
-    class_name: str,
-) -> ModuleNamespaceBindings:
+def collect_module_namespace_class_bindings(tree: ast.Module, *, module_name: str, file_path: str, source_module: str, class_name: str) -> ModuleNamespaceBindings:
     """Inspect how `tree` imports `class_name` from `source_module` (shared by codemod and leverage)."""
     bindings = _bindings_for_parsed_module(tree, module_name, file_path)
     bindings.collect_module(tree)
-    top_ids = frozenset(id(imp) for imp in bindings.import_nodes)
+    top_ids = frozenset((id(imp) for imp in bindings.import_nodes))
     local_names: set[str] = set()
     mod_aliases: set[str] = set()
     matching_imports: list[ast.ImportFrom] = []
-
     for imp in bindings.import_nodes:
         imp_from = _CollapseAstProbe().as_import_from(imp)
         if imp_from is not None:
             if _import_from_matches_module(bindings, imp_from, source_module):
                 for alias in imp_from.names:
-                    if alias.name.startswith("*"):
-                        return ModuleNamespaceBindings(
-                            frozenset(),
-                            frozenset(),
-                            (),
-                            f"wildcard import from `{source_module}` in `{file_path}`",
-                        )
+                    if alias.name.startswith('*'):
+                        return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'wildcard import from `{source_module}` in `{file_path}`')
                     if alias.name == class_name:
                         local_names.add(alias.asname or alias.name)
                         matching_imports.append(imp_from)
@@ -962,53 +915,27 @@ def collect_module_namespace_class_bindings(
         imp_plain = _NamespaceAstProbe().as_import(imp)
         if imp_plain is not None:
             for alias in imp_plain.names:
-                if alias.name == source_module or alias.name.endswith(f".{source_module}"):
+                if alias.name == source_module or alias.name.endswith(f'.{source_module}'):
                     if alias.asname:
                         mod_aliases.add(alias.asname)
-                    elif "." not in alias.name:
+                    elif '.' not in alias.name:
                         mod_aliases.add(alias.name)
                     else:
-                        return ModuleNamespaceBindings(
-                            frozenset(),
-                            frozenset(),
-                            (),
-                            f"dotted module import `import {alias.name}` in `{file_path}` "
-                            f"cannot be safely rewritten for `{class_name}`",
-                        )
-
-    # Reject local (non-top-level) `from <source_module> import <class_name>` inside functions/classes
+                        return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'dotted module import `import {alias.name}` in `{file_path}` cannot be safely rewritten for `{class_name}`')
     for node in ast.walk(tree):
         imp_from = _CollapseAstProbe().as_import_from(node)
         if imp_from is None or id(imp_from) in top_ids:
             continue
-        if _import_from_matches_module(bindings, imp_from, source_module):
-            if any(alias.name == class_name or alias.name.startswith("*") for alias in imp_from.names):
-                return ModuleNamespaceBindings(
-                    frozenset(),
-                    frozenset(),
-                    (),
-                    f"local import of `{class_name}` from `{source_module}` at `{file_path}:{imp_from.lineno}`",
-                )
-
-    # Reject caller modules that publicly re-export `class_name` via `__all__`
+        if _import_from_matches_module(bindings, imp_from, source_module) and any((alias.name == class_name or alias.name.startswith('*') for alias in imp_from.names)):
+            return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'local import of `{class_name}` from `{source_module}` at `{file_path}:{imp_from.lineno}`')
     if local_names:
         caller_all = _AllExportFinder()
         for top_stmt in tree.body:
             caller_all.visit(top_stmt)
         reexported = sorted(local_names & frozenset(caller_all.all_names))
         if reexported:
-            return ModuleNamespaceBindings(
-                frozenset(),
-                frozenset(),
-                (),
-                f"caller `{file_path}` re-exports `{reexported[0]}` in `__all__`",
-            )
-
-    return ModuleNamespaceBindings(
-        frozenset(local_names),
-        frozenset(mod_aliases),
-        tuple(matching_imports),
-    )
+            return ModuleNamespaceBindings(frozenset(), frozenset(), (), f'caller `{file_path}` re-exports `{reexported[0]}` in `__all__`')
+    return ModuleNamespaceBindings(frozenset(local_names), frozenset(mod_aliases), tuple(matching_imports))
 
 
 # ---------------------------------------------------------------------------
@@ -1053,17 +980,15 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
                 referencing_modules.append((mod, frozenset({qualname}), frozenset(), ()))
                 continue
             src = mod.source
-            if qualname not in src and source_leaf not in src:
-                if 'import *' not in src:
-                    continue
+            if qualname not in src and source_leaf not in src and ('import *' not in src):
+                continue
             mod_bindings = collect_module_namespace_class_bindings(mod.module, module_name=mod.module_name, file_path=mod.file_path, source_module=source_module, class_name=qualname)
             if mod_bindings.refusal:
                 raise NeedsInput(f'{mod_bindings.refusal}.', NeededInput.PROOF)
             if mod_bindings.local_names or mod_bindings.module_aliases:
                 referencing_modules.append((mod, mod_bindings.local_names, mod_bindings.module_aliases, mod_bindings.matching_imports))
         blocked_names: set[str] = set(_BUILTIN_NAMES)
-        source_inventory = _module_name_inventory_collector(parsed_source.module, frozenset({id(cls_node)}))
-        blocked_names.update(source_inventory - {qualname})
+        blocked_names.update(_module_name_inventory_collector(parsed_source.module, frozenset({id(cls_node)})) - {qualname})
         for member in inspection.members:
             func_node = member.func_node
             if func_node is not None:
@@ -1073,15 +998,13 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         identity_map = {name: name for name in own_names}
         caller_used_members: dict[str, set[str]] = {}
         for mod, local_set, mod_alias_set, _imps in referencing_modules:
-            excluded = frozenset({id(cls_node)}) if mod.file_path == source_path else frozenset()
-            probe = _NamespaceExternalRefCollector(local_class_names=local_set, module_aliases=mod_alias_set, class_name=qualname, own_member_names=own_names, name_map=identity_map, excluded_node_ids=excluded, source=mod.source)
+            probe = _NamespaceExternalRefCollector(local_class_names=local_set, module_aliases=mod_alias_set, class_name=qualname, own_member_names=own_names, name_map=identity_map, excluded_node_ids=frozenset({id(cls_node)}) if mod.file_path == source_path else frozenset(), source=mod.source)
             probe.visit(mod.module)
             if probe.unsafe_reason:
                 raise NeedsInput(f'cannot collapse `{qualname}`: `{mod.file_path}` {probe.unsafe_reason}.', NeededInput.PROOF)
             caller_used_members[mod.file_path] = probe.used_via_local
             if mod.file_path != source_path and probe.used_via_local:
-                inv = _module_name_inventory_collector(mod.module, frozenset())
-                blocked_names.update(inv - local_set)
+                blocked_names.update(_module_name_inventory_collector(mod.module, frozenset()) - local_set)
         auto_prefix = (self.prefix or _camel_to_snake(qualname)).strip('_')
         name_map: dict[str, str] = {}
         assigned_targets: set[str] = set()
@@ -1117,7 +1040,6 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         all_node = all_finder._all_node
         if all_node is not None and qualname in all_finder.all_names:
             all_start = all_node.lineno
-            all_end = all_node.end_lineno or all_start
             current_exports: list[str] = []
             for item in all_finder.all_names:
                 if item == qualname:
@@ -1128,14 +1050,9 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
             if not dedup_exports:
                 replacement: tuple[str, ...] = ()
             else:
-                items = ', '.join((repr(item) for item in dedup_exports))
-                line = f'__all__ = [{items}]\n'
-                if len(line) <= 98:
-                    replacement = (line,)
-                else:
-                    body = ''.join((f'    {item!r},\n' for item in dedup_exports))
-                    replacement = (f'__all__ = [\n{body}]\n',)
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=all_start, end_line=all_end, replacement_lines=replacement, rationale=rationale))
+                line = f"__all__ = [{', '.join((repr(item) for item in dedup_exports))}]\n"
+                replacement = (line,) if len(line) <= 98 else (f"__all__ = [\n{''.join((f'    {item!r},\n' for item in dedup_exports))}]\n",)
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=all_start, end_line=all_node.end_lineno or all_start, replacement_lines=replacement, rationale=rationale))
         source_bindings = _bindings_for_parsed_module(parsed_source, source_module, source_path)
         source_bindings.collect_module(parsed_source.module)
         prune_candidates: list[str] = []
@@ -1173,27 +1090,9 @@ class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-def namespace_class_refs_are_safe(
-    tree: ast.Module,
-    source: str,
-    *,
-    class_name: str,
-    local_names: frozenset[str],
-    module_aliases: frozenset[str],
-    own_member_names: frozenset[str],
-    excluded_node_ids: frozenset[int] = frozenset(),
-) -> bool:
+def namespace_class_refs_are_safe(tree: ast.Module, source: str, *, class_name: str, local_names: frozenset[str], module_aliases: frozenset[str], own_member_names: frozenset[str], excluded_node_ids: frozenset[int]=frozenset()) -> bool:
     """Fast pure-AST preflight check for `leverage --emit-chain`: every reference is `Cls.<m>` or `Cls().<m>`."""
-    identity_map = {name: name for name in own_member_names}
-    probe = _NamespaceExternalRefCollector(
-        local_class_names=local_names,
-        module_aliases=module_aliases,
-        class_name=class_name,
-        own_member_names=own_member_names,
-        name_map=identity_map,
-        excluded_node_ids=excluded_node_ids,
-        source=source,
-    )
+    probe = _NamespaceExternalRefCollector(local_class_names=local_names, module_aliases=module_aliases, class_name=class_name, own_member_names=own_member_names, name_map={name: name for name in own_member_names}, excluded_node_ids=excluded_node_ids, source=source)
     probe.visit(tree)
     return not probe.unsafe_reason
 

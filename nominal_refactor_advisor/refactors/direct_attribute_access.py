@@ -340,8 +340,6 @@ def name_is_shadowed_in_scope(module_node: ast.Module, enclosing_func: ast.Funct
     return False
 
 
-def _format_direct_attribute(receiver_node: ast.expr, receiver_source: str, attr_name: str) -> str:
-    return f'{receiver_source}.{attr_name}' if isinstance(receiver_node, ATOM_EXPRESSION_NODES) else f'({receiver_source}).{attr_name}'
 
 
 @dataclass(frozen=True)
@@ -441,17 +439,11 @@ def _match_attribute_call(node: ast.Call, receiver_source: str) -> _ResolvedAttr
     return None
 
 
-def _collect_attribute_calls(
-    scope_nodes: Iterable[ast.AST],
-    receiver_source: str,
-    site_lines: frozenset[int],
-) -> tuple[_ResolvedAttributeCall, ...]:
+def _collect_attribute_calls(scope_nodes: Iterable[ast.AST], receiver_source: str, site_lines: frozenset[int]) -> tuple[_ResolvedAttributeCall, ...]:
     matched: list[_ResolvedAttributeCall] = []
     seen_ids: set[int] = set()
     for node in scope_nodes:
-        if not isinstance(node, ast.Call):
-            continue
-        if id(node) in seen_ids or node.lineno not in site_lines:
+        if not isinstance(node, ast.Call) or id(node) in seen_ids or node.lineno not in site_lines:
             continue
         resolved = _match_attribute_call(node, receiver_source)
         if resolved is None:
@@ -508,7 +500,7 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
             recv_segment = geometry.segment_for_node(call.receiver_node)
             if call_offsets is None or recv_segment is None:
                 raise NeedsInput(f'could not locate source span for `getattr` at line {call.call_node.lineno}', NeededInput.PROOF)
-            replacement_expr = _format_direct_attribute(call.receiver_node, recv_segment, call.attr_name)
+            replacement_expr = f'{recv_segment}.{call.attr_name}' if isinstance(call.receiver_node, ATOM_EXPRESSION_NODES) else f'({recv_segment}).{call.attr_name}'
             offset_replacements.append((call_offsets[0], call_offsets[1], replacement_expr))
             attributes.append(call.attr_name)
         offset_replacements.sort(key=lambda item: (item[0], item[1]))

@@ -165,12 +165,10 @@ class Scope:
     @classmethod
     def of_module(cls, module: ast.Module) -> Iterator[Scope]:
         """The module's own scope and every definition's, each once."""
-
         yield cls(module.body)
         pending: list[list[ast.stmt]] = [module.body]
         while pending:
-            block = pending.pop()
-            for stmt in block:
+            for stmt in pending.pop():
                 if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     yield cls(stmt.body)
                     pending.append(stmt.body)
@@ -847,8 +845,7 @@ def _repository_test_paths(root: Path, pyproject: Path | None) -> tuple[Path, ..
 
 @ScanCache.cached
 def _cached_sibling_test_name_uses(root: Path, path: Path) -> frozenset[NameUse]:
-    policy = PythonSourcePathPolicy(include_tests=True)
-    parsed = PythonModuleRootParser.for_root(root, source_policy=policy).parsed_source_paths((path,))
+    parsed = PythonModuleRootParser.for_root(root, source_policy=PythonSourcePathPolicy(include_tests=True)).parsed_source_paths((path,))
     return frozenset() if not parsed else NameUse.in_module(parsed[0])
 
 
@@ -1100,17 +1097,8 @@ class EmptySubclassIndex:
     bases_by_symbol: Mapping[str, str]
 
     @classmethod
-    def from_projection_groups(
-        cls,
-        projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]],
-        *,
-        class_index: CompactClassFamilyIndex | None = None,
-    ) -> EmptySubclassIndex:
-        class_index = (
-            CompactClassFamilyIndex.from_projection_groups(projections_by_family)
-            if class_index is None
-            else class_index
-        )
+    def from_projection_groups(cls, projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]], *, class_index: CompactClassFamilyIndex | None=None) -> EmptySubclassIndex:
+        class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family) if class_index is None else class_index
         modules = EmptySubclassSiteFamily.modules_in(projections_by_family)
         if ScanCache.active() is not None:
             slot = _base_empty_subclass_slot()
@@ -1133,13 +1121,9 @@ class EmptySubclassIndex:
                         changed_mods.append(mod)
                     elif old_mod.uses != mod.uses:
                         changed_mods.append(mod)
-                removed_paths = (
-                    frozenset()
-                    if len(cur_paths) == len(base_by_path) and not added_paths
-                    else frozenset(p for p in base_by_path if p not in cur_paths)
-                )
+                removed_paths = frozenset() if len(cur_paths) == len(base_by_path) and (not added_paths) else frozenset((p for p in base_by_path if p not in cur_paths))
                 if len(changed_mods) + len(removed_paths) <= 64:
-                    if not changed_mods and not removed_paths:
+                    if not changed_mods and (not removed_paths):
                         prod_kinds: dict[str, frozenset[NameUseKind]] = base.kinds_by_name
                     else:
                         delta_counts: dict[tuple[str, NameUseKind], int] = defaultdict(int)
@@ -1150,11 +1134,7 @@ class EmptySubclassIndex:
                                 affected_names.add(pair[0])
                         for mod in changed_mods:
                             old_mod = base_by_path.get(mod.file_path)
-                            old_pairs = (
-                                {(u.name, u.kind) for u in old_mod.uses}
-                                if old_mod is not None
-                                else set()
-                            )
+                            old_pairs = {(u.name, u.kind) for u in old_mod.uses} if old_mod is not None else set()
                             new_pairs = {(u.name, u.kind) for u in mod.uses}
                             for pair in old_pairs - new_pairs:
                                 delta_counts[pair] -= 1
@@ -1166,13 +1146,7 @@ class EmptySubclassIndex:
                             prod_kinds = dict(base.kinds_by_name)
                             base_counts = base.pair_counts
                             for name in affected_names:
-                                live = frozenset(
-                                    kind
-                                    for kind in NameUseKind
-                                    if base_counts.get((name, kind), 0)
-                                    + delta_counts.get((name, kind), 0)
-                                    > 0
-                                )
+                                live = frozenset((kind for kind in NameUseKind if base_counts.get((name, kind), 0) + delta_counts.get((name, kind), 0) > 0))
                                 if live:
                                     prod_kinds[name] = live
                                 else:
@@ -1180,52 +1154,17 @@ class EmptySubclassIndex:
                         else:
                             prod_kinds = base.kinds_by_name
                     production_index = cls(class_index, prod_kinds, {})
-                    candidates = [
-                        site
-                        for module in modules
-                        for site in module.sites
-                        if any(
-                            production_index.undistinguished_base(
-                                site.detail[0], site.group
-                            )
-                        )
-                    ]
+                    candidates = [site for module in modules for site in module.sites if any(production_index.undistinguished_base(site.detail[0], site.group))]
                     if not candidates:
                         return production_index
-                    watched = frozenset(
-                        name
-                        for site in candidates
-                        for name in (
-                            site.group,
-                            *cls.ancestor_names(
-                                (
-                                    site.detail[0],
-                                    *class_index.ancestor_symbols(site.detail[0]),
-                                )
-                            ),
-                        )
-                    )
+                    watched = frozenset((name for site in candidates for name in (site.group, *cls.ancestor_names((site.detail[0], *class_index.ancestor_symbols(site.detail[0]))))))
                     test_filter = MentioningSiblingTests.for_names(watched)
-                    if not added_paths and not removed_paths:
+                    if not added_paths and (not removed_paths):
                         test_paths_by_repo = base.test_paths_by_repo
                     else:
-                        held = frozenset(
-                            Path(module.file_path).resolve() for module in modules
-                        )
-                        repositories_set = SiblingTestModules.repositories(
-                            (module.import_root, module.file_path) for module in modules
-                        )
-                        test_paths_by_repo = tuple(
-                            (
-                                root,
-                                tuple(
-                                    path
-                                    for path in _repository_test_paths(root, pyproject)
-                                    if path.resolve() not in held
-                                ),
-                            )
-                            for root, pyproject in sorted(repositories_set)
-                        )
+                        held = frozenset((Path(module.file_path).resolve() for module in modules))
+                        repositories_set = SiblingTestModules.repositories(((module.import_root, module.file_path) for module in modules))
+                        test_paths_by_repo = tuple(((root, tuple((path for path in _repository_test_paths(root, pyproject) if path.resolve() not in held))) for root, pyproject in sorted(repositories_set)))
                     extra_kinds: dict[str, set[NameUseKind]] = defaultdict(set)
                     for root, test_paths in test_paths_by_repo:
                         for path in test_paths:
@@ -1240,71 +1179,32 @@ class EmptySubclassIndex:
                     else:
                         merged_kinds = prod_kinds
                     index = cls(class_index, merged_kinds, {})
-                    return replace(
-                        index,
-                        bases_by_symbol={
-                            site.detail[0]: base_sym
-                            for site in candidates
-                            for base_sym in index.undistinguished_base(
-                                site.detail[0], site.group
-                            )
-                        },
-                    )
+                    return replace(index, bases_by_symbol={site.detail[0]: base_sym for site in candidates for base_sym in index.undistinguished_base(site.detail[0], site.group)})
         kinds: dict[str, set[NameUseKind]] = defaultdict(set)
         for module in modules:
             for use in module.uses:
                 kinds[use.name].add(use.kind)
-        production_index = cls(
-            class_index, {name: frozenset(found) for name, found in kinds.items()}, {}
-        )
-        candidates = [
-            site
-            for module in modules
-            for site in module.sites
-            if any(production_index.undistinguished_base(site.detail[0], site.group))
-        ]
+        production_index = cls(class_index, {name: frozenset(found) for name, found in kinds.items()}, {})
+        candidates = [site for module in modules for site in module.sites if any(production_index.undistinguished_base(site.detail[0], site.group))]
         if not candidates:
             return production_index
-        watched = frozenset(
-            name
-            for site in candidates
-            for name in (
-                site.group,
-                *cls.ancestor_names(
-                    (site.detail[0], *class_index.ancestor_symbols(site.detail[0]))
-                ),
-            )
-        )
+        watched = frozenset((name for site in candidates for name in (site.group, *cls.ancestor_names((site.detail[0], *class_index.ancestor_symbols(site.detail[0]))))))
         if ScanCache.active() is not None:
             test_filter = MentioningSiblingTests.for_names(watched)
-            held = frozenset(Path(module.file_path).resolve() for module in modules)
-            repositories = SiblingTestModules.repositories(
-                (module.import_root, module.file_path) for module in modules
-            )
-            for root, pyproject in sorted(repositories):
+            held = frozenset((Path(module.file_path).resolve() for module in modules))
+            for root, pyproject in sorted(SiblingTestModules.repositories(((module.import_root, module.file_path) for module in modules))):
                 for path in _repository_test_paths(root, pyproject):
                     if path.resolve() not in held and test_filter.matches(path):
                         for use in _cached_sibling_test_name_uses(root, path):
                             if use.name in watched:
                                 kinds[use.name].add(use.kind)
         else:
-            for test_module in SiblingTestModules.under(
-                ((module.import_root, module.file_path) for module in modules),
-                frozenset(Path(module.file_path).resolve() for module in modules),
-                test_filter=MentioningSiblingTests.for_names(watched),
-            ).modules:
+            for test_module in SiblingTestModules.under(((module.import_root, module.file_path) for module in modules), frozenset((Path(module.file_path).resolve() for module in modules)), test_filter=MentioningSiblingTests.for_names(watched)).modules:
                 for use in NameUse.in_module(test_module):
                     if use.name in watched:
                         kinds[use.name].add(use.kind)
         index = cls(class_index, {name: frozenset(found) for name, found in kinds.items()}, {})
-        return replace(
-            index,
-            bases_by_symbol={
-                site.detail[0]: base
-                for site in candidates
-                for base in index.undistinguished_base(site.detail[0], site.group)
-            },
-        )
+        return replace(index, bases_by_symbol={site.detail[0]: base for site in candidates for base in index.undistinguished_base(site.detail[0], site.group)})
 
     def undistinguished_base(self, symbol: str, name: str) -> Iterator[str]:
         """The base symbol, when `symbol` differs from it only by name."""
@@ -1813,8 +1713,7 @@ class EnumMemberIndex:
         if not candidates:
             return cls(class_index, {})
         watched = frozenset((site.group for site in candidates))
-        tests = SiblingTestModules.under(((module.import_root, module.file_path) for module in modules), frozenset((Path(module.file_path).resolve() for module in modules)), test_filter=MentioningSiblingTests.for_names(watched))
-        for test in tests.modules:
+        for test in SiblingTestModules.under(((module.import_root, module.file_path) for module in modules), frozenset((Path(module.file_path).resolve() for module in modules)), test_filter=MentioningSiblingTests.for_names(watched)).modules:
             test_member_uses, test_class_uses, _groups = enum_uses(test, watched.__contains__)
             for use in test_member_uses:
                 member_uses[use.owner].append(use)

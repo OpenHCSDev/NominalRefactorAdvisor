@@ -55,28 +55,13 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
     def candidates(self) -> tuple[ast.Call, ...]:
         """Direct field declaration calls, including generated-column initializers.
 
-        Nested executable scopes are deliberately outside this binding proof.
-        """
-        module = self.snapshot.parsed_module_for_source_path(self.owner.file_path)
-        syntax = module.syntax_index
+            Nested executable scopes are deliberately outside this binding proof.
+            """
+        syntax = self.snapshot.parsed_module_for_source_path(self.owner.file_path).syntax_index
         calls = []
         for index, call in syntax.indexed_nodes_of_type(ast.Call):
             ancestors = syntax.ancestor_nodes(index)
-            if self.field not in ancestors:
-                continue
-            if any(
-                isinstance(
-                    ancestor,
-                    (
-                        ast.Lambda,
-                        ast.ListComp,
-                        ast.SetComp,
-                        ast.DictComp,
-                        ast.GeneratorExp,
-                    ),
-                )
-                for ancestor in ancestors
-            ):
+            if self.field not in ancestors or any((isinstance(ancestor, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for ancestor in ancestors)):
                 continue
             calls.append(call)
         return tuple(calls)

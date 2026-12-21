@@ -143,20 +143,12 @@ def _adapter_for_detector(detector_id: str) -> type[LeanFindingAdapter]:
 
 def findings_from_lean_export_payload(payload: JsonObject) -> list[RefactorFinding]:
     """Convert a parsed Lean advisor export into standard advisor findings."""
-
-    schema = _required_string(payload, "schema")
+    schema = _required_string(payload, 'schema')
     if schema != LEAN_EXPORT_SCHEMA:
-        raise LeanExportError(f"Unsupported Lean advisor export schema: {schema!r}")
-    if "findings" not in payload:
+        raise LeanExportError(f'Unsupported Lean advisor export schema: {schema!r}')
+    if 'findings' not in payload:
         raise LeanExportError("Lean export is missing 'findings'")
-    findings = []
-    for row in _object_items(payload["findings"], "findings"):
-        detector_id = _required_string(row, "detector_id")
-        findings.append(_adapter_for_detector(detector_id).build_finding(row))
-    return sorted(
-        findings,
-        key=lambda finding: (finding.pattern_id, finding.title, finding.summary),
-    )
+    return sorted([_adapter_for_detector(_required_string(row, 'detector_id')).build_finding(row) for row in _object_items(payload['findings'], 'findings')], key=lambda finding: (finding.pattern_id, finding.title, finding.summary))
 
 
 def findings_from_lean_export_path(path: Path) -> list[RefactorFinding]:

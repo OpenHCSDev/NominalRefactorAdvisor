@@ -534,19 +534,17 @@ def _derived_spelling(pyproject: Path, entry: object) -> DerivedSpelling:
 
 @cache
 def _first_party_of(pyproject: Path) -> frozenset[str]:
-    declared = tomllib.loads(pyproject.read_text())
-    ruff = declared.get("tool", {}).get("ruff", {})
-    isort = {**ruff.get("isort", {}), **ruff.get("lint", {}).get("isort", {})}
-    names = set(isort.get("known-first-party", ()))
-    for source_dir in ruff.get("src", ["."]):
+    ruff = tomllib.loads(pyproject.read_text()).get('tool', {}).get('ruff', {})
+    names = set({**ruff.get('isort', {}), **ruff.get('lint', {}).get('isort', {})}.get('known-first-party', ()))
+    for source_dir in ruff.get('src', ['.']):
         directory = pyproject.parent / source_dir
         if not directory.is_dir():
             continue
         for entry in directory.iterdir():
-            if entry.name.startswith("."):
+            if entry.name.startswith('.'):
                 continue
             if entry.is_dir() and entry.name.isidentifier():
                 names.add(entry.name)
-            elif entry.suffix == ".py" and entry.stem.isidentifier():
+            elif entry.suffix == '.py' and entry.stem.isidentifier():
                 names.add(entry.stem)
     return frozenset(names)

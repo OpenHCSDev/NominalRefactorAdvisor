@@ -65,8 +65,7 @@ def class_method_groups_shape_projector_project(method_parser: Callable[[ast.Fun
 
 
 def _accumulator_fold_method(method: ast.FunctionDef) -> _AccumulatorFoldMethod | None:
-    body = statements_without_docstring(method.body)
-    fold_shape = _accumulator_fold_shape(body)
+    fold_shape = _accumulator_fold_shape(statements_without_docstring(method.body))
     if fold_shape is None:
         return None
     accumulator_name, accumulator_type_name, loop, step_call, result_call = fold_shape
@@ -146,34 +145,8 @@ def _accumulator_result_call(returned: ast.Return, accumulator_name: str) -> ast
     return None if not (call is not None and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == accumulator_name) and (not call.args) and (not call.keywords)) else call
 
 
-def _accumulator_fold_family_candidates(
-    module: ParsedModule,
-) -> tuple[AccumulatorFoldFamilyCandidate, ...]:
-    candidates: list[AccumulatorFoldFamilyCandidate] = []
-    _projector_shape_key = lambda method: method.shape_key
-    for class_node, ordered in class_method_groups_shape_projector_project(_accumulator_fold_method, _projector_shape_key, module):
-        if len({method.step_method_name for method in ordered}) < 2:
-            continue
-        candidates.append(
-            AccumulatorFoldFamilyCandidate(
-                file_path=module.file_path,
-                class_name=class_node.name,
-                accumulator_type_name=ordered[0].accumulator_type_name,
-                result_method_name=ordered[0].result_method_name,
-                method_names=tuple((method.method_name for method in ordered)),
-                line_numbers=tuple((method.line for method in ordered)),
-                source_parameter_names=tuple(
-                    (method.source_parameter_name for method in ordered)
-                ),
-                step_method_names=tuple(
-                    (method.step_method_name for method in ordered)
-                ),
-            )
-        )
-    return sorted_tuple(
-        candidates,
-        key=lambda item: (item.file_path, item.line_numbers, item.class_name),
-    )
+def _accumulator_fold_family_candidates(module: ParsedModule) -> tuple[AccumulatorFoldFamilyCandidate, ...]:
+    return sorted_tuple([AccumulatorFoldFamilyCandidate(file_path=module.file_path, class_name=class_node.name, accumulator_type_name=ordered[0].accumulator_type_name, result_method_name=ordered[0].result_method_name, method_names=tuple((method.method_name for method in ordered)), line_numbers=tuple((method.line for method in ordered)), source_parameter_names=tuple((method.source_parameter_name for method in ordered)), step_method_names=tuple((method.step_method_name for method in ordered))) for class_node, ordered in class_method_groups_shape_projector_project(_accumulator_fold_method, lambda method: method.shape_key, module) if not len({method.step_method_name for method in ordered}) < 2], key=lambda item: (item.file_path, item.line_numbers, item.class_name))
 
 
 @dataclass(frozen=True)

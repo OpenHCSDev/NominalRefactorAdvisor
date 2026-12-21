@@ -95,19 +95,7 @@ FunctionBindingProjection = declare_record('FunctionBindingProjection', _bases=(
 TypeParameterScope = declare_member('TypeParameterScope', (FunctionBindingProjection,), hides_enclosing_class_namespace=False)
 
 
-@dataclass(frozen=True)
-class ModuleNamespaceScope(LexicalScopeABC):
-    """The actual module source frame; module binding proof stays external."""
-
-    node: ast.Module
-    records_variable_annotations = True
-
-    @cached_property
-    def declarations(self) -> ScopeBindingProjection:
-        return ScopeBindingProjection.from_nodes(self.node.body, node=self.node)
-
-    def local_resolution_for(self, name: str) -> LexicalNameResolution | None:
-        return None
+ModuleNamespaceScope = declare_record('ModuleNamespaceScope', [('node', 'ast.Module')], _bases=(LexicalScopeABC,), namespace={'records_variable_annotations': True, 'declarations': cached_property(lambda self: ScopeBindingProjection.from_nodes(self.node.body, node=self.node)), 'local_resolution_for': lambda self, name: None})
 
 
 @dataclass

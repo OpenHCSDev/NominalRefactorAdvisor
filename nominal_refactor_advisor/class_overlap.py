@@ -282,15 +282,14 @@ class ComposeExisting(ExistingClassOverlapMoveABC):
     @classmethod
     def inherited_checked_symbols(cls, overlap: ClassBodyOverlap, owner: CompactIndexedClass, restating: CompactIndexedClass, co_restating: CompactIndexedClass | None) -> frozenset[str]:
         """Composing an existing owner deletes copies only from the restating
-                class(es); the owner keeps both its own and its inherited declarations.
+                    class(es); the owner keeps both its own and its inherited declarations.
 
-                A composer that declares at least one shared declaration itself deletes
-                its own copies and inherits the rest identically through the owner; only
-                a composer that declares none of the shared names itself has nothing to
-                delete and stays blocked on `INHERITED_DECLARATION`.
-                """
-        checked: list[str] = [composer.symbol for composer in (restating, co_restating) if composer is not None if not any((overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol) for shared in overlap.shared))]
-        return frozenset(checked)
+                    A composer that declares at least one shared declaration itself deletes
+                    its own copies and inherits the rest identically through the owner; only
+                    a composer that declares none of the shared names itself has nothing to
+                    delete and stays blocked on `INHERITED_DECLARATION`.
+                    """
+        return frozenset([composer.symbol for composer in (restating, co_restating) if composer is not None if not any((overlap.first.symbol == composer.symbol and shared.first_owner.symbol == composer.symbol or (overlap.second.symbol == composer.symbol and shared.second_owner.symbol == composer.symbol) for shared in overlap.shared))])
 
     @classmethod
     def field_order_receipts(
@@ -526,9 +525,7 @@ class ClassUseIndex:
                 updated.pop(part, None)
         return updated
 
-    def _candidate_references(
-        self, terminal_name: str
-    ) -> Iterator[tuple[str, str, CompactClassReference]]:
+    def _candidate_references(self, terminal_name: str) -> Iterator[tuple[str, str, CompactClassReference]]:
         extra_names = self.extra_part_names_by_tail.get(terminal_name, ())
         by_part_index = self._projections_by_part
         if not extra_names:
@@ -537,20 +534,15 @@ class ClassUseIndex:
                 if entries:
                     file_path = projection.file_path
                     for scope_name, reference in entries:
-                        yield file_path, scope_name, reference
+                        yield (file_path, scope_name, reference)
             return
         wanted_names = (terminal_name, *extra_names)
-        candidate_projs: dict[int, CompactModuleClassProjection] = {}
-        for name in wanted_names:
-            for projection in by_part_index.get(name, ()):
-                candidate_projs[id(projection)] = projection
+        candidate_projs: dict[int, CompactModuleClassProjection] = {id(projection): projection for name in wanted_names for projection in by_part_index.get(name, ())}
         if not candidate_projs:
             return
         if len(candidate_projs) > 1:
             order_by_id = {id(p): i for i, p in enumerate(self.projections)}
-            ordered_projs = sorted(
-                candidate_projs.values(), key=lambda p: order_by_id[id(p)]
-            )
+            ordered_projs = sorted(candidate_projs.values(), key=lambda p: order_by_id[id(p)])
         else:
             ordered_projs = list(candidate_projs.values())
         for projection in ordered_projs:
@@ -565,26 +557,18 @@ class ClassUseIndex:
             file_path = projection.file_path
             if len(matched) == 1:
                 scope_name, reference = matched[0]
-                yield file_path, scope_name, reference
+                yield (file_path, scope_name, reference)
                 continue
             seen: set[tuple[str, int]] = set()
-            for scope_name, references in (
-                (projection.module_name, projection.class_references),
-                *(
-                    (script.module_name, script.class_references)
-                    for script in projection.script_scopes
-                ),
-            ):
-                matched_ids = {
-                    id(reference) for scope, reference in matched if scope == scope_name
-                }
+            for scope_name, references in ((projection.module_name, projection.class_references), *((script.module_name, script.class_references) for script in projection.script_scopes)):
+                matched_ids = {id(reference) for scope, reference in matched if scope == scope_name}
                 if not matched_ids:
                     continue
                 for reference in references:
                     reference_id = id(reference)
                     if reference_id in matched_ids and (scope_name, reference_id) not in seen:
                         seen.add((scope_name, reference_id))
-                        yield file_path, scope_name, reference
+                        yield (file_path, scope_name, reference)
 
     def resolved(
         self, module_name: str, reference: CompactClassReference
@@ -917,8 +901,7 @@ class ClassOverlapMetrics(FindingMetrics, ScoredByReceipts):
         return (self.owner_symbol, *self.restating_symbols)
 
     def owner_pick_template_defaults(self, authority_evidence: SourceLocation | None) -> tuple[str, str, list[dict[str, object]]]:
-        permitted = [cand for cand in self.owner_candidates if cand.permitted or cand.keyword_cure]
-        ranked_candidates = sorted(permitted or list(self.owner_candidates), key=lambda cand: cand.confidence, reverse=True)
+        ranked_candidates = sorted([cand for cand in self.owner_candidates if cand.permitted or cand.keyword_cure] or list(self.owner_candidates), key=lambda cand: cand.confidence, reverse=True)
         owner = ''
         because = ''
         if ranked_candidates:
@@ -1165,17 +1148,8 @@ class ClassOverlapVerdicts(DeclaredC3):
             self._inheriting_pairs_of(self.bodies.classes_by_symbol),
         )
 
-    def _judged_with_pairs(
-        self,
-        overlaps: Iterable[ClassBodyOverlap],
-        inheriting_pairs: frozenset[tuple[str, str]],
-    ) -> tuple[
-        tuple[ClassOverlapCandidate, ...],
-        tuple[tuple[str, str, bool], ...],
-        dict[tuple[str, str], tuple[bool, tuple[ClassOverlapCandidate, ...]]],
-    ]:
+    def _judged_with_pairs(self, overlaps: Iterable[ClassBodyOverlap], inheriting_pairs: frozenset[tuple[str, str]]) -> tuple[tuple[ClassOverlapCandidate, ...], tuple[tuple[str, str, bool], ...], dict[tuple[str, str], tuple[bool, tuple[ClassOverlapCandidate, ...]]]]:
         """Run ``judged`` while recording each surviving pair and its verdicts."""
-
         candidates: list[ClassOverlapCandidate] = []
         judged_direct: set[tuple[str, str]] = set()
         recorded_pairs: list[tuple[str, str, bool]] = []
@@ -1198,11 +1172,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 continue
             first_own = self.bodies.declarations_of(first)
             second_own = self.bodies.declarations_of(second)
-            if (
-                len(shared_names) < floor_declarations
-                and not (first_own.keys() <= shared_names)
-                and not (second_own.keys() <= shared_names)
-            ):
+            if len(shared_names) < floor_declarations and (not first_own.keys() <= shared_names) and (not second_own.keys() <= shared_names):
                 continue
             first_ancestors = self.class_index.ancestor_symbols(first)
             second_ancestors = self.class_index.ancestor_symbols(second)
@@ -1210,39 +1180,19 @@ class ClassOverlapVerdicts(DeclaredC3):
             for name in shared_names:
                 first_owner = first_resolved[name].owner.symbol
                 second_owner = second_resolved[name].owner.symbol
-                if first_owner == second_owner:
-                    continue
-                if first_owner != first and second_owner != second:
-                    continue
-                if first_owner == first and second_owner == second:
-                    continue
-                if first_owner in second_ancestors or second_owner in first_ancestors:
+                if first_owner == second_owner or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second) or (first_owner in second_ancestors) or (second_owner in first_ancestors):
                     continue
                 has_candidate_inherited = True
                 break
             if not has_candidate_inherited:
                 continue
-            overlap = self.bodies.overlap(first, second).with_inherited(
-                first_resolved,
-                second_resolved,
-                first_ancestors=first_ancestors,
-                second_ancestors=second_ancestors,
-            )
-            if (
-                overlap.inherited
-                and (
-                    overlap.first_is_contained
-                    or overlap.second_is_contained
-                    or len(overlap.shared) >= floor_declarations
-                )
-                and not self._restated_through_an_ancestor(overlap)
-                and (candidate := self.verdict(overlap)) is not None
-            ):
+            overlap = self.bodies.overlap(first, second).with_inherited(first_resolved, second_resolved, first_ancestors=first_ancestors, second_ancestors=second_ancestors)
+            if overlap.inherited and (overlap.first_is_contained or overlap.second_is_contained or len(overlap.shared) >= floor_declarations) and (not self._restated_through_an_ancestor(overlap)) and ((candidate := self.verdict(overlap)) is not None):
                 rungs = candidate.rungs
                 candidates.extend(rungs)
                 recorded_pairs.append((first, second, False))
-                by_pair[(first, second)] = (False, rungs)
-        return tuple(candidates), tuple(recorded_pairs), by_pair
+                by_pair[first, second] = (False, rungs)
+        return (tuple(candidates), tuple(recorded_pairs), by_pair)
 
     def _projected_candidates(
         self,
@@ -1946,41 +1896,20 @@ class ClassOverlapVerdicts(DeclaredC3):
 
         return self.verdict(self.bodies.overlap(first, second), MoveRequest(move=move))
 
-    def requested_extractions_restating(
-        self, anchor: str, names: Iterable[str]
-    ) -> Iterator[ClassOverlapCandidate]:
+    def requested_extractions_restating(self, anchor: str, names: Iterable[str]) -> Iterator[ClassOverlapCandidate]:
         """The extraction of `names` out of `anchor` into a new mixin, judged on
-        `anchor` and each class that declares every one of them itself: the pairs
-        a step extracting those names can be asking about."""
-
-        holders = [
-            frozenset(
-                self.bodies.holders.get(
-                    self.declaration(anchor, name).require_proved(f"`{anchor}.{name}`").identity,
-                    (),
-                )
-            )
-            for name in names
-        ]
-        restaters = frozenset.intersection(*holders) - {anchor} if holders else frozenset()
-        for other in sorted(restaters):
+            `anchor` and each class that declares every one of them itself: the pairs
+            a step extracting those names can be asking about."""
+        holders = [frozenset(self.bodies.holders.get(self.declaration(anchor, name).require_proved(f'`{anchor}.{name}`').identity, ())) for name in names]
+        for other in sorted(frozenset.intersection(*holders) - {anchor} if holders else frozenset()):
             if (verdict := self.verdict(self.bodies.overlap(anchor, other), EXTRACTION)) is not None:
                 yield from verdict.rungs
 
-    def judged(
-        self,
-        overlaps: Iterable[ClassBodyOverlap],
-        inheriting_pairs: frozenset[tuple[str, str]],
-    ) -> tuple[ClassOverlapCandidate, ...]:
+    def judged(self, overlaps: Iterable[ClassBodyOverlap], inheriting_pairs: frozenset[tuple[str, str]]) -> tuple[ClassOverlapCandidate, ...]:
         """The verdicts on these overlaps, then on these inheriting pairs that
-        share nothing of their own."""
-
-        direct_cache: dict[
-            tuple[str, str], tuple[ClassOverlapCandidate, ...] | None
-        ] = self.__dict__.setdefault("_judged_direct_pairs", {})
-        inh_cache: dict[
-            tuple[str, str], tuple[ClassOverlapCandidate, ...]
-        ] = self.__dict__.setdefault("_judged_inheriting_pairs", {})
+            share nothing of their own."""
+        direct_cache: dict[tuple[str, str], tuple[ClassOverlapCandidate, ...] | None] = self.__dict__.setdefault('_judged_direct_pairs', {})
+        inh_cache: dict[tuple[str, str], tuple[ClassOverlapCandidate, ...]] = self.__dict__.setdefault('_judged_inheriting_pairs', {})
         candidates: list[ClassOverlapCandidate] = []
         judged: set[tuple[str, str]] = set()
         for overlap in overlaps:
@@ -2010,11 +1939,7 @@ class ClassOverlapVerdicts(DeclaredC3):
                 continue
             first_own = self.bodies.declarations_of(first)
             second_own = self.bodies.declarations_of(second)
-            if (
-                len(shared_names) < floor_declarations
-                and not (first_own.keys() <= shared_names)
-                and not (second_own.keys() <= shared_names)
-            ):
+            if len(shared_names) < floor_declarations and (not first_own.keys() <= shared_names) and (not second_own.keys() <= shared_names):
                 inh_cache[pair_key] = ()
                 continue
             first_ancestors = self.class_index.ancestor_symbols(first)
@@ -2023,35 +1948,15 @@ class ClassOverlapVerdicts(DeclaredC3):
             for name in shared_names:
                 first_owner = first_resolved[name].owner.symbol
                 second_owner = second_resolved[name].owner.symbol
-                if first_owner == second_owner:
-                    continue
-                if first_owner != first and second_owner != second:
-                    continue
-                if first_owner == first and second_owner == second:
-                    continue
-                if first_owner in second_ancestors or second_owner in first_ancestors:
+                if first_owner == second_owner or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second) or (first_owner in second_ancestors) or (second_owner in first_ancestors):
                     continue
                 has_candidate_inherited = True
                 break
             if not has_candidate_inherited:
                 inh_cache[pair_key] = ()
                 continue
-            overlap = self.bodies.overlap(first, second).with_inherited(
-                first_resolved,
-                second_resolved,
-                first_ancestors=first_ancestors,
-                second_ancestors=second_ancestors,
-            )
-            if (
-                overlap.inherited
-                and (
-                    overlap.first_is_contained
-                    or overlap.second_is_contained
-                    or len(overlap.shared) >= floor_declarations
-                )
-                and not self._restated_through_an_ancestor(overlap)
-                and (candidate := self.verdict(overlap)) is not None
-            ):
+            overlap = self.bodies.overlap(first, second).with_inherited(first_resolved, second_resolved, first_ancestors=first_ancestors, second_ancestors=second_ancestors)
+            if overlap.inherited and (overlap.first_is_contained or overlap.second_is_contained or len(overlap.shared) >= floor_declarations) and (not self._restated_through_an_ancestor(overlap)) and ((candidate := self.verdict(overlap)) is not None):
                 inh_rungs = candidate.rungs
                 inh_cache[pair_key] = inh_rungs
                 candidates.extend(inh_rungs)
@@ -2928,8 +2833,7 @@ class ClassOverlapVerdicts(DeclaredC3):
         if first.class_keyword_names != second.class_keyword_names:
             differences.append(f'class keywords ({first.class_keyword_names!r} vs {second.class_keyword_names!r})')
         if first.class_decorators_are_promotion_safe != second.class_decorators_are_promotion_safe:
-            unproved = ', '.join((f'`{indexed.qualname}`' for indexed in (first, second) if not indexed.class_decorators_are_promotion_safe))
-            differences.append(f'decorator safety ({unproved} carries an unproved custom class decorator; only `@dataclass` and `@final` are statically proved promotion-safe)')
+            differences.append(f"decorator safety ({', '.join((f'`{indexed.qualname}`' for indexed in (first, second) if not indexed.class_decorators_are_promotion_safe))} carries an unproved custom class decorator; only `@dataclass` and `@final` are statically proved promotion-safe)")
         if not differences and plain_base:
             return (Receipt(OverlapReceiptKind.SAME_CONSTRUCTION, 'dataclass declarations differ, but the block declares no field and its owner generates no construction: each composer keeps its own', (_location(first), _location(second))),)
         if not differences:
@@ -3232,76 +3136,27 @@ class ClassOverlapVerdicts(DeclaredC3):
                 )
         return tuple(receipts)
 
-    def _identity_receipts(
-        self,
-        owner: CompactIndexedClass,
-        restating: CompactIndexedClass,
-        move: type[ClassOverlapMove],
-    ) -> tuple[Receipt, ...]:
+    def _identity_receipts(self, owner: CompactIndexedClass, restating: CompactIndexedClass, move: type[ClassOverlapMove]) -> tuple[Receipt, ...]:
         """Uses that tell apart, by type, a class whose identity the move changes."""
-
         guarded = move.guarded_classes(owner, restating, self.class_index)
         receipts: list[Receipt] = []
         for indexed_class in guarded:
             answers = move.changed_answers(indexed_class, restating, self.class_index)
-            identity_uses = tuple(
-                use
-                for use in self.uses.uses_of(indexed_class)
-                if use.role.distinguishes_identity and answers.changes(use.tested_subclass)
-            )
+            identity_uses = tuple((use for use in self.uses.uses_of(indexed_class) if use.role.distinguishes_identity and answers.changes(use.tested_subclass)))
             if identity_uses:
-                receipts.append(
-                    Receipt(
-                        OverlapReceiptKind.IDENTITY_USED,
-                        f"`{indexed_class.qualname}` is told apart by type in "
-                        f"{len(identity_uses)} place(s) "
-                        f"({', '.join(sorted({use.role.value for use in identity_uses}))})",
-                        tuple(use.location for use in identity_uses[:4]),
-                    )
-                )
-            if reasons := indexed_class.declared_identity_reasons:
-                receipts.append(
-                    Receipt(
-                        OverlapReceiptKind.IDENTITY_DECLARED,
-                        f"`{indexed_class.qualname}`: {'; '.join(reasons)}",
-                        (_location(indexed_class),),
-                    )
-                )
-            for name, line, tag in _literal_tags(
-                indexed_class, self.import_aliases_by_module[indexed_class.module_name]
-            ):
-                receipts.append(
-                    Receipt(
-                        OverlapReceiptKind.IDENTITY_DECLARED,
-                        f"`{indexed_class.qualname}.{name}` is the literal tag "
-                        f"{tag!r}, a wire identity of this class",
-                        (_location(indexed_class, line, name),),
-                    )
-                )
+                receipts.append(Receipt(OverlapReceiptKind.IDENTITY_USED, f"`{indexed_class.qualname}` is told apart by type in {len(identity_uses)} place(s) ({', '.join(sorted({use.role.value for use in identity_uses}))})", tuple((use.location for use in identity_uses[:4]))))
+            if (reasons := indexed_class.declared_identity_reasons):
+                receipts.append(Receipt(OverlapReceiptKind.IDENTITY_DECLARED, f"`{indexed_class.qualname}`: {'; '.join(reasons)}", (_location(indexed_class),)))
+            for name, line, tag in _literal_tags(indexed_class, self.import_aliases_by_module[indexed_class.module_name]):
+                receipts.append(Receipt(OverlapReceiptKind.IDENTITY_DECLARED, f'`{indexed_class.qualname}.{name}` is the literal tag {tag!r}, a wire identity of this class', (_location(indexed_class, line, name),)))
         if move is ComposeExisting:
-            common_ancestors = (
-                set(self.class_index.ancestor_symbols(owner.symbol))
-                & set(self.class_index.ancestor_symbols(restating.symbol))
-            )
-            for ancestor_symbol in sorted(common_ancestors):
+            for ancestor_symbol in sorted(set(self.class_index.ancestor_symbols(owner.symbol)) & set(self.class_index.ancestor_symbols(restating.symbol))):
                 ancestor = self.class_index.class_for(ancestor_symbol)
                 if ancestor is None:
                     continue
-                family_type_tests = tuple(
-                    use
-                    for use in self.uses.uses_of(ancestor)
-                    if use.role is ClassReferenceRole.TYPE_TEST
-                )
+                family_type_tests = tuple((use for use in self.uses.uses_of(ancestor) if use.role is ClassReferenceRole.TYPE_TEST))
                 if family_type_tests:
-                    receipts.append(
-                        Receipt(
-                            OverlapReceiptKind.IDENTITY_USED,
-                            f"`{owner.qualname}` and `{restating.qualname}` are sibling "
-                            f"subclasses of type-tested family `{ancestor.qualname}`; "
-                            "composing them merges their nominal roles",
-                            tuple(use.location for use in family_type_tests[:4]),
-                        )
-                    )
+                    receipts.append(Receipt(OverlapReceiptKind.IDENTITY_USED, f'`{owner.qualname}` and `{restating.qualname}` are sibling subclasses of type-tested family `{ancestor.qualname}`; composing them merges their nominal roles', tuple((use.location for use in family_type_tests[:4]))))
                     break
         return tuple(receipts)
 

@@ -26,7 +26,7 @@ What the rename needs before it edits, each said with where it is read:
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 import importlib.util
@@ -66,22 +66,7 @@ _CLASS_SCOPES = NestedScope.members
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
-@dataclass(frozen=True)
-class FieldPassingCall:
-    """A proved construction of a family class: its keywords bind fields by name, its
-    positional arguments bind them in declaration order."""
-
-    source: ReadSource
-    call: ast.Call
-    where: str
-
-    @cached_property
-    def geometry(self) -> SourceTextGeometry:
-        """The text of the parse the call was read in."""
-
-        return SourceTextGeometry(self.source.parsed_module.source)
-
-    positional_fields = AliasProperty[list[ast.expr]]('call.args')
+FieldPassingCall = declare_record('FieldPassingCall', [('source', 'ReadSource'), ('call', 'ast.Call'), ('where', 'str')], namespace={'geometry': cached_property(lambda self: SourceTextGeometry(self.source.parsed_module.source)), 'positional_fields': AliasProperty[list[ast.expr]]('call.args')})
 
 
 FieldReplacingCall = declare_member('FieldReplacingCall', (FieldPassingCall,), positional_fields=property(lambda self: self.call.args[1:]))
@@ -479,8 +464,7 @@ class RenamedMember(FamilyMember):
             return
         if self._is_function_declaration() and (not self._is_property_declaration()):
             raise NeedsInput(f'{self.where} with --shadow-only applies to non-method shadowing members (fields, class attributes, or properties), not method overrides', NeededInput.SOURCE_CHANGE)
-        refused: list[ValueError] = [NeedsInput(f'{self.where} needs every construction and key of `{spelled}` ({owner!r}); its members are built and read by name', NeededInput.PROOF) for _symbol, owner, spelled in self.foreign_bases if spelled.split('[', 1)[0].rsplit('.', 1)[-1] in self.NAME_KEYED_BASES]
-        NeedsInput.refuse_all(refused)
+        NeedsInput.refuse_all([NeedsInput(f'{self.where} needs every construction and key of `{spelled}` ({owner!r}); its members are built and read by name', NeededInput.PROOF) for _symbol, owner, spelled in self.foreign_bases if spelled.split('[', 1)[0].rsplit('.', 1)[-1] in self.NAME_KEYED_BASES])
 
     def require_free_new_name(self) -> None:
         """No class in the family's MRO binds the new name, and no read of it reaches the family."""
@@ -533,22 +517,11 @@ class RenamedMember(FamilyMember):
 
     def require_no_name_strings(self) -> None:
         """No string spells the member where it reaches the family: a constant in a family
-        class body (`__slots__`, `__match_args__`), a namespace key, an enum name; and no
-        lookup by a name that is not a constant runs on the family. Refuses once, naming
-        every site."""
-
-        CodemodProgress.phase(f"proving no string or reflective lookup spells {self.member_name!r}")
-        refused: list[ValueError] = []
-        for _file_path, body in self.family_bodies:
-            refused.extend(
-                NeedsInput(
-                    f"{self.where} needs the string {self.member_name!r} in the body of "
-                    f"{body.name!r} (line {node.lineno}) shown to be no read of the member",
-                    NeededInput.SOURCE_CHANGE,
-                )
-                for node in ast.walk(body)
-                if isinstance(node, ast.Constant) and node.value == self.member_name
-            )
+            class body (`__slots__`, `__match_args__`), a namespace key, an enum name; and no
+            lookup by a name that is not a constant runs on the family. Refuses once, naming
+            every site."""
+        CodemodProgress.phase(f'proving no string or reflective lookup spells {self.member_name!r}')
+        refused: list[ValueError] = [_item for _file_path, body in self.family_bodies for _item in (NeedsInput(f'{self.where} needs the string {self.member_name!r} in the body of {body.name!r} (line {node.lineno}) shown to be no read of the member', NeededInput.SOURCE_CHANGE) for node in ast.walk(body) if isinstance(node, ast.Constant) and node.value == self.member_name)]
         for parsed in self.snapshot.parsed_modules:
             if repr(self.member_name)[1:-1] not in parsed.source:
                 continue
@@ -556,17 +529,10 @@ class RenamedMember(FamilyMember):
                 if not (isinstance(node, ast.Constant) and node.value == self.member_name):
                     continue
                 if self.is_enum or namespace_object(node, parsed.fact(ModuleNodeIndex).parents) is not None:
-                    refused.append(NeedsInput(
-                        f"{self.where} needs {parsed.file_path}:{node.lineno} shown not to read the "
-                        f"member by its name {self.member_name!r}",
-                        NeededInput.SOURCE_CHANGE,
-                    ))
+                    refused.append(NeedsInput(f'{self.where} needs {parsed.file_path}:{node.lineno} shown not to read the member by its name {self.member_name!r}', NeededInput.SOURCE_CHANGE))
         lookups = self.lookups_reaching_family()
         if lookups:
-            refused.append(NeedsInput(
-                f"{self.where} needs each lookup shown not to look the member up by name: {'; '.join(lookups)}",
-                NeededInput.PROOF,
-            ))
+            refused.append(NeedsInput(f"{self.where} needs each lookup shown not to look the member up by name: {'; '.join(lookups)}", NeededInput.PROOF))
         NeedsInput.refuse_all(refused)
 
     def answer(self, site: MethodReference, binding: ReceiverBinding) -> AnsweredUse:
@@ -993,49 +959,24 @@ class RenameClassMemberOperation(
     new_name: str
     shadow_only: bool = False
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         if self.target.qualname is None:
-            raise NeedsInput(f"{self.operation_key()} needs the class as target_qualname", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'{self.operation_key()} needs the class as target_qualname', NeededInput.SOURCE_CHANGE)
         annotation_source = self.validated_annotation()
         target = SourceRewriteTarget(file_path=source_path, qualname=self.target.qualname)
         if self.new_name == self.member_name and annotation_source is not None:
             source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
             ann_decl = _find_annotated_member_in_body(source_class.node, self.member_name)
             if ann_decl is None:
-                raise NeedsInput(
-                    f"{source_class.qualname}.{self.member_name} has no annotated declaration to retype",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'{source_class.qualname}.{self.member_name} has no annotated declaration to retype', NeededInput.SOURCE_CHANGE)
             retyped = RenamedMember(snapshot, source_class, ann_decl, self.member_name, self.new_name)
-            annotation_replacements = _field_annotation_replacements(
-                snapshot, retyped.declaring_bodies, self.member_name, annotation_source
-            )
-            rationale = (
-                self.rationale
-                or f"Retype {retyped.symbol}.{self.member_name} to {annotation_source!r}."
-            )
-            edits: list[NominalSourceEdit] = []
-            for file_path, file_replacements in sorted(annotation_replacements.items()):
-                edits.extend(
-                    SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(
-                        file_path=file_path,
-                        replacements=file_replacements,
-                        rationale=rationale,
-                    )
-                )
+            annotation_replacements = _field_annotation_replacements(snapshot, retyped.declaring_bodies, self.member_name, annotation_source)
+            rationale = self.rationale or f'Retype {retyped.symbol}.{self.member_name} to {annotation_source!r}.'
+            edits: list[NominalSourceEdit] = [_item for file_path, file_replacements in sorted(annotation_replacements.items()) for _item in SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=file_replacements, rationale=rationale)]
             edits.extend(self.import_mutations(annotation_replacements.keys(), rationale=rationale))
             return tuple(edits)
-
-        renamed = RenamedMember.require(
-            snapshot,
-            target,
-            self.member_name,
-            self.new_name,
-            shadow_only=self.shadow_only,
-        )
+        renamed = RenamedMember.require(snapshot, target, self.member_name, self.new_name, shadow_only=self.shadow_only)
         replacements = renamed.replacements()
         annotated_files: set[str] = set()
         if annotation_source is not None:
@@ -1043,17 +984,10 @@ class RenameClassMemberOperation(
             for file_path, ann_reps in annotation_replacements.items():
                 replacements.setdefault(file_path, []).extend(ann_reps)
                 annotated_files.add(file_path)
-        rationale = (
-            self.rationale
-            or f"Rename {renamed.symbol}.{self.member_name} to {self.new_name!r} across its family."
-        )
+        rationale = self.rationale or f'Rename {renamed.symbol}.{self.member_name} to {self.new_name!r} across its family.'
         edits = []
         for file_path, file_replacements in sorted(replacements.items()):
             ordered = sorted(file_replacements, key=lambda item: (item.start_offset, item.end_offset))
-            edits.extend(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(
-                file_path=file_path,
-                replacements=ordered,
-                rationale=rationale,
-            ))
+            edits.extend(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
         edits.extend(self.import_mutations(annotated_files, rationale=rationale))
         return tuple(edits)

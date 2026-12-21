@@ -169,22 +169,13 @@ class KeptResults(ResultMemo):
             self._trim_locked()
         return value
 
-    def peek_many[Value](
-        self,
-        keys: Sequence[ReuseKey[Value]],
-    ) -> dict[ReuseKey[Value], Value]:
+    def peek_many[Value](self, keys: Sequence[ReuseKey[Value]]) -> dict[ReuseKey[Value], Value]:
         found: dict[ReuseKey[Value], Value] = {}
         with self._lock:
             for key in dict.fromkeys(keys):
                 stored = cast(ReuseKey[object], key)
                 kept = self._results.get(stored)
-                if kept is None:
-                    continue
-                if not kept.done():
-                    continue
-                if kept.cancelled():
-                    continue
-                if kept.exception() is not None:
+                if kept is None or not kept.done() or kept.cancelled() or (kept.exception() is not None):
                     continue
                 self._results.move_to_end(stored)
                 found[key] = key.reused(cast(Value, kept.result()))

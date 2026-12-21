@@ -40,8 +40,7 @@ class AliasOverlapClassKeySourceResolver:
     def key_source_for(self, fact: SemanticFact, projection: PresentationProjection, matched_token_set: frozenset[str]) -> str | None:
         if projection.has_structured_key_source:
             return None
-        non_class_aliases = tuple((alias for alias in fact.aliases if alias != fact.name))
-        for alias in non_class_aliases:
+        for alias in tuple((alias for alias in fact.aliases if alias != fact.name)):
             if matched_token_set & frozenset(normalized_name_variants(alias)):
                 return repr(alias)
         return next((repr(alias) for alias in fact.aliases if matched_token_set & frozenset(normalized_name_variants(alias))), None)
@@ -140,35 +139,15 @@ class SemanticProjectionDetector(
         CompactSemanticDescentRepository.from_projection_groups_with_index
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((module for module in modules if includes_path(module.path)))
         if not target_modules:
             return []
-        target_semantic = tuple(
-            item
-            for module in target_modules
-            for item in collect_family_items(
-                module, CompactSemanticModuleProjectionFamily
-            )
-        )
-        if not any(item.projections for item in target_semantic):
+        target_semantic = tuple((item for module in target_modules for item in collect_family_items(module, CompactSemanticModuleProjectionFamily)))
+        if not any((item.projections for item in target_semantic)):
             return []
-        target_paths = frozenset(module.file_path for module in target_modules)
-        projections_by_family, repository = _focused_semantic_descent_bundle(
-            modules, target_paths
-        )
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family,
-            repository,
-            config,
-        )
+        projections_by_family, repository = _focused_semantic_descent_bundle(modules, frozenset((module.file_path for module in target_modules)))
+        return self._findings_from_compact_projection_groups_context(projections_by_family, repository, config)
 
     @staticmethod
     def _semantic_repository(projections_by_family: CompactProjectionGroups, context: object | None) -> CompactSemanticDescentRepository:
@@ -372,17 +351,14 @@ class UnmodeledRecordShapeDetector(
         resolver = repository.class_reference_resolver
         for module in repository.semantic_projections:
             for projection in module.projections:
-                if not projection.kind.is_mapping_read:
-                    continue
-                if projection.class_symbols:
+                if not projection.kind.is_mapping_read or projection.class_symbols:
                     continue
                 keys = projection.normalized_tokens
                 if len(keys) < 3 or not all((key.isidentifier() for key in keys)):
                     continue
                 modeled = key_modeled_cache.get(keys)
                 if modeled is None:
-                    rarest = min(keys, key=lambda k: len(schemas_by_field.get(k, ())))
-                    candidates = schemas_by_field.get(rarest)
+                    candidates = schemas_by_field.get(min(keys, key=lambda k: len(schemas_by_field.get(k, ()))))
                     if not candidates:
                         modeled = False
                     else:

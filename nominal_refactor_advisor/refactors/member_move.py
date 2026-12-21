@@ -128,24 +128,15 @@ class MovedMethod(AnsweredMethod):
     @cached_property
     def member(self) -> DestinationMember:
         """The member of the destination this method becomes, read from its body."""
-
         destination = self.destination.name
-        annotated = tuple(
-            argument for argument in self.source.call_parameters
-            if _annotation_names(argument.annotation, destination)
-        )
+        annotated = tuple((argument for argument in self.source.call_parameters if argument.annotation is not None and ast.unparse(argument.annotation) in {destination, repr(destination)}))
         if len(annotated) > 1:
-            raise ValueError(
-                f"{self.name!r} takes several {destination} parameters "
-                f"{tuple(argument.arg for argument in annotated)!r}; none is clearly its self"
-            )
+            raise ValueError(f'{self.name!r} takes several {destination} parameters {tuple((argument.arg for argument in annotated))!r}; none is clearly its self')
         if annotated:
             return DestinationInstanceMethod(self, annotated[0])
         if self.destination_reads:
             return DestinationClassMethod(self)
-        raise ValueError(
-            f"{self.name!r} neither takes a {destination} nor builds one; it is not {destination}'s"
-        )
+        raise ValueError(f"{self.name!r} neither takes a {destination} nor builds one; it is not {destination}'s")
 
     @cached_property
     def destination_reads(self) -> tuple[ast.Name, ...]:
@@ -271,10 +262,6 @@ class MovedMethod(AnsweredMethod):
         )
 
 
-def _annotation_names(annotation: ast.expr | None, name: str) -> bool:
-    """Whether a parameter's annotation is exactly the named class, bare or quoted."""
-
-    return annotation is not None and ast.unparse(annotation) in {name, repr(name)}
 
 
 def _calls(node: ast.AST) -> bool:
@@ -560,8 +547,7 @@ class DestinationInstanceMethod(DestinationMember):
     def __post_init__(self) -> None:
         method = self.moved.method
         if self.parameter in method.args.kwonlyargs:
-            defaults = dict(zip(method.args.kwonlyargs, method.args.kw_defaults))
-            has_default = defaults[self.parameter] is not None
+            has_default = dict(zip(method.args.kwonlyargs, method.args.kw_defaults))[self.parameter] is not None
         else:
             positional = method.args.posonlyargs + method.args.args
             has_default = positional.index(self.parameter) >= len(positional) - len(method.args.defaults)
@@ -608,19 +594,12 @@ class DestinationInstanceMethod(DestinationMember):
 
     def _require_argument_within_destination(self, call: MethodCall, value: ast.expr) -> None:
         """Refuse moving a method onto a destination class when a caller passes a
-        supertype or unrelated instance whose declared type lies outside the
-        destination's hierarchy."""
-
+            supertype or unrelated instance whose declared type lies outside the
+            destination's hierarchy."""
         typing, dest_family = self._destination_typing
-        parsed = self.moved.snapshot.parsed_module_for_source_path(call.file_path)
-        outside = ProbeOwnerResolver.of(parsed).owner(value).outside_family_symbols(
-            typing, dest_family
-        )
+        outside = ProbeOwnerResolver.of(self.moved.snapshot.parsed_module_for_source_path(call.file_path)).owner(value).outside_family_symbols(typing, dest_family)
         if outside:
-            raise ValueError(
-                f"{call.where} passes `{ast.unparse(value)}` of type `{outside[0]}`, "
-                f"outside destination `{self.moved.destination.qualname}`'s hierarchy"
-            )
+            raise ValueError(f"{call.where} passes `{ast.unparse(value)}` of type `{outside[0]}`, outside destination `{self.moved.destination.qualname}`'s hierarchy")
 
     def _call_replacements(
         self,
@@ -965,52 +944,29 @@ class MoveMethodToClassOperation(RepositorySourceReprovedOperation):
     receiver_parameter: str | None = None
     destination_name: str | None = None
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         if self.target.qualname is None:
-            raise ValueError("move_method_to_class requires a Class.method target_qualname")
-        moved = MovedMethod.require(
-            snapshot, source_path, self.target.qualname, self.destination,
-            self.receiver_parameter, self.destination_name,
-        )
+            raise ValueError('move_method_to_class requires a Class.method target_qualname')
+        moved = MovedMethod.require(snapshot, source_path, self.target.qualname, self.destination, self.receiver_parameter, self.destination_name)
         rewritten = moved.answering_calls()
         replacements: dict[str, list[SourceTextSpanReplacement]] = {}
         imports: list[ModuleImportMutation] = list(moved.destination_imports())
         graph = snapshot.module_import_graph
         for call in rewritten:
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[call.file_path])
-            replacements.setdefault(call.file_path, []).extend(
-                moved.member.replacement(geometry, call)
-            )
+            replacements.setdefault(call.file_path, []).extend(moved.member.replacement(geometry, call))
             moved.member.add_caller_destination_import(snapshot, call, imports, moved, graph)
-        source_geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
-        start, end = method_deletion_offsets(source_geometry, moved.method)
-        replacements.setdefault(source_path, []).append(
-            SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source="")
-        )
+        start, end = method_deletion_offsets(SourceTextGeometry(snapshot.sources_by_file_path[source_path]), moved.method)
+        replacements.setdefault(source_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=''))
         destination_end = moved.destination.node.end_lineno or moved.destination.node.lineno
-        destination_geometry = SourceTextGeometry(
-            snapshot.sources_by_file_path[moved.destination.file_path]
-        )
-        lines = destination_geometry.source.splitlines(keepends=True)
-        offset = sum(len(line) for line in lines[:destination_end])
-        replacements.setdefault(moved.destination.file_path, []).append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=offset, end_offset=offset, replacement_source=moved.destination_source(),
-            )
-        )
+        lines = SourceTextGeometry(snapshot.sources_by_file_path[moved.destination.file_path]).source.splitlines(keepends=True)
+        offset = sum((len(line) for line in lines[:destination_end]))
+        replacements.setdefault(moved.destination.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=moved.destination_source()))
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            edits.extend(geometry.physical_edits(
-                file_path=file_path,
-                replacements=sorted(file_replacements, key=lambda each: each.start_offset),
-                rationale=self.rationale or f"Move {moved.name!r} onto {moved.destination.qualname!r}.",
-            ))
+            edits.extend(geometry.physical_edits(file_path=file_path, replacements=sorted(file_replacements, key=lambda each: each.start_offset), rationale=self.rationale or f'Move {moved.name!r} onto {moved.destination.qualname!r}.'))
         edits.extend(imports)
-        edits.extend(imports_only_read_by(
-            snapshot.module_nodes_by_file_path[source_path], source_path, moved.method,
-        ))
+        edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, moved.method))
         return tuple(edits)

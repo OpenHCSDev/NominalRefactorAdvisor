@@ -54,8 +54,6 @@ _SENTINEL_NAMES = frozenset({"_MISSING_KEY", "_require_mapping_key"})
 _MIN_RAW_MAPPING_KEYS = 2
 
 
-def _is_decoder_function(name: str) -> bool:
-    return name in _DECODER_FUNCTION_NAMES or name.startswith(_DECODER_PREFIXES)
 
 
 def _callee_class_name(func: ast.expr) -> str:
@@ -86,82 +84,59 @@ def _fast_expr_source(node: ast.expr) -> str:
     return ast.unparse(node)
 
 
-def _contains_sentinel(expr: ast.AST) -> bool:
-    return any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(expr)))
 
 
 def _extract_require_mapping_key(node: ast.Call) -> tuple[str, bool]:
     return (_fast_expr_source(node.args[0]), True) if len(node.args) >= 2 and _is_string_literal(node.args[1]) else ('', False)
 
 
-def _extract_mapping_get(node: ast.Call) -> tuple[str, bool]:
-    return (_fast_expr_source(node.func.value), False) if node.args and _is_string_literal(node.args[0]) and isinstance(node.func, ast.Attribute) else ('', False)
 
 
 def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
-    mapping_src = ""
+    mapping_src = ''
     uses_sentinel = False
     if isinstance(expr, ast.Subscript):
         if _is_string_literal(expr.slice):
             mapping_src = _fast_expr_source(expr.value)
     elif isinstance(expr, ast.Call):
         func = expr.func
-        if isinstance(func, ast.Attribute) and func.attr == "get":
-            mapping_src, uses_sentinel = _extract_mapping_get(expr)
-        elif isinstance(func, ast.Name) and func.id == "_require_mapping_key":
+        if isinstance(func, ast.Attribute) and func.attr == 'get':
+            mapping_src, uses_sentinel = (_fast_expr_source(expr.func.value), False) if expr.args and _is_string_literal(expr.args[0]) and isinstance(expr.func, ast.Attribute) else ('', False)
+        elif isinstance(func, ast.Name) and func.id == '_require_mapping_key':
             mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
-        elif isinstance(func, ast.Attribute) and func.attr == "_require_mapping_key":
+        elif isinstance(func, ast.Attribute) and func.attr == '_require_mapping_key':
             mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
     if not uses_sentinel:
-        uses_sentinel = _contains_sentinel(expr)
+        uses_sentinel = any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(expr)))
     return (mapping_src, uses_sentinel)
 
 
-def _collect_assigned_calls_and_usage(
-    body_nodes: Sequence[ast.AST],
-) -> tuple[
-    list[tuple[ast.stmt, str, ast.Call]],
-    dict[str, set[int]],
-    dict[str, set[int]],
-]:
+def _collect_assigned_calls_and_usage(body_nodes: Sequence[ast.AST]) -> tuple[list[tuple[ast.stmt, str, ast.Call]], dict[str, set[int]], dict[str, set[int]]]:
     assigned: list[tuple[ast.stmt, str, ast.Call]] = []
     attr_value_ids: dict[str, set[int]] = {}
     load_ids: dict[str, set[int]] = {}
     for node in body_nodes:
         if isinstance(node, ast.Assign):
-            if (
-                len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Call)
-            ):
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call):
                 assigned.append((node, node.targets[0].id, node.value))
         elif isinstance(node, ast.AnnAssign):
-            if (
-                isinstance(node.target, ast.Name)
-                and node.value is not None
-                and isinstance(node.value, ast.Call)
-            ):
+            if isinstance(node.target, ast.Name) and node.value is not None and isinstance(node.value, ast.Call):
                 assigned.append((node, node.target.id, node.value))
         elif isinstance(node, ast.Attribute):
             if isinstance(node.value, ast.Name):
                 attr_value_ids.setdefault(node.value.id, set()).add(id(node.value))
-        elif isinstance(node, ast.Name):
-            if isinstance(node.ctx, ast.Load):
-                load_ids.setdefault(node.id, set()).add(id(node))
-    return assigned, attr_value_ids, load_ids
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            load_ids.setdefault(node.id, set()).add(id(node))
+    return (assigned, attr_value_ids, load_ids)
 
 
-def _iter_scoped_functions(
-    stmts: list[ast.stmt],
-    prefix: str,
-) -> Iterator[tuple[str, FunctionNode]]:
+def _iter_scoped_functions(stmts: list[ast.stmt], prefix: str) -> Iterator[tuple[str, FunctionNode]]:
     for stmt in stmts:
         if isinstance(stmt, ast.ClassDef):
-            cls_prefix = f"{prefix}.{stmt.name}" if prefix else stmt.name
-            yield from _iter_scoped_functions(stmt.body, cls_prefix)
+            yield from _iter_scoped_functions(stmt.body, f'{prefix}.{stmt.name}' if prefix else stmt.name)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             fn_symbol = qualified(prefix, stmt.name)
-            yield fn_symbol, stmt
+            yield (fn_symbol, stmt)
             yield from _iter_scoped_functions(stmt.body, fn_symbol)
         elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
             yield from _iter_scoped_functions(stmt.body, prefix)
@@ -190,15 +165,10 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        for fn_symbol, fn in _iter_scoped_functions(
-            parsed_module.module.body, parsed_module.module_name
-        ):
-            if _is_decoder_function(fn.name):
+        for fn_symbol, fn in _iter_scoped_functions(parsed_module.module.body, parsed_module.module_name):
+            if fn.name in _DECODER_FUNCTION_NAMES or fn.name.startswith(_DECODER_PREFIXES):
                 continue
-            body_nodes = walk_function_body_nodes(fn.body)
-            assigned_items, attr_value_ids, load_ids_map = _collect_assigned_calls_and_usage(
-                body_nodes
-            )
+            assigned_items, attr_value_ids, load_ids_map = _collect_assigned_calls_and_usage(walk_function_body_nodes(fn.body))
             if not assigned_items:
                 continue
             for stmt, var_name, call in assigned_items:
@@ -217,24 +187,12 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                         mapping_counts[mapping_src] += 1
                 max_keys = max(mapping_counts.values(), default=0)
                 if uses_sentinel and max_keys >= 1:
-                    yield cls.site(
-                        parsed_module,
-                        stmt,
-                        f"{fn_symbol}.{var_name}",
-                        f"{fn_symbol}:{stmt.lineno}",
-                        (callee_name, var_name, str(max_keys), "missing-key-sentinel"),
-                    )
+                    yield cls.site(parsed_module, stmt, f'{fn_symbol}.{var_name}', f'{fn_symbol}:{stmt.lineno}', (callee_name, var_name, str(max_keys), 'missing-key-sentinel'))
                     continue
                 attr_ids = attr_value_ids.get(var_name, set())
                 load_ids = load_ids_map.get(var_name, set())
-                if max_keys >= _MIN_RAW_MAPPING_KEYS and attr_ids and load_ids <= attr_ids:
-                    yield cls.site(
-                        parsed_module,
-                        stmt,
-                        f"{fn_symbol}.{var_name}",
-                        f"{fn_symbol}:{stmt.lineno}",
-                        (callee_name, var_name, str(max_keys), "local-unpack"),
-                    )
+                if max_keys >= _MIN_RAW_MAPPING_KEYS and attr_ids and (load_ids <= attr_ids):
+                    yield cls.site(parsed_module, stmt, f'{fn_symbol}.{var_name}', f'{fn_symbol}:{stmt.lineno}', (callee_name, var_name, str(max_keys), 'local-unpack'))
 
 
 class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):

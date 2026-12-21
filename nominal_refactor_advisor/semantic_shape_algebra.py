@@ -141,15 +141,11 @@ class ExhaustivePolicyCatalog(Generic[KeyT, RowT]):
     def __post_init__(self) -> None:
         duplicate_keys = self.duplicate_keys
         if duplicate_keys:
-            keys = ", ".join((repr(key) for key in duplicate_keys))
-            raise ValueError(f"duplicate finite policy keys: {keys}")
+            raise ValueError(f"duplicate finite policy keys: {', '.join((repr(key) for key in duplicate_keys))}")
         if self.actual_keys != self.expected_keys:
             missing = sorted_tuple(self.expected_keys - self.actual_keys, key=repr)
             unexpected = sorted_tuple(self.actual_keys - self.expected_keys, key=repr)
-            raise ValueError(
-                "finite policy catalog coverage mismatch: "
-                f"missing={missing!r}, unexpected={unexpected!r}"
-            )
+            raise ValueError(f'finite policy catalog coverage mismatch: missing={missing!r}, unexpected={unexpected!r}')
 
     @property
     def actual_keys(self) -> frozenset[KeyT]:

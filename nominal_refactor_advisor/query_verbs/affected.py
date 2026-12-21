@@ -82,8 +82,7 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
             directory = Path(record.source_path).parent
             conftest = next((folder for folder in affected_conftests if directory.is_relative_to(folder)), None)
             if conftest is not None and record.import_name not in reached_from:
-                conftest_module = next((module for module in reached_from if Path(index.modules_by_name[module].source_path) == conftest / 'conftest.py'))
-                reached_from[record.import_name] = conftest_module
+                reached_from[record.import_name] = next((module for module in reached_from if Path(index.modules_by_name[module].source_path) == conftest / 'conftest.py'))
 
         def chain(module: str) -> list[str]:
             path = [module]

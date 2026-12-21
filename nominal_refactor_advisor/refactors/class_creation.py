@@ -981,46 +981,26 @@ class ClassCreationProof:
         changed = self.changed_direct_bases_for_membership()
         return True if changed is not None and all((family not in verdicts.linearized(symbol) for symbol in changed)) else False if not self.direct_subclass_effect.preserves_truth(self) else (module.file_path, read.lineno, read.col_offset) in reads.truth_sites
 
-    def _require_ancestor_body_no_subclasses_reads(
-        self,
-        indexed: CompactIndexedClass,
-        family_symbols: frozenset[str],
-    ) -> None:
+    def _require_ancestor_body_no_subclasses_reads(self, indexed: CompactIndexedClass, family_symbols: frozenset[str]) -> None:
         is_scanned = self.class_index.class_for(indexed.symbol) is not None
-        parsed = (
-            self.snapshot.parsed_module_for_source_path(indexed.file_path)
-            if is_scanned
-            else InstalledModule.parsed(indexed.module_name)
-        )
-        if parsed is None or "__subclasses__" not in parsed.source:
+        parsed = self.snapshot.parsed_module_for_source_path(indexed.file_path) if is_scanned else InstalledModule.parsed(indexed.module_name)
+        if parsed is None or '__subclasses__' not in parsed.source:
             return
         class_node = self.class_node(indexed)
         proof = self.snapshot.module_binding_proof
         start_line = class_node.lineno
         end_line = class_node.end_lineno or class_node.lineno
-        watched = family_symbols | {"builtins.type"}
+        watched = family_symbols | {'builtins.type'}
         for _idx, attr in parsed.syntax_index.indexed_nodes_of_type(ast.Attribute):
-            if attr.attr != "__subclasses__":
-                continue
-            if not (start_line <= attr.lineno <= end_line):
+            if attr.attr != '__subclasses__' or not start_line <= attr.lineno <= end_line:
                 continue
             if is_scanned:
-                witness = proof.reference_or_builtin_witness_at(
-                    parsed,
-                    attr.value,
-                    line=attr.lineno,
-                )
+                witness = proof.reference_or_builtin_witness_at(parsed, attr.value, line=attr.lineno)
                 if witness is not None and witness.qualified_name not in watched:
                     continue
             if self._subclass_read_unchanged(parsed, attr):
                 continue
-            raise NeedsInput(
-                f"{indexed.file_path}:{attr.lineno} ancestor "
-                f"`{indexed.qualname}` reads `{ast.unparse(attr)}`, and "
-                f"changing `{self.composer.qualname}`'s direct bases "
-                f"({self.owner_name}) changes direct-subclass enumeration",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f"{indexed.file_path}:{attr.lineno} ancestor `{indexed.qualname}` reads `{ast.unparse(attr)}`, and changing `{self.composer.qualname}`'s direct bases ({self.owner_name}) changes direct-subclass enumeration", NeededInput.PROOF)
 
 
     def require_pydantic_model_metaclass_unchanged(self, code: CreationCode) -> None:
@@ -1415,49 +1395,31 @@ class ClassCreationProof:
             return not any((name in self.walk.deleted and self._binding_may_match_type(indexed, statement, filter_symbol) for name, statement in self.own_bindings(composer, False)))
         return self._type_filtered_bindings(self.walk.before, False, filter_symbol) == self._type_filtered_bindings(self.walk.after, True, filter_symbol)
 
-    def require_type_filtered_dict_walk_kept(
-        self, filter_symbol: str, node: ast.AST, reads: CreationReads
-    ) -> None:
+    def require_type_filtered_dict_walk_kept(self, filter_symbol: str, node: ast.AST, reads: CreationReads) -> None:
         """A reversed MRO walk updating a dict with `{k: v for k, v in base.__dict__.items() if isinstance(v, T)}`
-        produces the exact same dict in the exact same order when the sequence of
-        `(symbol, name)` bindings that could match `T` is identical before and after,
-        or when moved bindings shift cleanly from the composer onto a gained base with
-        the exact same dict key order and winning declarations."""
-
+            produces the exact same dict in the exact same order when the sequence of
+            `(symbol, name)` bindings that could match `T` is identical before and after,
+            or when moved bindings shift cleanly from the composer onto a gained base with
+            the exact same dict key order and winning declarations."""
         if self.type_filtered_bindings_unchanged(filter_symbol):
             return
         before = self._type_filtered_bindings(tuple(reversed(self.walk.before)), False, filter_symbol)
         after = self._type_filtered_bindings(tuple(reversed(self.walk.after)), True, filter_symbol)
         if before == after:
             return
-        before_winners: dict[str, str] = {}
-        for symbol, name in before:
-            before_winners[name] = symbol
-        after_winners: dict[str, str] = {}
-        for symbol, name in after:
-            after_winners[name] = symbol
+        before_winners: dict[str, str] = {name: symbol for symbol, name in before}
+        after_winners: dict[str, str] = {name: symbol for symbol, name in after}
         before_set = frozenset(self.walk.before)
-        if list(before_winners.keys()) == list(after_winners.keys()) and all(
-            after_winners[name] == b_owner
-            or (
-                b_owner == self.walk.composer
-                and name in self.walk.deleted
-                and after_winners[name] not in before_set
-            )
-            for name, b_owner in before_winners.items()
-        ):
+        if list(before_winners.keys()) == list(after_winners.keys()) and all((after_winners[name] == b_owner or (b_owner == self.walk.composer and name in self.walk.deleted and (after_winners[name] not in before_set)) for name, b_owner in before_winners.items())):
             return
-        reads.refuse(
-            node,
-            f"collects `{filter_symbol}` bindings {list(before)}, and {list(after)} once composed,",
-        )
+        reads.refuse(node, f'collects `{filter_symbol}` bindings {list(before)}, and {list(after)} once composed,')
 
     def require_prefixed_dict_member_walk_kept(self, prefix: str, node: ast.AST, reads: CreationReads) -> None:
         """A comprehension `(base for base in cls.__mro__ if key in base.__dict__ ...)`
-            where `key` always begins with constant `prefix` selects the same bases in the
-            same order when no moved name, no auto namespace key, and no gained or dropped
-            base binds any attribute starting with `prefix`, and the relative order of
-            existing bases binding `prefix*` stays identical."""
+                where `key` always begins with constant `prefix` selects the same bases in the
+                same order when no moved name, no auto namespace key, and no gained or dropped
+                base binds any attribute starting with `prefix`, and the relative order of
+                existing bases binding `prefix*` stays identical."""
         if any((auto.startswith(prefix) for auto in AUTO_CLASS_NAMESPACE_KEYS)):
             reads.refuse(node, f'checks `{prefix}*` in base namespaces, overlapping auto class keys')
         matching_moved = sorted((name for name in self.moved if name.startswith(prefix)))
@@ -1465,38 +1427,27 @@ class ClassCreationProof:
             reads.refuse(node, f'checks `{prefix}*` in base namespaces while moving {matching_moved}')
 
         def _prefixed_binders(order: tuple[str, ...], composed: bool) -> tuple[str, ...]:
-            found: list[str] = [symbol for symbol in order if native_root_type(symbol) is None if any((name.startswith(prefix) for name, _stmt in self.own_bindings(symbol, composed)))]
-            return tuple(found)
+            return tuple([symbol for symbol in order if native_root_type(symbol) is None if any((name.startswith(prefix) for name, _stmt in self.own_bindings(symbol, composed)))])
         before = _prefixed_binders(self.walk.before, False)
         after = _prefixed_binders(self.walk.after, True)
         if before != after:
             reads.refuse(node, f'checks `{prefix}*` in base namespaces: {list(before)} before, {list(after)} once composed')
 
-    def require_generic_origin_bases_walk_kept(
-        self, target_symbol: str, node: ast.AST, reads: CreationReads
-    ) -> None:
+    def require_generic_origin_bases_walk_kept(self, target_symbol: str, node: ast.AST, reads: CreationReads) -> None:
         """A walk over `types.get_original_bases(cls)` that skips every base whose
-        `typing.get_origin(base)` is `None` or not a subclass of `target_symbol`
-        sees the exact same parameterized bases in the exact same order when no
-        existing subscripted `target_symbol` base of `composer` is dropped or
-        removed (composing/extracting unsubscripted bases adds `get_origin(b) is None`)."""
-
+            `typing.get_origin(base)` is `None` or not a subclass of `target_symbol`
+            sees the exact same parameterized bases in the exact same order when no
+            existing subscripted `target_symbol` base of `composer` is dropped or
+            removed (composing/extracting unsubscripted bases adds `get_origin(b) is None`)."""
         changed = self.changed_direct_bases_for_membership()
         for base in self.class_node(self.composer).bases:
             if not isinstance(base, ast.Subscript):
                 continue
             origin = self.resolved(self.composer, base.value, base.lineno)
             if origin is None:
-                reads.refuse(
-                    node,
-                    "iterates `get_original_bases(cls)` with an unresolved subscripted base",
-                )
-            if self.is_subclass_of(origin, target_symbol):
-                if (changed is not None and origin in changed) or origin not in self.walk.after:
-                    reads.refuse(
-                        node,
-                        f"drops subscripted `{target_symbol}` base `{origin}`",
-                    )
+                reads.refuse(node, 'iterates `get_original_bases(cls)` with an unresolved subscripted base')
+            if self.is_subclass_of(origin, target_symbol) and (changed is not None and origin in changed or origin not in self.walk.after):
+                reads.refuse(node, f'drops subscripted `{target_symbol}` base `{origin}`')
 
     def _class_dir_keys(self, symbol: str, composed: bool) -> frozenset[str]:
         """The keys `type.__dir__` collects from `symbol.__dict__`."""
@@ -1525,10 +1476,10 @@ class ClassCreationProof:
 
     def require_dir_kept(self, node: ast.AST, reads: CreationReads, prefixes: tuple[str, ...] | None=None) -> None:
         """`dir(cls)` returns the sorted union of `c.__dict__.keys()` along `cls.__mro__`
-            when no metaclass overrides `__dir__`. Keeping all old MRO classes and matching
-            `composer`'s pre-move keys against `composer`'s post-move keys plus every plain
-            gained base's keys proves `dir(cls)` is identical before and after (or, when
-            `prefixes` is given, identical on all keys starting with any of `prefixes`)."""
+                when no metaclass overrides `__dir__`. Keeping all old MRO classes and matching
+                `composer`'s pre-move keys against `composer`'s post-move keys plus every plain
+                gained base's keys proves `dir(cls)` is identical before and after (or, when
+                `prefixes` is given, identical on all keys starting with any of `prefixes`)."""
         for symbol in self.metaclasses():
             for indexed in self.metaclass_ancestry(symbol):
                 if self.method(indexed, '__dir__'):
@@ -1555,10 +1506,7 @@ class ClassCreationProof:
                     case ast.Assign(value=ast.Constant()) | ast.AnnAssign(value=ast.Constant()):
                         continue
                 reads.refuse(node, f'gained base `{indexed.qualname}` binds non-trivial `{name}` affecting `dir()`')
-        composer_before = self._class_dir_keys(self.walk.composer, composed=False)
-        composer_after = self._class_dir_keys(self.walk.composer, composed=True)
-        gained_keys = frozenset().union(*(self._class_dir_keys(symbol, composed=True) for symbol in gained))
-        diff = composer_before ^ (composer_after | gained_keys)
+        diff = self._class_dir_keys(self.walk.composer, composed=False) ^ (self._class_dir_keys(self.walk.composer, composed=True) | frozenset().union(*(self._class_dir_keys(symbol, composed=True) for symbol in gained)))
         if prefixes is not None:
             diff = frozenset((key for key in diff if key.startswith(prefixes)))
         if not diff:
@@ -2127,7 +2075,7 @@ class CreationReads:
 
     def _init_subclass_kwarg_constants(self) -> dict[str, tuple[str | None, bool, bool]]:
         """Constant keyword arguments bound for `self.proof.composer` when `self.code`
-            is an `__init_subclass__` hook running at top level."""
+                is an `__init_subclass__` hook running at top level."""
         if self.depth != 0 or not self.code.is_method:
             return {}
         if self.code.owner is None or self.code.node.name != '__init_subclass__':
@@ -2149,11 +2097,7 @@ class CreationReads:
                 earlier_hooks.append(hook)
         if earlier_hooks:
             return {}
-        reassigned: set[str] = set()
-        for ast_node in ast.walk(self.code.node):
-            for name_node in NameExpression.within((ast_node,)):
-                if self._in_own_function_scope(ast_node) and (not any(NameRead.within(ast.iter_child_nodes(ast_node)))):
-                    reassigned.add(name_node.id)
+        reassigned: set[str] = {name_node.id for ast_node in ast.walk(self.code.node) for name_node in NameExpression.within((ast_node,)) if self._in_own_function_scope(ast_node) and (not any(NameRead.within(ast.iter_child_nodes(ast_node))))}
         composer_mod = self.proof.module(self.proof.composer)
         owner_mod = self.proof.module(self.code.owner)
         args = self.code.node.args
@@ -2178,8 +2122,7 @@ class CreationReads:
 
     def _dead_init_subclass_branch_nodes(self) -> frozenset[ast.AST]:
         """Nodes inside statically untaken branches guarded by known `__init_subclass__`
-        keyword arguments."""
-
+            keyword arguments."""
         constants = self._init_subclass_kwarg_constants()
         if not constants:
             return frozenset()
@@ -2188,41 +2131,38 @@ class CreationReads:
             test_src = ast.unparse(node.test)
             taken: bool | None = None
             for name, (_str_val, is_none, truthy) in constants.items():
-                if test_src in (f"{name} is not None", f"None is not {name}"):
+                if test_src in (f'{name} is not None', f'None is not {name}'):
                     taken = not is_none
                     break
-                if test_src in (f"{name} is None", f"None is {name}"):
+                if test_src in (f'{name} is None', f'None is {name}'):
                     taken = is_none
                     break
                 if test_src == name:
                     taken = truthy
                     break
-                if test_src == f"not {name}":
+                if test_src == f'not {name}':
                     taken = not truthy
                     break
             if taken is None:
                 continue
-            untaken = node.orelse if taken else node.body
-            for stmt in untaken:
+            for stmt in node.orelse if taken else node.body:
                 dead.update(ast.walk(stmt))
         return frozenset(dead)
 
     def _ancestry_class_constant_str(self, attr: str) -> str | None:
         """Resolve `cls.<attr>` across `(composer, *ancestry)` in MRO order when the
-            winning concrete binding is a single constant string and `<attr>` is unmoved."""
+                    winning concrete binding is a single constant string and `<attr>` is unmoved."""
         if attr in self.proof.moved:
             return None
         for indexed in (self.proof.composer, *self.proof.ancestry):
-            mod = self.proof.module(indexed)
-            found = single_assigned_class_constant_str(mod, indexed.qualname, attr)
+            found = single_assigned_class_constant_str(self.proof.module(indexed), indexed.qualname, attr)
             if found is not None:
                 return found
             class_node = self.proof.class_node(indexed)
             for stmt in class_node.body:
                 assignment = AssignmentStatement.decoded(stmt)
-                if assignment is not None and assignment.values:
-                    if any((t.id == attr for t in NameExpression.within(assignment.targets))):
-                        return None
+                if assignment is not None and assignment.values and any((t.id == attr for t in NameExpression.within(assignment.targets))):
+                    return None
             if any((defn.name == attr for defn in FunctionDefinition.within(class_node.body))) or any((defn.name == attr for defn in ClassDefinition.within(class_node.body))):
                 return None
         return None
@@ -2297,8 +2237,7 @@ class CreationReads:
         match expr:
             case ast.Attribute(value=ast.Name(id=param), attr=attr) if self.code.is_method and param == ClassCreationProof.first_parameter(self.code.node):
                 if self.code.owner is not None:
-                    owner_mod = self.proof.module(self.code.owner)
-                    found = single_assigned_class_constant_str(owner_mod, self.code.owner.qualname, attr)
+                    found = single_assigned_class_constant_str(self.proof.module(self.code.owner), self.code.owner.qualname, attr)
                     if found is not None:
                         return found
                 elif self.code.parsed_module is not None:
@@ -2384,13 +2323,8 @@ class CreationReads:
     def refuse(self, node: ast.AST, what: str) -> NoReturn:
         span = ast_line_span(node)
         line = (span[0] if span is not None else self.code.node.lineno) - self.code.node.lineno
-        file_path, _, start = self.code.location.rpartition(":")
-        location = f"{file_path}:{int(start) + line}" if start.isdigit() else self.code.location
-        raise NeedsInput(
-            f"{location} `{ast.unparse(node)}` {what} while `{self.proof.composer.qualname}` is "
-            f"created: {self.unproved}",
-            NeededInput.PROOF,
-        )
+        file_path, _, start = self.code.location.rpartition(':')
+        raise NeedsInput(f"{(f'{file_path}:{int(start) + line}' if start.isdigit() else self.code.location)} `{ast.unparse(node)}` {what} while `{self.proof.composer.qualname}` is created: {self.unproved}", NeededInput.PROOF)
 
     @property
     def unproved(self) -> str:
@@ -2513,41 +2447,26 @@ class CreationReads:
         return False
 
     def require_namespace(self, node: ast.AST, parent: ast.AST | None) -> None:
-        if not self.proof.moved and not self.proof.abstract_moved:
-            return
-        if (
-            namespace_feeds_get_type_hints_localns(node, self.parents)
-            and self.proof.moved.isdisjoint(self.proof.snapshot.module_set.fact(AnnotationNames).names)
-        ):
+        if not self.proof.moved and (not self.proof.abstract_moved) or (namespace_feeds_get_type_hints_localns(node, self.parents) and self.proof.moved.isdisjoint(self.proof.snapshot.module_set.fact(AnnotationNames).names)):
             return
         match parent:
             case ast.Subscript(value=value, slice=key) if value is node and self.constant_key(key):
                 return
-            case ast.Compare(left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]) if (
-                value is node and self.constant_key(key)
-            ):
+            case ast.Compare(left=key, ops=[ast.In() | ast.NotIn()], comparators=[value]) if value is node and self.constant_key(key):
                 return
-            case ast.Attribute(attr="get" | "pop" | "setdefault"):
+            case ast.Attribute(attr='get' | 'pop' | 'setdefault'):
                 call = self.parents.get(parent)
                 if isinstance(call, ast.Call) and call.args and self.constant_key(call.args[0]):
                     return
-            case ast.Attribute(value=value, attr="values" | "items" as view) if value is node:
+            case ast.Attribute(value=value, attr='values' | 'items' as view) if value is node:
                 call = self.parents.get(parent)
                 loop = self.parents.get(call) if call is not None else None
-                if (
-                    isinstance(call, ast.Call)
-                    and call.func is parent
-                    and not call.args
-                    and not call.keywords
-                    and isinstance(loop, _ITERATING_LOOP_NODES)
-                    and loop.iter is call
-                    and self._is_type_filtered_namespace_loop(loop, view)
-                ):
+                if isinstance(call, ast.Call) and call.func is parent and (not call.args) and (not call.keywords) and isinstance(loop, _ITERATING_LOOP_NODES) and (loop.iter is call) and self._is_type_filtered_namespace_loop(loop, view):
                     return
         if isinstance(parent, ast.Call) and node in parent.args:
             self.follow(parent, node, NAMESPACE)
             return
-        self.refuse(parent or node, "reads the class namespace")
+        self.refuse(parent or node, 'reads the class namespace')
 
     def require_bases(self, node: ast.Name, parent: ast.AST | None) -> None:
         if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
@@ -3337,9 +3256,9 @@ class CreationReads:
 
     def mro_original_bases_walk(self, attribute: ast.Attribute) -> bool:
         """`(elt for owner in cls.__mro__ for base in get_original_bases(owner)
-            if get_origin(base) is Target)` visits only subscripted `Target[...]` bases
-            along the MRO; adding or dropping unsubscripted bases that preserve existing
-            MRO order leaves every yielded match and its order unchanged."""
+                if get_origin(base) is Target)` visits only subscripted `Target[...]` bases
+                along the MRO; adding or dropping unsubscripted bases that preserve existing
+                MRO order leaves every yielded match and its order unchanged."""
         first_gen = self.parents.get(attribute)
         comprehension = self.parents.get(first_gen) if first_gen is not None else None
         match (first_gen, comprehension):
@@ -3369,8 +3288,7 @@ class CreationReads:
         before_set = frozenset(self.proof.walk.before)
         if tuple((sym for sym in self.proof.walk.after if sym in before_set)) != self.proof.walk.before:
             return False
-        added = frozenset(self.proof.walk.after) - before_set
-        for sym in added:
+        for sym in frozenset(self.proof.walk.after) - before_set:
             indexed = self.proof.walked(sym)
             if any((isinstance(b, ast.Subscript) for b in self.proof.class_node(indexed).bases)):
                 return False
@@ -3391,17 +3309,12 @@ class CreationReads:
 
     def _enclosing_for_body_binds(self, node: ast.Name, ignored_walk: ast.For) -> bool:
         """Whether `node` sits inside the body of a different `for` loop whose
-        target binds `node.id` (so `node` reads that loop's target, not `ignored_walk`)."""
-
+            target binds `node.id` (so `node` reads that loop's target, not `ignored_walk`)."""
         child: ast.AST = node
         current = self.parents.get(node)
         while current is not None:
-            if isinstance(current, ast.For) and current is not ignored_walk:
-                if child in current.body and any(
-                    isinstance(bound, ast.Name) and bound.id == node.id
-                    for bound in ast.walk(current.target)
-                ):
-                    return True
+            if isinstance(current, ast.For) and current is not ignored_walk and (child in current.body) and any((isinstance(bound, ast.Name) and bound.id == node.id for bound in ast.walk(current.target))):
+                return True
             child = current
             current = self.parents.get(current)
         return False
@@ -3422,9 +3335,8 @@ class CreationReads:
 
     def found_reads(self, found: str, walk: ast.For) -> frozenset[str]:
         """The constant attributes read of the winners `found` maps names to:
-        it starts empty, the walk fills it, and only `found.items()` reads it,
-        each value only through `getattr(value, "<attribute>", default)`."""
-
+            it starts empty, the walk fills it, and only `found.items()` reads it,
+            each value only through `getattr(value, "<attribute>", default)`."""
         walked_nodes = frozenset(ast.walk(walk))
         attributes: set[str] = set()
         for node in ast.walk(self.code.node):
@@ -3435,22 +3347,16 @@ class CreationReads:
                 match parent:
                     case ast.Assign(value=ast.Dict(keys=[])) | ast.AnnAssign(value=ast.Dict(keys=[])):
                         continue
-                    case ast.Assign(value=ast.Call(func=ast.Name(id="dict"), args=[], keywords=[])):
+                    case ast.Assign(value=ast.Call(func=ast.Name(id='dict'), args=[], keywords=[])):
                         continue
-                self.refuse(parent or node, "fills what the walk of the MRO found")
+                self.refuse(parent or node, 'fills what the walk of the MRO found')
             call = self.parents.get(parent) if parent is not None else None
             loop = self.parents.get(call) if call is not None else None
-            match parent, call, loop:
-                case (
-                    ast.Attribute(attr="items"),
-                    ast.Call(args=[], keywords=[]),
-                    ast.comprehension(target=ast.Tuple(elts=[ast.Name(), ast.Name(id=value)]))
-                    | ast.For(target=ast.Tuple(elts=[ast.Name(), ast.Name(id=value)])),
-                ) if loop.iter is call:
-                    scope = self.parents.get(loop) if isinstance(loop, ast.comprehension) else loop
-                    attributes |= self.value_reads(value, scope)
+            match (parent, call, loop):
+                case [ast.Attribute(attr='items'), ast.Call(args=[], keywords=[]), ast.comprehension(target=ast.Tuple(elts=[ast.Name(), ast.Name(id=value)])) | ast.For(target=ast.Tuple(elts=[ast.Name(), ast.Name(id=value)]))] if loop.iter is call:
+                    attributes |= self.value_reads(value, self.parents.get(loop) if isinstance(loop, ast.comprehension) else loop)
                     continue
-            self.refuse(parent or node, "uses what the walk of the MRO found")
+            self.refuse(parent or node, 'uses what the walk of the MRO found')
         return frozenset(attributes)
 
     def value_reads(self, value: str, scope: ast.AST | None) -> set[str]:
@@ -3525,10 +3431,9 @@ class CreationReads:
             self.refuse(call, 'passes it to a function NRA cannot read')
         assert isinstance(target, CreationCode)
         static = any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in target.node.decorator_list))
-        skip = 0 if not target.is_method or static else 1
         passed_pos: dict[int, Role] = {idx: role for idx, arg in enumerate(call.args) if arg is node}
         passed_kw: dict[str, Role] = {kw.arg: role for kw in call.keywords if kw.arg is not None and kw.value is node}
-        self.descend(target, {}, call, skip, passed=passed_pos, passed_kw=passed_kw)
+        self.descend(target, {}, call, 0 if not target.is_method or static else 1, passed=passed_pos, passed_kw=passed_kw)
 
     def descend(
         self,
@@ -3701,7 +3606,7 @@ class CreationReads:
 
     def callee(self, func: ast.expr) -> CreationCode | bool | None:
         """The function a call reaches, in the scan or an installed module's source,
-            or True for a modelled one."""
+                or True for a modelled one."""
         match func:
             case ast.Name(id=func_name):
                 parsed = self.code.parsed_module or (self.proof.module(self.code.owner) if self.code.owner is not None else None)
@@ -3720,8 +3625,7 @@ class CreationReads:
                 same_mod_ctor = module_callees(parsed.module.body).get(func_name)
                 if same_mod_ctor is not None and same_mod_ctor.binds_receiver:
                     return self._creation_code(same_mod_ctor.function, parsed, self.code.owner, is_method=True)
-                end_line = parsed.module.body[-1].end_lineno or parsed.module.body[-1].lineno if parsed.module.body else func.lineno
-                witness = self.proof.snapshot.module_binding_proof.reference_or_builtin_witness_at(parsed, func, line=end_line)
+                witness = self.proof.snapshot.module_binding_proof.reference_or_builtin_witness_at(parsed, func, line=parsed.module.body[-1].end_lineno or parsed.module.body[-1].lineno if parsed.module.body else func.lineno)
                 if witness is None:
                     return None
                 mod_name, _, attr = witness.qualified_name.rpartition('.')
@@ -3784,21 +3688,15 @@ class BaseDropCreationProof(ClassCreationProof):
 
     def require_pydantic_model_metaclass_unchanged(self, code: CreationCode) -> None:
         """Dropping a redundant non-`BaseModel`, non-`Generic` base that binds no
-        `model_config` / `Config` leaves `ModelMetaclass.__new__` unchanged when the
-        class header is unsubscripted and its MRO stays identical."""
-
+            `model_config` / `Config` leaves `ModelMetaclass.__new__` unchanged when the
+            class header is unsubscripted and its MRO stays identical."""
         if code.node.name not in _METACLASS_CREATION_HOOKS:
             self.reads(code, self.metaclass_roles(code.node)).require()
             return
-        if code.node.name == "__prepare__":
+        if code.node.name == '__prepare__':
             return
         if self.header_is_subscripted:
-            raise NeedsInput(
-                f"{code.location} `{self.composer.qualname}` subscripts a base under "
-                "`ModelMetaclass`: NRA needs a proof that dropping "
-                f"{self.owner_name} leaves generic metadata unchanged",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'{code.location} `{self.composer.qualname}` subscripts a base under `ModelMetaclass`: NRA needs a proof that dropping {self.owner_name} leaves generic metadata unchanged', NeededInput.PROOF)
         for indexed in self.ancestry:
             if indexed.symbol == PYDANTIC_BASE_MODEL:
                 continue
@@ -3808,45 +3706,21 @@ class BaseDropCreationProof(ClassCreationProof):
                     self.reads(hook, {self.first_parameter(hook.node): NEW_CLASS}).require()
         verdicts = self.snapshot.class_overlap_verdicts
         for dropped_symbol in self.dropped:
-            if dropped_symbol == "typing.Generic":
-                raise NeedsInput(
-                    f"{code.location} dropping `typing.Generic` from `{self.composer.qualname}` "
-                    "changes `ModelMetaclass` generic checks",
-                    NeededInput.PROOF,
-                )
+            if dropped_symbol == 'typing.Generic':
+                raise NeedsInput(f'{code.location} dropping `typing.Generic` from `{self.composer.qualname}` changes `ModelMetaclass` generic checks', NeededInput.PROOF)
             if self.is_subclass_of(dropped_symbol, PYDANTIC_BASE_MODEL):
-                raise NeedsInput(
-                    f"{code.location} dropping `BaseModel` subclass `{dropped_symbol}` from "
-                    f"`{self.composer.qualname}` may change `_collect_bases_data`",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'{code.location} dropping `BaseModel` subclass `{dropped_symbol}` from `{self.composer.qualname}` may change `_collect_bases_data`', NeededInput.PROOF)
             if (native := native_root_type(dropped_symbol)) is not None:
-                if any(
-                    "model_config" in vars(anc) or "Config" in vars(anc)
-                    for anc in inspect.getmro(native)
-                ):
-                    raise NeedsInput(
-                        f"{code.location} dropped base `{dropped_symbol}` carries `model_config`",
-                        NeededInput.PROOF,
-                    )
+                if any(('model_config' in vars(anc) or 'Config' in vars(anc) for anc in inspect.getmro(native))):
+                    raise NeedsInput(f'{code.location} dropped base `{dropped_symbol}` carries `model_config`', NeededInput.PROOF)
                 continue
-            order = verdicts.linearized(dropped_symbol)
-            for sym in order:
+            for sym in verdicts.linearized(dropped_symbol):
                 if (anc_native := native_root_type(sym)) is not None:
-                    if "model_config" in vars(anc_native) or "Config" in vars(anc_native):
-                        raise NeedsInput(
-                            f"{code.location} dropped base `{dropped_symbol}` inherits `model_config`",
-                            NeededInput.PROOF,
-                        )
+                    if 'model_config' in vars(anc_native) or 'Config' in vars(anc_native):
+                        raise NeedsInput(f'{code.location} dropped base `{dropped_symbol}` inherits `model_config`', NeededInput.PROOF)
                     continue
-                if any(
-                    name in ("model_config", "Config")
-                    for name, _ in self.own_bindings(sym, composed=False)
-                ):
-                    raise NeedsInput(
-                        f"{code.location} dropped base `{dropped_symbol}` carries `model_config` or `Config`",
-                        NeededInput.PROOF,
-                    )
+                if any((name in ('model_config', 'Config') for name, _ in self.own_bindings(sym, composed=False))):
+                    raise NeedsInput(f'{code.location} dropped base `{dropped_symbol}` carries `model_config` or `Config`', NeededInput.PROOF)
 
     def changed_direct_bases_for_membership(self) -> frozenset[str] | None:
         return frozenset(self.dropped)
@@ -4132,44 +4006,13 @@ class BaseDropReads(OrderPreservingReads):
                 return True
         return False
 
-    def _guard_excludes_none_getattr(
-        self,
-        guard: ast.expr,
-        base_var: str,
-        attr_name: str,
-    ) -> bool:
+    def _guard_excludes_none_getattr(self, guard: ast.expr, base_var: str, attr_name: str) -> bool:
         """Whether `guard` is false whenever `getattr(base_var, attr_name, None)` is `None`."""
-
-        conjuncts = (
-            guard.values
-            if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And)
-            else [guard]
-        )
-        for conjunct in conjuncts:
+        for conjunct in guard.values if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else [guard]:
             match conjunct:
-                case ast.Compare(
-                    left=ast.Call(
-                        func=ast.Name() as fn,
-                        args=[ast.Name(id=tested), key_expr, ast.Constant(value=None)],
-                        keywords=[],
-                    ),
-                    ops=[ast.IsNot()],
-                    comparators=[ast.Constant(value=None)],
-                ) if (
-                    tested == base_var
-                    and self.is_builtin(fn, "builtins.getattr")
-                    and self._resolved_constant_str(key_expr) == attr_name
-                ):
+                case ast.Compare(left=ast.Call(func=ast.Name() as fn, args=[ast.Name(id=tested), key_expr, ast.Constant(value=None)], keywords=[]), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if tested == base_var and self.is_builtin(fn, 'builtins.getattr') and (self._resolved_constant_str(key_expr) == attr_name):
                     return True
-                case ast.Call(
-                    func=ast.Name() as fn,
-                    args=[ast.Name(id=tested), key_expr, ast.Constant(value=None)],
-                    keywords=[],
-                ) if (
-                    tested == base_var
-                    and self.is_builtin(fn, "builtins.getattr")
-                    and self._resolved_constant_str(key_expr) == attr_name
-                ):
+                case ast.Call(func=ast.Name() as fn, args=[ast.Name(id=tested), key_expr, ast.Constant(value=None)], keywords=[]) if tested == base_var and self.is_builtin(fn, 'builtins.getattr') and (self._resolved_constant_str(key_expr) == attr_name):
                     return True
         return False
 
@@ -4194,21 +4037,13 @@ class BaseDropReads(OrderPreservingReads):
 
     def follow(self, call: ast.Call, node: ast.Name, role: Role) -> None:
         """`dataclasses.dataclass(cls, ...)` on the new class builds its fields from
-        each class's own annotations along the order, which the drop keeps, and never
-        reads the header's bases; `dir(cls)` is the names of every class in the order;
-        a metaclass filter over `bases` consumed only by truthiness and a unique-root
-        set reduction stays identical when a retained base inherits each kept dropped
-        base without re-rooting; anything else is followed as before."""
-
+            each class's own annotations along the order, which the drop keeps, and never
+            reads the header's bases; `dir(cls)` is the names of every class in the order;
+            a metaclass filter over `bases` consumed only by truthiness and a unique-root
+            set reduction stays identical when a retained base inherits each kept dropped
+            base without re-rooting; anything else is followed as before."""
         owner = self.code.owner
-        if (
-            role is NEW_CLASS
-            and owner is not None
-            and call.args[:1] == [node]
-            and self.proof.resolved(owner, call.func, self.proof.module_end(owner)) in ORDER_READERS
-        ):
-            return
-        if role is BASES and call.args == [node] and not call.keywords and self._reduced_metaclass_filter_kept(call):
+        if role is NEW_CLASS and owner is not None and (call.args[:1] == [node]) and (self.proof.resolved(owner, call.func, self.proof.module_end(owner)) in ORDER_READERS) or (role is BASES and call.args == [node] and (not call.keywords) and self._reduced_metaclass_filter_kept(call)):
             return
         super().follow(call, node, role)
 
@@ -4540,10 +4375,7 @@ class BaseDropReads(OrderPreservingReads):
         plain = self.plain_answer(table)
         if plain is None or ast.literal_eval(plain) not in empty_values:
             return False
-        handler_by_symbol: dict[str, ast.FunctionDef] = {}
-        for names, handler in self.handlers(table):
-            for name in names:
-                handler_by_symbol[self.handled_symbol(name, handler)] = handler
+        handler_by_symbol: dict[str, ast.FunctionDef] = {self.handled_symbol(name, handler): handler for names, handler in self.handlers(table) for name in names}
         for symbol in self.proof.dropped:
             meta_mro = self.metaclass_mro_of(symbol)
             if meta_mro is None:
@@ -4556,11 +4388,7 @@ class BaseDropReads(OrderPreservingReads):
             if winning_handler is None:
                 return False
             answer = self.answer(winning_handler)
-            if answer is not None and ast.literal_eval(answer) in empty_values:
-                continue
-            if self._handler_returns_empty_for_unregistered_family_member(
-                winning_handler, symbol, empty_values
-            ):
+            if answer is not None and ast.literal_eval(answer) in empty_values or self._handler_returns_empty_for_unregistered_family_member(winning_handler, symbol, empty_values):
                 continue
             return False
         return True
@@ -4833,10 +4661,10 @@ class BaseDropReads(OrderPreservingReads):
 
     def _unique_root_attr_inherited(self, roots_name: str, attr_name: str, result_name: str, retained: str, dropped: str) -> bool:
         """Prove from this metaclass creation function that `retained.<attr_name>` equals
-                `dropped.<attr_name>` because the function enforces a single root in `roots_name`,
-                only sets `cls.<attr_name> = cls` under an inspectable `is_root` condition, and
-                otherwise propagates the unique root from `roots_name`, while no class between
-                `retained` and `dropped` triggers `is_root` or binds `attr_name` directly."""
+                    `dropped.<attr_name>` because the function enforces a single root in `roots_name`,
+                    only sets `cls.<attr_name> = cls` under an inspectable `is_root` condition, and
+                    otherwise propagates the unique root from `roots_name`, while no class between
+                    `retained` and `dropped` triggers `is_root` or binds `attr_name` directly."""
         has_uniqueness_guard = False
         for stmt in ast.walk(self.code.node):
             match stmt:
@@ -4865,8 +4693,7 @@ class BaseDropReads(OrderPreservingReads):
         kwonly_params = frozenset((arg.arg for arg in self.code.node.args.kwonlyargs))
         root_keywords: set[str] = set()
         root_namespace_keys: set[str] = set()
-        terms = list(root_expr.values) if isinstance(root_expr, ast.BoolOp) and isinstance(root_expr.op, ast.Or) else [root_expr]
-        for term in terms:
+        for term in list(root_expr.values) if isinstance(root_expr, ast.BoolOp) and isinstance(root_expr.op, ast.Or) else [root_expr]:
             match term:
                 case ast.Compare(left=ast.Name(id=kw), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if kw in kwonly_params:
                     root_keywords.add(kw)

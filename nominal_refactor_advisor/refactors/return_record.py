@@ -95,18 +95,15 @@ def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.Func
             for stmt in node.body:
                 _collect_func_defs(stmt, next_prefix, out, node)
         case ast.FunctionDef() | ast.AsyncFunctionDef():
-            qual = f'{prefix}.{node.name}' if prefix else node.name
-            out.append((qual, node, enclosing_cls))
+            out.append((f'{prefix}.{node.name}' if prefix else node.name, node, enclosing_cls))
 
 
-def _is_import_stmt(_stmt: ast.AST) -> bool:
-    return is_ast(_stmt, (ast.Import, ast.ImportFrom))
 
 
 def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> int:
     last_import: ast.stmt | None = None
     for stmt in module.body:
-        if _is_import_stmt(stmt):
+        if is_ast(stmt, (ast.Import, ast.ImportFrom)):
             last_import = stmt
         elif last_import is not None:
             break
@@ -289,9 +286,6 @@ def _nullable_field_names(
     )
 
 
-def _flat_nullable_record_diagnostic(record_name: str, nullable_fields: tuple[str, ...]) -> str:
-    """Planner/codemod note for flat nullable return records (not a clean-family completion)."""
-    return f"Note: `{record_name}` is an initial flat-record migration step, not a whole clean-family completion — nullable field(s) {', '.join((f'`{name}`' for name in nullable_fields))} may surface consumer foreign_absence probes until optional behavior is owned by capability mixins or nominal state subclasses."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -360,8 +354,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
                 ann_types = parsed_anns
             a_start, a_end = target_geom.required_node_offsets(ret_ann)
             replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=a_start, end_offset=a_end, replacement_source=self.record_name))
-        anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef = enclosing_cls if enclosing_cls is not None else fn_node
-        anchor_start = _anchor_start_offset(anchor_node, target_geom)
+        anchor_start = _anchor_start_offset(enclosing_cls if enclosing_cls is not None else fn_node, target_geom)
         field_lines = '\n'.join((f'    {fname}: {ftype}' for fname, ftype in zip(field_names, ann_types, strict=True)))
         needs_dc_import = 'dataclass' not in ModuleImportScope.RUNTIME.bindings(target_module)
         imp_offset = _import_insert_offset(target_module, target_geom) if needs_dc_import else -1
@@ -369,9 +362,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
         if needs_dc_import and imp_offset == anchor_start:
             record_decl = f'from dataclasses import dataclass\n\n\n{record_decl}'
         elif needs_dc_import:
-            prefix = '\n' if imp_offset > 0 else ''
-            suffix = '' if imp_offset > 0 else '\n'
-            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=imp_offset, end_offset=imp_offset, replacement_source=f'{prefix}from dataclasses import dataclass{suffix}'))
+            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=imp_offset, end_offset=imp_offset, replacement_source=f"{('\n' if imp_offset > 0 else '')}from dataclasses import dataclass{('' if imp_offset > 0 else '\n')}"))
         replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=anchor_start, end_offset=anchor_start, replacement_source=record_decl))
         for file_path, module in snapshot.module_nodes_by_file_path.items():
             caller_geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
@@ -386,13 +377,12 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
         nullable_fields = _nullable_field_names(field_names, ann_types)
         default_rationale = f'Introduce frozen return record `{self.record_name}` for `{fn_node.name}`.'
         if nullable_fields:
-            default_rationale = f'{default_rationale} {_flat_nullable_record_diagnostic(self.record_name, nullable_fields)}'
+            default_rationale = f"""{default_rationale} {f"Note: `{self.record_name}` is an initial flat-record migration step, not a whole clean-family completion — nullable field(s) {', '.join((f'`{name}`' for name in nullable_fields))} may surface consumer foreign_absence probes until optional behavior is owned by capability mixins or nominal state subclasses."}"""
         rationale = self.rationale or default_rationale
         out_edits: list[PhysicalSourceEdit] = []
         for file_path, reps in sorted(replacements_by_file.items()):
             if not reps:
                 continue
             ordered = tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset)))
-            geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            out_edits.extend(geom.physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
+            out_edits.extend(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
         return tuple(out_edits)

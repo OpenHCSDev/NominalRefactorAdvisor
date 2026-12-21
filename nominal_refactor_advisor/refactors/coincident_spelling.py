@@ -117,14 +117,10 @@ class SpellingOwner:
 
 def declared_spelling(snapshot: CodemodSourceSnapshot, symbol: str) -> str | None:
     """The literal a class header passes as its declared name, or None."""
-
     indexed = snapshot.compact_class_index.classes_by_symbol.get(symbol)
     if indexed is None:
         return None
-    node = ResolvedClassTarget.from_rewrite_target(
-        snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)
-    ).node
-    for keyword in node.keywords:
+    for keyword in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.keywords:
         match keyword:
             case ast.keyword(arg=arg, value=ast.Constant(value=str() as spelling)) if arg == DECLARED_NAME:
                 return spelling

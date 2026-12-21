@@ -94,29 +94,14 @@ class _AnnotationMapCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.slots[(sym, "field")] = (ast.unparse(node.annotation), node.lineno)
 
 
-def collect_type_widening_records(
-    *,
-    repo_root: Path,
-    head_modules: Sequence[ParsedModule],
-    base_modules: Sequence[ParsedModule],
-    changed_files: Sequence[str],
-) -> tuple[TypeWideningRecord, ...]:
+def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[TypeWideningRecord, ...]:
     """Collect concrete type annotations widened to `object` or `Any` in changed files."""
-
     resolved_root = repo_root.resolve()
-    target_paths = frozenset(
-        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
-    )
-    head_changed = {
-        m.module_name: m
-        for m in head_modules
-        if m.resolved_file_path in target_paths
-    }
+    target_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))
+    head_changed = {m.module_name: m for m in head_modules if m.resolved_file_path in target_paths}
     if not head_changed:
         return ()
-    base_by_name = {
-        m.module_name: m for m in base_modules if m.module_name in head_changed
-    }
+    base_by_name = {m.module_name: m for m in base_modules if m.module_name in head_changed}
     records: list[TypeWideningRecord] = []
     for mod_name, head_mod in sorted(head_changed.items()):
         base_mod = base_by_name.get(mod_name)
@@ -136,35 +121,17 @@ def collect_type_widening_records(
                 continue
             if not is_erased_type_text(base_ann) and is_erased_type_text(head_ann):
                 sym_key, slot_label = key
-                records.append(
-                    TypeWideningRecord(
-                        rel_path=rel_path,
-                        line=head_line,
-                        symbol_key=sym_key,
-                        slot_label=slot_label,
-                        before_type=base_ann,
-                        after_type=head_ann,
-                    )
-                )
+                records.append(TypeWideningRecord(rel_path=rel_path, line=head_line, symbol_key=sym_key, slot_label=slot_label, before_type=base_ann, after_type=head_ann))
     if not records:
         return ()
     reader_index = MemberReaderIndex.from_modules(head_modules)
     enriched: list[TypeWideningRecord] = []
     for rec in records:
-        member_name = rec.symbol_key.rpartition(".")[2]
-        owner_module = ""
+        member_name = rec.symbol_key.rpartition('.')[2]
+        owner_module = ''
         for mod_name in head_changed:
-            if rec.symbol_key.startswith(f"{mod_name}."):
+            if rec.symbol_key.startswith(f'{mod_name}.'):
                 owner_module = mod_name
                 break
-        hint = (
-            reader_index.relocation_hint_for_members(
-                (member_name,),
-                owner_module,
-                local_fix_label="adding a local Protocol/ABC seam",
-            )
-            if owner_module
-            else ""
-        )
-        enriched.append(replace(rec, relocation_hint=hint))
+        enriched.append(replace(rec, relocation_hint=reader_index.relocation_hint_for_members((member_name,), owner_module, local_fix_label='adding a local Protocol/ABC seam') if owner_module else ''))
     return tuple(enriched)

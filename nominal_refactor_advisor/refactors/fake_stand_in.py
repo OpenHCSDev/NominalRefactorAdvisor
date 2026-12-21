@@ -36,8 +36,7 @@ class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImpo
         geometry = SourceTextGeometry(source_text)
         line_start, line_end = geometry.line_span_offsets(node.lineno, node.lineno)
         line_text = source_text[line_start:line_end]
-        pattern = re.compile(f'^(\\s*class\\s+{re.escape(node.name)})(?:\\(\\s*\\))?:')
-        matched = pattern.match(line_text)
+        matched = re.compile(f'^(\\s*class\\s+{re.escape(node.name)})(?:\\(\\s*\\))?:').match(line_text)
         if matched is None:
             raise NeedsInput(f'could not locate single-line class header for `{node.name}` at {source_path}:{node.lineno}', NeededInput.PROOF)
         return geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=line_start, end_offset=line_start + matched.end(), replacement_source=f'{matched.group(1)}({self.contract_name}):'),), rationale=self.rationale_text(f'Inherit declared production contract `{self.contract_name}` on `{node.name}`.'))

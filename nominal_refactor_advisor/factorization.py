@@ -89,23 +89,7 @@ class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
 
     @property
     def cover_edges(self) -> tuple[tuple[CoverNodeT, CoverNodeT], ...]:
-        edges: list[tuple[CoverNodeT, CoverNodeT]] = []
-        for candidate in self.cover_elements:
-            for parent in self.cover_elements:
-                if candidate == parent or not self.refines(candidate, parent):
-                    continue
-                if any(
-                    (
-                        self.refines(candidate, middle)
-                        and self.refines(middle, parent)
-                        and middle != candidate
-                        and middle != parent
-                        for middle in self.cover_elements
-                    )
-                ):
-                    continue
-                edges.append((candidate, parent))
-        return tuple(edges)
+        return tuple(((candidate, parent) for candidate in self.cover_elements for parent in self.cover_elements if not (candidate == parent or not self.refines(candidate, parent) or any((self.refines(candidate, middle) and self.refines(middle, parent) and (middle != candidate) and (middle != parent) for middle in self.cover_elements)))))
 
 
 FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
@@ -274,9 +258,7 @@ class OwnershipClosure:
         while frontier:
             current = frontier.pop()
             for projection in self.projections:
-                if projection.owner_name != current:
-                    continue
-                if projection.target_name in targets:
+                if projection.owner_name != current or projection.target_name in targets:
                     continue
                 targets.add(projection.target_name)
                 frontier.append(projection.target_name)

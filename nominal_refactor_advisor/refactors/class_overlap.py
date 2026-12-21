@@ -1231,7 +1231,7 @@ class KeywordBinders:
 
     def _dataclass_stores_without_positional_call(self, class_symbol: str, call: ast.Call, argument: ast.expr, depth: int, seen_dataclass_fields: frozenset[tuple[str, str]]) -> bool:
         """Prove a scanned `@dataclass` constructor stores `argument` in a field that is never
-            called positionally or handed to an unproved callee."""
+                called positionally or handed to an unproved callee."""
         class_index = self.snapshot.class_overlap_verdicts.class_index
         indexed = class_index.class_for(class_symbol)
         if indexed is None or indexed.dataclass_declaration is None:
@@ -1274,9 +1274,7 @@ class KeywordBinders:
                     if enclosing_cls is not None and f'{parsed.module_name}.{enclosing_cls.name}' not in related_symbols:
                         continue
                 parent = parents.get(attr_node)
-                if isinstance(parent, ast.Compare):
-                    continue
-                if isinstance(parent, ast.Call) and parent.func is attr_node and (not parent.args):
+                if isinstance(parent, ast.Compare) or (isinstance(parent, ast.Call) and parent.func is attr_node and (not parent.args)):
                     continue
                 if isinstance(parent, ast.Attribute) and parent.value is attr_node and isinstance(parent.ctx, ast.Load) and (parent.attr not in ('__init__', '__new__', '__call__')):
                     grandparent = parents.get(parent)
@@ -1298,9 +1296,7 @@ class KeywordBinders:
             answer = receiver_answers.get(span)
             if isinstance(answer, InferredReceiverType):
                 candidates = (*answer.classes, *answer.families)
-                if candidates and (not any((sym in related_symbols for sym in candidates))):
-                    continue
-                if not candidates and answer.spelled and (not any((tok in answer.spelled for tok in ('Any', 'Unknown', 'object')))):
+                if candidates and (not any((sym in related_symbols for sym in candidates))) or (not candidates and answer.spelled and (not any((tok in answer.spelled for tok in ('Any', 'Unknown', 'object'))))):
                     continue
                 if not candidates and (not has_dynamic_getattr) and isinstance(attr_node.value, ast.Name):
                     parents = parsed.syntax_index.parent_index
@@ -1343,17 +1339,14 @@ class KeywordBinders:
         self._dataclass_field_cache[cache_key] = True
         return True
 
-    def _target_classmethod_safe(
-        self, method_name: str, depth: int, seen_dataclass_fields: frozenset[tuple[str, str]]
-    ) -> bool:
+    def _target_classmethod_safe(self, method_name: str, depth: int, seen_dataclass_fields: frozenset[tuple[str, str]]) -> bool:
         if depth > self.DEPTH:
             return False
         class_index = self.snapshot.class_overlap_verdicts.class_index
         implementations: list[tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
         seen_decl: set[str] = set()
         for sym in class_index.classes_by_symbol:
-            declaring = class_index.declared_member(sym, method_name).answer(DeclaringClass())
-            for decl_sym in declaring:
+            for decl_sym in class_index.declared_member(sym, method_name).answer(DeclaringClass()):
                 if decl_sym in seen_decl:
                     continue
                 seen_decl.add(decl_sym)
@@ -1364,7 +1357,7 @@ class KeywordBinders:
                 kinds = [self._is_transparent_decorator(d) for d in fn.decorator_list]
                 if classmethod.__name__ not in kinds:
                     continue
-                if any(k is None for k in kinds):
+                if any((k is None for k in kinds)):
                     return False
                 implementations.append((mod, fn, decl_sym))
         if not implementations:
@@ -1762,8 +1755,7 @@ def obsolete_import_edits(snapshot: CodemodSourceSnapshot, file_path: str, delet
     candidates = (read_by_deleted & imported) - still_read - exported - retained_names
     if not candidates:
         return ()
-    reexported = snapshot.names_imported_from_module(parsed_module.file_path, parsed_module.module_name)
-    obsolete = sorted(candidates - reexported)
+    obsolete = sorted(candidates - snapshot.names_imported_from_module(parsed_module.file_path, parsed_module.module_name))
     return () if not obsolete else (ModuleImportMutation.remove_bound_names(file_path=file_path, names=obsolete, rationale=rationale),)
 
 
@@ -2218,8 +2210,8 @@ class ComposedAncestry:
     @cached_property
     def descendant_drops(self) -> tuple[DescendantBaseDrop, ...]:
         """Prove every scanned descendant of the composer still linearizes and
-            keeps its lookups; drop any direct plain owner base whose presence ahead
-            of the composer breaks C3 when dropping it is proved behaviour-preserving."""
+                keeps its lookups; drop any direct plain owner base whose presence ahead
+                of the composer breaks C3 when dropping it is proved behaviour-preserving."""
         class_index = self.snapshot.class_overlap_verdicts.class_index
         descendant_set = frozenset(class_index.descendant_symbols(self.composer.symbol))
         if not descendant_set:
@@ -2254,8 +2246,7 @@ class ComposedAncestry:
                 creation.require_unchanged()
                 BasesReaders(self.snapshot).require_unread(descendant.facts, dropped_symbols, creation.installed_packages())
                 if descendant.facts.dataclass_declaration.generates_construction and any((owner.own_field_names for owner in self.owners if owner.symbol in dropped_symbols)):
-                    dropped_names = ', '.join((f"`{item.rpartition('.')[2]}`" for item in dropped_symbols))
-                    raise NeedsInput(f'Dropping {dropped_names} from dataclass `{descendant.qualname}` may reorder its fields', NeededInput.PROOF)
+                    raise NeedsInput(f"""Dropping {', '.join((f"`{item.rpartition('.')[2]}`" for item in dropped_symbols))} from dataclass `{descendant.qualname}` may reorder its fields""", NeededInput.PROOF)
                 overrides[symbol] = new_d_bases
                 dropped_by_symbol[symbol] = frozenset(dropped_symbols)
                 drops.append(DescendantBaseDrop(descendant, tuple(((referenced[index][0], self.composer.symbol) for index in drop_indices))))
@@ -2278,19 +2269,10 @@ class ComposedAncestry:
                     overlap = sorted(owner_names & self.names(item, composed=True) - {'__slots__'})
                     if overlap:
                         raise NeedsInput(f"Dropping `{shifted_owner.rpartition('.')[2]}` from `{descendant.qualname}` reorders {overlap} with `{item.rpartition('.')[2]}`", NeededInput.PROOF)
-            d_names = frozenset().union(*(self.names(item, composed=False) for item in before_d), *(self.names(item, composed=False) for item in after_d))
-            for name in sorted(d_names):
+            for name in sorted(frozenset().union(*(self.names(item, composed=False) for item in before_d), *(self.names(item, composed=False) for item in after_d))):
                 was = next((item for item in before_d if name in self.names(item, composed=False)), None)
                 becomes = next((item for item in after_d if name in self.names(item, composed=True)), None)
-                if was == becomes:
-                    continue
-                if was == self.composer.symbol and name in self.deleted and (becomes in owner_set or becomes in self._owner_providers_for(name)):
-                    continue
-                if was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set or becomes in self._owner_providers_for(name)):
-                    continue
-                if name == '__slots__' and was in shifted and (becomes == self.composer.symbol):
-                    continue
-                if was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_set):
+                if was == becomes or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (name == '__slots__' and was in shifted and (becomes == self.composer.symbol)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_set)):
                     continue
                 raise NeedsInput(f"Composing makes `{descendant.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
             self.require_super_lookups(descendant.qualname, before_d, after_d)
@@ -2330,65 +2312,32 @@ class ComposedAncestry:
     @cached_property
     def ancestry(self) -> tuple[CompactIndexedClass, ...]:
         """The composed class's closed ancestry."""
-
         composer = self.composer
-        ancestry = {
-            indexed.symbol: indexed
-            for start in (composer, *self.owners)
-            for indexed in require_static_c3(self.snapshot, start.facts)
-        }
-        owner_symbols = tuple(owner.symbol for owner in self.owners)
+        ancestry = {indexed.symbol: indexed for start in (composer, *self.owners) for indexed in require_static_c3(self.snapshot, start.facts)}
+        owner_symbols = tuple((owner.symbol for owner in self.owners))
         before = self.before
         for owner in self.owners:
             if owner.symbol in before:
-                raise ValueError(f"`{owner.qualname}` is already an ancestor")
+                raise ValueError(f'`{owner.qualname}` is already an ancestor')
         kept_bases = self.kept_bases
         after = self.after
-        if tuple(symbol for symbol in after if symbol in before) != before:
-            raise NeedsInput(
-                f"Composing reorders `{composer.qualname}`'s ancestors: "
-                f"{[symbol.rpartition('.')[2] for symbol in before]} becomes "
-                f"{[symbol.rpartition('.')[2] for symbol in after]}",
-                NeededInput.PROOF,
-            )
-        gained = tuple(
-            symbol for symbol in after if symbol not in before and symbol not in owner_symbols
-        )
+        if tuple((symbol for symbol in after if symbol in before)) != before:
+            raise NeedsInput(f"Composing reorders `{composer.qualname}`'s ancestors: {[symbol.rpartition('.')[2] for symbol in before]} becomes {[symbol.rpartition('.')[2] for symbol in after]}", NeededInput.PROOF)
+        gained = tuple((symbol for symbol in after if symbol not in before and symbol not in owner_symbols))
         for symbol in gained:
             self.require_inert_gain(symbol)
-        names = frozenset().union(
-            *(self.names(symbol, composed=False) for symbol in after)
-        )
-        for name in sorted(names):
-            was = next(
-                (symbol for symbol in before if name in self.names(symbol, composed=False)), None
-            )
-            becomes = next(
-                (symbol for symbol in after if name in self.names(symbol, composed=True)), None
-            )
-            if name in self.deleted and (
-                becomes in owner_symbols or becomes in self._owner_providers_for(name)
-            ):
-                continue
-            if (
-                was is not None
-                and becomes is not None
-                and self._is_identical_field_shift(name, was, becomes, owner_symbols)
-            ):
+        for name in sorted(frozenset().union(*(self.names(symbol, composed=False) for symbol in after))):
+            was = next((symbol for symbol in before if name in self.names(symbol, composed=False)), None)
+            becomes = next((symbol for symbol in after if name in self.names(symbol, composed=True)), None)
+            if name in self.deleted and (becomes in owner_symbols or becomes in self._owner_providers_for(name)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_symbols)):
                 continue
             if was != becomes:
-                raise NeedsInput(
-                    f"Composing makes `{composer.qualname}.{name}` resolve to "
-                    f"`{becomes or 'nothing'}` instead of `{was or 'nothing'}`",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f"Composing makes `{composer.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
         self.require_super_lookups(composer.qualname, before, after)
         self.require_slots_fit(kept_bases)
         self.descendant_drops
         class_index = self.snapshot.class_overlap_verdicts.class_index
-        ClassReferenceSites(self.snapshot, frozenset(gained)).require_no_identity_reads(
-            {symbol: AnswersFor.gaining(symbol, (composer.symbol,), class_index) for symbol in gained}
-        )
+        ClassReferenceSites(self.snapshot, frozenset(gained)).require_no_identity_reads({symbol: AnswersFor.gaining(symbol, (composer.symbol,), class_index) for symbol in gained})
         return tuple(ancestry.values())
 
     @cached_property
@@ -2404,16 +2353,15 @@ class ComposedAncestry:
     def preserves_construction(self) -> bool:
         """Keep positional binding when only inert keyword-only fields move.
 
-            The normal constructor authority checks every descendant, including
-            field overrides. InitVar order and default-factory execution must not
-            change merely because a class's stored field order changes.
-            """
+                The normal constructor authority checks every descendant, including
+                field overrides. InitVar order and default-factory execution must not
+                change merely because a class's stored field order changes.
+                """
         original = self.c3.class_index
         if any((field.name in self.deleted and field.role.is_keyword_only_sentinel for field in self.composer.facts.dataclass_declaration.fields)):
             return False
         projected = self.construction_index
-        family = (self.composer.symbol, *original.descendant_symbols(self.composer.symbol))
-        for symbol in family:
+        for symbol in (self.composer.symbol, *original.descendant_symbols(self.composer.symbol)):
             before_mro = original.declared_mro_type(symbol)
             after_mro = projected.declared_mro_type(symbol)
             if before_mro is None or after_mro is None:
@@ -2433,133 +2381,56 @@ class ComposedAncestry:
                     return False
         return True
 
-    def require_super_lookups(
-        self,
-        subject_qualname: str,
-        before: tuple[str, ...],
-        after: tuple[str, ...],
-    ) -> None:
+    def require_super_lookups(self, subject_qualname: str, before: tuple[str, ...], after: tuple[str, ...]) -> None:
         """Every `super().<attr>` lookup along `before -> after` keeps its next-MRO winner."""
-
         class_index = self.snapshot.class_overlap_verdicts.class_index
-        owner_set = frozenset(owner.symbol for owner in self.owners)
+        owner_set = frozenset((owner.symbol for owner in self.owners))
         before_set = frozenset(before)
-        all_names = frozenset().union(
-            *(self.names(item, composed=False) for item in after)
-        )
-
-        # 1. Existing classes in `before` whose post-class MRO tail changed.
+        all_names = frozenset().union(*(self.names(item, composed=False) for item in after))
         for index_before, cls_sym in enumerate(before):
             if cls_sym not in after:
                 continue
-            b_tail = before[index_before + 1 :]
-            a_tail = after[after.index(cls_sym) + 1 :]
+            b_tail = before[index_before + 1:]
+            a_tail = after[after.index(cls_sym) + 1:]
             if a_tail == b_tail:
                 continue
             if class_index.class_for(cls_sym) is not None:
-                excluded = (
-                    self.deleted
-                    if cls_sym == self.composer.symbol
-                    else self.peer_deleted.get(cls_sym, frozenset())
-                )
-                attrs, dynamic = _super_looked_up_names(
-                    OverlapClass.for_symbol(self.snapshot, cls_sym).node,
-                    exclude_methods=excluded,
-                )
+                excluded = self.deleted if cls_sym == self.composer.symbol else self.peer_deleted.get(cls_sym, frozenset())
+                attrs, dynamic = _super_looked_up_names(OverlapClass.for_symbol(self.snapshot, cls_sym).node, exclude_methods=excluded)
                 check_names = all_names if dynamic else attrs
-            elif any(item not in before_set for item in a_tail):
+            elif any((item not in before_set for item in a_tail)):
                 check_names = all_names
             else:
                 continue
             for name in sorted(check_names):
-                was = next(
-                    (s for s in b_tail if name in self.names(s, composed=False)), None
-                )
-                becomes = next(
-                    (s for s in a_tail if name in self.names(s, composed=True)), None
-                )
-                if was == becomes:
+                was = next((s for s in b_tail if name in self.names(s, composed=False)), None)
+                becomes = next((s for s in a_tail if name in self.names(s, composed=True)), None)
+                if was == becomes or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set)) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set)):
                     continue
-                if (
-                    was == self.composer.symbol
-                    and name in self.deleted
-                    and becomes in owner_set
-                ):
-                    continue
-                if (
-                    was is not None
-                    and was in self.peer_deleted
-                    and name in self.peer_deleted[was]
-                    and becomes in owner_set
-                ):
-                    continue
-                raise NeedsInput(
-                    f"Composing makes `super().{name}` in `{cls_sym.rpartition('.')[2]}` "
-                    f"(via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` "
-                    f"instead of `{was or 'nothing'}`",
-                    NeededInput.PROOF,
-                )
-
-        # 2. Newly inserted owners and gained ancestors calling `super()` into the composed tail.
-        composer_tail = (
-            before[before.index(self.composer.symbol) + 1 :]
-            if self.composer.symbol in before
-            else ()
-        )
+                raise NeedsInput(f"Composing makes `super().{name}` in `{cls_sym.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
+        composer_tail = before[before.index(self.composer.symbol) + 1:] if self.composer.symbol in before else ()
         for index_after, ins in enumerate(after):
             if ins in before_set or class_index.class_for(ins) is None:
                 continue
             ins_node = OverlapClass.for_symbol(self.snapshot, ins).node
-            moved_methods = (
-                frozenset(
-                    statement.name
-                    for statement in ins_node.body
-                    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
-                    and statement.name in self.deleted
-                )
-                if ins in owner_set and self.composer.symbol in before
-                else frozenset()
-            )
-            a_tail = after[index_after + 1 :]
+            moved_methods = frozenset((statement.name for statement in ins_node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in self.deleted)) if ins in owner_set and self.composer.symbol in before else frozenset()
+            a_tail = after[index_after + 1:]
             attrs, dynamic = _super_looked_up_names(ins_node, exclude_methods=moved_methods)
             check_names = all_names if dynamic else attrs
             if check_names:
                 ins_tail = self.c3.linearized(ins)[1:]
                 for name in sorted(check_names):
-                    was = next(
-                        (s for s in ins_tail if name in self.names(s, composed=False)), None
-                    )
-                    becomes = next(
-                        (s for s in a_tail if name in self.names(s, composed=True)), None
-                    )
+                    was = next((s for s in ins_tail if name in self.names(s, composed=False)), None)
+                    becomes = next((s for s in a_tail if name in self.names(s, composed=True)), None)
                     if was != becomes:
-                        raise NeedsInput(
-                            f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` "
-                            f"(via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` "
-                            f"instead of `{was or 'nothing'}`",
-                            NeededInput.PROOF,
-                        )
+                        raise NeedsInput(f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
             if moved_methods:
-                moved_attrs, moved_dynamic = _super_looked_up_names_in_methods(
-                    ins_node, moved_methods
-                )
-                moved_check_names = all_names if moved_dynamic else moved_attrs
-                for name in sorted(moved_check_names):
-                    was = next(
-                        (s for s in composer_tail if name in self.names(s, composed=False)),
-                        None,
-                    )
-                    becomes = next(
-                        (s for s in a_tail if name in self.names(s, composed=True)),
-                        None,
-                    )
+                moved_attrs, moved_dynamic = _super_looked_up_names_in_methods(ins_node, moved_methods)
+                for name in sorted(all_names if moved_dynamic else moved_attrs):
+                    was = next((s for s in composer_tail if name in self.names(s, composed=False)), None)
+                    becomes = next((s for s in a_tail if name in self.names(s, composed=True)), None)
                     if was != becomes:
-                        raise NeedsInput(
-                            f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` "
-                            f"(via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` "
-                            f"instead of `{was or 'nothing'}`",
-                            NeededInput.PROOF,
-                        )
+                        raise NeedsInput(f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
 
     def require_inert_gain(self, symbol: str) -> None:
         if NativeMroBase.for_qualified_name(symbol) is not None:
@@ -3304,22 +3175,16 @@ class BaseFold:
 _CONSTRUCTION_SURFACE_NAMES = frozenset({"__init__", "__match_args__"})
 
 
-def require_no_positional_self_construction(
-    snapshot: CodemodSourceSnapshot, symbols: Iterable[str]
-) -> None:
+def require_no_positional_self_construction(snapshot: CodemodSourceSnapshot, symbols: Iterable[str]) -> None:
     """No `cls(...)`, `type(self)(...)` or `self.__class__(...)` in these classes
     passes positional arguments: no read of the class names shows those calls."""
-
     for symbol in symbols:
         if snapshot.class_overlap_verdicts.class_index.class_for(symbol) is None:
             continue
         owner = OverlapClass.for_symbol(snapshot, symbol)
         for node in ast.walk(owner.node):
-            if isinstance(node, ast.Call) and node.args and _is_own_class(node.func):
-                raise NeedsInput(
-                    f"{owner.file_path}:{node.lineno} builds its own class with "
-                    f"{len(node.args)} positional argument(s)", NeededInput.SOURCE_CHANGE
-                )
+            if isinstance(node, ast.Call) and node.args and (node.func.id == 'cls' if isinstance(node.func, ast.Name) else node.func.attr == '__class__' and isinstance(node.func.value, ast.Name) and (node.func.value.id == 'self') if isinstance(node.func, ast.Attribute) else isinstance(node.func, ast.Call) and isinstance(node.func.func, ast.Name) and (node.func.func.id == 'type') and (len(node.func.args) == 1) and isinstance(node.func.args[0], ast.Name) and (node.func.args[0].id == 'self')):
+                raise NeedsInput(f'{owner.file_path}:{node.lineno} builds its own class with {len(node.args)} positional argument(s)', NeededInput.SOURCE_CHANGE)
 
 
 @dataclass(frozen=True)
@@ -3379,23 +3244,13 @@ class KeywordOnlyComposition:
 
     def require_no_field_order_digest(self) -> None:
         class_index = self.snapshot.class_overlap_verdicts.class_index
-        symbols = dict.fromkeys(
-            symbol
-            for member in self.family
-            for symbol in (member, *class_index.ancestor_symbols(member))
-            if class_index.class_for(symbol) is not None
-        )
-        for symbol in symbols:
+        for symbol in dict.fromkeys((symbol for member in self.family for symbol in (member, *class_index.ancestor_symbols(member)) if class_index.class_for(symbol) is not None)):
             owner = OverlapClass.for_symbol(self.snapshot, symbol)
             module = self.snapshot.parsed_module_for_source_path(owner.file_path)
             for method in FunctionDefinition.within(owner.node.body):
                 digest = in_method(self.snapshot, module, method)
                 if digest is not None:
-                    raise NeedsInput(
-                        f"{owner.file_path}:{digest} digests `{owner.qualname}."
-                        f"{method.name}`'s serialization of the instance, whose "
-                        "field order the composition changes", NeededInput.SOURCE_CHANGE
-                    )
+                    raise NeedsInput(f"{owner.file_path}:{digest} digests `{owner.qualname}.{method.name}`'s serialization of the instance, whose field order the composition changes", NeededInput.SOURCE_CHANGE)
 
     def decorator_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         """`kw_only=True` on the composer's dataclass decorator."""
@@ -3509,9 +3364,6 @@ def composed_field_order(snapshot: CodemodSourceSnapshot, owner_fields: Iterable
     return ([name for name in composer.own_field_names if name not in inherited], [name for name in dict.fromkeys((*owner_fields, *(name for name in composer.own_field_names if name not in moved))) if name not in inherited])
 
 
-def _is_own_class(function: ast.expr) -> bool:
-    """`cls`, `type(self)` or `self.__class__`: the receiver's own class."""
-    return function.id == 'cls' if isinstance(function, ast.Name) else function.attr == '__class__' and isinstance(function.value, ast.Name) and (function.value.id == 'self') if isinstance(function, ast.Attribute) else isinstance(function, ast.Call) and isinstance(function.func, ast.Name) and (function.func.id == 'type') and (len(function.args) == 1) and isinstance(function.args[0], ast.Name) and (function.args[0].id == 'self')
 
 
 @dataclass(frozen=True)
@@ -4142,15 +3994,7 @@ class FoldSharedDeclarationsIntoBaseOperation(RepositorySourceReprovedOperation)
         return (ast_target_authority_claim_from_target(self.fold(context.execution_snapshot()).base, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 
-def require_owner_candidate(
-    snapshot: CodemodSourceSnapshot,
-    anchor_symbol: str,
-    owner_kind: type[OwnerCandidate],
-    subject: tuple[str, ...],
-    member_names: Iterable[str],
-    *,
-    tolerate_inherited: bool = False,
-) -> tuple[ClassOverlapCandidate, OwnerCandidate]:
+def require_owner_candidate(snapshot: CodemodSourceSnapshot, anchor_symbol: str, owner_kind: type[OwnerCandidate], subject: tuple[str, ...], member_names: Iterable[str], *, tolerate_inherited: bool=False) -> tuple[ClassOverlapCandidate, OwnerCandidate]:
     """An extract-mixin verdict over the anchor whose block holds these names and
     that offers an owner of this kind about this subject, with no guard fired on
     the verdict or the owner. A reported verdict answers first; otherwise the
@@ -4164,72 +4008,33 @@ def require_owner_candidate(
 
     With ``tolerate_inherited``, INHERITED_DECLARATION receipts do not refuse:
     the caller filters the block to the declarations both classes own."""
-
     wanted = frozenset(member_names)
     verdicts = snapshot.class_overlap_verdicts
     refused: NeedsInput | None = None
-    for verdict in chain(
-        verdicts.candidates_touching(frozenset((anchor_symbol,))),
-        verdicts.requested_extractions_restating(anchor_symbol, sorted(wanted)),
-    ):
+    for verdict in chain(verdicts.candidates_touching(frozenset((anchor_symbol,))), verdicts.requested_extractions_restating(anchor_symbol, sorted(wanted))):
         if verdict.move is not ExtractMixin or not wanted <= frozenset(verdict.shared_names):
             continue
         for owner in verdict.owner_candidates:
-            if (
-                isinstance(owner, owner_kind)
-                and owner.subject == subject
-                and anchor_symbol in owner.composers
-            ):
-                blocking = tuple(
-                    receipt
-                    for receipt in verdict.refusals
-                    if not (
-                        tolerate_inherited
-                        and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION
-                    )
-                )
+            if isinstance(owner, owner_kind) and owner.subject == subject and (anchor_symbol in owner.composers):
+                blocking = tuple((receipt for receipt in verdict.refusals if not (tolerate_inherited and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION)))
                 if blocking:
-                    refused = refused or NeedsInput(
-                        "The move needs: "
-                        + "; ".join(receipt.detail for receipt in blocking),
-                        *(receipt.kind.needs for receipt in blocking),
-                    )
+                    refused = refused or NeedsInput('The move needs: ' + '; '.join((receipt.detail for receipt in blocking)), *(receipt.kind.needs for receipt in blocking))
                 elif not owner.permitted:
-                    refused = refused or NeedsInput(
-                        f"`{owner.candidate_id}` needs: "
-                        + "; ".join(receipt.detail for receipt in owner.refusals),
-                        *(receipt.kind.needs for receipt in owner.refusals),
-                    )
+                    refused = refused or NeedsInput(f'`{owner.candidate_id}` needs: ' + '; '.join((receipt.detail for receipt in owner.refusals)), *(receipt.kind.needs for receipt in owner.refusals))
                 else:
-                    return verdict, owner
+                    return (verdict, owner)
     if refused is not None:
         raise refused
     if issubclass(HoistingMixinOwner, owner_kind):
         anchor_class = verdicts.class_index.class_for(anchor_symbol)
         if anchor_class is not None:
-            family = frozenset((anchor_symbol, *verdicts.class_index.descendant_symbols(anchor_symbol)))
-            for verdict in verdicts.candidates_touching(family):
+            for verdict in verdicts.candidates_touching(frozenset((anchor_symbol, *verdicts.class_index.descendant_symbols(anchor_symbol)))):
                 if verdict.move is not ExtractMixin:
                     continue
                 for owner in verdict.owner_candidates:
-                    if (
-                        isinstance(owner, HoistingMixinOwner)
-                        and owner.base == anchor_symbol
-                        and subject == (owner.hoist_subject(anchor_class.module_name),)
-                        and wanted <= frozenset(owner.hoisted)
-                        and owner.permitted
-                    ):
-                        return verdict, replace(
-                            owner,
-                            composers=owner.hoist_composers,
-                            block=owner.hoisted,
-                        )
-    raise NeedsInput(
-        f"The current source offers no extract-mixin {owner_kind.__name__} "
-        f"`{'+'.join(subject)}` for "
-        f"`{anchor_symbol}` over {sorted(wanted)}",
-        NeededInput.PROOF,
-    )
+                    if isinstance(owner, HoistingMixinOwner) and owner.base == anchor_symbol and (subject == (owner.hoist_subject(anchor_class.module_name),)) and (wanted <= frozenset(owner.hoisted)) and owner.permitted:
+                        return (verdict, replace(owner, composers=owner.hoist_composers, block=owner.hoisted))
+    raise NeedsInput(f"The current source offers no extract-mixin {owner_kind.__name__} `{'+'.join(subject)}` for `{anchor_symbol}` over {sorted(wanted)}", NeededInput.PROOF)
 
 
 def movable_members(

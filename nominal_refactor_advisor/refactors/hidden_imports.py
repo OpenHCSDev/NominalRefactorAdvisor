@@ -18,21 +18,13 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 _RELATIVE_FROM_RE = re.compile(r"^([ \t]*from[ \t]+)(\.+[A-Za-z0-9_.]*)([ \t]+import\b)")
 
 
-def _unconditional_external_local_imports(
-    module: ParsedModule,
-    known_module_names: frozenset[str],
-    scope: RuntimeBindings,
-) -> tuple[HiddenImport, ...]:
+def _unconditional_external_local_imports(module: ParsedModule, known_module_names: frozenset[str], scope: RuntimeBindings) -> tuple[HiddenImport, ...]:
     """Collect unconditional function-local imports of external modules that pass
     all LocalImport timing/shadowing proofs."""
     candidates: list[HiddenImport] = []
     for hidden, candidate_targets in HiddenImport.collected_candidates(module):
         enclosing_fn = hidden.enclosing_function()
-        if enclosing_fn is None:
-            continue
-        if hidden.statement not in enclosing_fn.body:
-            continue
-        if known_import_targets(candidate_targets, known_module_names):
+        if enclosing_fn is None or hidden.statement not in enclosing_fn.body or known_import_targets(candidate_targets, known_module_names):
             continue
         try:
             hidden.require_static_promotable()
@@ -70,37 +62,19 @@ class PromoteLocalImportsOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         file_path = self.target.file_path
         if file_path is None:
-            raise ValueError("promote_local_imports requires file_path")
+            raise ValueError('promote_local_imports requires file_path')
         plan = snapshot.module_set.fact(HiddenImportPlan)
         only = frozenset(self.only) or None
-        in_repo = tuple(
-            hidden
-            for hidden in plan.accepted_in(file_path)
-            if hidden.enclosing_function() is not None and (only is None or hidden.identity in only)
-        )
+        in_repo = tuple((hidden for hidden in plan.accepted_in(file_path) if hidden.enclosing_function() is not None and (only is None or hidden.identity in only)))
         module = snapshot.parsed_module_for_source_path(file_path)
         scope = plan.scopes.get(module.module_name) or RuntimeBindings.of(module)
         known = snapshot.module_import_graph.known_module_names
-        external = tuple(
-            local
-            for local in _unconditional_external_local_imports(module, known, scope)
-            if only is None or local.identity in only
-        )
-        accepted: tuple[HiddenImport, ...] = (*in_repo, *external)
+        accepted: tuple[HiddenImport, ...] = (*in_repo, *tuple((local for local in _unconditional_external_local_imports(module, known, scope) if only is None or local.identity in only)))
         if not accepted:
-            needs = tuple(
-                refusal.need
-                for refusal in plan.refused_in(file_path)
-                if refusal.hidden.enclosing_function() is not None
-            )
-            raise NeedsInput(
-                "; ".join(map(str, needs)) or f"{file_path} has no promotable unconditional local imports",
-                *(kind for need in needs for kind in need.needs),
-            )
-        rationale = self.rationale_text(
-            f"Promote {len(accepted)} unconditional local import(s) to module top."
-        )
-        moved = frozenset(local.statement for local in accepted)
+            needs = tuple((refusal.need for refusal in plan.refused_in(file_path) if refusal.hidden.enclosing_function() is not None))
+            raise NeedsInput('; '.join(map(str, needs)) or f'{file_path} has no promotable unconditional local imports', *(kind for need in needs for kind in need.needs))
+        rationale = self.rationale_text(f'Promote {len(accepted)} unconditional local import(s) to module top.')
+        moved = frozenset((local.statement for local in accepted))
         edits: list[NominalSourceEdit] = []
         current_scope = scope
         for local in accepted:

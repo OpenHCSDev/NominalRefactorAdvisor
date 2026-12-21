@@ -227,8 +227,7 @@ class HoldSourceOwner(CopySourceOwner):
         base = super().default_pick(finding_id, used_names)
         if base is None:
             return None
-        short = self.symbol.rpartition('.')[2]
-        field_name = reserve_fresh_declaration_name(_snake_name(short, 'carrier'), used_names)
+        field_name = reserve_fresh_declaration_name(_snake_name(self.symbol.rpartition('.')[2], 'carrier'), used_names)
         return None if field_name is None else replace(base, name=field_name)
 
 
@@ -662,44 +661,33 @@ class ModuleImportGraph:
         dst = self.package_layer(imported)
         return None if src is None or dst is None or src == dst or ((src, dst) in self.existing_package_edges) else (src, dst)
 
-    def shared_lower_module(
-        self,
-        users: Iterable[str],
-        reads: Iterable[str] = (),
-        *,
-        homes_among_users: Iterable[str] = (),
-        above: Iterable[str] = (),
-        modes: Mapping[str, object] = MappingProxyType({}),
-        source: str = "",
-        layer: frozenset[str] = frozenset(),
-    ) -> LowerHome | None:
+    def shared_lower_module(self, users: Iterable[str], reads: Iterable[str]=(), *, homes_among_users: Iterable[str]=(), above: Iterable[str]=(), modes: Mapping[str, object]=MappingProxyType({}), source: str='', layer: frozenset[str]=frozenset()) -> LowerHome | None:
         """The module a declaration all of `users` import can live in without
-        closing a cycle: one each of them already imports, directly or not, that
-        imports none of them, in their lowest common package, and no package's
-        `__init__`, which is the package's interface rather than a home. A user in
-        `homes_among_users` may hold it too. A declaration moving out of `source`
-        lands only in such a user: a module merely low enough says nothing
-        about what the declaration is, so the caller names a new one instead. Every module in `reads`, which the
-        moved code imports names from, must be importable there without a cycle,
-        and neither the home nor any module in `reads` is or reaches a module in
-        `above`, which will import it but need not yet.
+            closing a cycle: one each of them already imports, directly or not, that
+            imports none of them, in their lowest common package, and no package's
+            `__init__`, which is the package's interface rather than a home. A user in
+            `homes_among_users` may hold it too. A declaration moving out of `source`
+            lands only in such a user: a module merely low enough says nothing
+            about what the declaration is, so the caller names a new one instead. Every module in `reads`, which the
+            moved code imports names from, must be importable there without a cycle,
+            and neither the home nor any module in `reads` is or reaches a module in
+            `above`, which will import it but need not yet.
 
-        Of several, one of `layer`, the modules a composition root's service the
-        declaration belongs to loads, first; then one keeping `source`'s
-        annotation mode (`modes`), then one no user is, then the highest, the one
-        no other such module imports, then by name; None when there is none."""
-
+            Of several, one of `layer`, the modules a composition root's service the
+            declaration belongs to loads, first; then one keeping `source`'s
+            annotation mode (`modes`), then one no user is, then the highest, the one
+            no other such module imports, then by name; None when there is none."""
         importers = frozenset(users)
         allowed = frozenset(homes_among_users) & importers
         read_modules = frozenset(reads)
         readers = frozenset(above)
-        if any(read in readers or self.reaches(read, reader) for read in read_modules for reader in readers):
+        if any((read in readers or self.reaches(read, reader) for read in read_modules for reader in readers)):
             return None
         package = common_package(importers)
-        within = f"{package}." if package else ""
+        within = f'{package}.' if package else ''
         packages = self.package_modules
         if source:
-            candidates = sorted(module for module in allowed if module in self.imports)
+            candidates = sorted((module for module in allowed if module in self.imports))
         elif importers:
             iterator = iter(importers)
             common = set(self.reachable(next(iterator)))
@@ -707,34 +695,21 @@ class ModuleImportGraph:
                 common &= self.reachable(importer)
                 if not common:
                     return None
-            candidates = sorted(module for module in common if module in self.imports)
+            candidates = sorted((module for module in common if module in self.imports))
         else:
             candidates = sorted(self.imports)
         read_reach = {read: self.reachable(read) for read in read_modules}
         qualifying_list: list[str] = []
         for module in candidates:
-            in_package_scope = module.startswith(within) if package else "." in module
-            if (module in importers and module not in allowed) or not in_package_scope or module in packages or module in readers:
-                continue
-            if source and not all(
-                module in self.reachable(importer) for importer in importers if importer != module
-            ):
+            in_package_scope = module.startswith(within) if package else '.' in module
+            if module in importers and module not in allowed or not in_package_scope or module in packages or (module in readers) or (source and (not all((module in self.reachable(importer) for importer in importers if importer != module)))):
                 continue
             mod_reach = self.reachable(module)
-            if not mod_reach.isdisjoint(importers - {module}):
-                continue
-            if readers and not mod_reach.isdisjoint(readers):
+            if not mod_reach.isdisjoint(importers - {module}) or (readers and (not mod_reach.isdisjoint(readers))):
                 continue
             if read_modules:
                 other_importers = importers - {module}
-                if not all(
-                    read == module
-                    or (
-                        module not in read_reach[read]
-                        and read_reach[read].isdisjoint(other_importers)
-                    )
-                    for read in read_modules
-                ):
+                if not all((read == module or (module not in read_reach[read] and read_reach[read].isdisjoint(other_importers)) for read in read_modules)):
                     continue
             qualifying_list.append(module)
         qualifying = tuple(qualifying_list)
@@ -749,16 +724,7 @@ class ModuleImportGraph:
                     imported_by_other_qualifying.update(reached - {other})
         source_mode = modes.get(source)
         has_layer = bool(layer)
-        ranked = sorted(
-            qualifying,
-            key=lambda module: (
-                has_layer and module not in layer,
-                modes.get(module) != source_mode,
-                module in importers,
-                module in imported_by_other_qualifying,
-                module,
-            ),
-        )
+        ranked = sorted(qualifying, key=lambda module: (has_layer and module not in layer, modes.get(module) != source_mode, module in importers, module in imported_by_other_qualifying, module))
         return LowerHome(ranked[0], modes.get(ranked[0]) == source_mode)
 
     def pinning_reads(self, users: Iterable[str], reads: Iterable[str]) -> tuple[str, ...]:
@@ -1011,114 +977,26 @@ class BlockOwnerQuestion:
         )
 
     def _shared_bases(self) -> Iterator[SharedBaseOwner]:
-        common = [
-            symbol
-            for symbol in self.ancestors_of(self.first.symbol)
-            if symbol in set(self.ancestors_of(self.second.symbol))
-        ]
-        for symbol in common[: self.SHARED_BASE_LIMIT]:
+        for symbol in [symbol for symbol in self.ancestors_of(self.first.symbol) if symbol in set(self.ancestors_of(self.second.symbol))][:self.SHARED_BASE_LIMIT]:
             base = self.class_for(symbol)
             if base is None:
                 continue
-            below = (
-                set(self.descendants_of(symbol))
-                - {self.first.symbol, self.second.symbol}
-                - set(self.descendants_of(self.first.symbol))
-                - set(self.descendants_of(self.second.symbol))
-            )
+            below = set(self.descendants_of(symbol)) - {self.first.symbol, self.second.symbol} - set(self.descendants_of(self.first.symbol)) - set(self.descendants_of(self.second.symbol))
             restaters = sorted(below & set(self._co_restaters()))
             others = sorted(below - set(restaters))
             held = self._held(symbol)
-            receipts = [
-                Receipt(
-                    OwnerReceiptKind.ANCESTOR_OF_BOTH,
-                    f"`{base.qualname}` is an ancestor of both",
-                    (_location(base),),
-                ),
-                *self._holding_receipts(base, held),
-                *self._consumer_receipts(base),
-                *self._conflict_receipts(base),
-                *self._restater_receipts(restaters),
-                *self._construction_receipts(
-                    base,
-                    tuple(name for name in self.block if name not in held),
-                    (symbol, *others),
-                ),
-            ]
-            composer_constructed = {
-                composer: locations
-                for composer in self._composers()
-                if (locations := self.positional_constructions_of(composer))
-            }
-            composer_positional = tuple(
-                location
-                for locations in composer_constructed.values()
-                for location in locations
-            )
+            receipts = [Receipt(OwnerReceiptKind.ANCESTOR_OF_BOTH, f'`{base.qualname}` is an ancestor of both', (_location(base),)), *self._holding_receipts(base, held), *self._consumer_receipts(base), *self._conflict_receipts(base), *self._restater_receipts(restaters), *self._construction_receipts(base, tuple((name for name in self.block if name not in held)), (symbol, *others))]
+            composer_constructed = {composer: locations for composer in self._composers() if (locations := self.positional_constructions_of(composer))}
+            composer_positional = tuple((location for locations in composer_constructed.values() for location in locations))
             if composer_positional:
-                receipts.append(
-                    KeywordCuredReceipt(
-                        OwnerReceiptKind.POSITIONAL_CONSTRUCTION,
-                        f"{len(composer_positional)} construction(s) of a composer "
-                        "bind fields by position; folding into the shared base "
-                        "would shift them",
-                        composer_positional[:4],
-                        count=len(composer_positional),
-                        constructed=tuple(composer_constructed),
-                    )
-                )
-            inherited_in_block = tuple(
-                name
-                for name in self.block
-                if not ({self.first.symbol, self.second.symbol} <= self.own_holders_of(name))
-            )
+                receipts.append(KeywordCuredReceipt(OwnerReceiptKind.POSITIONAL_CONSTRUCTION, f'{len(composer_positional)} construction(s) of a composer bind fields by position; folding into the shared base would shift them', composer_positional[:4], count=len(composer_positional), constructed=tuple(composer_constructed)))
+            inherited_in_block = tuple((name for name in self.block if not {self.first.symbol, self.second.symbol} <= self.own_holders_of(name)))
             if inherited_in_block:
-                receipts.append(
-                    Receipt(
-                        OwnerReceiptKind.INHERITED_SHARE,
-                        f"`{base.qualname}` cannot fold inherited declaration(s) "
-                        + ", ".join(f"`{name}`" for name in inherited_in_block)
-                        + "; a fold moves only declarations both children make themselves",
-                        (_location(base),),
-                    )
-                )
+                receipts.append(Receipt(OwnerReceiptKind.INHERITED_SHARE, f'`{base.qualname}` cannot fold inherited declaration(s) ' + ', '.join((f'`{name}`' for name in inherited_in_block)) + '; a fold moves only declarations both children make themselves', (_location(base),)))
             if others:
-                receipts.append(
-                    Receipt(
-                        OwnerReceiptKind.BASE_SERVES_OTHERS,
-                        f"`{base.qualname}` has descendants that do not restate the "
-                        "block; a fold is proved only for a base whose every "
-                        "descendant restates it",
-                        (_location(base),),
-                    )
-                )
-                receipts.append(
-                    Receipt(
-                        OwnerReceiptKind.OTHER_DESCENDANT,
-                        f"{len(others)} other descendant(s) would gain the block: "
-                        + ", ".join(f"`{other}`" for other in others[:4]),
-                        tuple(
-                            _location(indexed_class)
-                            for other in others[:4]
-                            if (indexed_class := self.class_for(other)) is not None
-                        ),
-                        count=len(others),
-                    )
-                )
-            yield SharedBaseOwner(
-                module_name=base.module_name,
-                receipts=tuple(receipts),
-                cost=OwnerCost(
-                    statements_rewritten=len(self.block)
-                    - len(held)
-                    + (2 + len(restaters)) * len(self.block),
-                    imports_added=0,
-                    cycles_created=0,
-                ),
-                composers=self._composers(),
-                block=self.block,
-                symbol=symbol,
-            )
+                receipts.append(Receipt(OwnerReceiptKind.BASE_SERVES_OTHERS, f'`{base.qualname}` has descendants that do not restate the block; a fold is proved only for a base whose every descendant restates it', (_location(base),)))
+                receipts.append(Receipt(OwnerReceiptKind.OTHER_DESCENDANT, f'{len(others)} other descendant(s) would gain the block: ' + ', '.join((f'`{other}`' for other in others[:4])), tuple((_location(indexed_class) for other in others[:4] if (indexed_class := self.class_for(other)) is not None)), count=len(others)))
+            yield SharedBaseOwner(module_name=base.module_name, receipts=tuple(receipts), cost=OwnerCost(statements_rewritten=len(self.block) - len(held) + (2 + len(restaters)) * len(self.block), imports_added=0, cycles_created=0), composers=self._composers(), block=self.block, symbol=symbol)
 
     def _composers(self) -> tuple[str, ...]:
         return (self.first.symbol, self.second.symbol, *self._co_restaters())
@@ -1150,80 +1028,19 @@ class BlockOwnerQuestion:
         counts: dict[str, int] = {}
         for name in self.block:
             for symbol in self.holders_of(name) - family:
-                if (
-                    self.descendants_of(symbol)
-                    and (indexed := self.class_for(symbol)) is not None
-                    and not indexed.declared_identity_reasons
-                ):
+                if self.descendants_of(symbol) and (indexed := self.class_for(symbol)) is not None and (not indexed.declared_identity_reasons):
                     counts[symbol] = counts.get(symbol, 0) + 1
-        chosen = sorted(counts, key=lambda symbol: (-counts[symbol], symbol))
-        for symbol in chosen[: self.EXISTING_CLASS_LIMIT]:
+        for symbol in sorted(counts, key=lambda symbol: (-counts[symbol], symbol))[:self.EXISTING_CLASS_LIMIT]:
             owner = self.class_for(symbol)
             if owner is None:
                 continue
             held = self._held(symbol)
-            receipts = [
-                *self._holding_receipts(owner, held),
-                *self._widened_receipts(owner, held),
-                *self._brought_receipts(owner),
-                *self._consumer_receipts(owner),
-                *self._conflict_receipts(owner),
-                *self._construction_receipts(
-                    owner,
-                    tuple(name for name in self.block if name not in held),
-                    (
-                        symbol,
-                        *(
-                            descendant
-                            for descendant in self.descendants_of(symbol)
-                            if descendant not in (self.first.symbol, self.second.symbol)
-                        ),
-                    ),
-                ),
-            ]
-            receipts.extend(
-                self._field_order_receipts(
-                    owner,
-                    (
-                        *(owner.own_dataclass_field_names or ()),
-                        *(
-                            name
-                            for name in self.first.own_dataclass_field_names or ()
-                            if name in self.block and name not in held
-                        ),
-                    ),
-                    keyword_only_route=False,
-                    composers=self._composers(),
-                )
-            )
+            receipts = [*self._holding_receipts(owner, held), *self._widened_receipts(owner, held), *self._brought_receipts(owner), *self._consumer_receipts(owner), *self._conflict_receipts(owner), *self._construction_receipts(owner, tuple((name for name in self.block if name not in held)), (symbol, *(descendant for descendant in self.descendants_of(symbol) if descendant not in (self.first.symbol, self.second.symbol))))]
+            receipts.extend(self._field_order_receipts(owner, (*(owner.own_dataclass_field_names or ()), *(name for name in self.first.own_dataclass_field_names or () if name in self.block and name not in held)), keyword_only_route=False, composers=self._composers()))
             if not self.same_construction(owner, self.first):
-                receipts.append(
-                    Receipt(
-                        OwnerReceiptKind.DIFFERENT_CONSTRUCTION,
-                        f"`{owner.qualname}` is created differently from "
-                        f"`{self.first.qualname}` (dataclass declaration, metaclass "
-                        "or class keywords): composing it changes construction",
-                        (_location(owner), _location(self.first)),
-                    )
-                )
-            imports, cycles, import_receipts = self._import_receipts(
-                owner.module_name, (owner,)
-            )
-            yield ExistingClassOwner(
-                module_name=owner.module_name,
-                receipts=(*receipts, *import_receipts),
-                cost=OwnerCost(
-                    statements_rewritten=len(self.block) - len(held)
-                    + 2
-                    + 2 * len(self.block),
-                    imports_added=imports,
-                    cycles_created=cycles,
-                ),
-                composers=self._composers(),
-                block=self.block,
-                symbol=symbol,
-                held=held,
-            )
+                receipts.append(Receipt(OwnerReceiptKind.DIFFERENT_CONSTRUCTION, f'`{owner.qualname}` is created differently from `{self.first.qualname}` (dataclass declaration, metaclass or class keywords): composing it changes construction', (_location(owner), _location(self.first))))
+            imports, cycles, import_receipts = self._import_receipts(owner.module_name, (owner,))
+            yield ExistingClassOwner(module_name=owner.module_name, receipts=(*receipts, *import_receipts), cost=OwnerCost(statements_rewritten=len(self.block) - len(held) + 2 + 2 * len(self.block), imports_added=imports, cycles_created=cycles), composers=self._composers(), block=self.block, symbol=symbol, held=held)
 
     def _covering_owners(self) -> tuple[CompactIndexedClass, ...]:
         """The fewest existing classes whose own declarations cover the block,
@@ -1886,12 +1703,12 @@ class BlockOwnerQuestion:
 
     def _placement(self, anchor_module: str) -> tuple[str, type[NewMixinOwner], int, int, tuple[Receipt, ...]]:
         """Where a new mixin copied from the composer in `anchor_module` is
-            declared: that module, unless a composer importing it there closes a
-            cycle. Then a module every composer already imports and that imports
-            none of them; failing that, a new module of their lowest common package,
-            which only the composers import; failing that, `anchor_module`, refused,
-            with why no module qualifies. Returns the module, the candidate's kind,
-            the imports added, the cycles closed, and their receipts."""
+                declared: that module, unless a composer importing it there closes a
+                cycle. Then a module every composer already imports and that imports
+                none of them; failing that, a new module of their lowest common package,
+                which only the composers import; failing that, `anchor_module`, refused,
+                with why no module qualifies. Returns the module, the candidate's kind,
+                the imports added, the cycles closed, and their receipts."""
         imports, cycles, receipts = self._import_receipts(anchor_module, ())
         blocking_kinds = (OwnerReceiptKind.CYCLE_CREATED, OwnerReceiptKind.EXTERNAL_DEPENDENCY_ADDED, OwnerReceiptKind.CROSS_PACKAGE_EDGE_ADDED)
         blocking = next((receipt for receipt in receipts if receipt.kind in blocking_kinds), None)
@@ -1923,8 +1740,7 @@ class BlockOwnerQuestion:
             added = Receipt(OwnerReceiptKind.IMPORT_ADDED, f'{importers} would import the new module of `{package}`', (), count=len(composer_modules))
             return (package, NewModuleMixinOwner, len(composer_modules), 0, (placed, added))
         unplaced_kind = blocking.kind
-        unplaced_noun = 'the cycle' if unplaced_kind is OwnerReceiptKind.CYCLE_CREATED else 'the third-party dependency leak'
-        unplaced = Receipt(unplaced_kind, f'no module that {importers} all import avoids {unplaced_noun}, and they share no package to hold a new one', ())
+        unplaced = Receipt(unplaced_kind, f"no module that {importers} all import avoids {('the cycle' if unplaced_kind is OwnerReceiptKind.CYCLE_CREATED else 'the third-party dependency leak')}, and they share no package to hold a new one", ())
         return (anchor_module, NewMixinOwner, imports, cycles, (*receipts, unplaced))
 
     def _hoist_reads(

@@ -161,18 +161,7 @@ class _RequiredParameter(_ExtractedParameter):
             )
 
 
-@dataclass(frozen=True)
-class _DefaultedParameter(_ExtractedParameter):
-    default_source: str
-
-    def default_suffix(self) -> str:
-        return f" = {self.default_source}"
-
-    def advance_default_order(self, seen_default: bool) -> tuple[bool, bool]:
-        return (True, False)
-
-    def require_bound(self, bound: Mapping[str, str], file_path: str, line: int, qualname: str) -> None:
-        pass
+_DefaultedParameter = declare_record('_DefaultedParameter', [('default_source', 'str')], _bases=(_ExtractedParameter,), namespace={'default_suffix': lambda self: f' = {self.default_source}', 'advance_default_order': lambda self, seen_default: (True, False), 'require_bound': lambda self, bound, file_path, line, qualname: None})
 
 
 class _CallWrapStrategy(ABC):
@@ -346,7 +335,6 @@ def _render_dataclass_source(fn: FunctionNode, geometry: SourceTextGeometry, cla
     if _needs_kw_only_dataclass(promoted):
         decorator_args.append('kw_only=True')
     decorator = f"@dataclass({', '.join(decorator_args)})" if decorator_args else '@dataclass'
-    header = class_header
     body_replacements: list[SourceTextSpanReplacement] = []
     for param in promoted:
         for name_node in parameter_body_names(fn, param.name):
@@ -370,18 +358,16 @@ def _render_dataclass_source(fn: FunctionNode, geometry: SourceTextGeometry, cla
     if body_start_line == fn_start_line:
         first_start, _ = geometry.required_node_offsets(body_first)
         _, fn_end_offset = geometry.required_node_offsets(fn)
-        single_body = geometry.source_with_replacements_in_span(first_start, fn_end_offset, body_replacements).strip()
-        indented_body_lines = [f'        {single_body}']
+        indented_body_lines = [f'        {geometry.source_with_replacements_in_span(first_start, fn_end_offset, body_replacements).strip()}']
     else:
         body_span_start, body_span_end = geometry.line_span_offsets(body_start_line, fn_end_line)
-        rewritten_raw = geometry.source_with_replacements_in_span(body_span_start, body_span_end, body_replacements)
-        raw_lines = rewritten_raw.splitlines()
+        raw_lines = geometry.source_with_replacements_in_span(body_span_start, body_span_end, body_replacements).splitlines()
         indented_body_lines = [f'    {line}' if line.strip() else '' for line in raw_lines]
     field_lines = [f'    {param.field_declaration()}' for param in promoted if not param.kwonly]
     if _needs_kw_only_sentinel(promoted):
         field_lines.append('    _: KW_ONLY')
     field_lines.extend((f'    {param.field_declaration()}' for param in promoted if param.kwonly))
-    return '\n'.join([decorator, header, *field_lines, '', method_header, *indented_body_lines])
+    return '\n'.join([decorator, class_header, *field_lines, '', method_header, *indented_body_lines])
 
 
 def _bind_call_arguments(
@@ -560,12 +546,10 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                 imp_visitor.visit(parsed.module)
                 if imp_visitor.found:
                     imported_func_files.add(parsed.file_path)
-            authority = ModuleNominalBindingAuthority(parsed)
-            ref_visitor = _SymbolReferenceVisitor(authority, target_symbol)
+            ref_visitor = _SymbolReferenceVisitor(ModuleNominalBindingAuthority(parsed), target_symbol)
             ref_visitor.visit(parsed.module)
             geometry = geometry_for(snapshot, geometries, parsed.file_path)
-            all_refs: list[tuple[ast.expr, bool]] = [*((node, False) for node in ref_visitor.name_refs), *((node, True) for node in ref_visitor.attr_refs)]
-            for ref_node, is_attr in all_refs:
+            for ref_node, is_attr in [*((node, False) for node in ref_visitor.name_refs), *((node, True) for node in ref_visitor.attr_refs)]:
                 ref_start, _ = geometry.required_node_offsets(ref_node)
                 if parsed.file_path == target.file_path and fn_start_offset <= ref_start < fn_end_offset:
                     raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} recursively references `{fn_node.name}` inside its own body', NeededInput.SOURCE_CHANGE)
@@ -591,8 +575,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                         bare_caller_files.add(parsed.file_path)
                 any_caller_files.add(parsed.file_path)
                 call_start, call_end = geometry.required_node_offsets(call)
-                call_indent = geometry.line_indent(call_start)
-                rewritten = _render_rewritten_call(ctor_target, call_wrap, promoted, remaining, bound, call_indent)
+                rewritten = _render_rewritten_call(ctor_target, call_wrap, promoted, remaining, bound, geometry.line_indent(call_start))
                 replacements_by_file.setdefault(parsed.file_path, []).append(_span_replacement(call_start, call_end, rewritten))
         rationale = self.rationale or f'Introduce parameter object `{class_name}` from `{target.qualname}` and migrate all callers.'
         edits: list[NominalSourceEdit] = []
@@ -768,7 +751,6 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
         full_params = _extract_parameters(fn_node, decl_geometry)
         if len(full_params) < 2:
             raise NeedsInput(f'{target_file_path}:{fn_node.lineno} `{target_qualname}` has no non-receiver parameters to promote', NeededInput.SOURCE_CHANGE)
-        receiver_param = full_params[0]
         all_params = full_params[1:]
         if self.parameters:
             requested = tuple(dict.fromkeys(self.parameters))
@@ -785,7 +767,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
         promoted_names = frozenset((param.name for param in promoted))
         record_is_kwonly = promoted[0].kwonly
         param_name = method_name if method_name != 'build' else self._camel_to_snake(class_name)
-        if param_name == receiver_param.name or param_name in {p.name for p in remaining}:
+        if param_name == full_params[0].name or param_name in {p.name for p in remaining}:
             raise NeedsInput(f'Parameter object name {param_name!r} collides with an existing parameter on `{target_qualname}`', NeededInput.OPERATION)
         family_decls: list[tuple[str, FunctionNode]] = [(target_file_path, fn_node), *overriding_declarations(answered, target_method_name)]
         family_param_maps: list[tuple[str, FunctionNode, _ExtractedParameter, tuple[_ExtractedParameter, ...]]] = []
@@ -817,13 +799,11 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
         handled_call_nodes: set[tuple[str, int, int]] = set()
         needs_class_import_files: set[str] = set()
-        module_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(decl_module.module.body)
-        emit_dataclass = class_name not in module_bound
+        emit_dataclass = class_name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(decl_module.module.body)
         if emit_dataclass:
             dc_source = self._render_record_dataclass(class_header, self.frozen, promoted)
             class_start_offset, _ = decl_geometry.required_node_offsets(source_class.node)
-            enclosing_stmt = self._require_top_level_stmt_containing(decl_module.module, class_start_offset, decl_geometry, source_class.qualname)
-            insert_offset, _ = decl_geometry.required_node_offsets(enclosing_stmt)
+            insert_offset, _ = decl_geometry.required_node_offsets(self._require_top_level_stmt_containing(decl_module.module, class_start_offset, decl_geometry, source_class.qualname))
             replacements_by_file.setdefault(target_file_path, []).append(_span_replacement(insert_offset, insert_offset, f'{dc_source}\n\n\n'))
         for decl_path, decl_fn, decl_recv, decl_non_recv in family_param_maps:
             geom = geometry_for(snapshot, geometries, decl_path)

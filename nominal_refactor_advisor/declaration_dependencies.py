@@ -48,22 +48,6 @@ def _has_private_identifiers(nodes: tuple[ast.AST, ...]) -> bool:
     return any(name.startswith("__") and not name.endswith("__") for name in names)
 
 
-def _has_non_cooperative_super_reference(nodes: tuple[ast.AST, ...]) -> bool:
-    """True when `nodes` contains a `super` reference other than zero-arg `super().<attr>`."""
-
-    zero_arg_super_name_ids: set[int] = set()
-    for node in nodes:
-        match node:
-            case ast.Attribute(
-                value=ast.Call(func=ast.Name(id="super") as super_name, args=[], keywords=[])
-            ):
-                zero_arg_super_name_ids.add(id(super_name))
-    return any(
-        isinstance(node, ast.Name)
-        and node.id == "super"
-        and id(node) not in zero_arg_super_name_ids
-        for node in nodes
-    )
 
 
 class ClassScopeDependency(AttributedStrEnum):
@@ -1052,24 +1036,9 @@ class _DeclarationDependencyCollector(
                     self._visit_deferred_annotation(surface.expression)
 
     @contextmanager
-    def _type_parameter_scope(
-        self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
-    ) -> Iterator[None]:
+    def _type_parameter_scope(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> Iterator[None]:
         parameter_names = _type_parameter_names(node)
-        context = (
-            self._scope(
-                TypeParameterScope(
-                    node=node,
-                    local_names=parameter_names,
-                    global_names=frozenset(),
-                    nonlocal_names=frozenset(),
-                )
-            )
-            if parameter_names
-            else nullcontext()
-        )
-        with context:
+        with self._scope(TypeParameterScope(node=node, local_names=parameter_names, global_names=frozenset(), nonlocal_names=frozenset())) if parameter_names else nullcontext():
             yield
 
     def _visit_comprehension(
@@ -1086,15 +1055,8 @@ class _DeclarationDependencyCollector(
             result_expressions,
         )
 
-    def _visit_comprehension_tail(
-        self,
-        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
-        first: ast.comprehension,
-        remaining: list[ast.comprehension],
-        result_expressions: tuple[ast.expr, ...],
-    ) -> None:
-        scope = FunctionBindingProjection.from_comprehension(node)
-        with self._scope(scope):
+    def _visit_comprehension_tail(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, first: ast.comprehension, remaining: list[ast.comprehension], result_expressions: tuple[ast.expr, ...]) -> None:
+        with self._scope(FunctionBindingProjection.from_comprehension(node)):
             for condition in first.ifs:
                 self.visit(condition)
             for generator in remaining:

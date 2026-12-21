@@ -23,27 +23,10 @@ from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 
-@dataclass(frozen=True)
-class Slot:
-    """One keyword of one callee, applied to one rebuilt object."""
-
-    callee: str
-    subject: str
-    keyword: str
-
-    def __str__(self) -> str:
-        return f"{self.callee}({self.subject}, {self.keyword}=)"
+Slot = declare_record('Slot', [('callee', 'str'), ('subject', 'str'), ('keyword', 'str')], namespace={'__str__': lambda self: f'{self.callee}({self.subject}, {self.keyword}=)'})
 
 
-@dataclass(frozen=True)
-class SlotFeed:
-    """One site writing a slot, and the facts its value reads."""
-
-    line: int
-    facts: frozenset[str]
-
-    def __str__(self) -> str:
-        return f"{self.line}: {', '.join(sorted(self.facts))}"
+SlotFeed = declare_record('SlotFeed', [('line', 'int'), ('facts', 'frozenset[str]')], namespace={'__str__': lambda self: f"{self.line}: {', '.join(sorted(self.facts))}"})
 
 
 ParallelFacts = declare_record('ParallelFacts', [('file', 'str'), ('function', 'str'), ('slot', 'Slot'), ('feeds', 'tuple[SlotFeed, ...]')], namespace={'line': property(lambda self: self.feeds[0].line), 'summary': property(lambda self: f'{self.function}: {self.slot} fed by ' + ' | '.join(map(str, self.feeds)))})

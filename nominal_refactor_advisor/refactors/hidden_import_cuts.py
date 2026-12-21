@@ -171,16 +171,14 @@ class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation)
     @staticmethod
     def _is_emptied_dead_husk(moved: CodemodSourceSnapshot, moved_plan: HiddenImportPlan, source_path: str, promoted_paths: frozenset[str]) -> bool:
         """True when moving declarations out left a non-package module holding only
-            optional docstring / `from __future__` prelude with zero remaining importers."""
+                optional docstring / `from __future__` prelude with zero remaining importers."""
         if source_path == '__init__.py' or source_path.endswith('/__init__.py') or source_path in promoted_paths:
             return False
         moved_module = moved.module_nodes_by_file_path.get(source_path)
         if moved_module is None:
             return False
         for index, statement in enumerate(moved_module.body):
-            if index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
-                continue
-            if isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == '__future__'):
+            if index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str) or (isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == '__future__')):
                 continue
             return False
         source_module = moved.module_import_graph.module_name_for_file_path(source_path)

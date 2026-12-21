@@ -82,21 +82,9 @@ def _is_true_constant(expr: ast.expr) -> bool:
 
 
 def _decorator_is_frozen_slotted_dataclass(decorators: Sequence[ast.expr]) -> bool:
-    for dec in decorators:
-        if not isinstance(dec, ast.Call):
-            continue
-        if _base_simple_name(dec.func) != 'dataclass':
-            continue
-        if {kw.arg for kw in dec.keywords if kw.arg in _REQUIRED_DATACLASS_FLAGS and _is_true_constant(kw.value)} >= _REQUIRED_DATACLASS_FLAGS:
-            return True
-    return False
+    return any(({kw.arg for kw in dec.keywords if kw.arg in _REQUIRED_DATACLASS_FLAGS and _is_true_constant(kw.value)} >= _REQUIRED_DATACLASS_FLAGS for dec in decorators if not (not isinstance(dec, ast.Call) or _base_simple_name(dec.func) != 'dataclass')))
 
 
-def _has_open_extension_keyword(stmt: ast.ClassDef) -> bool:
-    return any(
-        kw.arg in _OPEN_EXTENSION_KEYWORDS and _is_true_constant(kw.value)
-        for kw in stmt.keywords
-    )
 
 
 _HOLLOW_MAX_BODY_STMTS = 3
@@ -130,15 +118,13 @@ def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
     return _is_str_constant_expr(stmt.value)
 
 
-def _node_is_control_or_comprehension(_node: ast.AST) -> bool:
-    return is_ast(_node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef))
 
 
 def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     body = list(method.body)
     if body and _is_docstring_stmt(body[0]):
         body = body[1:]
-    return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((_node_is_control_or_comprehension(node) for stmt in body for node in ast.walk(stmt)))
+    return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((is_ast(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef)) for stmt in body for node in ast.walk(stmt)))
 
 
 def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
@@ -201,16 +187,14 @@ def _wrapper_candidate_from_class(stmt: ast.ClassDef, *, class_symbol: str, file
                 continue
             field_names.append(item.target.id)
             field_type_names.append(ann_name)
-        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not (item.name.startswith('__') and item.name.endswith('__')):
-                methods.append(item)
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (not (item.name.startswith('__') and item.name.endswith('__'))):
+            methods.append(item)
     if len(field_names) != 2 or not methods:
         return None
     delegated_owner_fields = _delegated_fields_in_methods(methods, frozenset(field_names))
     if not delegated_owner_fields:
         return None
-    base_names = {_base_simple_name(base) for base in stmt.bases}
-    is_family_member = bool(base_names & _EXCLUDED_BASE_MARKERS) or any((kw.arg == 'declared_name' for kw in stmt.keywords))
+    is_family_member = bool({_base_simple_name(base) for base in stmt.bases} & _EXCLUDED_BASE_MARKERS) or any((kw.arg == 'declared_name' for kw in stmt.keywords))
     return DelegatingWrapperCandidateRecord(class_symbol=class_symbol, location=SourceLocation(file_path, stmt.lineno, stmt.name), field_names=tuple(field_names), field_type_names=tuple(field_type_names), delegated_owner_fields=delegated_owner_fields, non_dunder_method_count=len(methods), is_family_member=is_family_member, class_line_span=max(1, (stmt.end_lineno or stmt.lineno) - stmt.lineno + 1))
 
 
@@ -260,7 +244,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                 if isinstance(stmt, ast.ClassDef):
                     next_stack = (*class_stack, stmt.name)
                     class_symbol = f"{parsed_module.module_name}.{'.'.join(next_stack)}"
-                    if _has_open_extension_keyword(stmt):
+                    if any((kw.arg in _OPEN_EXTENSION_KEYWORDS and _is_true_constant(kw.value) for kw in stmt.keywords)):
                         open_ext.append(class_symbol)
                     if _class_has_substantive_method(stmt):
                         substantive_classes.append(class_symbol)
@@ -398,15 +382,13 @@ _FRAMEWORK_MRO_MARKERS = frozenset(
 
 
 
-def _is_indirect_abstract_base(cls: CompactIndexedClass, sole_child: CompactIndexedClass) -> bool:
-    return False if not cls.is_abstract or 'Mixin' in cls.simple_name else cls.symbol not in sole_child.resolved_base_symbols
 
 
 def _is_single_consumer_mixin_candidate(cls: CompactIndexedClass, sole_child: CompactIndexedClass, class_index: CompactClassFamilyIndex, open_ext_symbols: frozenset[str], instantiated_names: frozenset[str], value_ref_owners_by_name: Mapping[str, frozenset[str]]) -> bool:
     if cls.symbol in open_ext_symbols or any((marker in cls.simple_name for marker in _OPEN_EXTENSION_NAME_MARKERS)) or _is_declared_family_or_protocol(cls, class_index) or (cls.simple_name in instantiated_names):
         return False
     ref_owners = value_ref_owners_by_name.get(cls.simple_name, frozenset())
-    return False if any((owner not in {cls.symbol, sole_child.symbol} for owner in ref_owners)) or _is_indirect_abstract_base(cls, sole_child) else True if cls.is_abstract or len(sole_child.declared_base_names) >= 2 else True if any((base in class_index.classes_by_symbol for base in cls.resolved_base_symbols)) else 'Mixin' in cls.simple_name
+    return False if any((owner not in {cls.symbol, sole_child.symbol} for owner in ref_owners)) or (False if not cls.is_abstract or 'Mixin' in cls.simple_name else cls.symbol not in sole_child.resolved_base_symbols) else True if cls.is_abstract or len(sole_child.declared_base_names) >= 2 else True if any((base in class_index.classes_by_symbol for base in cls.resolved_base_symbols)) else 'Mixin' in cls.simple_name
 
 
 _SlopFactoryDetector = declare_member('_SlopFactoryDetector', (SingleProjectionSpecDetector[SlopFactoryModuleProjection],), primary_projection_family=SlopFactoryModuleFamily)
@@ -437,20 +419,10 @@ class SingleConsumerMixinDetector(
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         classes_by_symbol = class_index.classes_by_symbol
         if in_scope_paths:
-            in_scope_syms = {
-                sym
-                for sym, cls_decl in classes_by_symbol.items()
-                if cls_decl.file_path in in_scope_paths
-                and not is_test_module_path(cls_decl.file_path)
-            }
+            in_scope_syms = {sym for sym, cls_decl in classes_by_symbol.items() if cls_decl.file_path in in_scope_paths and (not is_test_module_path(cls_decl.file_path))}
             candidate_set = set(in_scope_syms)
             for sym in in_scope_syms:
                 for anc in class_index.ancestor_symbols(sym):
@@ -459,67 +431,30 @@ class SingleConsumerMixinDetector(
             candidate_syms = sorted(candidate_set)
         else:
             candidate_syms = sorted(classes_by_symbol)
-
         raw_pairs: list[tuple[CompactIndexedClass, CompactIndexedClass]] = []
         for sym in candidate_syms:
             cls = classes_by_symbol[sym]
             if is_test_module_path(cls.file_path):
                 continue
-            concrete_descendants = [
-                desc_cls
-                for desc_sym in class_index.descendant_symbols(sym)
-                if (desc_cls := classes_by_symbol.get(desc_sym)) is not None
-                and not desc_cls.is_abstract
-                and not is_test_module_path(desc_cls.file_path)
-            ]
+            concrete_descendants = [desc_cls for desc_sym in class_index.descendant_symbols(sym) if (desc_cls := classes_by_symbol.get(desc_sym)) is not None and (not desc_cls.is_abstract) and (not is_test_module_path(desc_cls.file_path))]
             if len(concrete_descendants) != 1:
                 continue
             sole_child = concrete_descendants[0]
             if _path_outside_scope((cls.file_path, sole_child.file_path), in_scope_paths):
                 continue
             raw_pairs.append((cls, sole_child))
-
         if not raw_pairs:
             return []
-
-        open_ext = frozenset(
-            sym for proj in projections for sym in proj.open_extension_symbols
-        )
-        instantiated_names = frozenset(
-            inst.called_name for proj in projections for inst in proj.instantiations
-        )
+        open_ext = frozenset((sym for proj in projections for sym in proj.open_extension_symbols))
+        instantiated_names = frozenset((inst.called_name for proj in projections for inst in proj.instantiations))
         ref_owners_mut: dict[str, set[str]] = {}
         for proj in projections:
             if is_test_module_path(proj.file_path):
                 continue
             for ref_name, owner_sym in proj.direct_value_references:
                 ref_owners_mut.setdefault(ref_name, set()).add(owner_sym)
-        value_ref_owners_by_name = {
-            name: frozenset(owners) for name, owners in ref_owners_mut.items()
-        }
-        matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-        for cls, sole_child in raw_pairs:
-            if not _is_single_consumer_mixin_candidate(
-                cls,
-                sole_child,
-                class_index,
-                open_ext,
-                instantiated_names,
-                value_ref_owners_by_name,
-            ):
-                continue
-            summary = (
-                f"`{cls.simple_name}` is a single-consumer mixin/helper with exactly 1 concrete "
-                f"subclass (`{sole_child.simple_name}`): fold it back into `{sole_child.simple_name}` "
-                f"via `nra codemod collapse-mixin {cls.file_path} {cls.qualname}` or extract a "
-                "composed collaborator field — never replace it with a 1-caller pass-through facade."
-            )
-            evidence = (
-                SourceLocation(cls.file_path, cls.line, cls.qualname),
-                SourceLocation(sole_child.file_path, sole_child.line, sole_child.qualname),
-            )
-            matches.append((summary, evidence))
-        return matches
+        value_ref_owners_by_name = {name: frozenset(owners) for name, owners in ref_owners_mut.items()}
+        return [(f'`{cls.simple_name}` is a single-consumer mixin/helper with exactly 1 concrete subclass (`{sole_child.simple_name}`): fold it back into `{sole_child.simple_name}` via `nra codemod collapse-mixin {cls.file_path} {cls.qualname}` or extract a composed collaborator field — never replace it with a 1-caller pass-through facade.', (SourceLocation(cls.file_path, cls.line, cls.qualname), SourceLocation(sole_child.file_path, sole_child.line, sole_child.qualname))) for cls, sole_child in raw_pairs if _is_single_consumer_mixin_candidate(cls, sole_child, class_index, open_ext, instantiated_names, value_ref_owners_by_name)]
 
 
 
@@ -579,24 +514,16 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for sym in sorted(class_index.classes_by_symbol):
             cls = class_index.classes_by_symbol[sym]
-            if is_test_module_path(cls.file_path):
-                continue
-            if _is_excluded_classitis_base(cls, class_index):
+            if is_test_module_path(cls.file_path) or _is_excluded_classitis_base(cls, class_index):
                 continue
             direct_concrete = [child_cls for child_sym in class_index.children_by_symbol.get(sym, ()) if (child_cls := class_index.classes_by_symbol.get(child_sym)) is not None and (not child_cls.is_abstract) and (not is_test_module_path(child_cls.file_path))]
             if len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
                 continue
             hollow = [child_cls for child_cls in direct_concrete if _is_hollow_leaf_subclass(child_cls, class_index, substantive_symbols)]
-            if len(hollow) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
-                continue
-            if len(hollow) / len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_RATIO:
-                continue
-            if _path_outside_scope((cls.file_path, *(child.file_path for child in hollow[:4])), in_scope_paths):
+            if len(hollow) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES or len(hollow) / len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_RATIO or _path_outside_scope((cls.file_path, *(child.file_path for child in hollow[:4])), in_scope_paths):
                 continue
             sample_names = ', '.join((f'`{child.simple_name}`' for child in hollow[:4]))
-            summary = f'Base class `{cls.simple_name}` has horizontal subclass explosion: {len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} attrs), e.g. {sample_names}. Collapse hollow subclasses via `nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` (or into a parameterized instance, mixin, or declarative registration on the authority).'
-            evidence = (SourceLocation(cls.file_path, cls.line, cls.qualname), *(SourceLocation(child.file_path, child.line, child.qualname) for child in hollow))
-            matches.append((summary, evidence))
+            matches.append((f'Base class `{cls.simple_name}` has horizontal subclass explosion: {len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} attrs), e.g. {sample_names}. Collapse hollow subclasses via `nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` (or into a parameterized instance, mixin, or declarative registration on the authority).', (SourceLocation(cls.file_path, cls.line, cls.qualname), *(SourceLocation(child.file_path, child.line, child.qualname) for child in hollow))))
         return matches
 
 
@@ -630,9 +557,7 @@ class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
             if cand.is_family_member or _path_outside_scope((cand.location.file_path,), in_scope_paths):
                 continue
             indexed = class_index.classes_by_symbol.get(cand.class_symbol)
-            if indexed is not None and _is_declared_family_or_protocol(indexed, class_index):
-                continue
-            if not any((bool(class_index.symbols_by_simple_name.get(ftype)) for fname, ftype in zip(cand.field_names, cand.field_type_names) if fname in cand.delegated_owner_fields and ftype)):
+            if indexed is not None and _is_declared_family_or_protocol(indexed, class_index) or not any((bool(class_index.symbols_by_simple_name.get(ftype)) for fname, ftype in zip(cand.field_names, cand.field_type_names) if fname in cand.delegated_owner_fields and ftype)):
                 continue
             call_sites = instantiations_by_name.get(cand.location.symbol, [])
             distinct_call_sites = len({(site.location.file_path, site.location.line) for site in call_sites})
@@ -646,9 +571,7 @@ class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
             if too_few_methods:
                 reasons.append(f'wraps only {cand.non_dunder_method_count} method(s) across {cand.class_line_span} LOC')
             delegated = ', '.join((f'`self.{f}`' for f in cand.delegated_owner_fields))
-            summary = f"`{cand.location.symbol}` is a ceremony frozen/slotted delegating wrapper over {delegated} ({'; '.join(reasons)}): inline it back onto the owner or pass the argument directly (only bind when >= 4 methods AND >= 3 distinct call sites share the argument)."
-            evidence_locs = (cand.location, *(site.location for site in call_sites[:3]))
-            matches.append((summary, evidence_locs))
+            matches.append((f"`{cand.location.symbol}` is a ceremony frozen/slotted delegating wrapper over {delegated} ({'; '.join(reasons)}): inline it back onto the owner or pass the argument directly (only bind when >= 4 methods AND >= 3 distinct call sites share the argument).", (cand.location, *(site.location for site in call_sites[:3]))))
         return matches
 
 

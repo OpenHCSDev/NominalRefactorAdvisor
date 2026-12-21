@@ -166,15 +166,8 @@ class SqliteSemanticHashStore(SemanticHashStore):
         found: dict[str, str] = {}
         try:
             for offset in range(0, len(unique_signatures), self._LOOKUP_CHUNK_SIZE):
-                chunk = unique_signatures[offset : offset + self._LOOKUP_CHUNK_SIZE]
-                placeholders = ",".join("?" for _ in chunk)
-                rows = connection.execute(
-                    "SELECT source_signature, semantic_hash FROM semantic_hashes "
-                    f"WHERE python_version = ? AND schema_version = ? "
-                    f"AND source_signature IN ({placeholders})",
-                    (py_ver, schema_ver, *chunk),
-                )
-                for signature, semantic_hash in rows:
+                chunk = unique_signatures[offset:offset + self._LOOKUP_CHUNK_SIZE]
+                for signature, semantic_hash in connection.execute(f"SELECT source_signature, semantic_hash FROM semantic_hashes WHERE python_version = ? AND schema_version = ? AND source_signature IN ({','.join(('?' for _ in chunk))})", (py_ver, schema_ver, *chunk)):
                     found[signature] = semantic_hash
         except sqlite3.Error:
             self._drop_connection(self._conn_key())
@@ -477,23 +470,11 @@ class AdvisorCacheRetention:
                     continue
         return total_bytes, file_count
 
-    def _prune_root_files(
-        self,
-        root: Path,
-        *,
-        target_bytes: int,
-        current_bytes: int,
-        target_files: int | None = None,
-        current_files: int = 0,
-    ) -> tuple[int, int]:
+    def _prune_root_files(self, root: Path, *, target_bytes: int, current_bytes: int, target_files: int | None=None, current_files: int=0) -> tuple[int, int]:
         candidates: list[tuple[float, int, Path]] = []
         for directory_path, _, file_names in os.walk(root, followlinks=False):
             for file_name in file_names:
-                if file_name.endswith((
-                    ".lock", ".tmp",
-                    ".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm",
-                    ".db", ".db-wal", ".db-shm",
-                )):
+                if file_name.endswith(('.lock', '.tmp', '.sqlite', '.sqlite3', '.sqlite-wal', '.sqlite-shm', '.db', '.db-wal', '.db-shm')):
                     continue
                 file_path = Path(directory_path) / file_name
                 try:
@@ -504,12 +485,8 @@ class AdvisorCacheRetention:
         removed_file_count = 0
         removed_bytes = 0
         for _, file_size, file_path in sorted(candidates):
-            bytes_ok = current_bytes - removed_bytes <= target_bytes
-            files_ok = (
-                target_files is None
-                or current_files - removed_file_count <= target_files
-            )
-            if bytes_ok and files_ok:
+            files_ok = target_files is None or current_files - removed_file_count <= target_files
+            if current_bytes - removed_bytes <= target_bytes and files_ok:
                 break
             try:
                 file_path.unlink()
@@ -517,7 +494,7 @@ class AdvisorCacheRetention:
                 continue
             removed_file_count += 1
             removed_bytes += file_size
-        return removed_file_count, removed_bytes
+        return (removed_file_count, removed_bytes)
 
     @staticmethod
     def _remove_root(root: Path) -> bool:
@@ -540,11 +517,7 @@ AdvisorCacheRetention(Path(sys.argv[1])).sweep(Path(sys.argv[2]))
 
 def maintain_default_cache() -> None:
     """Touch the shared default cache; once an interval, sweep it in the background."""
-
-    cache_home = advisor_cache_layout.persistent_cache_home()
-    AdvisorCacheRetention(cache_home).maintain(
-        advisor_cache_layout.persistent_cache_base()
-    )
+    AdvisorCacheRetention(advisor_cache_layout.persistent_cache_home()).maintain(advisor_cache_layout.persistent_cache_base())
 
 
 def default_parse_cache_dir() -> Path:

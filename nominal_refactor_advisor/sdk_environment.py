@@ -59,16 +59,9 @@ class SdkEnvironment:
 
     @classmethod
     def capture(cls, python: Path, *, timeout: float) -> SdkEnvironment:
-        result = subprocess.run(
-            [str(python), str(Path(__file__).resolve())],
-            check=True, capture_output=True, text=True, timeout=timeout,
-        )
-        environment = cls(**json.loads(result.stdout))
+        environment = cls(**json.loads(subprocess.run([str(python), str(Path(__file__).resolve())], check=True, capture_output=True, text=True, timeout=timeout).stdout))
         if environment.cache_tag != sys.implementation.cache_tag:
-            raise ValueError(
-                f"SDK project Python uses {environment.cache_tag}; NRA uses "
-                f"{sys.implementation.cache_tag}. Native dependencies need the same Python ABI."
-            )
+            raise ValueError(f'SDK project Python uses {environment.cache_tag}; NRA uses {sys.implementation.cache_tag}. Native dependencies need the same Python ABI.')
         return environment
 
     def child_environment(self) -> dict[str, str]:

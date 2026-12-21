@@ -43,10 +43,7 @@ def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ..
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
         return (*_extract_registered_type_chains(expr.left), *_extract_registered_type_chains(expr.right))
     if isinstance(expr, ast.Tuple):
-        out: list[tuple[str, ...]] = []
-        for elt in expr.elts:
-            out.extend(_extract_registered_type_chains(elt))
-        return tuple(out)
+        return tuple((_item for elt in expr.elts for _item in _extract_registered_type_chains(elt)))
     if isinstance(expr, ast.Subscript) and _decorator_simple_name(expr.value) == 'Union':
         return _extract_registered_type_chains(expr.slice)
     chain = ExpressionReference.decoded(expr).attribute_chain
@@ -93,8 +90,7 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
                         registered_by_dispatcher[target_name].append((chain, stmt.lineno))
                 elif isinstance(dec, ast.Attribute) and dec.attr == 'register' and isinstance(dec.value, ast.Name):
                     target_name = f'{enclosing_class}.{dec.value.id}' if enclosing_class is not None and f'{enclosing_class}.{dec.value.id}' in dispatchers else dec.value.id
-                    is_method = dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None
-                    ann = _first_dispatched_parameter_annotation(stmt, is_method=is_method)
+                    ann = _first_dispatched_parameter_annotation(stmt, is_method=dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None)
                     if ann is not None:
                         for chain in _extract_registered_type_chains(ann):
                             registered_by_dispatcher[target_name].append((chain, stmt.lineno))
@@ -145,34 +141,15 @@ class OwnedSingleDispatchDetector(
         (ObservationTag.BRANCH_DISPATCH, ObservationTag.CLASS_FAMILY),
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(
-            module
-            for module in modules
-            if includes_path(module.path) and "singledispatch" in module.source
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((module for module in modules if includes_path(module.path) and 'singledispatch' in module.source))
         if not target_modules:
             return []
-        site_modules = tuple(
-            OwnedSingleDispatchModule(
-                module_name=mod.module_name,
-                sites=_collect_module_singledispatch_sites(mod),
-            )
-            for mod in target_modules
-        )
-        if not any(mod.sites for mod in site_modules):
+        site_modules = tuple((OwnedSingleDispatchModule(module_name=mod.module_name, sites=_collect_module_singledispatch_sites(mod)) for mod in target_modules))
+        if not any((mod.sites for mod in site_modules)):
             return []
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        headers = CompactModuleClassHeader.from_modules(target_modules)
-        resolver = CompactClassReferenceResolver.from_index(headers, class_index)
-        candidates = self._candidates_from_sites(
-            site_modules, class_index, resolver
-        )
+        candidates = self._candidates_from_sites(site_modules, class_index, CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(target_modules), class_index))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
 
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[OwnedSingleDispatchCandidate]:

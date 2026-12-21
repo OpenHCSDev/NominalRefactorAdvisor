@@ -15,6 +15,7 @@ construction whose positional arguments reach the field and would shift.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import textwrap
@@ -38,17 +39,7 @@ from nominal_refactor_advisor.refactors.answered_method import TypedReceiver, na
 from nominal_refactor_advisor.refactors.member_rename import FamilyMember, FieldPassingCall, class_scope_nodes, declares, namespace_object
 
 
-@dataclass(frozen=True, order=True)
-class RemainingRead:
-    """One site that still reads the member, and how."""
-
-    file_path: str
-    line: int
-    what: str
-    proven: bool = True
-
-    def __str__(self) -> str:
-        return f"{self.file_path}:{self.line} {self.what}"
+RemainingRead = declare_record('RemainingRead', [('file_path', 'str'), ('line', 'int'), ('what', 'str'), ('proven', 'bool', True)], order=True, namespace={'__str__': lambda self: f'{self.file_path}:{self.line} {self.what}'})
 
 
 @dataclass(frozen=True)
@@ -60,30 +51,19 @@ class DeletedMember(FamilyMember):
     def _writes_self_member(assignment: AssignmentStatement, self_name: str, member_name: str) -> bool:
         if len(assignment.targets) != 1:
             return False
-        target = assignment.targets[0]
-        for attr in AttributeAccess.within((target,)):
+        for attr in AttributeAccess.within((assignment.targets[0],)):
             return False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,))))
         return False
 
     @classmethod
-    def _init_instance_writes(
-        cls,
-        body: ast.ClassDef,
-        member_name: str,
-    ) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]], ...]:
+    def _init_instance_writes(cls, body: ast.ClassDef, member_name: str) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]], ...]:
         """Return ``(__init__ FunctionDef, (self.<member> write stmts...))`` pairs declared directly on ``body``."""
         found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]]] = []
         for stmt in FunctionDefinition.within(body.body):
-            if stmt.name != "__init__":
-                continue
-            if not stmt.args.args:
+            if stmt.name != '__init__' or not stmt.args.args:
                 continue
             self_name = stmt.args.args[0].arg
-            writes = tuple(
-                cast(ast.Assign | ast.AnnAssign, assignment.node)
-                for assignment in AssignmentStatement.within(stmt.body)
-                if cls._writes_self_member(assignment, self_name, member_name)
-            )
+            writes = tuple((cast(ast.Assign | ast.AnnAssign, assignment.node) for assignment in AssignmentStatement.within(stmt.body) if cls._writes_self_member(assignment, self_name, member_name)))
             if writes:
                 found.append((cast(ast.FunctionDef | ast.AsyncFunctionDef, stmt), writes))
         return tuple(found)
@@ -174,17 +154,12 @@ class DeletedMember(FamilyMember):
     @cached_property
     def deleted_statements(self) -> dict[ast.ClassDef, tuple[ast.stmt, ...]]:
         """Each declaring body's statements that go: each declaration of the member, and the
-        attribute docstring right after a field or class attribute."""
-
+            attribute docstring right after a field or class attribute."""
         found: dict[ast.ClassDef, tuple[ast.stmt, ...]] = {}
         for _file_path, body in self.declaring_bodies:
             declarations = [statement for statement in body.body if declares(statement, self.member_name)]
             documented = [statement for statement in declarations if not any(FunctionDefinition.within((statement,)))]
-            docstrings = [
-                following for statement, following in zip(body.body, body.body[1:])
-                if statement in documented and is_docstring_statement(following)
-            ]
-            found[body] = (*declarations, *docstrings)
+            found[body] = (*declarations, *[following for statement, following in zip(body.body, body.body[1:]) if statement in documented and is_docstring_statement(following)])
         return found
 
     @cached_property
@@ -196,12 +171,7 @@ class DeletedMember(FamilyMember):
     @cached_property
     def deleted_init_statements(self) -> dict[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef], tuple[ast.stmt, ...]]:
         """Each declaring class's `__init__` instance-field writes to `self.<member_name>`."""
-
-        found: dict[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef], tuple[ast.stmt, ...]] = {}
-        for file_path, body in self.declaring_bodies:
-            for init_fn, writes in self._init_instance_writes(body, self.member_name):
-                found[(file_path, init_fn)] = writes
-        return found
+        return {(file_path, init_fn): writes for file_path, body in self.declaring_bodies for init_fn, writes in self._init_instance_writes(body, self.member_name)}
 
     @cached_property
     def vanishing(self) -> frozenset[object]:
@@ -340,25 +310,17 @@ class DeletedMember(FamilyMember):
 
     def embedded_code_reads(self) -> Iterator[RemainingRead]:
         """Embedded Python code strings (such as subprocess ``-c`` scripts) that reference
-        the removed member by attribute access or dynamic attribute lookup."""
-
+            the removed member by attribute access or dynamic attribute lookup."""
         reachable = self._family_reachable_file_paths
         for parsed in self.snapshot.parsed_modules:
-            if reachable is not None and parsed.file_path not in reachable:
-                continue
-            if self.member_name not in parsed.source:
+            if reachable is not None and parsed.file_path not in reachable or self.member_name not in parsed.source:
                 continue
             for constant in parsed.fact(ModuleNodeIndex).string_constants:
                 raw = str(constant.value)
                 if constant in self.vanishing or self.member_name not in raw:
                     continue
                 if _embedded_code_references_member(raw, self.member_name):
-                    yield RemainingRead(
-                        parsed.file_path,
-                        constant.lineno,
-                        f"embedded Python string references {self.member_name!r}",
-                        proven=False,
-                    )
+                    yield RemainingRead(parsed.file_path, constant.lineno, f'embedded Python string references {self.member_name!r}', proven=False)
     def class_scope_reads(self) -> Iterator[RemainingRead]:
         """A declaring class body that reads the member in its own scope, or binds it other
         than by a declaration the deletion removes."""
@@ -370,25 +332,15 @@ class DeletedMember(FamilyMember):
 
     def positional_shifts(self) -> Iterator[RemainingRead]:
         """For a dataclass field: each proved construction passing as many positional
-        arguments as reach the field, which would bind the next field once it is gone."""
-
+            arguments as reach the field, which would bind the next field once it is gone."""
         if self._annotated_dataclass_field is None:
             return
         compact = self.snapshot.compact_class_index
-        positions = [
-            names.index(self.member_name) if names is not None and self.member_name in names else 0
-            for symbol in sorted(self.dataclass_classes)
-            for names in (compact.standard_dataclass_field_names(symbol),)
-        ]
-        position = min(positions, default=0)
+        position = min([names.index(self.member_name) if names is not None and self.member_name in names else 0 for symbol in sorted(self.dataclass_classes) for names in (compact.standard_dataclass_field_names(symbol),)], default=0)
         for passing in self.field_calls:
             arguments = passing.positional_fields
             if len(arguments) > position or any(StarredArgument.within(arguments)):
-                yield RemainingRead(
-                    passing.source.file_path, passing.source.line_of(passing.call),
-                    f"passes {len(arguments)} positional argument(s); the field is at position {position}, "
-                    "so the later ones would shift",
-                )
+                yield RemainingRead(passing.source.file_path, passing.source.line_of(passing.call), f'passes {len(arguments)} positional argument(s); the field is at position {position}, so the later ones would shift')
 
     def replacements(self) -> dict[str, list[SourceTextSpanReplacement]]:
         """Every span the deletion removes, by file."""

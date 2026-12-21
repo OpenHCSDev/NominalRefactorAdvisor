@@ -95,28 +95,13 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
     focused_report_local_only = False
 
     @classmethod
-    def class_sites(
-        cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]
-    ) -> Iterator[ClassBindingSite]:
+    def class_sites(cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]) -> Iterator[ClassBindingSite]:
         class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname)}"
         decorators = node.decorator_list
-        has_dataclass = bool(decorators) and any(
-            _decorator_called_name(decorator) == "dataclass" for decorator in decorators
-        )
-        deletes_field_attributes = has_dataclass and not _dataclass_owns_fields(decorators)
+        deletes_field_attributes = (bool(decorators) and any((_decorator_called_name(decorator) == 'dataclass' for decorator in decorators))) and (not _dataclass_owns_fields(decorators))
 
         def site(name: str, line: int, *, unbound_field: bool, descriptor: bool) -> ClassBindingSite:
-            return ClassBindingSite(
-                file_path=parsed_module.file_path,
-                lineno=line,
-                symbol=f"{class_symbol}.{name}",
-                group=class_symbol,
-                detail=(name,),
-                class_symbol=class_symbol,
-                unbound_field=unbound_field,
-                descriptor=descriptor,
-            )
-
+            return ClassBindingSite(file_path=parsed_module.file_path, lineno=line, symbol=f'{class_symbol}.{name}', group=class_symbol, detail=(name,), class_symbol=class_symbol, unbound_field=unbound_field, descriptor=descriptor)
         for statement in node.body:
             stmt_type = type(statement)
             if stmt_type is ast.AnnAssign:
@@ -128,13 +113,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                     if _annotation_leaf(statement.annotation) in _CLASS_LEVEL_ANNOTATIONS:
                         yield site(name, statement.lineno, unbound_field=False, descriptor=False)
                     else:
-                        yield site(
-                            name,
-                            statement.lineno,
-                            unbound_field=deletes_field_attributes
-                            and not dataclass_field_properties(statement)[0],
-                            descriptor=False,
-                        )
+                        yield site(name, statement.lineno, unbound_field=deletes_field_attributes and (not dataclass_field_properties(statement)[0]), descriptor=False)
             elif stmt_type is ast.Assign:
                 assert isinstance(statement, ast.Assign)
                 for assign_target in statement.targets:
@@ -144,38 +123,21 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
             elif stmt_type is ast.FunctionDef or stmt_type is ast.AsyncFunctionDef:
                 assert isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
                 stmt_decorators = statement.decorator_list
-                is_descriptor = bool(stmt_decorators) and any(
-                    _decorator_called_name(decorator) in _DESCRIPTOR_DECORATORS
-                    for decorator in stmt_decorators
-                )
-                yield site(
-                    statement.name,
-                    statement.lineno,
-                    unbound_field=False,
-                    descriptor=is_descriptor,
-                )
+                is_descriptor = bool(stmt_decorators) and any((_decorator_called_name(decorator) in _DESCRIPTOR_DECORATORS for decorator in stmt_decorators))
+                yield site(statement.name, statement.lineno, unbound_field=False, descriptor=is_descriptor)
 
 
 ShadowedFieldSite = declare_record('ShadowedFieldSite', [('field', 'ClassBindingSite'), ('descriptor', 'ClassBindingSite')])
 
 
-def _shadowed_fields(
-    class_index: CompactClassFamilyIndex,
-    binding_modules: Sequence[ClassBindingModule],
-    *,
-    allowed_field_classes: frozenset[str] | None = None,
-) -> Iterator[ShadowedFieldSite]:
+def _shadowed_fields(class_index: CompactClassFamilyIndex, binding_modules: Sequence[ClassBindingModule], *, allowed_field_classes: frozenset[str] | None=None) -> Iterator[ShadowedFieldSite]:
     bindings: dict[tuple[str, str], ClassBindingSite] = {}
     for module in binding_modules:
         for site in module.sites:
             bindings.setdefault((site.class_symbol, site.name), site)
     authority = class_index.declared_mro_authority
     for (class_symbol, name), field_site in sorted(bindings.items()):
-        if not field_site.unbound_field:
-            continue
-        if allowed_field_classes is not None and class_symbol not in allowed_field_classes:
-            continue
-        if class_symbol not in class_index.classes_by_symbol:
+        if not field_site.unbound_field or (allowed_field_classes is not None and class_symbol not in allowed_field_classes) or class_symbol not in class_index.classes_by_symbol:
             continue
         for ancestor in authority.lookup_prefix(class_symbol)[1:]:
             binding = bindings.get((ancestor.symbol, name))

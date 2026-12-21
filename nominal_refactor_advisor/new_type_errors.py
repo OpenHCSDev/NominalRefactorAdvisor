@@ -69,19 +69,11 @@ class TypeErrorsReadyProgress(HeavyRunProgress):
         write(self)
 
 
-def _make_message_normalizer(
-    relocated_symbols: Mapping[str, str],
-) -> Callable[[str], str]:
+def _make_message_normalizer(relocated_symbols: Mapping[str, str]) -> Callable[[str], str]:
     if not relocated_symbols:
-        return lambda message: _LINE_IN_MESSAGE.sub("line N", message)
-    alternatives = "|".join(
-        re.escape(symbol) for symbol in sorted(relocated_symbols, key=len, reverse=True)
-    )
-    pattern = re.compile(rf"(?<![A-Za-z0-9_.])(?:{alternatives})(?![A-Za-z0-9_])")
-    return lambda message: pattern.sub(
-        lambda match: relocated_symbols[match.group(0)],
-        _LINE_IN_MESSAGE.sub("line N", message),
-    )
+        return lambda message: _LINE_IN_MESSAGE.sub('line N', message)
+    pattern = re.compile(f"(?<![A-Za-z0-9_.])(?:{'|'.join((re.escape(symbol) for symbol in sorted(relocated_symbols, key=len, reverse=True)))})(?![A-Za-z0-9_])")
+    return lambda message: pattern.sub(lambda match: relocated_symbols[match.group(0)], _LINE_IN_MESSAGE.sub('line N', message))
 
 
 def _format_introduced_type_errors(

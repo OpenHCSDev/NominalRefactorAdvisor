@@ -7,6 +7,7 @@ without hard-coding those objects into the detector implementation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import json
 from abc import ABC, abstractmethod
@@ -146,8 +147,7 @@ class DetectorExpectation(SemanticRecord):
 
 
 def _manifest_path(value: object, context: str, manifest_dir: Path) -> str:
-    raw_path = MANIFEST_STRING(value, context)
-    path = Path(raw_path)
+    path = Path(MANIFEST_STRING(value, context))
     if not path.is_absolute():
         path = manifest_dir / path
     return str(path)
@@ -260,8 +260,7 @@ class CalibrationManifest(SemanticRecord):
 
     @classmethod
     def from_file(cls, manifest_path: Path) -> CalibrationManifest:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        row = MANIFEST_MAPPING(manifest, 'calibration manifest')
+        row = MANIFEST_MAPPING(json.loads(manifest_path.read_text(encoding='utf-8')), 'calibration manifest')
         return cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in MANIFEST_SEQUENCE(row.get('targets'), 'targets'))))
 
 
@@ -367,26 +366,7 @@ class CalibrationTargetResult(DataclassJsonReport):
             lines.append(f'     unavailable: {self.unavailable_reason}')
 
 
-@dataclass(frozen=True)
-class CalibrationReport(DataclassJsonReport):
-    """Full detector calibration result."""
-
-    manifest_path: str
-    target_results: tuple[CalibrationTargetResult, ...]
-
-    @json_report_property()
-    def passes(self) -> bool:
-        return all((target_result.passes for target_result in self.target_results))
-
-    @json_report_property()
-    def regression_reasons(self) -> tuple[str, ...]:
-        return tuple(
-            (
-                f"{target_result.target.name}:{reason}"
-                for target_result in self.target_results
-                for reason in target_result.regression_reasons
-            )
-        )
+CalibrationReport = declare_record('CalibrationReport', [('manifest_path', 'str'), ('target_results', 'tuple[CalibrationTargetResult, ...]')], _bases=(DataclassJsonReport,), namespace={'passes': json_report_property()(lambda self: all((target_result.passes for target_result in self.target_results))), 'regression_reasons': json_report_property()(lambda self: tuple((f'{target_result.target.name}:{reason}' for target_result in self.target_results for reason in target_result.regression_reasons)))})
 
 def empty_calibration_scan_authority_target_result(target: CalibrationTarget, unavailable_reason: str) -> CalibrationTargetResult:
     path = Path(target.path)
@@ -399,8 +379,7 @@ def run_calibration_target(target: CalibrationTarget, *, config: DetectorConfig 
     if not path.exists():
         return empty_calibration_scan_authority_target_result(target, f'path does not exist: {path}')
     started = perf_counter()
-    modules = parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
-    findings = analyze_modules(modules, config)
+    findings = analyze_modules(parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache), config)
     plans = build_refactor_plans(findings, path)
     elapsed = perf_counter() - started
     return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=elapsed, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=plans), finding_summary=FindingSummary.from_findings(findings))

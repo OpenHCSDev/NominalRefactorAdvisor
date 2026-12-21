@@ -192,49 +192,7 @@ class _DiskSinkCategory(_SinkCategory):
         return cls.category_name if rule is not None and rule.matches(callee_dotted, call_expr) else ''
 
 
-class _CudaSinkCategory(_SinkCategory):
-    category_name = "cuda"
-    exact_dotted = frozenset(
-        {
-            "torch.cuda.empty_cache",
-            "torch.cuda.ipc_collect",
-            "torch.cuda.max_memory_allocated",
-            "torch.cuda.mem_get_info",
-            "torch.cuda.memory_allocated",
-            "torch.cuda.reset_peak_memory_stats",
-            "torch.cuda.synchronize",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "cpu",
-            "empty_cache",
-            "ipc_collect",
-            "item",
-            "max_memory_allocated",
-            "mem_get_info",
-            "memory_allocated",
-            "new_tensor",
-            "numpy",
-            "record_stream",
-            "synchronize",
-            "tolist",
-            "wait_event",
-            "wait_stream",
-        }
-    )
-
-    @classmethod
-    def _match_contextual(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
-        if callee_leaf == "to" and "." in callee_dotted:
-            if any(marker in call_expr for marker in _CUDA_DEVICE_MARKERS):
-                return cls.category_name
-        return ""
+_CudaSinkCategory = declare_member('_CudaSinkCategory', (_SinkCategory,), category_name='cuda', exact_dotted=frozenset({'torch.cuda.empty_cache', 'torch.cuda.ipc_collect', 'torch.cuda.max_memory_allocated', 'torch.cuda.mem_get_info', 'torch.cuda.memory_allocated', 'torch.cuda.reset_peak_memory_stats', 'torch.cuda.synchronize'}), leaf_names=frozenset({'cpu', 'empty_cache', 'ipc_collect', 'item', 'max_memory_allocated', 'mem_get_info', 'memory_allocated', 'new_tensor', 'numpy', 'record_stream', 'synchronize', 'tolist', 'wait_event', 'wait_stream'}), _match_contextual=classmethod(lambda cls, callee_leaf, callee_dotted, call_expr: cls.category_name if callee_leaf == 'to' and '.' in callee_dotted and any((marker in call_expr for marker in _CUDA_DEVICE_MARKERS)) else ''))
 
 
 _ProcSinkCategory = declare_member('_ProcSinkCategory', (_SinkCategory,), category_name='proc', dotted_prefixes=('subprocess.',), exact_dotted=frozenset({'asyncio.create_subprocess_exec', 'asyncio.create_subprocess_shell', 'os.execv', 'os.execve', 'os.execvp', 'os.fork', 'os.kill', 'os.killpg', 'os.spawnv', 'os.system', 'subprocess.Popen', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.run'}), leaf_names=frozenset({'Popen', 'check_call', 'check_output', 'create_subprocess_exec', 'create_subprocess_shell', 'killpg'}))
@@ -333,61 +291,45 @@ class _InterproceduralCallResolver:
             targets.extend(sub_hits)
         return targets
 
-    def resolve_callees(
-        self,
-        cur_scope: str,
-        src_path: str,
-        site: CallSiteTuple,
-    ) -> tuple[str, ...]:
+    def resolve_callees(self, cur_scope: str, src_path: str, site: CallSiteTuple) -> tuple[str, ...]:
         callee_leaf, callee_dotted, lineno, _scope, _loop_depth, _expr = site
         resolved: list[str] = []
         seen: set[str] = set()
 
         def _add(target_scope: str) -> None:
-            if not target_scope or target_scope == cur_scope:
-                return
-            if target_scope in seen or target_scope not in self.calls_by_scope:
+            if not target_scope or target_scope == cur_scope or target_scope in seen or (target_scope not in self.calls_by_scope):
                 return
             seen.add(target_scope)
             resolved.append(target_scope)
-
         cur_cls = self.index.enclosing_class(cur_scope)
-        if cur_cls and (
-            callee_dotted.startswith("self.") or callee_dotted.startswith("cls.")
-        ):
+        if cur_cls and (callee_dotted.startswith('self.') or callee_dotted.startswith('cls.')):
             for tgt in self._method_targets(cur_cls, callee_leaf):
                 _add(tgt)
-        elif cur_cls and callee_dotted.startswith("super()."):
+        elif cur_cls and callee_dotted.startswith('super().'):
             for tgt in self._method_targets(cur_cls, callee_leaf, skip_self=True):
                 _add(tgt)
-
         recv_fqn = self._receiver_type_at(src_path, lineno, callee_leaf)
         if recv_fqn:
             resolved_cls = self.index._resolve_class_fqn(recv_fqn)
             if resolved_cls:
                 for tgt in self._method_targets(resolved_cls, callee_leaf):
                     _add(tgt)
-
         for target_sym in self.ref_calls_by_site.get((src_path, lineno), ()):
             _add(target_sym)
             if target_sym in self.index.classes_by_fqn:
-                if callee_leaf == target_sym.rsplit(".", 1)[-1]:
-                    for tgt in self._method_targets(target_sym, "__init__"):
+                if callee_leaf == target_sym.rsplit('.', 1)[-1]:
+                    for tgt in self._method_targets(target_sym, '__init__'):
                         _add(tgt)
                 else:
                     for tgt in self._method_targets(target_sym, callee_leaf):
                         _add(tgt)
-
-        if "." not in callee_dotted and not resolved:
-            mod_name = cur_scope.split(".", 1)[0]
-            mod_rec = self.index.modules_by_name.get(
-                cur_cls.rsplit(".", 1)[0] if cur_cls else cur_scope.rsplit(".", 1)[0]
-            )
+        if '.' not in callee_dotted and (not resolved):
+            mod_name = cur_scope.split('.', 1)[0]
+            mod_rec = self.index.modules_by_name.get(cur_cls.rsplit('.', 1)[0] if cur_cls else cur_scope.rsplit('.', 1)[0])
             if mod_rec is not None:
-                _add(f"{mod_rec.import_name}.{callee_dotted}")
+                _add(f'{mod_rec.import_name}.{callee_dotted}')
             elif mod_name:
-                _add(f"{mod_name}.{callee_dotted}")
-
+                _add(f'{mod_name}.{callee_dotted}')
         return tuple(resolved)
 
 
@@ -400,41 +342,27 @@ class SinkReach:
     category: type[_SinkCategory]
     max_depth: int
 
-    def walk(
-        self, entry_scopes: Sequence[str]
-    ) -> tuple[dict[tuple[bool, str, int, str], _SinkHitRow], set[str]]:
+    def walk(self, entry_scopes: Sequence[str]) -> tuple[dict[tuple[bool, str, int, str], _SinkHitRow], set[str]]:
         index = self.resolver.index
         visited: set[tuple[str, bool]] = {(scope, False) for scope in entry_scopes}
-        queue: deque[tuple[str, bool, int, tuple[str, ...]]] = deque(
-            (scope, False, 0, ()) for scope in entry_scopes
-        )
+        queue: deque[tuple[str, bool, int, tuple[str, ...]]] = deque(((scope, False, 0, ()) for scope in entry_scopes))
         best_hits: dict[tuple[bool, str, int, str], _SinkHitRow] = {}
         visited_scopes: set[str] = set(entry_scopes)
         while queue:
             cur_scope, cur_in_loop, depth, chain_prefix = queue.popleft()
-            short_scope = ".".join(cur_scope.split(".")[-2:])
+            short_scope = '.'.join(cur_scope.split('.')[-2:])
             for src_path, site in self.resolver.calls_by_scope.get(cur_scope, ()):
                 callee_leaf, callee_dotted, lineno, _s, loop_depth, call_expr = site
                 next_in_loop = cur_in_loop or loop_depth > 0
-                loop_tag = f" [loop={loop_depth}]" if loop_depth > 0 else ""
-                hop_label = f"{short_scope} (L{lineno}){loop_tag}"
+                hop_label = f"{short_scope} (L{lineno}){(f' [loop={loop_depth}]' if loop_depth > 0 else '')}"
                 matched_cat = self.category.matched_category(callee_leaf, callee_dotted, call_expr)
                 if matched_cat:
                     rel_file = index.relpath(src_path)
                     hit_key = (next_in_loop, rel_file, lineno, callee_dotted)
-                    sink_chain = (*chain_prefix, hop_label, f"{callee_dotted} (L{lineno})")
+                    sink_chain = (*chain_prefix, hop_label, f'{callee_dotted} (L{lineno})')
                     existing = best_hits.get(hit_key)
                     if existing is None or len(sink_chain) < len(existing.chain):
-                        best_hits[hit_key] = _SinkHitRow(
-                            location=f"{rel_file}:{lineno}",
-                            category=matched_cat,
-                            in_loop=next_in_loop,
-                            callee=callee_dotted,
-                            scope=cur_scope,
-                            expr=call_expr,
-                            depth=depth,
-                            chain=sink_chain,
-                        )
+                        best_hits[hit_key] = _SinkHitRow(location=f'{rel_file}:{lineno}', category=matched_cat, in_loop=next_in_loop, callee=callee_dotted, scope=cur_scope, expr=call_expr, depth=depth, chain=sink_chain)
                 if depth >= self.max_depth:
                     continue
                 for callee_scope in self.resolver.resolve_callees(cur_scope, src_path, site):
@@ -444,7 +372,7 @@ class SinkReach:
                     visited.add(state)
                     visited_scopes.add(callee_scope)
                     queue.append((callee_scope, next_in_loop, depth + 1, (*chain_prefix, hop_label)))
-        return best_hits, visited_scopes
+        return (best_hits, visited_scopes)
 
     def categories(self, entry_scope: str) -> frozenset[str]:
         """The sink categories `entry_scope` reaches."""
@@ -521,69 +449,26 @@ class SinksQueryVerb(UnscopedQueryVerb):
         return [cls.verb_name, targets[0], root]
 
     @classmethod
-    def execute(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-    ) -> QueryResult:
-        category_cls = _SinkCategory.decode(str(args.sink_category or "disk"))
+    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
+        category_cls = _SinkCategory.decode(str(args.sink_category or 'disk'))
         max_depth = max(int(args.max_depth), 0)
         limit = args.limit
-
         resolved_entry, entry_err = _resolve_entrypoint_scopes(index, str(args.target))
         if entry_err is not None:
             return entry_err
-
-        reach = SinkReach(_InterproceduralCallResolver(index), category_cls, max_depth)
-        best_hits, visited_scopes = reach.walk(tuple(entry[0] for entry in resolved_entry))
-
-        in_loop_hits = sorted(
-            (row for row in best_hits.values() if row.in_loop),
-            key=lambda row: (row.depth, row.location, row.callee),
-        )
-        outside_hits = sorted(
-            (row for row in best_hits.values() if not row.in_loop),
-            key=lambda row: (row.depth, row.location, row.callee),
-        )
-
-        entry_summary = ", ".join(
-            f"{scope} ({rel}:{line})" for scope, rel, line in resolved_entry
-        )
-        lines = [
-            f"SINKS {args.target} --to {category_cls.category_name} (max_depth={max_depth})",
-            f"  entry: {entry_summary}",
-            (
-                f"  summary: in_loop={len(in_loop_hits)} | outside_loop={len(outside_hits)} | "
-                f"visited_scopes={len(visited_scopes)}"
-            ),
-        ]
+        best_hits, visited_scopes = SinkReach(_InterproceduralCallResolver(index), category_cls, max_depth).walk(tuple((entry[0] for entry in resolved_entry)))
+        in_loop_hits = sorted((row for row in best_hits.values() if row.in_loop), key=lambda row: (row.depth, row.location, row.callee))
+        outside_hits = sorted((row for row in best_hits.values() if not row.in_loop), key=lambda row: (row.depth, row.location, row.callee))
+        entry_summary = ', '.join((f'{scope} ({rel}:{line})' for scope, rel, line in resolved_entry))
+        lines = [f'SINKS {args.target} --to {category_cls.category_name} (max_depth={max_depth})', f'  entry: {entry_summary}', f'  summary: in_loop={len(in_loop_hits)} | outside_loop={len(outside_hits)} | visited_scopes={len(visited_scopes)}']
 
         def _append_section(title: str, rows: Sequence[_SinkHitRow]) -> None:
-            lines.append("")
-            lines.append(f"{title} ({len(rows)}):")
-            shown = limit.take(rows)
-            for row in shown:
-                lines.append(
-                    f"  [{row.category}] {row.location}  {row.callee}  :: {row.expr}"
-                )
+            lines.append('')
+            lines.append(f'{title} ({len(rows)}):')
+            for row in limit.take(rows):
+                lines.append(f'  [{row.category}] {row.location}  {row.callee}  :: {row.expr}')
                 lines.append(f"    chain: {' -> '.join(row.chain)}")
-            lines.extend(limit.more(len(rows), "  "))
-
-        _append_section("[IN-LOOP sinks]", in_loop_hits)
-        _append_section("[OUTSIDE-LOOP sinks]", outside_hits)
-
-        return QueryResult.from_lines(
-            lines,
-            {
-                "target": str(args.target),
-                "category": category_cls.category_name,
-                "max_depth": max_depth,
-                "entrypoints": [
-                    {"scope": s, "file": rel, "line": line}
-                    for s, rel, line in resolved_entry
-                ],
-                "visited_scopes": len(visited_scopes),
-                "in_loop_sinks": [row.to_payload() for row in in_loop_hits],
-                "outside_loop_sinks": [row.to_payload() for row in outside_hits],
-            },
-        )
+            lines.extend(limit.more(len(rows), '  '))
+        _append_section('[IN-LOOP sinks]', in_loop_hits)
+        _append_section('[OUTSIDE-LOOP sinks]', outside_hits)
+        return QueryResult.from_lines(lines, {'target': str(args.target), 'category': category_cls.category_name, 'max_depth': max_depth, 'entrypoints': [{'scope': s, 'file': rel, 'line': line} for s, rel, line in resolved_entry], 'visited_scopes': len(visited_scopes), 'in_loop_sinks': [row.to_payload() for row in in_loop_hits], 'outside_loop_sinks': [row.to_payload() for row in outside_hits]})

@@ -28,27 +28,12 @@ from nominal_refactor_advisor.result_reuse import ReuseKey
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 
-def relative_module_sources_digest(
-    modules: ParsedModuleSet,
-    roots: tuple[Path, ...],
-) -> str:
+def relative_module_sources_digest(modules: ParsedModuleSet, roots: tuple[Path, ...]) -> str:
     """Checkout-relative digest of parsed module sources so worktrees share merge-base keys."""
-
     digest = hashlib.blake2s(digest_size=16)
-    rel_paths = checkout_relative_paths(
-        tuple(module.path for module in modules),
-        roots,
-    )
-    entries = sorted(
-        (
-            rel_path,
-            module.module_name,
-            module.source_signature,
-        )
-        for rel_path, module in zip(rel_paths, modules, strict=True)
-    )
-    for entry in entries:
-        digest.update(("\0".join(entry) + "\n").encode("utf-8"))
+    rel_paths = checkout_relative_paths(tuple((module.path for module in modules)), roots)
+    for entry in sorted(((rel_path, module.module_name, module.source_signature) for rel_path, module in zip(rel_paths, modules, strict=True))):
+        digest.update(('\x00'.join(entry) + '\n').encode('utf-8'))
     return digest.hexdigest()
 
 
@@ -288,8 +273,7 @@ def carry_forward_formatting_hash(source: str) -> str:
             indent_depth = max(0, indent_depth - 1)
             payload = f'{token.type}:'.encode()
         else:
-            line_delta = token.start[0] - prev_end_line if indent_depth > 0 and prev_end_line is not None else 0
-            payload = f'{token.type}:{line_delta}:{token.start[1]}:{token.end[0] - token.start[0]}:{token.end[1]}:{len(token.string)}:{token.string}'.encode()
+            payload = f'{token.type}:{(token.start[0] - prev_end_line if indent_depth > 0 and prev_end_line is not None else 0)}:{token.start[1]}:{token.end[0] - token.start[0]}:{token.end[1]}:{len(token.string)}:{token.string}'.encode()
             prev_end_line = token.end[0]
         digest.update(len(payload).to_bytes(8, byteorder='big'))
         digest.update(payload)
@@ -372,10 +356,6 @@ _LINE_SPAN_FIELD_PAIRS = (
 )
 
 
-def _is_absolute_line_field(field_name: str) -> bool:
-    return field_name in _ABSOLUTE_LINE_FIELD_NAMES or field_name.endswith(
-        ("_line", "_lineno")
-    )
 
 
 @singledispatch
@@ -425,19 +405,13 @@ def _normalize_top_level_definitions_tuple(
     return tuple(_normalize_top_level_definition_entry(entry) for entry in entries)
 
 
-def _normalize_record_fields(
-    record_type: type[object],
-    field_names: tuple[str, ...],
-    fmap: dict[str, object],
-) -> tuple[object, ...]:
+def _normalize_record_fields(record_type: type[object], field_names: tuple[str, ...], fmap: dict[str, object]) -> tuple[object, ...]:
     out: list[object] = [record_type, *_line_span_entries(fmap)]
     for name in field_names:
         val = fmap[name]
-        if _is_absolute_line_field(name) and (
-            val is None or _exact_int_or_none(val) is not None
-        ):
+        if (name in _ABSOLUTE_LINE_FIELD_NAMES or name.endswith(('_line', '_lineno'))) and (val is None or _exact_int_or_none(val) is not None):
             continue
-        if name == "top_level_definitions":
+        if name == 'top_level_definitions':
             out.append((name, _normalize_top_level_definitions(val)))
             continue
         out.append((name, _normalize_value_for_line_shift(val)))
@@ -664,8 +638,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
         target_formatting_pairs = tuple((pair for pair in formatting_pairs_wide if any((module is not None and target_scope.includes_report_file_path(module.resolved_file_path) for module in pair))))
         families_to_verify = tuple(dict.fromkeys((family for detector_id in detectors_touching_formatting_only for family in semantic_unchanged_by_id[detector_id])))
         if families_to_verify:
-            fmt_modules = tuple((module for pair in formatting_only_pairs for module in pair))
-            CollectedFamilyCacheContext.preload_families_batches(fmt_modules, families_to_verify)
+            CollectedFamilyCacheContext.preload_families_batches(tuple((module for pair in formatting_only_pairs for module in pair)), families_to_verify)
         formatting_clean_families = frozenset((family for family in families_to_verify if _family_items_match_across_diff(family, target_formatting_pairs if family.focused_report_local_only else formatting_pairs_wide)))
         for detector_id in detectors_touching_formatting_only:
             if not all((family in formatting_clean_families for family in semantic_unchanged_by_id[detector_id])):

@@ -76,13 +76,10 @@ class ImportedNamesRewrite(ImportSpanRewrite):
     added: tuple[str, ...]
 
     @classmethod
-    def of(
-        cls, source: str, statement: ast.ImportFrom, added: tuple[str, ...]
-    ) -> ImportedNamesRewrite:
+    def of(cls, source: str, statement: ast.ImportFrom, added: tuple[str, ...]) -> ImportedNamesRewrite:
         last = statement.names[-1]
-        geometry = SourceTextGeometry(source)
-        start, end = geometry.required_node_offsets(last)
-        return cls(last, ", ".join((source[start:end], *added)), statement, added)
+        start, end = SourceTextGeometry(source).required_node_offsets(last)
+        return cls(last, ', '.join((source[start:end], *added)), statement, added)
 
     def extended(self, statement: ast.ImportFrom) -> ast.ImportFrom:
         statement.names = [*statement.names, *(ast.alias(name) for name in self.added)]
@@ -163,13 +160,9 @@ class DeclarationReferenceOperation(SourceReprovedOperation):
     position_tags: ClassVar[frozenset[str]]
     """The detector positions whose sites this operation rewrites."""
 
-    def proved_rewrites(
-        self, context: CodemodSelectorContext, path: str
-    ) -> tuple[SpanRewrite, ...]:
+    def proved_rewrites(self, context: CodemodSelectorContext, path: str) -> tuple[SpanRewrite, ...]:
         """This file's rewrites, once the rewritten source is proved to differ only in them."""
-
-        parsed = context.parsed_module_for_source_path(path)
-        rewrites = self.rewrites(context, parsed, path)
+        rewrites = self.rewrites(context, context.parsed_module_for_source_path(path), path)
         self.require_only_replaced(context.sources_by_file_path[path], rewrites)
         return rewrites
 

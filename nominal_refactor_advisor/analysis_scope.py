@@ -346,7 +346,7 @@ def _is_ignored_sibling_dir(name: str, *, include_tests: bool=False) -> bool:
     return True if name.startswith('.') or (not include_tests and lowered in _TEST_SIBLING_DIRS) else lowered in _IGNORED_SIBLING_PACKAGE_DIRS or lowered.endswith('.egg-info')
 
 
-def _contains_python_sources(directory: Path, *, max_depth: int = 2) -> bool:
+def _contains_python_sources(directory: Path, *, max_depth: int=2) -> bool:
     if max_depth < 0:
         return False
     try:
@@ -356,18 +356,9 @@ def _contains_python_sources(directory: Path, *, max_depth: int = 2) -> bool:
     for entry in entries:
         if _is_ignored_sibling_dir(entry.name):
             continue
-        if entry.is_file() and entry.suffix == ".py":
+        if entry.is_file() and entry.suffix == '.py':
             return True
-    if max_depth == 0:
-        return False
-    for entry in entries:
-        if _is_ignored_sibling_dir(entry.name) or not entry.is_dir():
-            continue
-        if (entry / ".git").exists():
-            continue
-        if _contains_python_sources(entry, max_depth=max_depth - 1):
-            return True
-    return False
+    return False if max_depth == 0 else any((_contains_python_sources(entry, max_depth=max_depth - 1) for entry in entries if not (_is_ignored_sibling_dir(entry.name) or not entry.is_dir() or (entry / '.git').exists())))
 
 
 @singledispatch
@@ -399,19 +390,12 @@ def _toml_table(data: Mapping[str, object], *keys: str) -> Mapping[str, object]:
     return current
 
 
-def _declared_package_names_for_container(
-    data: Mapping[str, object],
-    repo_root: Path,
-    resolved_container: Path,
-) -> tuple[str, ...]:
+def _declared_package_names_for_container(data: Mapping[str, object], repo_root: Path, resolved_container: Path) -> tuple[str, ...]:
     names: list[str] = []
     if lexical_absolute_path(repo_root) == resolved_container:
-        setuptools_pkgs = _toml_str_list(_toml_table(data, "tool", "setuptools").get("packages"))
-        names.extend(item.split(".", 1)[0] for item in setuptools_pkgs)
-    hatch_pkgs = _toml_str_list(
-        _toml_table(data, "tool", "hatch", "build", "targets", "wheel").get("packages")
-    )
-    for entry in hatch_pkgs:
+        setuptools_pkgs = _toml_str_list(_toml_table(data, 'tool', 'setuptools').get('packages'))
+        names.extend((item.split('.', 1)[0] for item in setuptools_pkgs))
+    for entry in _toml_str_list(_toml_table(data, 'tool', 'hatch', 'build', 'targets', 'wheel').get('packages')):
         candidate = lexical_absolute_path(repo_root / entry)
         if candidate.parent == resolved_container:
             names.append(candidate.name)
@@ -494,10 +478,7 @@ class AnalysisContextRootResolver:
     @classmethod
     def context_root_for_path(cls, target: Path) -> Path:
         absolute = lexical_absolute_path(target)
-        is_file_target = absolute.is_file() or (
-            not absolute.exists() and absolute.suffix == ".py"
-        )
-        cursor = absolute.parent if is_file_target else absolute
+        cursor = absolute.parent if absolute.is_file() or (not absolute.exists() and absolute.suffix == '.py') else absolute
         while not cursor.exists() and cursor.parent != cursor:
             cursor = cursor.parent
         context_root = cursor
@@ -520,14 +501,7 @@ class AnalysisContextRootResolver:
         )
 
     @classmethod
-    def _discover_container_siblings(
-        cls,
-        container: Path,
-        *,
-        skip: Path,
-        repo_root: Path,
-        include_tests: bool = False,
-    ) -> list[Path]:
+    def _discover_container_siblings(cls, container: Path, *, skip: Path, repo_root: Path, include_tests: bool=False) -> list[Path]:
         find_cfg = _SetuptoolsFindConfig.for_container(repo_root, container)
         siblings: list[Path] = []
         try:
@@ -539,21 +513,10 @@ class AnalysisContextRootResolver:
                 continue
             name = child.name
             allow_test_sibling = include_tests and name.lower() in _TEST_SIBLING_DIRS
-            if _is_ignored_sibling_dir(name, include_tests=include_tests):
-                continue
-            if find_cfg.excludes(name) and not allow_test_sibling:
-                continue
-            if (child / ".git").exists():
+            if _is_ignored_sibling_dir(name, include_tests=include_tests) or (find_cfg.excludes(name) and (not allow_test_sibling)) or (child / '.git').exists():
                 continue
             if cls._is_src_layout_container(child, container=container, repo_root=repo_root):
-                siblings.extend(
-                    cls._discover_container_siblings(
-                        child,
-                        skip=skip,
-                        repo_root=repo_root,
-                        include_tests=include_tests,
-                    )
-                )
+                siblings.extend(cls._discover_container_siblings(child, skip=skip, repo_root=repo_root, include_tests=include_tests))
                 continue
             if (child / PACKAGE_INIT_FILE_NAME).is_file() or find_cfg.includes(name):
                 siblings.append(child)

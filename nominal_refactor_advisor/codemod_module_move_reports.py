@@ -16,46 +16,7 @@ from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_repo
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 
-@dataclass(frozen=True)
-class ModuleMoveImportDependency(DataclassJsonReport):
-    """One proved import transfer in a multi-symbol module move."""
-
-    binding: ModuleImportBinding = json_report_field(included=False)
-    identity: ModuleImportBindingIdentity = json_report_field(flattened=True)
-    destination_import_required: bool
-    source_removal_required: bool
-    source_scopes: tuple[ModuleImportScope, ...] = json_report_field(included=False)
-    """Every scope the source binds this name in: a runtime import and its
-    `if TYPE_CHECKING:` copy are two bindings of one name, and a removal that
-    leaves either behind leaves a binding no code reads."""
-
-    @json_report_property()
-    def name(self) -> str:
-        return self.binding.name
-
-    @json_report_property()
-    def source(self) -> str:
-        return self.binding.request.one_name_source
-
-    @json_report_property()
-    def scope(self) -> ModuleImportScope:
-        return self.binding.request.scope
-
-    def destination_source(
-        self,
-        import_graph: SourceModuleImportGraph,
-        destination_path: str,
-        moved_modules: Mapping[str, str],
-    ) -> str:
-        """The import at the destination, naming each module its stage moves at
-        that module's new home."""
-
-        return self.identity.moved(moved_modules, self.name).source_for(
-            import_graph,
-            importing_file_path=destination_path,
-            scope=self.scope,
-            bound_name=self.name,
-        )
+ModuleMoveImportDependency = declare_record('ModuleMoveImportDependency', [('binding', 'ModuleImportBinding', json_report_field(included=False)), ('identity', 'ModuleImportBindingIdentity', json_report_field(flattened=True)), ('destination_import_required', 'bool'), ('source_removal_required', 'bool'), ('source_scopes', 'tuple[ModuleImportScope, ...]', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'name': json_report_property()(lambda self: self.binding.name), 'source': json_report_property()(lambda self: self.binding.request.one_name_source), 'scope': json_report_property()(lambda self: self.binding.request.scope), 'destination_source': lambda self, import_graph, destination_path, moved_modules: self.identity.moved(moved_modules, self.name).source_for(import_graph, importing_file_path=destination_path, scope=self.scope, bound_name=self.name)})
 
 
 ModuleMoveSourceLocalDependency = declare_record('ModuleMoveSourceLocalDependency', [('name', 'str'), ('destination_import_source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_source_declaration': classmethod(lambda cls, import_graph, *, source_path, destination_path, name: cls(name=name, destination_import_source=import_graph.required_import_source(importing_file_path=destination_path, imported_file_path=source_path, imported_name=name)))})

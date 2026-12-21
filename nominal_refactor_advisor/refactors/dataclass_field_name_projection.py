@@ -29,8 +29,7 @@ class DataclassFieldNameCollectionProjectionDerivation(
     @staticmethod
     def projection_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassFieldNameCollectionProjectionTarget, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
-        geometry = SourceTextGeometry(source)
-        offsets = geometry.node_offsets(projection.collection_node)
+        offsets = SourceTextGeometry(source).node_offsets(projection.collection_node)
         if offsets is None:
             return None
         replacement_span = SourceTextSpan.from_offsets(offsets)

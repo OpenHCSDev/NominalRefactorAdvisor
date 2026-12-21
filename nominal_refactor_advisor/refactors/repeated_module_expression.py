@@ -36,17 +36,11 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 def _top_level_imported_module_names(module_node: ast.Module) -> frozenset[str]:
     """Return local names bound by top-level `import ...` statements and never rebound."""
-
-    bound: set[str] = set()
-    for stmt in module_node.body:
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                local_name = alias.asname or alias.name.split(".")[0]
-                bound.add(local_name)
+    bound: set[str] = {alias.asname or alias.name.split('.')[0] for stmt in module_node.body if isinstance(stmt, ast.Import) for alias in stmt.names}
     if not bound:
         return frozenset()
     binding_counts = _top_level_binding_counts(module_node)
-    return frozenset(name for name in bound if binding_counts.get(name, 0) == 1)
+    return frozenset((name for name in bound if binding_counts.get(name, 0) == 1))
 
 
 def _expression_root_names(node: ast.AST) -> frozenset[str]:
@@ -65,15 +59,7 @@ def _matching_composite_expressions_in_module(module_node: ast.Module, expressio
     module_names = _top_level_imported_module_names(module_node)
     if not module_names or not required_root_names.issubset(module_names):
         return []
-    raw_matches: list[ast.expr] = []
-    for node in ast.walk(module_node):
-        if not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES):
-            continue
-        if not _reads_only_modules(node, module_names):
-            continue
-        if ast.dump(node, include_attributes=False) != expression_key:
-            continue
-        raw_matches.append(node)
+    raw_matches: list[ast.expr] = [node for node in ast.walk(module_node) if not (not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES) or not _reads_only_modules(node, module_names) or ast.dump(node, include_attributes=False) != expression_key)]
     if not raw_matches:
         return []
     parents = _parent_map(module_node)
@@ -85,22 +71,15 @@ def _matching_composite_expressions_in_module(module_node: ast.Module, expressio
                 continue
             case ast.Subscript(slice=argument) if argument is node:
                 continue
-        if parent is not None and _reads_only_modules(parent, module_names):
-            continue
-        if _expression_root_names(node).intersection(_enclosing_scope_bound_names(node, parents)):
+        if parent is not None and _reads_only_modules(parent, module_names) or _expression_root_names(node).intersection(_enclosing_scope_bound_names(node, parents)):
             continue
         matches.append(node)
     matches.sort(key=lambda item: (item.lineno, item.col_offset))
     return matches
 
 
-def _top_level_constant_declarations_for_expression(
-    module_node: ast.Module,
-    file_path: str,
-    expression_key: str,
-) -> list[tuple[str, str, ast.stmt, ast.expr]]:
+def _top_level_constant_declarations_for_expression(module_node: ast.Module, file_path: str, expression_key: str) -> list[tuple[str, str, ast.stmt, ast.expr]]:
     """Return `(file_path, constant_name, stmt, value_node)` for immutable top-level constants owning `expression_key`."""
-
     module_names = _top_level_imported_module_names(module_node)
     if not module_names:
         return []
@@ -110,18 +89,10 @@ def _top_level_constant_declarations_for_expression(
         value: ast.expr | None = None
         match stmt:
             case ast.Assign(targets=[ast.Name(id=target_name)], value=expr):
-                name, value = target_name, expr
+                name, value = (target_name, expr)
             case ast.AnnAssign(target=ast.Name(id=target_name), value=expr) if expr is not None:
-                name, value = target_name, expr
-        if name is None or value is None:
-            continue
-        if not isinstance(value, _COMPOSITE_MODULE_EXPR_NODES):
-            continue
-        if ast.dump(value, include_attributes=False) != expression_key:
-            continue
-        if not _reads_only_modules(value, module_names):
-            continue
-        if _top_level_binding_count(module_node, name) != 1:
+                name, value = (target_name, expr)
+        if name is None or value is None or (not isinstance(value, _COMPOSITE_MODULE_EXPR_NODES)) or (ast.dump(value, include_attributes=False) != expression_key) or (not _reads_only_modules(value, module_names)) or (_top_level_binding_count(module_node, name) != 1):
             continue
         found.append((file_path, name, stmt, value))
     return found
@@ -154,13 +125,7 @@ def _resolve_expression_key_from_finding(finding: RefactorFinding, snapshot: Cod
     parents = _parent_map(module_node)
     candidates: list[tuple[str, str]] = []
     for node in ast.walk(module_node):
-        if not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES):
-            continue
-        if node.lineno != first.line:
-            continue
-        if sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1:
-            continue
-        if not _reads_only_modules(node, module_names):
+        if not isinstance(node, _COMPOSITE_MODULE_EXPR_NODES) or node.lineno != first.line or sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1 or (not _reads_only_modules(node, module_names)):
             continue
         parent = parents.get(id(node))
         match parent:
@@ -242,8 +207,7 @@ class ReuseModuleExpressionConstantProof:
                 if not _module_already_imports_symbol(module_node, owner_module_name, constant_name):
                     if _top_level_binding_count(module_node, constant_name) > 0:
                         raise NeedsInput(f'module `{file_path}` already binds `{constant_name}` to another target', NeededInput.SOURCE_CHANGE)
-                    import_source = snapshot.module_import_graph.required_import_source(importing_file_path=file_path, imported_file_path=owner_file_path, imported_name=constant_name, bound_name=constant_name)
-                    import_edits.append(ModuleImportMutation.from_source(file_path=file_path, import_source=import_source, rationale=f'Import `{constant_name}` from `{owner_module_name}` to replace repeated `{expression_text}`.'))
+                    import_edits.append(ModuleImportMutation.from_source(file_path=file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=file_path, imported_file_path=owner_file_path, imported_name=constant_name, bound_name=constant_name), rationale=f'Import `{constant_name}` from `{owner_module_name}` to replace repeated `{expression_text}`.'))
             nodes_by_file[file_path].extend(consumer_nodes)
         if not nodes_by_file:
             raise NeedsInput(f'no consumer sites of `{expression_text}` remain outside `{owner_module_name}.{constant_name}`', NeededInput.PROOF)
@@ -255,31 +219,11 @@ class ReuseModuleExpressionConstantProof:
             f"repeated module expression `{self.expression_text}`."
         )
 
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         edits: list[NominalSourceEdit] = []
         for file_path, nodes in self.consumer_nodes_by_file:
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            replacements = tuple(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=self.constant_name,
-                )
-                for start, end in (
-                    geometry.required_node_offsets(node) for node in nodes
-                )
-            )
-            edits.append(
-                geometry.nominal_edit(
-                    file_path=file_path,
-                    replacements=replacements,
-                    rationale=rationale,
-                )
-            )
+            edits.append(geometry.nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.constant_name) for start, end in (geometry.required_node_offsets(node) for node in nodes))), rationale=rationale))
         edits.extend(self.import_edits)
         return tuple(edits)
 
@@ -321,12 +265,7 @@ class RepeatedModuleExpressionFindingRecipeSynthesizer(
             return self.rejected_evaluation('repeated module expression could not be matched uniquely in source AST', (NeededInput.SOURCE_CHANGE,))
         expression_key, expression_text = resolved
         evidence_files = tuple(dict.fromkeys((loc.file_path for loc in finding.evidence)))
-        declarations: list[tuple[str, str]] = []
-        for file_path in sorted(snapshot.module_nodes_by_file_path):
-            module_node = snapshot.module_nodes_by_file_path[file_path]
-            for decl_fp, decl_name, _stmt, _val in _top_level_constant_declarations_for_expression(module_node, file_path, expression_key):
-                if len(evidence_files) == 1 or not decl_name.startswith('_'):
-                    declarations.append((decl_fp, decl_name))
+        declarations: list[tuple[str, str]] = [(decl_fp, decl_name) for file_path in sorted(snapshot.module_nodes_by_file_path) for decl_fp, decl_name, _stmt, _val in _top_level_constant_declarations_for_expression(snapshot.module_nodes_by_file_path[file_path], file_path, expression_key) if len(evidence_files) == 1 or not decl_name.startswith('_')]
         if len(declarations) > 1:
             return self.rejected_evaluation(f"multiple top-level constants declare `{expression_text}` ({', '.join((f'`{name}` ({fp})' for fp, name in declarations[:4]))}); pick the owning declaration", (NeededInput.OWNER_PICK,))
         if not declarations:

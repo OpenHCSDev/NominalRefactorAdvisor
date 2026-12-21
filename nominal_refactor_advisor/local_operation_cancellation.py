@@ -109,11 +109,6 @@ class LocalOperationCancelEvent(Event):
     def confirm_finished(self) -> None:
         """Acknowledge only after the owning operation's lifecycle has returned."""
         self.is_set()
-        response = CancelResponse(
-            status=ResponseType.OK,
-            workers_killed=0,
-            message=f"Local operation {self.operation.hex} finished; caller process retained",
-        )
-        payload = json.dumps(response.to_dict()).encode()
+        payload = json.dumps(CancelResponse(status=ResponseType.OK, workers_killed=0, message=f'Local operation {self.operation.hex} finished; caller process retained').to_dict()).encode()
         for peer in self.waiters:
             self.socket.send_multipart([peer, payload])

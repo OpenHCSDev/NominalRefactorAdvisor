@@ -264,9 +264,8 @@ class _SameModuleSymbolRefVisitor(ast.NodeVisitor):
             self.lines.append(node.lineno)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if any((_expr_tail_name(target) == '__all__' for target in node.targets)):
-            if _dunder_all_export_collector(node.value, self._symbol_name):
-                self.lines.append(node.lineno)
+        if any((_expr_tail_name(target) == '__all__' for target in node.targets)) and _dunder_all_export_collector(node.value, self._symbol_name):
+            self.lines.append(node.lineno)
         self.generic_visit(node)
 
 
@@ -300,8 +299,7 @@ def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_
             case ast.Import():
                 for alias in _node.names:
                     if alias.name == _target_module:
-                        bound = alias.asname or alias.name.split('.', maxsplit=1)[0]
-                        _module_aliases.add(bound)
+                        _module_aliases.add(alias.asname or alias.name.split('.', maxsplit=1)[0])
             case ast.Attribute():
                 if _node.attr == _symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}:
                     lines.append(_node.lineno)
@@ -372,16 +370,8 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
         frontier.extend(base_cls.resolved_base_symbols)
 
 
-def _find_declaration_references(
-    target_node: ast.AST,
-    target_file: str,
-    target_module: str,
-    target_qualname: str,
-    target_symbol: str,
-    snapshot: CodemodSourceSnapshot,
-) -> tuple[str, ...]:
+def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
     """Collect `file:line` references to `target_symbol` across the repository snapshot."""
-
     refs: list[str] = []
     parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
     target_parsed = parsed_by_path.get(target_file)
@@ -389,25 +379,20 @@ def _find_declaration_references(
         same_visitor = _SameModuleSymbolRefVisitor(target_qualname, target_node)
         same_visitor.visit(target_parsed.module)
         for line in sorted(set(same_visitor.lines)):
-            refs.append(f"{target_file}:{line}")
-
-    overlap_index = snapshot.overlap_class_index
-    for candidate_symbol, candidate_cls in overlap_index.classes_by_symbol.items():
+            refs.append(f'{target_file}:{line}')
+    for candidate_symbol, candidate_cls in snapshot.overlap_class_index.classes_by_symbol.items():
         if candidate_symbol == target_symbol:
             continue
         if target_symbol in candidate_cls.resolved_base_symbols:
-            refs.append(f"{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})")
-
+            refs.append(f'{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})')
     for file_path in sorted(parsed_by_path):
         if file_path == target_file:
             continue
         other_mod = parsed_by_path[file_path]
         if target_qualname not in other_mod.source:
             continue
-        cross_visitor = _cross_module_symbol_ref_visitor(other_mod.module, target_module, target_qualname)
-        for line in sorted(set(cross_visitor)):
-            refs.append(f"{file_path}:{line}")
-
+        for line in sorted(set(_cross_module_symbol_ref_visitor(other_mod.module, target_module, target_qualname))):
+            refs.append(f'{file_path}:{line}')
     return tuple(dict.fromkeys(refs))
 
 
@@ -542,10 +527,7 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
             raise NeedsInput(f'`{qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}', NeededInput.PROOF)
         return (SourceSpanDeletion.for_statement_node(file_path=target_parsed.file_path, source=context.sources_by_file_path[target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.'), *prune_imports_for_removed_statements(snapshot, ((target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
 
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         target_identifier = self.target.optional_target_id(context.source_index)
         if target_identifier is None:
             target_file = self.target.file_path
@@ -553,40 +535,19 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
             if target_file is not None and qualname is not None:
                 return self._delete_module_level_binding(context, target_file, qualname)
         target_identifier, digest = self.target_digest(context)
-        if "." in digest.qualname:
-            raise NeedsInput(
-                f"delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} "
-                "(use `delete-member` for class members)",
-                NeededInput.PROOF,
-            )
+        if '.' in digest.qualname:
+            raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {digest.qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
         target_node = context.ast_target_nodes_by_id[target_identifier]
         snapshot = context.execution_snapshot()
-        parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
-        target_parsed = parsed_by_path.get(digest.file_path)
+        target_parsed = {mod.file_path: mod for mod in snapshot.parsed_modules}.get(digest.file_path)
         target_module = target_parsed.module_name if target_parsed is not None else digest.file_path
-        target_symbol = f"{target_module}.{digest.qualname}"
-
-        _check_declaration_registration_effects(
-            target_node,
-            digest.qualname,
-            target_symbol,
-            snapshot,
-        )
-        references = _find_declaration_references(
-            target_node,
-            digest.file_path,
-            target_module,
-            digest.qualname,
-            target_symbol,
-            snapshot,
-        )
+        target_symbol = f'{target_module}.{digest.qualname}'
+        _check_declaration_registration_effects(target_node, digest.qualname, target_symbol, snapshot)
+        references = _find_declaration_references(target_node, digest.file_path, target_module, digest.qualname, target_symbol, snapshot)
         if references:
-            sample = ", ".join(references[:5])
-            suffix = f" (+{len(references) - 5} more)" if len(references) > 5 else ""
-            raise NeedsInput(
-                f"`{digest.qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}",
-                NeededInput.PROOF,
-            )
+            sample = ', '.join(references[:5])
+            suffix = f' (+{len(references) - 5} more)' if len(references) > 5 else ''
+            raise NeedsInput(f'`{digest.qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}', NeededInput.PROOF)
         return super().source_edits(context)
 
 

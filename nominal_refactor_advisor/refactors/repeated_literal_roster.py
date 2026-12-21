@@ -104,17 +104,11 @@ def _is_literal_type_subscript_slice(node: ast.AST, parents: dict[int, ast.AST])
     return False if parent is None else _literal_subscript_slice_probe(parent, node)
 
 
-def _grouped_literal_containers(
-    module_node: ast.Module,
-) -> dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]]:
+def _grouped_literal_containers(module_node: ast.Module) -> dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]]:
     parents = _parent_map(module_node)
-    groups: dict[
-        tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]
-    ] = defaultdict(list)
+    groups: dict[tuple[str, tuple[str, ...]], list[ast.Tuple | ast.Set | ast.List]] = defaultdict(list)
     for node in ast.walk(module_node):
-        if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES):
-            continue
-        if _is_literal_type_subscript_slice(node, parents):
+        if not isinstance(node, _ROSTER_CONTAINER_AST_TYPES) or _is_literal_type_subscript_slice(node, parents):
             continue
         canonical = _canonical_literal_container(node)
         if canonical is not None:
@@ -125,11 +119,7 @@ def _grouped_literal_containers(
 
 
 def _parent_map(root: ast.AST) -> dict[int, ast.AST]:
-    parents: dict[int, ast.AST] = {}
-    for parent in ast.walk(root):
-        for child in ast.iter_child_nodes(parent):
-            parents[id(child)] = parent
-    return parents
+    return {id(child): parent for parent in ast.walk(root) for child in ast.iter_child_nodes(parent)}
 
 
 def _enclosing_top_level_stmt(
@@ -265,14 +255,8 @@ def _top_level_binding_count(module_node: ast.Module, name: str) -> int:
     return _top_level_binding_counts(module_node).get(name, 0)
 
 
-def _existing_top_level_constant_owner(
-    module_node: ast.Module,
-    owner_candidates: Sequence[ast.Tuple | ast.Set | ast.List],
-    parents: dict[int, ast.AST],
-    consumer_occurrences: Sequence[ast.AST] | None = None,
-) -> tuple[str, ast.stmt, ast.Tuple | ast.Set | ast.List] | None:
+def _existing_top_level_constant_owner(module_node: ast.Module, owner_candidates: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], consumer_occurrences: Sequence[ast.AST] | None=None) -> tuple[str, ast.stmt, ast.Tuple | ast.Set | ast.List] | None:
     """If a unique top-level module constant defines one of `owner_candidates` and is visible at every consumer, return `(name, stmt, node)`."""
-
     occ_by_id = {id(occ): occ for occ in owner_candidates}
     candidates: list[tuple[str, ast.stmt, ast.Tuple | ast.Set | ast.List]] = []
     for stmt in module_node.body:
@@ -287,10 +271,7 @@ def _existing_top_level_constant_owner(
     if _top_level_binding_count(module_node, name) != 1:
         return None
     owner_stmt_index = module_node.body.index(owner_stmt)
-    consumers: Sequence[ast.AST] = (
-        owner_candidates if consumer_occurrences is None else consumer_occurrences
-    )
-    for occ in consumers:
+    for occ in owner_candidates if consumer_occurrences is None else consumer_occurrences:
         if occ is owner_node:
             continue
         if name in _enclosing_scope_bound_names(occ, parents):
@@ -298,8 +279,6 @@ def _existing_top_level_constant_owner(
         enclosing = _enclosing_top_level_stmt(occ, parents, module_node)
         if enclosing is None:
             return None
-        # Top-level statements evaluated before owner_stmt cannot read `name` yet;
-        # occurrences inside def/async def/class bodies are evaluated after module top-level bindings.
         inside_deferred_scope = False
         cur = parents.get(id(occ))
         while cur is not None and cur is not module_node:
@@ -309,7 +288,7 @@ def _existing_top_level_constant_owner(
             cur = parents.get(id(cur))
         if not inside_deferred_scope and module_node.body.index(enclosing) <= owner_stmt_index:
             return None
-    return name, owner_stmt, owner_node
+    return (name, owner_stmt, owner_node)
 
 
 def _builtin_name_is_shadowed(module_node: ast.Module, occurrences: Sequence[ast.AST], parents: dict[int, ast.AST], builtin_name: str) -> bool:
@@ -321,32 +300,25 @@ def _is_read_only_set_compare_operand(occ: ast.Set, parents: dict[int, ast.AST])
     return False if not isinstance(parent, ast.Compare) or not all((isinstance(op, _READ_ONLY_SET_COMPARE_OPS) for op in parent.ops)) else parent.left is occ or any((comp is occ for comp in parent.comparators))
 
 
-def _base_roster_constant_name(
-    container_kind: str,
-    literals: tuple[str, ...],
-) -> tuple[str, str]:
+def _base_roster_constant_name(container_kind: str, literals: tuple[str, ...]) -> tuple[str, str]:
     """Return `(preferred_name, disambiguated_name)` for hoisting a repeated literal roster."""
-
-    digest = hashlib.sha256(
-        json.dumps([container_kind, list(literals)]).encode("utf-8")
-    ).hexdigest()[:6].upper()
+    digest = hashlib.sha256(json.dumps([container_kind, list(literals)]).encode('utf-8')).hexdigest()[:6].upper()
     tokens: list[str] = []
     for item in dict.fromkeys(literals):
         parts = [part.upper() for part in _TOKEN_SPLIT_RE.split(item) if part]
         if parts:
-            tokens.append("_".join(parts))
-    joined = "_".join(tokens)
+            tokens.append('_'.join(parts))
+    joined = '_'.join(tokens)
     if joined and len(joined) <= 36:
-        preferred = f"_{joined}_ROSTER"
+        preferred = f'_{joined}_ROSTER'
         disambiguated = f"_{joined[:26].rstrip('_')}_{digest}_ROSTER"
     elif joined:
-        prefix = joined[:26].rstrip("_")
-        preferred = f"_{prefix}_{digest}_ROSTER"
+        preferred = f"_{joined[:26].rstrip('_')}_{digest}_ROSTER"
         disambiguated = preferred
     else:
-        preferred = f"_LITERAL_ROSTER_{digest}"
+        preferred = f'_LITERAL_ROSTER_{digest}'
         disambiguated = preferred
-    return preferred, disambiguated
+    return (preferred, disambiguated)
 
 
 def _choose_roster_constant_name(module_node: ast.Module, container_kind: str, literals: tuple[str, ...]) -> str:
@@ -421,87 +393,39 @@ class DeriveRepeatedLiteralRosterProof(FilePathImportEditsFields):
     occurrences: tuple[ast.Set, ...]
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        site_file_path: str,
-        literals: tuple[str, ...],
-        owner_target: SourceRewriteTarget,
-    ) -> DeriveRepeatedLiteralRosterProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, literals: tuple[str, ...], owner_target: SourceRewriteTarget) -> DeriveRepeatedLiteralRosterProof:
         module_node = snapshot.module_nodes_by_file_path.get(site_file_path)
         if module_node is None or site_file_path not in snapshot.sources_by_file_path:
-            raise NeedsInput(
-                f"source for {site_file_path} is unavailable",
-                NeededInput.PROOF,
-            )
-        canonical_key = ("Set", tuple(sorted(set(literals))))
-        groups = _grouped_literal_containers(module_node)
-        raw_nodes = groups.get(canonical_key, [])
-        occurrences = tuple(node for node in raw_nodes if isinstance(node, ast.Set))
+            raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
+        canonical_key = ('Set', tuple(sorted(set(literals))))
+        raw_nodes = _grouped_literal_containers(module_node).get(canonical_key, [])
+        occurrences = tuple((node for node in raw_nodes if isinstance(node, ast.Set)))
         if len(occurrences) < 2:
-            raise NeedsInput(
-                f"repeated Set literal {canonical_key[1]!r} no longer appears 2+ times in {site_file_path}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'repeated Set literal {canonical_key[1]!r} no longer appears 2+ times in {site_file_path}', NeededInput.PROOF)
         resolved_owner = ResolvedClassTarget.from_rewrite_target(snapshot, owner_target)
         class_index = snapshot.overlap_class_index
-        owner_symbol = class_index.symbol_for(
-            file_path=resolved_owner.file_path,
-            qualname=resolved_owner.qualname,
-        )
-        owner_indexed = (
-            class_index.class_for(owner_symbol) if owner_symbol is not None else None
-        )
-        if owner_indexed is None or "." in owner_indexed.qualname:
-            raise NeedsInput(
-                f"authority `{resolved_owner.qualname}` is not a top-level scanned class",
-                NeededInput.SOURCE_CHANGE,
-            )
+        owner_symbol = class_index.symbol_for(file_path=resolved_owner.file_path, qualname=resolved_owner.qualname)
+        owner_indexed = class_index.class_for(owner_symbol) if owner_symbol is not None else None
+        if owner_indexed is None or '.' in owner_indexed.qualname:
+            raise NeedsInput(f'authority `{resolved_owner.qualname}` is not a top-level scanned class', NeededInput.SOURCE_CHANGE)
         parents = _parent_map(module_node)
         for occ in occurrences:
             if owner_indexed.simple_name in _enclosing_scope_bound_names(occ, parents):
-                raise NeedsInput(
-                    f"name `{owner_indexed.simple_name}` is shadowed locally in {site_file_path}:{occ.lineno}",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'name `{owner_indexed.simple_name}` is shadowed locally in {site_file_path}:{occ.lineno}', NeededInput.SOURCE_CHANGE)
         key_set = frozenset(canonical_key[1])
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
         if owner_indexed in df_matches:
-            replacement_expr = f"set({owner_indexed.simple_name}.names())"
-            rationale = (
-                f"Derive repeated literal roster from `DeclaredFamily` "
-                f"`{owner_indexed.qualname}` via `{replacement_expr}`."
-            )
-            import_edits = import_edit_for_symbol(
-                snapshot, site_file_path, owner_indexed, rationale
-            )
+            replacement_expr = f'set({owner_indexed.simple_name}.names())'
+            rationale = f'Derive repeated literal roster from `DeclaredFamily` `{owner_indexed.qualname}` via `{replacement_expr}`.'
+            import_edits = import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale)
         elif owner_indexed in dc_matches:
-            replacement_expr = (
-                f"{{field.name for field in dataclasses.fields({owner_indexed.simple_name})}}"
-            )
-            rationale = (
-                f"Derive repeated literal roster from dataclass "
-                f"`{owner_indexed.qualname}` via `{replacement_expr}`."
-            )
-            import_edits = (
-                *import_dataclasses_edit(snapshot, site_file_path, rationale),
-                *import_edit_for_symbol(
-                    snapshot, site_file_path, owner_indexed, rationale
-                ),
-            )
+            replacement_expr = f'{{field.name for field in dataclasses.fields({owner_indexed.simple_name})}}'
+            rationale = f'Derive repeated literal roster from dataclass `{owner_indexed.qualname}` via `{replacement_expr}`.'
+            import_edits = (*import_dataclasses_edit(snapshot, site_file_path, rationale), *import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale))
         else:
-            raise NeedsInput(
-                f"authority `{owner_indexed.qualname}` no longer owns roster {sorted(key_set)}",
-                NeededInput.PROOF,
-            )
-        return cls(
-            file_path=site_file_path,
-            occurrences=occurrences,
-            owner=owner_indexed,
-            replacement_expr=replacement_expr,
-            import_edits=import_edits,
-        )
+            raise NeedsInput(f'authority `{owner_indexed.qualname}` no longer owns roster {sorted(key_set)}', NeededInput.PROOF)
+        return cls(file_path=site_file_path, occurrences=occurrences, owner=owner_indexed, replacement_expr=replacement_expr, import_edits=import_edits)
 
     def rationale(self) -> str:
         return (
@@ -628,23 +552,8 @@ class _ListLiteralRosterKind(_LiteralRosterContainerKind):
         return ast.List
 
     @classmethod
-    def existing_constant_name(
-        cls,
-        module_node: ast.Module,
-        occurrences: Sequence[ast.Tuple | ast.Set | ast.List],
-        parents: dict[int, ast.AST],
-        literals: tuple[str, ...],
-    ) -> str | None:
-        matching_tuples = [
-            node
-            for node in _grouped_literal_containers(module_node).get(
-                (ast.Tuple.__name__, literals), []
-            )
-            if isinstance(node, ast.Tuple)
-        ]
-        existing_tuple = _existing_top_level_constant_owner(
-            module_node, matching_tuples, parents, consumer_occurrences=occurrences
-        )
+    def existing_constant_name(cls, module_node: ast.Module, occurrences: Sequence[ast.Tuple | ast.Set | ast.List], parents: dict[int, ast.AST], literals: tuple[str, ...]) -> str | None:
+        existing_tuple = _existing_top_level_constant_owner(module_node, [node for node in _grouped_literal_containers(module_node).get((ast.Tuple.__name__, literals), []) if isinstance(node, ast.Tuple)], parents, consumer_occurrences=occurrences)
         return existing_tuple[0] if existing_tuple is not None else None
 
     @classmethod
@@ -917,8 +826,7 @@ class RepeatedLiteralRosterFindingRecipeSynthesizer(
                     return self.stopped_evaluation(error)
                 return self.executable_evaluation(recipe)
         parents = _parent_map(module_node)
-        kind = _LiteralRosterContainerKind.require(container_kind)
-        existing_name = kind.existing_constant_name(module_node, occurrences, parents, literals)
+        existing_name = _LiteralRosterContainerKind.require(container_kind).existing_constant_name(module_node, occurrences, parents, literals)
         if existing_name is None:
             covered_family = _covered_class_family_for_roster(snapshot.overlap_class_index, literals)
             if covered_family is not None:

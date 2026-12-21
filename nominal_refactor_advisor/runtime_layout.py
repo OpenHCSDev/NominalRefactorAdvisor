@@ -219,39 +219,27 @@ class RuntimeLayout:
         ref.manifest
         return ref
 
-    def prune_unreferenced_runtimes(
-        self,
-        writer: RuntimeWrite,
-        *,
-        keep_newest: int = 2,
-        journal_retention_seconds: float = 3600.0,
-    ) -> tuple[Path, ...]:
+    def prune_unreferenced_runtimes(self, writer: RuntimeWrite, *, keep_newest: int=2, journal_retention_seconds: float=3600.0) -> tuple[Path, ...]:
         """Remove retired runtime directories with zero live /proc or journal readers.
 
-        Preserves `current`, the `keep_newest` newest runtimes, the running
-        interpreter's own prefix, any runtime referenced by any process in
-        `/proc` (`exe`, `cwd`, `maps`, `fd`), any runtime referenced by
-        operation journal entries within `journal_retention_seconds` (pass
-        `math.inf` to retain all), and any directory containing a nested
-        mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
-        """
+            Preserves `current`, the `keep_newest` newest runtimes, the running
+            interpreter's own prefix, any runtime referenced by any process in
+            `/proc` (`exe`, `cwd`, `maps`, `fd`), any runtime referenced by
+            operation journal entries within `journal_retention_seconds` (pass
+            `math.inf` to retain all), and any directory containing a nested
+            mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
+            """
         writer.require(self)
         if not self.runtimes.is_dir():
             return ()
-        proc_root = Path("/proc")
+        proc_root = Path('/proc')
         if not proc_root.is_dir():
             return ()
         runtimes_root = self.runtimes.resolve(strict=True)
         referenced = _referenced_runtime_names(proc_root, runtimes_root)
         mountpoints = _active_mountpoints(proc_root)
         protected: set[str] = set(referenced)
-        protected.update(
-            _journal_referenced_runtime_names(
-                self.operations,
-                runtimes_root,
-                max_age_seconds=journal_retention_seconds,
-            )
-        )
+        protected.update(_journal_referenced_runtime_names(self.operations, runtimes_root, max_age_seconds=journal_retention_seconds))
         if self.current.exists():
             try:
                 cur_resolved = self.current.resolve(strict=True)
@@ -274,19 +262,14 @@ class RuntimeLayout:
                 continue
             candidates.append((mtime_ns, entry))
         candidates.sort(key=lambda item: item[0], reverse=True)
-        for _mtime, entry in candidates[: max(keep_newest, 0)]:
+        for _mtime, entry in candidates[:max(keep_newest, 0)]:
             protected.add(entry.name)
         removed: list[Path] = []
         for _mtime, entry in candidates:
             if entry.name in protected:
                 continue
             resolved_entry = entry.resolve()
-            if not resolved_entry.is_relative_to(runtimes_root) or resolved_entry == runtimes_root:
-                continue
-            if any(
-                mp == resolved_entry or mp.is_relative_to(resolved_entry)
-                for mp in mountpoints
-            ):
+            if not resolved_entry.is_relative_to(runtimes_root) or resolved_entry == runtimes_root or any((mp == resolved_entry or mp.is_relative_to(resolved_entry) for mp in mountpoints)):
                 continue
             try:
                 shutil.rmtree(resolved_entry)
@@ -294,11 +277,7 @@ class RuntimeLayout:
                 continue
             removed.append(resolved_entry)
         if removed:
-            print(
-                f"Pruned {len(removed)} unreferenced NRA runtime(s) under {runtimes_root}",
-                file=sys.stderr,
-                flush=True,
-            )
+            print(f'Pruned {len(removed)} unreferenced NRA runtime(s) under {runtimes_root}', file=sys.stderr, flush=True)
         return tuple(removed)
 
 

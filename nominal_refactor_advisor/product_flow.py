@@ -235,42 +235,13 @@ class CompactFlowOwnerKind(Case):
         raise ValueError("Definition flows must be owned by their declaration")
 
 
-class Module(CompactFlowOwnerKind):
-    value = "module"
-    is_module_scope = True
-    is_function_scope = False
-    is_class_body_scope = False
-
-    @classmethod
-    def require_namespace_flow_owner(cls) -> None:
-        pass
+Module = declare_member('Module', (CompactFlowOwnerKind,), value='module', is_module_scope=True, is_function_scope=False, is_class_body_scope=False, require_namespace_flow_owner=classmethod(lambda cls: None))
 
 
 ClassBody = declare_member('ClassBody', (CompactFlowOwnerKind,), value='class_body', is_module_scope=False, is_function_scope=False, is_class_body_scope=True)
 
 
-class Function(CompactFlowOwnerKind):
-    value = "function"
-    is_module_scope = False
-    is_function_scope = True
-    is_class_body_scope = False
-
-    @classmethod
-    def documentation_statement(cls, statements: list[ast.stmt]) -> ast.Expr | None:
-        return None
-
-    @classmethod
-    def visit_assignment_annotation(
-        cls,
-        visitor: VariableAnnotationVisitorABC,
-        node: ast.AnnAssign,
-        mode: type[ModuleAnnotationEvaluationMode],
-    ) -> None:
-        pass
-
-    @classmethod
-    def deferred_binding_resolution(cls, bindings: tuple[CompactBindingSource, ...]) -> CompactBindingSource:
-        return bindings[-1] if len(bindings) == 1 else OpenCompactBindingMutation(CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
+Function = declare_member('Function', (CompactFlowOwnerKind,), value='function', is_module_scope=False, is_function_scope=True, is_class_body_scope=False, documentation_statement=classmethod(lambda cls, statements: None), visit_assignment_annotation=classmethod(lambda cls, visitor, node, mode: None), deferred_binding_resolution=classmethod(lambda cls, bindings: bindings[-1] if len(bindings) == 1 else OpenCompactBindingMutation(CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)))
 
 
 class CompactBranchPredicateResolverABC(ABC):
@@ -2394,27 +2365,7 @@ class CompactLocalSignatureObserver(StrEnum):
         return any(observer.observes(call) for observer in cls for call in calls)
 
 
-@dataclass(frozen=True)
-class CompactProductConstruction:
-    """Derived explicit-keyword construction bound to one lexical value."""
-
-    target: CompactCallTargetReference
-    result_binding: LexicalValueReference
-    field_arguments: tuple[CompactKeywordArgument[CompactValueUse], ...]
-    position: CompactFlowPosition
-    line: int
-
-    @cached_property
-    def field_values(self) -> dict[str, CompactValueUse]:
-        return {
-            argument.name: argument.value
-            for argument in self.field_arguments
-            if argument.name is not None
-        }
-
-    @property
-    def field_names(self) -> tuple[str, ...]:
-        return tuple(self.field_values)
+CompactProductConstruction = declare_record('CompactProductConstruction', [('target', 'CompactCallTargetReference'), ('result_binding', 'LexicalValueReference'), ('field_arguments', 'tuple[CompactKeywordArgument[CompactValueUse], ...]'), ('position', 'CompactFlowPosition'), ('line', 'int')], namespace={'field_values': cached_property(lambda self: {argument.name: argument.value for argument in self.field_arguments if argument.name is not None}), 'field_names': property(lambda self: tuple(self.field_values))})
 
 
 class FlowFrameResolverABC(ABC, Generic[TargetResolutionT]):
@@ -3023,11 +2974,8 @@ class CompactFlowContext:
 
     def _class_for_reference(self, reference, owner, line):
         """Resolve one exact class-object reference without crossing a local rebind."""
-        if self.declaration is not None and reference.root_name in {parameter.name for parameter in self.declaration.signature.parameters}:
+        if self.declaration is not None and reference.root_name in {parameter.name for parameter in self.declaration.signature.parameters} or (not self.flow.owner.kind.is_module_scope and (reference.root_name in self.flow.nonlocal_binding_names or (reference.root_name not in self.flow.global_binding_names and reference.root_name in self.flow.mutations_by_root_name))):
             return None
-        if not self.flow.owner.kind.is_module_scope:
-            if reference.root_name in self.flow.nonlocal_binding_names or (reference.root_name not in self.flow.global_binding_names and reference.root_name in self.flow.mutations_by_root_name):
-                return None
         symbol = owner.class_resolver.symbol_for(module_name=self.module_name, reference_parts=reference.parts, allow_unique_unqualified=False)
         if symbol is None:
             return None
@@ -3640,12 +3588,7 @@ class _AnnotatedAssignmentFlow(StatementValueQuestion[None]):
             self.collector._record_exact_value_aliases((target,), None, mutations)
 
 
-class _CompactDeclarationCollector(_DeclarationCollector):
-    """Collect compact family declarations without observing leaf function scopes."""
-
-    @cached_property
-    def native_outcome(self) -> NativeCompilationOutcome:
-        return self.module.native_compilation.project_declarations()
+_CompactDeclarationCollector = declare_member('_CompactDeclarationCollector', (_DeclarationCollector,), native_outcome=cached_property(lambda self: self.module.native_compilation.project_declarations()))
 
 
 class _CompactFlowCollector(
@@ -3804,30 +3747,13 @@ class _CompactFlowCollector(
         if isinstance(node.ctx, (ast.Store, ast.Del)):
             self._record_target_mutation(node)
             return None
-        receiver = self._capture_value(node.value)
-        argument = self._capture_value(node.slice)
-        invocation = CompactSubscription(
-            receiver_use=receiver,
-            argument_use=argument,
-            position=self._position(),
-            source_span=SourceByteSpan.require_node(node),
-        )
+        invocation = CompactSubscription(receiver_use=self._capture_value(node.value), argument_use=self._capture_value(node.slice), position=self._position(), source_span=SourceByteSpan.require_node(node))
         self.subscriptions.append(invocation)
         self._record_operation(node, invocation)
         return SubscriptionResultValue(invocation)
 
-    def _record_target_mutation(
-        self,
-        node: ast.expr,
-        kind: CompactMutationKind | None = None,
-    ) -> None:
-        target = self.mutation_targets.visit(node)
-        result = (
-            self.assignment_result[1]
-            if self.assignment_result is not None and self.assignment_result[0] is node
-            else None
-        )
-        self._record_mutation(target, node, kind, result=result)
+    def _record_target_mutation(self, node: ast.expr, kind: CompactMutationKind | None=None) -> None:
+        self._record_mutation(self.mutation_targets.visit(node), node, kind, result=self.assignment_result[1] if self.assignment_result is not None and self.assignment_result[0] is node else None)
 
     def _capture_definition_input(self, expression: ast.expr) -> None:
         self.definition_input_uses.append(self._capture_value(expression))
@@ -3952,25 +3878,8 @@ class _CompactFlowCollector(
         self.event_index = event_index + 1
         return position
 
-    def _record_mutation(
-        self,
-        target: CompactAssignmentTargetABC,
-        node: SourcePositionedNode,
-        kind: CompactMutationKind | None = None,
-        *,
-        result: CompactEvaluatedResult | None = None,
-    ) -> CompactMutation:
-        factory = (
-            CompactMutation
-            if result is None
-            else partial(CompactEvaluatedAssignment, result=result)
-        )
-        mutation = factory(
-            target=target,
-            kind=self.mutation_kind if kind is None else kind,
-            position=self._position(),
-            line=node.lineno,
-        )
+    def _record_mutation(self, target: CompactAssignmentTargetABC, node: SourcePositionedNode, kind: CompactMutationKind | None=None, *, result: CompactEvaluatedResult | None=None) -> CompactMutation:
+        mutation = (CompactMutation if result is None else partial(CompactEvaluatedAssignment, result=result))(target=target, kind=self.mutation_kind if kind is None else kind, position=self._position(), line=node.lineno)
         self.mutations.append(mutation)
         self._record_operation(node, mutation)
         return mutation
@@ -4009,18 +3918,7 @@ class _CompactFlowCollector(
         return use
 
     def visit_Call(self, node: ast.Call) -> CallResultValue:
-        target_use = self._call_target(node.func).capture_callable_reference(self, node.func)
-        arguments: CompactCallArguments[CompactValueUse] = CompactCallArguments.from_call(
-            node, self._capture_value
-        )
-        result = self.call_results.get(id(node), _EMBEDDED_VALUE_DESTINATION)
-        invocation = CompactFunctionCall(
-            target_use=target_use,
-            arguments=arguments,
-            result=result,
-            position=self._position(),
-            source_span=SourceByteSpan.require_node(node),
-        )
+        invocation = CompactFunctionCall(target_use=self._call_target(node.func).capture_callable_reference(self, node.func), arguments=CompactCallArguments.from_call(node, self._capture_value), result=self.call_results.get(id(node), _EMBEDDED_VALUE_DESTINATION), position=self._position(), source_span=SourceByteSpan.require_node(node))
         self.calls.append(invocation)
         self._record_operation(node, invocation)
         return CallResultValue(invocation)
@@ -4065,39 +3963,20 @@ class _CompactFlowCollector(
         self._record_operation(node, use)
         return use
 
-    def _store_variable_annotation(
-        self, node: ast.AnnAssign, result: CompactEvaluatedResult
-    ) -> None:
+    def _store_variable_annotation(self, node: ast.AnnAssign, result: CompactEvaluatedResult) -> None:
         if not isinstance(node.target, ast.Name):
-            raise ValueError("Simple variable annotation requires a name target")
-        receiver = self._capture_compiler_operand(node, NativeItemStoreOperand.RECEIVER)
-        key = self._capture_compiler_operand(node, NativeItemStoreOperand.KEY)
-        self._record_mutation(
-            CompactVariableAnnotationTarget(receiver, key, node.target.id),
-            node,
-            result=result,
-        )
+            raise ValueError('Simple variable annotation requires a name target')
+        self._record_mutation(CompactVariableAnnotationTarget(self._capture_compiler_operand(node, NativeItemStoreOperand.RECEIVER), self._capture_compiler_operand(node, NativeItemStoreOperand.KEY), node.target.id), node, result=result)
 
     def visit_eager_variable_annotation(self, node: ast.AnnAssign) -> None:
         if node.simple:
-            result = self._capture_result(
-                node.annotation,
-                _EMBEDDED_VALUE_DESTINATION,
-                node.annotation,
-            )
-            self._store_variable_annotation(node, result)
+            self._store_variable_annotation(node, self._capture_result(node.annotation, _EMBEDDED_VALUE_DESTINATION, node.annotation))
         else:
             self.visit(node.annotation)
 
     def visit_stringized_variable_annotation(self, node: ast.AnnAssign) -> None:
         if node.simple:
-            use = self._capture_compiler_operand(node, NativeItemStoreOperand.VALUE)
-            result = self._record_evaluated_result(
-                use,
-                _EMBEDDED_VALUE_DESTINATION,
-                node.annotation,
-            )
-            self._store_variable_annotation(node, result)
+            self._store_variable_annotation(node, self._record_evaluated_result(self._capture_compiler_operand(node, NativeItemStoreOperand.VALUE), _EMBEDDED_VALUE_DESTINATION, node.annotation))
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
         target = self.mutation_targets.visit(node.target)
@@ -4255,8 +4134,7 @@ class _CompactFlowCollector(
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         input_start = len(self.definition_input_uses)
         decorator_uses = self._capture_decorators(node)
-        declaration = cast(CompactClassDeclaration, self.definition_owners[node])
-        declaration.capture.resolve(_ClassHeaderCaptureProjection(self, node))
+        cast(CompactClassDeclaration, self.definition_owners[node]).capture.resolve(_ClassHeaderCaptureProjection(self, node))
         for base in node.bases:
             self._capture_definition_input(base)
         for keyword in node.keywords:

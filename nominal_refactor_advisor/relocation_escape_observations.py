@@ -434,8 +434,7 @@ class _ModuleFamily:
     @property
     def has_empty_concrete_subclass_chain(self) -> bool:
         """Whether any zero-method member only rebinds a single literal key already
-        bound on its concrete method-bearing parent (literal-set alias cheat)."""
-
+            bound on its concrete method-bearing parent (literal-set alias cheat)."""
         members_by_name = {member.name: member for member in self.members}
         for member in self.members:
             key_name = _sole_constant_assignment_name(member)
@@ -445,7 +444,7 @@ class _ModuleFamily:
                 parent = members_by_name.get(base)
                 if parent is None:
                     continue
-                if _has_method_and_constant_key(parent, key_name):
+                if False if not any(FunctionDefinition.within(parent.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(parent.body))):
                     return True
         return False
 
@@ -462,7 +461,7 @@ class _ModuleFamily:
     @property
     def is_two_member_optional_wrapper(self) -> bool:
         """Whether this is a 2-member `(0-field absent, 1-field held)` `from_optional` family."""
-        return False if len(self.members) != 2 or not any((stmt.name == 'from_optional' for stmt in FunctionDefinition.within(self.base.body))) else sorted((_annotated_instance_field_count(member) for member in self.members)) == [0, 1]
+        return False if len(self.members) != 2 or not any((stmt.name == 'from_optional' for stmt in FunctionDefinition.within(self.base.body))) else sorted((_instance_field_count_probe(member.body) for member in self.members)) == [0, 1]
 
 
 class _RegistryDeclProbe(ast.NodeVisitor):
@@ -510,9 +509,6 @@ def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
     return '' if len(stmts) != 1 else _constant_key_assign_probe(stmts[0])
 
 
-def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
-    """Whether `node` declares at least one method and assigns `key_name = <constant>`."""
-    return False if not any(FunctionDefinition.within(node.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(node.body)))
 
 
 def _instance_field_count_probe(_roots: Iterable[ast.AST]):
@@ -527,8 +523,6 @@ def _instance_field_count_probe(_roots: Iterable[ast.AST]):
     return count
 
 
-def _annotated_instance_field_count(node: ast.ClassDef) -> int:
-    return _instance_field_count_probe(node.body)
 
 
 def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:

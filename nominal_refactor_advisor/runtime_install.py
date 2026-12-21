@@ -83,65 +83,34 @@ class RuntimeBuild(RuntimeBuildSettings):
         ref = RuntimeRef(root)
         artifacts = ref.artifacts
         artifacts.mkdir()
-        repository = artifacts / "repository.git"
-        self.run(["git", "clone", "--bare", "--", self.source, repository], cwd=root)
-        revision = self.run([
-            "git", "--git-dir", repository, "rev-parse", "--verify",
-            f"{self.revision}^{{commit}}",
-        ], cwd=root).strip()
+        repository = artifacts / 'repository.git'
+        self.run(['git', 'clone', '--bare', '--', self.source, repository], cwd=root)
+        revision = self.run(['git', '--git-dir', repository, 'rev-parse', '--verify', f'{self.revision}^{{commit}}'], cwd=root).strip()
         origin = self.source
         source_path = Path(self.source).expanduser()
         if source_path.is_dir():
-            origin = self.run([
-                "git", "-C", source_path, "remote", "get-url", "origin",
-            ], cwd=root).strip()
-        archive = artifacts / "source.tar"
-        self.run([
-            "git", "--git-dir", repository, "archive", "--format=tar",
-            "--output", archive, revision,
-        ], cwd=root)
+            origin = self.run(['git', '-C', source_path, 'remote', 'get-url', 'origin'], cwd=root).strip()
+        archive = artifacts / 'source.tar'
+        self.run(['git', '--git-dir', repository, 'archive', '--format=tar', '--output', archive, revision], cwd=root)
         source = ref.build_source
         source.mkdir()
         with tarfile.open(archive) as stream:
-            stream.extractall(source, filter="data")
-        project = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
-        package_name: str = project["project"]["name"]
-        self.run([self.python, "-I", "-m", "venv", root], cwd=root)
-        wheels = artifacts / "wheels"
-        self.run([
-            ref.python, "-I", "-m", "pip", "--isolated", "wheel", "--no-deps",
-            "--wheel-dir", wheels, source,
-        ], cwd=root)
-        (wheel,) = wheels.glob("*.whl")
-        with wheel.open("rb") as stream:
-            wheel_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-        # pip does not interpret tool.uv.sources. Resolve the declared sources
-        # once, retain their exact lock, and install the wheel with those pins.
-        self.run([
-            ref.python, "-I", "-m", "pip", "--isolated", "install",
-            "--disable-pip-version-check", "uv",
-        ], cwd=root)
-        requirements = artifacts / "requirements.txt"
-        self.run([
-            ref.python, "-I", "-m", "uv", "export", "--project", source,
-            "--python", ref.python, "--upgrade", "--no-dev", "--no-emit-project",
-            "--no-hashes", "--output-file", requirements,
-        ], cwd=root)
-        self.run([
-            ref.python, "-I", "-m", "pip", "--isolated", "install",
-            "--disable-pip-version-check", "--requirement", requirements, wheel,
-        ], cwd=root)
-        self.run([
-            ref.python, "-I", "-m", "pip", "--isolated", "inspect", "--local",
-        ], cwd=root, output=ref.environment_path)
-        self.run([
-            ref.python, "-I", "-m", RuntimeDependencySources.__module__,
-        ], cwd=root)
-        self.run([
-            ref.python, "-I", "-m", "nominal_refactor_advisor.runtime_probe",
-            revision, origin, package_name, wheel_sha256,
-        ], cwd=root)
-        print(f"Built {revision} at {root}", file=sys.stderr)
+            stream.extractall(source, filter='data')
+        package_name: str = tomllib.loads((source / 'pyproject.toml').read_text(encoding='utf-8'))['project']['name']
+        self.run([self.python, '-I', '-m', 'venv', root], cwd=root)
+        wheels = artifacts / 'wheels'
+        self.run([ref.python, '-I', '-m', 'pip', '--isolated', 'wheel', '--no-deps', '--wheel-dir', wheels, source], cwd=root)
+        wheel, = wheels.glob('*.whl')
+        with wheel.open('rb') as stream:
+            wheel_sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
+        self.run([ref.python, '-I', '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', 'uv'], cwd=root)
+        requirements = artifacts / 'requirements.txt'
+        self.run([ref.python, '-I', '-m', 'uv', 'export', '--project', source, '--python', ref.python, '--upgrade', '--no-dev', '--no-emit-project', '--no-hashes', '--output-file', requirements], cwd=root)
+        self.run([ref.python, '-I', '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--requirement', requirements, wheel], cwd=root)
+        self.run([ref.python, '-I', '-m', 'pip', '--isolated', 'inspect', '--local'], cwd=root, output=ref.environment_path)
+        self.run([ref.python, '-I', '-m', RuntimeDependencySources.__module__], cwd=root)
+        self.run([ref.python, '-I', '-m', 'nominal_refactor_advisor.runtime_probe', revision, origin, package_name, wheel_sha256], cwd=root)
+        print(f'Built {revision} at {root}', file=sys.stderr)
         return ref
 
 
@@ -227,21 +196,17 @@ def _layout_parser(description: str) -> argparse.ArgumentParser:
 
 
 def run_install_argv(argv: Sequence[str]) -> int:
-    parser = _layout_parser("Build, validate and publish an independent NRA runtime")
+    parser = _layout_parser('Build, validate and publish an independent NRA runtime')
     policy = RuntimeBuildSettings()
-    parser.add_argument("source", help="Git URL or checkout to build without editing it")
-    parser.add_argument("--revision", default=policy.revision)
-    parser.add_argument("--python", type=Path, default=policy.python)
+    parser.add_argument('source', help='Git URL or checkout to build without editing it')
+    parser.add_argument('--revision', default=policy.revision)
+    parser.add_argument('--python', type=Path, default=policy.python)
     args = parser.parse_args(argv)
     layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
-    build = RuntimeBuild(
-        layout=layout, source=args.source, revision=args.revision,
-        python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home,
-    )
+    build = RuntimeBuild(layout=layout, source=args.source, revision=args.revision, python=args.python, command_timeout=args.command_timeout, cache_home=args.cache_home)
     with layout.writing() as writer:
         layout.prune_unreferenced_runtimes(writer)
-        ref = build.build()
-        RuntimePublication(layout, ref, build).publish(writer)
+        RuntimePublication(layout, build.build(), build).publish(writer)
     return 0
 
 

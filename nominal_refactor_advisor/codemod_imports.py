@@ -102,35 +102,12 @@ class ImportBlockInsertionPointABC(ABC):
         imports = self.leading_import_statements
         return imports[-1] if imports else None
 
-    def source_for_insertion(
-        self,
-        *,
-        source: str,
-        slot: ImportInsertionSlot,
-        additions: tuple[RequestedImportStatement, ...],
-    ) -> str:
+    def source_for_insertion(self, *, source: str, slot: ImportInsertionSlot, additions: tuple[RequestedImportStatement, ...]) -> str:
         """Render additions with any required following group boundary."""
-
         existing_imports = self.leading_import_statements
-        inserted_source = RequestedImportBlock(additions, self.file_path).source_after(
-            slot.previous_statement(self)
-        )
-        if (
-            slot.index < len(existing_imports)
-            and additions[-1].source_group_in(self.file_path)
-            is not RequestedImportStatement(existing_imports[slot.index]).source_group_in(
-                self.file_path
-            )
-        ):
-            spacing = DestinationInsertionSpacing.from_source(
-                source,
-                slot.line_number(self),
-                inserted_source_is_import_block=True,
-            )
-            inserted_source += "\n" * max(
-                0,
-                1 - spacing.following_blank_line_count,
-            )
+        inserted_source = RequestedImportBlock(additions, self.file_path).source_after(slot.previous_statement(self))
+        if slot.index < len(existing_imports) and additions[-1].source_group_in(self.file_path) is not RequestedImportStatement(existing_imports[slot.index]).source_group_in(self.file_path):
+            inserted_source += '\n' * max(0, 1 - DestinationInsertionSpacing.from_source(source, slot.line_number(self), inserted_source_is_import_block=True).following_blank_line_count)
         return inserted_source
 
     def grouped_additions(
@@ -241,8 +218,7 @@ class ModuleImportInsertionPoint(ImportBlockInsertionPointABC):
         body = self.module.body
         if not body:
             return ((), None)
-        guard_ids = frozenset((id(guard) for guard in TypeCheckingGuardProjection.from_module(self.module).guards))
-        scanner = _TopLevelImportSectionScanner(guard_ids)
+        scanner = _TopLevelImportSectionScanner(frozenset((id(guard) for guard in TypeCheckingGuardProjection.from_module(self.module).guards)))
         for statement in body[self._first_statement_index_after_docstring(body):]:
             scanner.scan_statement(statement)
             if scanner.stopped:
@@ -336,8 +312,7 @@ def _statement_comment(source: str, statement: ast.stmt) -> tuple[str, bool] | N
     """
     if statement.lineno == statement.end_lineno:
         for end_column in end_column_offsets(statement):
-            line = source.splitlines()[statement.lineno - 1].encode()
-            tail = line[end_column:].decode().strip()
+            tail = source.splitlines()[statement.lineno - 1].encode()[end_column:].decode().strip()
             return (tail, True) if tail.startswith('#') else None
         return None
     end_lineno = statement.end_lineno or statement.lineno
@@ -613,13 +588,13 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
     @classmethod
     def composed_sequence(cls, mutations: Iterable[ModuleImportMutation], *, rationale: str='') -> ModuleImportMutation | None:
         """Compose import mutations applied sequentially to one file into one
-            equivalent mutation against the initial source state.
+                equivalent mutation against the initial source state.
 
-            An addition cancelled by a later removal in the same sequence drops out
-            (for example, relocating a guarded import and then promoting it leaves a
-            single removal of the old guarded import and addition of the new runtime
-            import). Returns ``None`` when any step uses bound-name removals that
-            cannot be cancelled syntactically without resolving the original AST."""
+                An addition cancelled by a later removal in the same sequence drops out
+                (for example, relocating a guarded import and then promoting it leaves a
+                single removal of the old guarded import and addition of the new runtime
+                import). Returns ``None`` when any step uses bound-name removals that
+                cannot be cancelled syntactically without resolving the original AST."""
         ordered = tuple(mutations)
         if not ordered:
             return None
@@ -659,8 +634,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                     added = net_additions.setdefault(key, [])
                     if alias not in added:
                         added.append(alias)
-        from_additions = tuple((RequestedImportStatement(ast.ImportFrom(module=module_name.module_name or None, names=[alias.ast_alias for alias in aliases], level=module_name.level), scope=scope) for (scope, module_name), aliases in net_additions.items() if aliases))
-        return cls(file_path=file_path, additions=cls._coalesced_additions((*from_additions, *direct_additions), file_path), removals=cls._coalesced_removals((ImportNameRemoval(module_name=module_name, names=tuple(names), scope=scope) for (scope, module_name), names in net_removals.items() if names)), rationale=rationale or ordered[-1].rationale)
+        return cls(file_path=file_path, additions=cls._coalesced_additions((*tuple((RequestedImportStatement(ast.ImportFrom(module=module_name.module_name or None, names=[alias.ast_alias for alias in aliases], level=module_name.level), scope=scope) for (scope, module_name), aliases in net_additions.items() if aliases)), *direct_additions), file_path), removals=cls._coalesced_removals((ImportNameRemoval(module_name=module_name, names=tuple(names), scope=scope) for (scope, module_name), names in net_removals.items() if names)), rationale=rationale or ordered[-1].rationale)
 
     @staticmethod
     def _coalesced_additions(
@@ -802,25 +776,14 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             origins=self.origins,
         )
 
-    def _prune_function_local_imports(
-        self,
-        *,
-        source: str,
-        module: ast.Module,
-        replaced_spans: tuple[_AstNodeSpan, ...],
-        kept_capture_spans: tuple[_AstNodeSpan, ...],
-        introduced_names: frozenset[str],
-    ) -> list[PhysicalSourceEdit]:
+    def _prune_function_local_imports(self, *, source: str, module: ast.Module, replaced_spans: tuple[_AstNodeSpan, ...], kept_capture_spans: tuple[_AstNodeSpan, ...], introduced_names: frozenset[str]) -> list[PhysicalSourceEdit]:
         edits: list[PhysicalSourceEdit] = []
         source_lines = source.splitlines()
-        fn_collector = _function_def_collector(module)
-        for fn in fn_collector:
+        for fn in _function_def_collector(module):
             fn_span = _located_span(fn)
-            if not any(_ast_span_contains(fn_span, span) for span in replaced_spans):
+            if not any((_ast_span_contains(fn_span, span) for span in replaced_spans)):
                 continue
-            obsolete_local = _obsolete_names_in_tree(
-                fn, replaced_spans, kept_capture_spans, introduced_names
-            )
+            obsolete_local = _obsolete_names_in_tree(fn, replaced_spans, kept_capture_spans, introduced_names)
             if not obsolete_local:
                 continue
             for stmt, block_len in _direct_local_import_collector(fn):
@@ -833,41 +796,20 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                     if seg is not None and raw_line != seg.strip():
                         continue
                 requested = RequestedImportStatement(stmt, scope=ModuleImportScope.RUNTIME)
-                original_aliases = tuple(ImportAlias.from_alias(a) for a in stmt.names)
-                retained = tuple(
-                    alias
-                    for alias in original_aliases
-                    if not (
-                        frozenset(alias.bound_names_in(requested.declaration))
-                        & obsolete_local
-                    )
-                )
+                original_aliases = tuple((ImportAlias.from_alias(a) for a in stmt.names))
+                retained = tuple((alias for alias in original_aliases if not frozenset(alias.bound_names_in(requested.declaration)) & obsolete_local))
                 if retained == original_aliases:
                     continue
-                prune_rationale = (
-                    self.rationale or f"Prune unused local import in {self.file_path!r}."
-                )
+                prune_rationale = self.rationale or f'Prune unused local import in {self.file_path!r}.'
                 stmt_span = SourceLineSpan(stmt.lineno, end_line)
                 if not retained:
                     if block_len == 1:
-                        indent = _line_indentation(source, stmt.lineno)
-                        edits.append(
-                            self._span_replacement(
-                                stmt_span, (f"{indent}pass\n",), prune_rationale
-                            )
-                        )
+                        edits.append(self._span_replacement(stmt_span, (f'{_line_indentation(source, stmt.lineno)}pass\n',), prune_rationale))
                     else:
                         edits.append(self._span_deletion(stmt_span, prune_rationale))
                 else:
-                    rendered = requested.with_aliases(retained).source_in(self.file_path)
-                    indented = _indented_source_for_statement(source, stmt, rendered)
-                    edits.append(
-                        self._span_replacement(
-                            stmt_span,
-                            SourceTextGeometry(source).generated_lines(indented),
-                            prune_rationale,
-                        )
-                    )
+                    indented = _indented_source_for_statement(source, stmt, requested.with_aliases(retained).source_in(self.file_path))
+                    edits.append(self._span_replacement(stmt_span, SourceTextGeometry(source).generated_lines(indented), prune_rationale))
         return edits
 
     def resolved_windows(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
@@ -908,8 +850,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             aliases_by_statement[id(statement)] = [alias for alias in aliases_by_statement[id(statement)] if alias.name not in removed_names]
         unmatched_removals = {(scope_key, module_key): names for (scope_key, module_key), names in removals_by_module.items() if names and (not any((scope_by_statement_id[id(statement)] is scope_key and ImportFromModuleName.from_node(statement) == module_key for statement in import_from_statements)))}
         if unmatched_removals:
-            detail = '; '.join((f'{sorted(names)!r} from {module_key.source!r} ({scope_key.value})' for (scope_key, module_key), names in sorted(unmatched_removals.items(), key=lambda item: (item[0][0].canonical_rank, item[0][1].source))))
-            raise ValueError(f'No matching import statement for name removal: {detail}. A binding under `if TYPE_CHECKING:` needs scope=TYPE_CHECKING or use remove_import_bindings, which searches every scope.')
+            raise ValueError(f"No matching import statement for name removal: {'; '.join((f'{sorted(names)!r} from {module_key.source!r} ({scope_key.value})' for (scope_key, module_key), names in sorted(unmatched_removals.items(), key=lambda item: (item[0][0].canonical_rank, item[0][1].source))))}. A binding under `if TYPE_CHECKING:` needs scope=TYPE_CHECKING or use remove_import_bindings, which searches every scope.")
         matched_bound_name_removals: set[ImportBoundNameRemoval] = set()
         for statement in import_statements:
             scope = scope_by_statement_id[id(statement)]
@@ -960,8 +901,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             aliases_by_statement[id(target_statement)] = list(sorted_tuple(aliases, key=lambda alias: alias.canonical_key))
         replacements: list[PhysicalSourceEdit] = []
         guard_by_statement_id = {id(statement): guard for guard in guard_projection.guards for statement in guard.body if isinstance(statement, (ast.Import, ast.ImportFrom))}
-        has_guarded_pending_additions = any((addition.scope.is_guarded for addition in pending_additions))
-        guarded_addition_target = guard_projection.guards[0] if has_guarded_pending_additions and guard_projection.guards else None
+        guarded_addition_target = guard_projection.guards[0] if any((addition.scope.is_guarded for addition in pending_additions)) and guard_projection.guards else None
         deletable_guards = frozenset((id(guard) for guard in guard_projection.guards if guard is not guarded_addition_target and (not guard.orelse) and guard.body and all((isinstance(statement, (ast.Import, ast.ImportFrom)) and (not aliases_by_statement[id(statement)]) for statement in guard.body)) and (not node_contains_comment(source, guard))))
         self._drop_unread_guard_flag(module, guard_projection, deletable_guards, import_from_statements, scope_by_statement_id, aliases_by_statement)
         preserved_empty_guard_statement_ids = frozenset((id(guard.body[-1]) for guard in guard_projection.guards if guard is not guarded_addition_target and guard.body and (id(guard) not in deletable_guards) and all((isinstance(statement, (ast.Import, ast.ImportFrom)) and (not aliases_by_statement[id(statement)]) for statement in guard.body))))
@@ -1107,107 +1047,27 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             for slot, indexed_additions in insertion_point.grouped_additions(additions)
         )
 
-    def _guarded_import_group_insertion(
-        self,
-        *,
-        source: str,
-        insertion_point: TypeCheckingGuardImportInsertionPoint,
-        slot: ImportInsertionSlot,
-        additions: tuple[RequestedImportStatement, ...],
-        existing_imports: tuple[ImportStatement, ...],
-    ) -> SourceInsertion:
+    def _guarded_import_group_insertion(self, *, source: str, insertion_point: TypeCheckingGuardImportInsertionPoint, slot: ImportInsertionSlot, additions: tuple[RequestedImportStatement, ...], existing_imports: tuple[ImportStatement, ...]) -> SourceInsertion:
         insertion_line = slot.line_number(insertion_point)
-        inserted_source = insertion_point.source_for_insertion(
-            source=source,
-            slot=slot,
-            additions=additions,
-        )
-        if slot.index == len(existing_imports):
-            if len(existing_imports) < len(insertion_point.guard.body):
-                inserted_source += "\n"
-        return SourceInsertion(
-            file_path=self.file_path,
-            insertion_line=insertion_line,
-            layer=SourceInsertionLayer.IMPORTS,
-            inserted_lines=SourceTextGeometry(source).generated_lines(
-                _indent_source(inserted_source, insertion_point.indentation)
-            ),
-            rationale=self.rationale
-            or f"Ensure type-checking imports exist in {self.file_path!r}.",
-            contributors=self.contributors,
-            origins=self.origins,
-        )
+        inserted_source = insertion_point.source_for_insertion(source=source, slot=slot, additions=additions)
+        if slot.index == len(existing_imports) and len(existing_imports) < len(insertion_point.guard.body):
+            inserted_source += '\n'
+        return SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, layer=SourceInsertionLayer.IMPORTS, inserted_lines=SourceTextGeometry(source).generated_lines(_indent_source(inserted_source, insertion_point.indentation)), rationale=self.rationale or f'Ensure type-checking imports exist in {self.file_path!r}.', contributors=self.contributors, origins=self.origins)
 
-    def _new_guard_insertions(
-        self,
-        *,
-        source: str,
-        module: ast.Module,
-        runtime_additions: tuple[RequestedImportStatement, ...],
-        guarded_additions: tuple[RequestedImportStatement, ...],
-        guard_projection: TypeCheckingGuardProjection,
-    ) -> tuple[SourceInsertion, ...]:
+    def _new_guard_insertions(self, *, source: str, module: ast.Module, runtime_additions: tuple[RequestedImportStatement, ...], guarded_additions: tuple[RequestedImportStatement, ...], guard_projection: TypeCheckingGuardProjection) -> tuple[SourceInsertion, ...]:
         reference_source = guard_projection.preferred_reference_source
         if reference_source is None:
-            reference_source = "TYPE_CHECKING"
-        insertion_point = ModuleImportInsertionPoint(
-            source,
-            self.file_path,
-            module_node=module,
-        )
+            reference_source = 'TYPE_CHECKING'
+        insertion_point = ModuleImportInsertionPoint(source, self.file_path, module_node=module)
         import_boundary_index = len(insertion_point.leading_import_statements)
-        boundary_runtime_additions = tuple(
-            addition
-            for addition in runtime_additions
-            if insertion_point.insertion_index_for(addition) == import_boundary_index
-        )
-        preceding_runtime_additions = tuple(
-            addition
-            for addition in runtime_additions
-            if insertion_point.insertion_index_for(addition) != import_boundary_index
-        )
-        runtime_source = RequestedImportBlock(
-            boundary_runtime_additions, self.file_path
-        ).source_after(
-            insertion_point.previous_import_statement
-        )
-        guarded_source = RequestedImportBlock(guarded_additions, self.file_path).source_after(
-            None
-        )
-        separator_before_guard = (
-            "\n"
-            if runtime_source or insertion_point.previous_import_statement is not None
-            else ""
-        )
-        inserted_source = (
-            f"{runtime_source}{separator_before_guard}if {reference_source}:\n"
-            f"{_indent_source(guarded_source, '    ')}"
-        )
+        boundary_runtime_additions = tuple((addition for addition in runtime_additions if insertion_point.insertion_index_for(addition) == import_boundary_index))
+        preceding_runtime_additions = tuple((addition for addition in runtime_additions if insertion_point.insertion_index_for(addition) != import_boundary_index))
+        runtime_source = RequestedImportBlock(boundary_runtime_additions, self.file_path).source_after(insertion_point.previous_import_statement)
+        guarded_source = RequestedImportBlock(guarded_additions, self.file_path).source_after(None)
+        inserted_source = f"{runtime_source}{('\n' if runtime_source or insertion_point.previous_import_statement is not None else '')}if {reference_source}:\n{_indent_source(guarded_source, '    ')}"
         insertion_line = insertion_point.line_number
-        spacing = DestinationInsertionSpacing.from_source(
-            source,
-            insertion_line,
-            inserted_source_is_import_block=False,
-        )
-        return (
-            *self._runtime_import_insertions(
-                source,
-                module,
-                preceding_runtime_additions,
-            ),
-            SourceInsertion(
-                file_path=self.file_path,
-                insertion_line=insertion_line,
-                layer=SourceInsertionLayer.IMPORTS,
-                inserted_lines=SourceTextGeometry(source).generated_lines(
-                    inserted_source.rstrip("\n") + spacing.trailing_separator
-                ),
-                rationale=self.rationale
-                or f"Ensure type-checking imports exist in {self.file_path!r}.",
-                contributors=self.contributors,
-                origins=self.origins,
-            ),
-        )
+        spacing = DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False)
+        return (*self._runtime_import_insertions(source, module, preceding_runtime_additions), SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, layer=SourceInsertionLayer.IMPORTS, inserted_lines=SourceTextGeometry(source).generated_lines(inserted_source.rstrip('\n') + spacing.trailing_separator), rationale=self.rationale or f'Ensure type-checking imports exist in {self.file_path!r}.', contributors=self.contributors, origins=self.origins))
 
     def classify_edit(self, import_mutations_by_file, non_import_files):
         import_mutations_by_file.setdefault(self.file_path, []).append(self)

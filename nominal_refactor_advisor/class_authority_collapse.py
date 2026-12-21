@@ -211,100 +211,43 @@ class ClassAuthorityCollapseProofContext:
 
     def require_reference_closure(self) -> None:
         displaced = self.displaced
-        resolvers_by_path = {
-            file_path: ModuleClassReferenceResolver(module, self.class_index)
-            for file_path, module in self.modules_by_path.items()
-        }
+        resolvers_by_path = {file_path: ModuleClassReferenceResolver(module, self.class_index) for file_path, module in self.modules_by_path.items()}
         allowed_reference_node_ids: set[int] = set()
         for child in self.direct_children:
             resolver = resolvers_by_path[child.file_path]
-            matching_bases = tuple(
-                base
-                for base in child.node.bases
-                if resolver.symbol_for_reference(base) == displaced.symbol
-            )
+            matching_bases = tuple((base for base in child.node.bases if resolver.symbol_for_reference(base) == displaced.symbol))
             if len(matching_bases) != 1:
-                raise ValueError(
-                    f"Direct child {child.qualname!r} does not expose one exact "
-                    "displaced base reference"
-                )
-            allowed_reference_node_ids.update(
-                id(node)
-                for node in ast.walk(matching_bases[0])
-                if resolver.symbol_for_reference(node) == displaced.symbol
-            )
-
-        target_strings = frozenset(
-            (displaced.simple_name, displaced.qualname, displaced.symbol)
-        )
+                raise ValueError(f'Direct child {child.qualname!r} does not expose one exact displaced base reference')
+            allowed_reference_node_ids.update((id(node) for node in ast.walk(matching_bases[0]) if resolver.symbol_for_reference(node) == displaced.symbol))
+        target_strings = frozenset((displaced.simple_name, displaced.qualname, displaced.symbol))
         candidate_tokens: set[str] = {displaced.simple_name}
         sample_resolver = next(iter(resolvers_by_path.values()), None)
-        if (
-            sample_resolver is not None
-            and sample_resolver.reference_resolution.import_aliases_by_module_name
-        ):
-            for mod_aliases in (
-                sample_resolver.reference_resolution.import_aliases_by_module_name.values()
-            ):
+        if sample_resolver is not None and sample_resolver.reference_resolution.import_aliases_by_module_name:
+            for mod_aliases in sample_resolver.reference_resolution.import_aliases_by_module_name.values():
                 for alias_name, alias_target in mod_aliases.items():
-                    if alias_target == displaced.symbol or alias_target.endswith(
-                        f".{displaced.simple_name}"
-                    ):
+                    if alias_target == displaced.symbol or alias_target.endswith(f'.{displaced.simple_name}'):
                         candidate_tokens.add(alias_name)
         candidate_token_tuple = tuple(candidate_tokens)
-
         for parsed_module in self.modules_by_path.values():
             resolver = resolvers_by_path[parsed_module.file_path]
-            if any(
-                resolver.symbol_for_reference(ast.Name(id=local_name, ctx=ast.Load()))
-                == displaced.symbol
-                for local_name in resolver.import_aliases
-            ):
-                raise ValueError(
-                    f"Class authority {displaced.qualname!r} has an imported "
-                    "repository reference"
-                )
-            if any(
-                origin.module_name == displaced.module_name
-                for origin in module_star_import_origins(parsed_module)
-            ):
-                raise ValueError(
-                    f"Class authority {displaced.qualname!r} has an open star-import "
-                    "boundary"
-                )
+            if any((resolver.symbol_for_reference(ast.Name(id=local_name, ctx=ast.Load())) == displaced.symbol for local_name in resolver.import_aliases)):
+                raise ValueError(f'Class authority {displaced.qualname!r} has an imported repository reference')
+            if any((origin.module_name == displaced.module_name for origin in module_star_import_origins(parsed_module))):
+                raise ValueError(f'Class authority {displaced.qualname!r} has an open star-import boundary')
             source = parsed_module.source
-            if (
-                not any(token in source for token in candidate_token_tuple)
-                and not resolver.reference_resolution.has_inner_scope_imports
-                and "\\x" not in source
-                and "\\u" not in source
-                and "\\N{" not in source
-            ):
+            if not any((token in source for token in candidate_token_tuple)) and (not resolver.reference_resolution.has_inner_scope_imports) and ('\\x' not in source) and ('\\u' not in source) and ('\\N{' not in source):
                 continue
             for node in ast.walk(parsed_module.module):
-                if (
-                    isinstance(node, (ast.Attribute, ast.Call, ast.Name, ast.Subscript))
-                    and resolver.symbol_for_reference(node) == displaced.symbol
-                    and id(node) not in allowed_reference_node_ids
-                ):
-                    raise ValueError(
-                        f"Class authority {displaced.qualname!r} has a non-base "
-                        "repository reference"
-                    )
-                if isinstance(node, ast.Constant):
-                    if isinstance(node.value, str) and node.value in target_strings:
-                        raise ValueError(
-                            f"Class authority {displaced.qualname!r} has a string "
-                            "repository reference"
-                        )
+                if isinstance(node, (ast.Attribute, ast.Call, ast.Name, ast.Subscript)) and resolver.symbol_for_reference(node) == displaced.symbol and (id(node) not in allowed_reference_node_ids):
+                    raise ValueError(f'Class authority {displaced.qualname!r} has a non-base repository reference')
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in target_strings):
+                    raise ValueError(f'Class authority {displaced.qualname!r} has a string repository reference')
 
     def obsolete_imports(self) -> tuple[ObsoleteClassAuthorityImport, ...]:
         parsed_module = self.required_module(self.displaced)
         displaced_nodes = tuple(ast.walk(self.displaced.node))
         displaced_node_ids = {id(node) for node in displaced_nodes}
-        displaced_loaded_names = frozenset((node.id for node in displaced_nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
-        remaining_loaded_names = frozenset((node.id for node in ast.walk(parsed_module.module) if id(node) not in displaced_node_ids and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
-        deleted_only_names = displaced_loaded_names - remaining_loaded_names
+        deleted_only_names = frozenset((node.id for node in displaced_nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))) - frozenset((node.id for node in ast.walk(parsed_module.module) if id(node) not in displaced_node_ids and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
         local_names_by_import: dict[tuple[str, str], list[str]] = {}
         for statement in parsed_module.module.body:
             if isinstance(statement, ast.Import):
@@ -365,10 +308,8 @@ class RedundantClassAuthorityCollapseProof:
 
     @classmethod
     def _require_equivalent_methods(cls, displaced_context: ClassBehaviorProofContext, replacement_context: ClassBehaviorProofContext) -> None:
-        displaced = displaced_context.owner
-        replacement = replacement_context.owner
-        displaced_methods = cls._methods_by_name(displaced)
-        replacement_methods = cls._methods_by_name(replacement)
+        displaced_methods = cls._methods_by_name(displaced_context.owner)
+        replacement_methods = cls._methods_by_name(replacement_context.owner)
         if displaced_methods.keys() != replacement_methods.keys():
             raise ValueError('Class authorities do not declare the same method set')
         for method_name in displaced_methods:
@@ -411,8 +352,7 @@ class IntermediateClassAuthorityCollapseProof:
             raise ValueError(f'Intermediate class authority {displaced.qualname!r} has class-creation semantics')
         if tuple((statement for statement in displaced.node.body if not isinstance(statement, ast.Pass) and (not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str))))):
             raise ValueError(f'Intermediate class authority {displaced.qualname!r} still owns behavior or state')
-        displaced_context = ClassBehaviorProofContext.from_declaration(context.required_module(displaced), displaced)
-        base_authorities = ClassBaseBehaviorAuthority.from_declaration(displaced_context)
+        base_authorities = ClassBaseBehaviorAuthority.from_declaration(ClassBehaviorProofContext.from_declaration(context.required_module(displaced), displaced))
         permitted_base_symbols = frozenset((replacement_symbol, 'abc.ABC', 'builtins.object'))
         unsupported_bases = tuple((authority.qualified_name for authority in base_authorities if authority.qualified_name not in permitted_base_symbols))
         if unsupported_bases:

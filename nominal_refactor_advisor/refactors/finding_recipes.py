@@ -99,8 +99,7 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
     @classmethod
     def from_finding_plan(cls, findings: Iterable[RefactorFinding], *, root: Path, finding_plan: FindingRecipePlan) -> FindingRecipeClassPlanReport:
         """Group a precomputed finding-backed recipe plan by execution class."""
-        planning_findings = tuple(findings)
-        return cls(execution_plan=cls.execution_plan_for_findings(planning_findings, root), finding_plan=finding_plan)
+        return cls(execution_plan=cls.execution_plan_for_findings(tuple(findings), root), finding_plan=finding_plan)
 
     @classmethod
     def execution_plan_for_findings(cls, findings: tuple[RefactorFinding, ...], root: Path) -> RefactorExecutionPlanReport:
@@ -114,8 +113,7 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
         if not semantic_findings:
             return None
         ordinary_findings = tuple((finding for finding in findings if finding.detector_id not in semantic_detector_ids))
-        graph = build_finding_backed_semantic_descent_graph(semantic_findings)
-        certificate_authority = FindingDescentCertificateAuthority(graph)
+        certificate_authority = FindingDescentCertificateAuthority(build_finding_backed_semantic_descent_graph(semantic_findings))
         grouped: dict[tuple[str, str], list[RefactorFinding]] = defaultdict(list)
         for finding in semantic_findings:
             resolved = certificate_authority.resolved_certificate_for_finding(finding)
@@ -452,43 +450,17 @@ class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(
 ):
     """Factor a currently proved parallel leaf family through MI role axes."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation(
-                "parallel leaf-family factoring requires source context",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('parallel leaf-family factoring requires source context', (NeededInput.PROOF,))
         authority_location = finding.authority_evidence
         if authority_location is None:
-            return self.rejected_evaluation(
-                "parallel leaf-family finding lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('parallel leaf-family finding lacks authority evidence', (NeededInput.PROOF,))
         try:
-            snapshot = context.execution_snapshot()
-            authority_target = snapshot.required_class_target_for_authority_evidence(
-                authority_location
-            )
+            authority_target = context.execution_snapshot().required_class_target_for_authority_evidence(authority_location)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-factor-parallel-leaf-family",
-                reason=(
-                    "Move exact role behavior to one authority per role and compose "
-                    "each domain leaf through MRO."
-                ),
-            ).with_operation(
-                FactorParallelMirroredLeafFamilyOperation(
-                    target=SourceRewriteTarget(target_id=authority_target.target_id),
-                    rationale="",
-                )
-            )
-        )
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-factor-parallel-leaf-family', reason='Move exact role behavior to one authority per role and compose each domain leaf through MRO.').with_operation(FactorParallelMirroredLeafFamilyOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale='')))
 
 
 class DescentFindingRecipeSynthesizer(

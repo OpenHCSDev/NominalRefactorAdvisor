@@ -126,11 +126,7 @@ class RunReceipt:
         raise RuntimeError('This operation has no admitted execution to cancel; nothing will be submitted')
 
     def after_local_cancellation(self, acknowledged: bool) -> RunReceipt:
-        detail = 'control acknowledged' if acknowledged else 'no completion acknowledgment'
-        raise TimeoutError(
-            f'Local operation {self.request.operation.hex} remains {type(self).__name__} '
-            f'({detail}); its caller process was not signalled'
-        )
+        raise TimeoutError(f"Local operation {self.request.operation.hex} remains {type(self).__name__} ({('control acknowledged' if acknowledged else 'no completion acknowledgment')}); its caller process was not signalled")
 
     def wait_for_terminal(self, wait: Callable[[str], ExecutionRecord]) -> ExecutionRecord | None:
         raise RuntimeError(
@@ -428,23 +424,11 @@ class LiveRecordedRuntime(RecordedRuntime):
         command[0] = str(self.owner.python)
         return subprocess.run(command).returncode
 
-    def _invoke_summary_helper(
-        self,
-        journal: OperationJournal,
-        operation: OperationIdentity,
-        observed_payload: str,
-    ) -> dict[str, object]:
+    def _invoke_summary_helper(self, journal: OperationJournal, operation: OperationIdentity, observed_payload: str) -> dict[str, object]:
         helper = Path(__file__).with_name('operation_receipt_summary.py')
-        command = ChildSearchPath((self.source.parent,)).isolated_argv(
-            f'import runpy; runpy.run_path({str(helper)!r}, run_name="__main__")',
-            operation.hex, '--receipt-home', str(journal.home),
-        )
+        command = ChildSearchPath((self.source.parent,)).isolated_argv(f'import runpy; runpy.run_path({str(helper)!r}, run_name="__main__")', operation.hex, '--receipt-home', str(journal.home))
         command[0] = str(self.owner.python)
-        output = subprocess.run(
-            command, check=True, stdout=subprocess.PIPE, text=True,
-            input=observed_payload,
-        )
-        value: object = json.loads(output.stdout)
+        value: object = json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True, input=observed_payload).stdout)
         if not isinstance(value, dict):
             raise TypeError('The original receipt renderer did not return a summary')
         return value
@@ -822,10 +806,7 @@ class RetainedPreviewPatch:
     def apply(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         drift = self.drift_errors()
         if drift:
-            detail = "; ".join(drift)
-            raise ValueError(
-                f"Refused to apply retained preview patch because source files drifted: {detail}"
-            )
+            raise ValueError(f"Refused to apply retained preview patch because source files drifted: {'; '.join(drift)}")
         for path_str, after_source in self.created:
             path = Path(path_str)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -834,11 +815,7 @@ class RetainedPreviewPatch:
             self._write_atomic(Path(path_str), after_source)
         for path_str, _ in self.deleted:
             Path(path_str).unlink()
-        return (
-            tuple(path for path, _ in self.created),
-            tuple(path for path, _, _ in self.modified),
-            tuple(path for path, _ in self.deleted),
-        )
+        return (tuple((path for path, _ in self.created)), tuple((path for path, _, _ in self.modified)), tuple((path for path, _ in self.deleted)))
 
     @staticmethod
     def _write_atomic(path: Path, source: str) -> None:

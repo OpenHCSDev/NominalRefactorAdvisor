@@ -123,21 +123,13 @@ def format_grouped_type_errors(findings: Sequence[RefactorFinding]) -> tuple[str
     if not findings:
         return ()
     groups = group_type_and_name_cascades(findings)
-    header = (
-        f"### Root-Cause Type/Name Errors ({len(groups)} root cause(s) "
-        f"from {len(findings)} diagnostic(s))"
-        if len(groups) < len(findings)
-        else f"### Type/Name Errors ({len(findings)})"
-    )
-    lines: list[str] = [header]
+    lines: list[str] = [f'### Root-Cause Type/Name Errors ({len(groups)} root cause(s) from {len(findings)} diagnostic(s))' if len(groups) < len(findings) else f'### Type/Name Errors ({len(findings)})']
     for group in groups:
         lines.append(group.compact_summary_line())
         if group.count > 1:
             for item in group.findings:
                 file_path, line, _sym = _finding_loc(item)
-                lines.append(
-                    f"      {file_path}:{line} [{item.detector_id}]: {item.summary}"
-                )
+                lines.append(f'      {file_path}:{line} [{item.detector_id}]: {item.summary}')
     return tuple(lines)
 
 

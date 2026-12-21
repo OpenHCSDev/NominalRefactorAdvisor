@@ -213,13 +213,11 @@ def analysis_cache_lookup(
     return AnalysisCacheLookup(status, findings)
 
 
-def _is_source_location(value: object) -> bool:
-    return isinstance(value, SourceLocation)
 
 def findings_from_sequence(value: Sequence[object]) -> tuple[RefactorFinding, ...] | None:
     findings: list[RefactorFinding] = []
     for item in value:
-        if not isinstance(item, RefactorFinding) or not isinstance(item.evidence, tuple) or (not all((_is_source_location(evidence) for evidence in item.evidence))):
+        if not isinstance(item, RefactorFinding) or not isinstance(item.evidence, tuple) or (not all((isinstance(evidence, SourceLocation) for evidence in item.evidence))):
             return None
         findings.append(item)
     return tuple(findings)
@@ -450,13 +448,10 @@ def _scan_path_stat(path_text: str) -> tuple[int, int] | None:
     return (stat_result.st_mtime_ns, stat_result.st_size)
 
 
-def _tracked_module_stats(
-    module_names: tuple[str, ...],
-) -> tuple[tuple[str, int, int], ...] | None:
+def _tracked_module_stats(module_names: tuple[str, ...]) -> tuple[tuple[str, int, int], ...] | None:
     stats: dict[str, tuple[int, int]] = {}
     for module_name in module_names:
-        module = sys.modules.get(module_name)
-        source_path = _module_source_path(module)
+        source_path = _module_source_path(sys.modules.get(module_name))
         if source_path is None:
             continue
         resolved = _resolved_module_path(source_path)
@@ -466,10 +461,7 @@ def _tracked_module_stats(
         if stat_pair is None:
             return None
         stats[resolved] = stat_pair
-    return tuple(
-        (path_text, mtime_ns, size)
-        for path_text, (mtime_ns, size) in sorted(stats.items())
-    )
+    return tuple(((path_text, mtime_ns, size) for path_text, (mtime_ns, size) in sorted(stats.items())))
 
 
 def _tracked_module_stats_valid(
@@ -598,8 +590,7 @@ class CachedDetectorRegistrySignatures:
             seen_paths: set[str] = set()
             valid = True
             for module_name in (detector_type.__module__, *reached_modules):
-                module = sys.modules.get(module_name)
-                source_path = _module_source_path(module)
+                source_path = _module_source_path(sys.modules.get(module_name))
                 if source_path is None:
                     continue
                 resolved = _resolved_module_path(source_path)
@@ -780,23 +771,7 @@ class DetectorRegistrySignature:
         return DetectorTypeSignature(registered_key=registered_key, implementation_import_path=detector_type.__module__, qualname=detector_type.__qualname__, first_lineno=int(class_dict['__firstlineno__']) if '__firstlineno__' in class_dict else 0, implementation_source_hash=detector_implementation_hash(detector_type))
 
 
-@dataclass(frozen=True, kw_only=True)
-class AnalysisCacheEntryContext:
-    """Shared invalidation context for detector-output cache entries."""
-
-    config: DetectorConfig
-    detector_registry: DetectorRegistrySignature
-    python_version: PythonVersion
-    presentation_roots: tuple[str, ...] = field(
-        default=(),
-        compare=False,
-        repr=False,
-    )
-    schema: AnalysisCacheSchema = analysis_cache_schema
-
-    def store_summary_and_latest_pointer(self, storage, owner, findings, latest_pointer_policy):
-        """Store the finding summary and update the latest pointer for full cache identities."""
-        pass
+AnalysisCacheEntryContext = declare_record('AnalysisCacheEntryContext', [('config', 'DetectorConfig'), ('detector_registry', 'DetectorRegistrySignature'), ('python_version', 'PythonVersion'), ('presentation_roots', 'tuple[str, ...]', field(default=(), compare=False, repr=False)), ('schema', 'AnalysisCacheSchema', analysis_cache_schema)], kw_only=True, namespace={'store_summary_and_latest_pointer': lambda self, storage, owner, findings, latest_pointer_policy: None})
 
 
 AnalysisOrchestrationContext = declare_record('AnalysisOrchestrationContext', [('engine', 'AnalysisEngineSignature', field(default_factory=AnalysisEngineSignature.current))], _bases=(AnalysisCacheEntryContext,), kw_only=True)
@@ -1255,13 +1230,8 @@ class AnalysisCacheStorage:
         return self.cache_file_path(f"source-file-signatures-{shard}.pickle")
 
     def detector_registry_signature_path(self) -> Path:
-        package_root = str(Path(__file__).resolve().parent)
-        root_digest = hashlib.blake2s(package_root.encode(), digest_size=8).hexdigest()
-        return (
-            advisor_cache_layout.persistent_cache_home()
-            / "detector-implementation-hashes"
-            / f"{root_digest}.pickle"
-        )
+        root_digest = hashlib.blake2s(str(Path(__file__).resolve().parent).encode(), digest_size=8).hexdigest()
+        return advisor_cache_layout.persistent_cache_home() / 'detector-implementation-hashes' / f'{root_digest}.pickle'
 
     def rebuild_lock_path(self, identity: AnalysisCacheIdentity) -> Path:
         return self.cache_file_path(f"{identity.cache_token}.lock")
@@ -1313,8 +1283,7 @@ class AnalysisCacheStorage:
         findings: list[RefactorFinding] = []
         remaining = header.finding_count
         while remaining:
-            chunk = pickle.load(handle)
-            validated_chunk = findings_from_sequence(chunk)
+            validated_chunk = findings_from_sequence(pickle.load(handle))
             if validated_chunk is None or not validated_chunk or len(validated_chunk) > header.chunk_size or (len(validated_chunk) > remaining):
                 return None
             findings.extend(validated_chunk)
@@ -1545,12 +1514,7 @@ class SourceFileSignatureCache:
         cached_signature = self.entries_by_path.get(cache_key)
         if cached_signature is not None and cached_signature.matches(path, path_stat):
             return cached_signature.source_file_signature()
-        source_hash = hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest()
-        updated_signature = CachedSourceFileSignature.from_path(
-            path,
-            path_stat,
-            source_hash,
-        )
+        updated_signature = CachedSourceFileSignature.from_path(path, path_stat, hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest())
         self.entries_by_path[cache_key] = updated_signature
         return updated_signature.source_file_signature()
 
@@ -1559,15 +1523,12 @@ class SourceFileSignatureCache:
         self.source_file_signature(path)
         return self.entries_by_path[str(lexical_absolute_path(path))].resolved_semantic_hash(self, source)
 
-    def pending_semantic_hashes(
-        self, paths: Iterable[Path],
-    ) -> tuple[CachedSourceFileSignature, ...]:
+    def pending_semantic_hashes(self, paths: Iterable[Path]) -> tuple[CachedSourceFileSignature, ...]:
         """Identify missing lexical identities without sending the cache to workers."""
         pending = []
         for path in paths:
             self.source_file_signature(path)
-            signature = self.entries_by_path[str(lexical_absolute_path(path))]
-            signature.append_if_pending_semantic_hash(pending)
+            self.entries_by_path[str(lexical_absolute_path(path))].append_if_pending_semantic_hash(pending)
         return tuple(pending)
 
     def record_semantic_hash(self, signature: CachedSourceFileSignature) -> str:
@@ -1737,31 +1698,12 @@ class AnalysisFindingCache:
     def _validated_rebased_chunk(identity: AnalysisCacheEntryIdentity, findings: list[RefactorFinding]) -> tuple[RefactorFinding, ...]:
         return _rebase_findings(require_findings(findings, cache_surface=AnalysisFindingCacheEntryPayload.__name__), identity.presentation_roots, identity.presentation_roots)
 
-    def store(
-        self,
-        identity: AnalysisCacheEntryIdentity,
-        findings: list[RefactorFinding],
-        *,
-        latest_pointer_policy: AnalysisLatestPointerPolicy = (
-            AnalysisLatestPointerPolicy.UPDATE
-        ),
-    ) -> None:
+    def store(self, identity: AnalysisCacheEntryIdentity, findings: list[RefactorFinding], *, latest_pointer_policy: AnalysisLatestPointerPolicy=AnalysisLatestPointerPolicy.UPDATE) -> None:
         storage = self.storage()
         if storage is None:
             return
         try:
-            validated_findings = require_findings(
-                findings,
-                cache_surface=AnalysisFindingCacheEntryPayload.__name__,
-            )
-            payload = AnalysisFindingCacheEntryPayload(
-                identity=identity,
-                findings=_rebase_findings(
-                    validated_findings,
-                    identity.presentation_roots,
-                    identity.presentation_roots,
-                ),
-            )
+            payload = AnalysisFindingCacheEntryPayload(identity=identity, findings=_rebase_findings(require_findings(findings, cache_surface=AnalysisFindingCacheEntryPayload.__name__), identity.presentation_roots, identity.presentation_roots))
             storage.store_finding_payload_atomic(storage.entry_path(identity), payload)
             identity.store_summary_and_latest_pointer(storage, self, findings, latest_pointer_policy)
         except (OSError, CacheCheckoutPathError):

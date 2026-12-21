@@ -126,16 +126,7 @@ _EAFP_ATTRIBUTE_COMPANIONS = frozenset(
 
 
 def _docstring_node_ids(tree: ast.Module) -> frozenset[int]:
-    ids: set[int] = set()
-    for node in ast.walk(tree):
-        for first in (statement for block in StatementBlock.within((node,)) for statement in block.body[:1]):
-            if (
-                isinstance(first, ast.Expr)
-                and isinstance(first.value, ast.Constant)
-                and isinstance(first.value.value, str)
-            ):
-                ids.add(id(first.value))
-    return frozenset(ids)
+    return frozenset((id(first.value) for node in ast.walk(tree) for first in (statement for block in StatementBlock.within((node,)) for statement in block.body[:1]) if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)))
 
 
 def _string_literal_text(node: ast.AST) -> str | None:
@@ -314,16 +305,7 @@ def _is_silent_fallback_statement(statement: ast.stmt, caught_name: str | None) 
 
 def _always_raises(statements: list[ast.stmt]) -> bool:
     """Whether every path through `statements` unconditionally raises."""
-    for stmt in statements:
-        if isinstance(stmt, ast.Raise):
-            return True
-        if isinstance(stmt, ast.If) and stmt.orelse:
-            if _always_raises(stmt.body) and _always_raises(stmt.orelse):
-                return True
-        if isinstance(stmt, ast.Try):
-            if _always_raises(stmt.finalbody) or (_always_raises(stmt.body) and all((_always_raises(handler.body) for handler in stmt.handlers))):
-                return True
-    return False
+    return any((isinstance(stmt, ast.Raise) or (isinstance(stmt, ast.If) and stmt.orelse and _always_raises(stmt.body) and _always_raises(stmt.orelse)) or (isinstance(stmt, ast.Try) and (_always_raises(stmt.finalbody) or (_always_raises(stmt.body) and all((_always_raises(handler.body) for handler in stmt.handlers))))) for stmt in statements))
 
 
 _TRACEBACK_CAPTURE_ATTRS = frozenset(
@@ -332,13 +314,6 @@ _TRACEBACK_CAPTURE_ATTRS = frozenset(
 _DECLARED_FAMILY_CLASS_NAME = "DeclaredFamily"
 
 
-def _formats_traceback(handler: ast.ExceptHandler) -> bool:
-    """Whether `handler` captures traceback text (e.g. IPC/worker error forwarding)."""
-
-    return any(
-        isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS
-        for node in ast.walk(handler)
-    )
 
 
 def _expr_references_any_name(expr: ast.expr, names: frozenset[str]) -> bool:
@@ -422,14 +397,7 @@ class _CallFuncKindVisitor(ast.NodeVisitor):
         if node.attr not in _LOGGING_CALL_METHODS:
             return (False, is_exception_log)
         direct_recv = _NAME_ID_VISITOR.visit(node.value)
-        if direct_recv is not None and direct_recv in _LOGGING_RECEIVER_NAMES:
-            return (True, is_exception_log)
-        if ast.unparse(node.value).startswith('logging.getLogger('):
-            return (True, is_exception_log)
-        if _ATTR_RECEIVER_VISITOR.visit(node.value) is not None:
-            if ast.unparse(node.value).rsplit('.', 1)[-1] in _LOGGING_RECEIVER_NAMES:
-                return (True, is_exception_log)
-        return (False, is_exception_log)
+        return (True, is_exception_log) if direct_recv is not None and direct_recv in _LOGGING_RECEIVER_NAMES else (True, is_exception_log) if ast.unparse(node.value).startswith('logging.getLogger(') else (True, is_exception_log) if _ATTR_RECEIVER_VISITOR.visit(node.value) is not None and ast.unparse(node.value).rsplit('.', 1)[-1] in _LOGGING_RECEIVER_NAMES else (False, is_exception_log)
 
 
 _ReturnExprVisitor = declare_member('_ReturnExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: (False, None), visit_Return=lambda self, node: (True, node.value))
@@ -473,7 +441,7 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
 
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
     """Whether a broad `except` handler swallows errors into a fallback or degraded return."""
-    if not handler.body or _always_raises(handler.body) or _formats_traceback(handler) or _is_exception_boundary(handler):
+    if not handler.body or _always_raises(handler.body) or any((isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS for node in ast.walk(handler))) or _is_exception_boundary(handler):
         return False
     if len(handler.body) == 1:
         stmt = handler.body[0]
@@ -662,48 +630,18 @@ class ClonedDeclaredFamilyDetector(
 
     supports_focused_report_scope = True
 
-    def _candidates_for_class_index(
-        self,
-        index: CompactClassFamilyIndex,
-        *,
-        in_scope_paths: frozenset[str] | None = None,
-    ) -> tuple[ClonedDeclaredFamilyCandidate, ...]:
+    def _candidates_for_class_index(self, index: CompactClassFamilyIndex, *, in_scope_paths: frozenset[str] | None=None) -> tuple[ClonedDeclaredFamilyCandidate, ...]:
         roots_by_name: dict[str, list[CompactIndexedClass]] = defaultdict(list)
         for indexed in index.classes_by_symbol.values():
-            if any(
-                base.rsplit(".", 1)[-1] == _DECLARED_FAMILY_CLASS_NAME
-                for base in indexed.declared_base_names
-            ):
+            if any((base.rsplit('.', 1)[-1] == _DECLARED_FAMILY_CLASS_NAME for base in indexed.declared_base_names)):
                 roots_by_name[indexed.simple_name].append(indexed)
         candidates: list[ClonedDeclaredFamilyCandidate] = []
         for family_name, group in sorted(roots_by_name.items()):
-            if len(group) < 2:
+            if len(group) < 2 or (in_scope_paths is not None and (not any((root.file_path in in_scope_paths for root in group)))):
                 continue
-            if in_scope_paths is not None and not any(
-                root.file_path in in_scope_paths for root in group
-            ):
-                continue
-            independent = tuple(
-                sorted(
-                    (
-                        root
-                        for root in group
-                        if not any(
-                            other.symbol in index.ancestor_symbols(root.symbol)
-                            for other in group
-                            if other.symbol != root.symbol
-                        )
-                    ),
-                    key=lambda root: (root.file_path, root.line),
-                )
-            )
+            independent = tuple(sorted((root for root in group if not any((other.symbol in index.ancestor_symbols(root.symbol) for other in group if other.symbol != root.symbol))), key=lambda root: (root.file_path, root.line)))
             if len(independent) >= 2:
-                candidates.append(
-                    ClonedDeclaredFamilyCandidate(
-                        family_name=family_name,
-                        roots=independent,
-                    )
-                )
+                candidates.append(ClonedDeclaredFamilyCandidate(family_name=family_name, roots=independent))
         return tuple(candidates)
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
@@ -774,12 +712,9 @@ class SubclassLookupFamilyDetector(
         source = module.source
         if any((token not in source for token in ('class ', '__subclasses__', 'classmethod'))):
             return []
-        index = module.syntax_index
         findings: list[RefactorFinding] = []
-        for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
-            if class_node.name == _DECLARED_FAMILY_CLASS_NAME:
-                continue
-            if _DECLARED_FAMILY_CLASS_NAME in {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}:
+        for _node_index, class_node in module.syntax_index.indexed_nodes_of_type(ast.ClassDef):
+            if class_node.name == _DECLARED_FAMILY_CLASS_NAME or _DECLARED_FAMILY_CLASS_NAME in {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}:
                 continue
             for item in class_node.body:
                 if not isinstance(item, ast.FunctionDef):
@@ -871,9 +806,8 @@ class ManualWireCodecDetector(
         source = module.source
         if any((token not in source for token in ('class ', 'dataclass'))):
             return []
-        index = module.syntax_index
         findings: list[RefactorFinding] = []
-        for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
+        for _node_index, class_node in module.syntax_index.indexed_nodes_of_type(ast.ClassDef):
             if class_node.name in _WIRE_CODEC_OWNER_NAMES or not _is_dataclass_class(class_node):
                 continue
             declared_fields = frozenset((stmt.target.id for stmt in class_node.body if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)))
@@ -888,36 +822,19 @@ class ManualWireCodecDetector(
                         break
         return findings
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "manual wire codec derivation needs source context and method evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('manual wire codec derivation needs source context and method evidence', (NeededInput.PROOF,))
         match = _SUMMARY_SYMBOL_RE.match(finding.summary)
         if match is None:
-            return self.rejected_evaluation(
-                "could not extract class and method name from manual_wire_codec summary",
-                (NeededInput.PROOF,),
-            )
-        _class_name, method_name = match.group(1), match.group(2)
-        loc = finding.evidence[0]
+            return self.rejected_evaluation('could not extract class and method name from manual_wire_codec summary', (NeededInput.PROOF,))
+        _class_name, method_name = (match.group(1), match.group(2))
         snapshot = context.execution_snapshot()
-        target = SourceRewriteTarget.from_evidence(snapshot.source_index, loc)
+        target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         try:
             proof = _prove_manual_wire_codec(snapshot, target, method_name)
-            operation = DeriveWireRecordOperation(
-                target=target,
-                method_name=method_name,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
+            operation = DeriveWireRecordOperation(target=target, method_name=method_name)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

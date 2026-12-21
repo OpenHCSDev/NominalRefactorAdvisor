@@ -190,9 +190,6 @@ def _extract_annotated_class_name(annotation: ast.expr) -> str:
     return ('' if annotation.id == 'None' else annotation.id) if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else ''
 
 
-def _is_wire_frame_boundary(param_type_name: str, attr_names: tuple[str, ...]) -> bool:
-    """Return True when a lookup decodes a raw wire/RPC discriminator off a protocol frame."""
-    return False if not attr_names or not all((attr in _WIRE_DISCRIMINATOR_ATTRS for attr in attr_names)) else any((marker in param_type_name for marker in _WIRE_FRAME_NAME_MARKERS))
 
 
 def _param_attr_pair(expr: ast.expr, params: Mapping[str, str]) -> tuple[str, str] | None:
@@ -230,14 +227,9 @@ def _class_header_family_metadata(stmt: ast.ClassDef) -> tuple[str, bool, str, b
     return (declared_name, declared_name_is_none, _extract_str_constant(affix_expr) if affix_expr is not None else '', any((_keyword_constant_equals(stmt, key, True) for key in _OPEN_EXTENSION_KEYWORDS)))
 
 
-def _module_has_family_tokens(source: str) -> bool:
-    return any(token in source for token in _SOURCE_PREFILTER_TOKENS)
 
 
-def _collect_var_sources(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    params: Mapping[str, str],
-) -> dict[str, list[tuple[str, str]]]:
+def _collect_var_sources(func: ast.FunctionDef | ast.AsyncFunctionDef, params: Mapping[str, str]) -> dict[str, list[tuple[str, str]]]:
     var_sources: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for node in ast.walk(func):
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
@@ -246,36 +238,24 @@ def _collect_var_sources(
                 pair = _param_attr_pair(node.value, params)
                 if pair is not None:
                     var_sources[target.id].append(pair)
-        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
-            if isinstance(node.iter, (ast.Tuple, ast.List)):
-                for elt in node.iter.elts:
-                    pair = _param_attr_pair(elt, params)
-                    if pair is not None:
-                        var_sources[node.target.id].append(pair)
+        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, (ast.Tuple, ast.List)):
+            for elt in node.iter.elts:
+                pair = _param_attr_pair(elt, params)
+                if pair is not None:
+                    var_sources[node.target.id].append(pair)
     return var_sources
 
 
-def _collect_function_lookups(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    file_path: str,
-    enclosing_class_symbol: str,
-) -> tuple[list[NominalMemberLookupRecord], list[FamilyLookupSiteRecord]]:
+def _collect_function_lookups(func: ast.FunctionDef | ast.AsyncFunctionDef, *, file_path: str, enclosing_class_symbol: str) -> tuple[list[NominalMemberLookupRecord], list[FamilyLookupSiteRecord]]:
     params: dict[str, str] = {}
-    all_args = (
-        list(func.args.posonlyargs)
-        + list(func.args.args)
-        + list(func.args.kwonlyargs)
-    )
-    for arg in all_args:
-        if arg.arg in {"self", "cls"}:
+    for arg in list(func.args.posonlyargs) + list(func.args.args) + list(func.args.kwonlyargs):
+        if arg.arg in {'self', 'cls'}:
             continue
         annotation = arg.annotation
         if annotation:
             type_name = _extract_annotated_class_name(annotation)
             if type_name:
                 params[arg.arg] = type_name
-
     var_sources = _collect_var_sources(func, params) if params else {}
     lookups: list[NominalMemberLookupRecord] = []
     lookup_sites: list[FamilyLookupSiteRecord] = []
@@ -286,23 +266,12 @@ def _collect_function_lookups(
         if receiver is None:
             continue
         target_family_name, target_is_cls, method_name = receiver
-        if target_is_cls and not enclosing_class_symbol:
+        if target_is_cls and (not enclosing_class_symbol):
             continue
-
         loc = SourceLocation(file_path, node.lineno, func.name)
-        lookup_sites.append(
-            FamilyLookupSiteRecord(
-                location=loc,
-                enclosing_class_symbol=enclosing_class_symbol,
-                function_name=func.name,
-                target_family_name=target_family_name,
-                target_is_cls=target_is_cls,
-                method_name=method_name,
-            )
-        )
+        lookup_sites.append(FamilyLookupSiteRecord(location=loc, enclosing_class_symbol=enclosing_class_symbol, function_name=func.name, target_family_name=target_family_name, target_is_cls=target_is_cls, method_name=method_name))
         if not params:
             continue
-
         arg0 = node.args[0]
         pairs: list[tuple[str, str]] = []
         direct_pair = _param_attr_pair(arg0, params)
@@ -312,26 +281,13 @@ def _collect_function_lookups(
             pairs.extend(var_sources[arg0.id])
         if not pairs:
             continue
-
         attrs_by_param: dict[str, list[str]] = defaultdict(list)
         for param_name, attr_name in pairs:
             if attr_name not in attrs_by_param[param_name]:
                 attrs_by_param[param_name].append(attr_name)
         for param_name, attrs in attrs_by_param.items():
-            lookups.append(
-                NominalMemberLookupRecord(
-                    location=loc,
-                    enclosing_class_symbol=enclosing_class_symbol,
-                    function_name=func.name,
-                    target_family_name=target_family_name,
-                    target_is_cls=target_is_cls,
-                    method_name=method_name,
-                    param_name=param_name,
-                    param_type_name=params[param_name],
-                    attr_names=tuple(attrs),
-                )
-            )
-    return lookups, lookup_sites
+            lookups.append(NominalMemberLookupRecord(location=loc, enclosing_class_symbol=enclosing_class_symbol, function_name=func.name, target_family_name=target_family_name, target_is_cls=target_is_cls, method_name=method_name, param_name=param_name, param_type_name=params[param_name], attr_names=tuple(attrs)))
+    return (lookups, lookup_sites)
 
 
 class ShadowDeclaredFamilyModuleFamily(
@@ -344,7 +300,7 @@ class ShadowDeclaredFamilyModuleFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ShadowDeclaredFamilyModuleProjection]:
-        if is_test_module_path(parsed_module.file_path) or not _module_has_family_tokens(parsed_module.source):
+        if is_test_module_path(parsed_module.file_path) or not any((token in parsed_module.source for token in _SOURCE_PREFILTER_TOKENS)):
             return []
         members: list[DeclaredFamilyMemberRecord] = []
         lookups: list[NominalMemberLookupRecord] = []
@@ -385,22 +341,15 @@ def _matching_foreign_keys(
     return tuple(sorted(set(matched)))
 
 
-def _analyze_declared_families(
-    class_index: CompactClassFamilyIndex,
-    projections: Sequence[ShadowDeclaredFamilyModuleProjection],
-) -> tuple[DeclaredFamilyMetaAnalysis, ...]:
+def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection]) -> tuple[DeclaredFamilyMetaAnalysis, ...]:
     family_roots: dict[str, CompactIndexedClass] = {}
     family_roots_by_simple_name: dict[str, list[CompactIndexedClass]] = defaultdict(list)
     for symbol, indexed in class_index.classes_by_symbol.items():
-        if any(
-            base.rsplit(".", 1)[-1] == _DECLARED_FAMILY_NAME
-            for base in indexed.declared_base_names
-        ):
+        if any((base.rsplit('.', 1)[-1] == _DECLARED_FAMILY_NAME for base in indexed.declared_base_names)):
             family_roots[symbol] = indexed
             family_roots_by_simple_name[indexed.simple_name].append(indexed)
     if not family_roots:
         return ()
-
     member_records_by_symbol: dict[str, DeclaredFamilyMemberRecord] = {}
     all_lookups: list[NominalMemberLookupRecord] = []
     all_lookup_sites: list[FamilyLookupSiteRecord] = []
@@ -409,7 +358,6 @@ def _analyze_declared_families(
             member_records_by_symbol[member.class_symbol] = member
         all_lookups.extend(projection.lookups)
         all_lookup_sites.extend(projection.lookup_sites)
-
     descendants_by_root: dict[str, frozenset[str]] = {}
     roots_by_member_symbol: dict[str, list[str]] = defaultdict(list)
     null_members_by_root: dict[str, list[DeclaredFamilyMemberRecord]] = defaultdict(list)
@@ -417,7 +365,6 @@ def _analyze_declared_families(
     concrete_leaves_by_root: dict[str, list[CompactIndexedClass]] = defaultdict(list)
     concrete_named_by_root: dict[str, list[DeclaredFamilyMemberRecord]] = defaultdict(list)
     declared_names_by_root: dict[str, set[str]] = defaultdict(set)
-
     for root_symbol in family_roots:
         descendants = frozenset(class_index.descendant_symbols(root_symbol))
         descendants_by_root[root_symbol] = descendants
@@ -439,19 +386,13 @@ def _analyze_declared_families(
                 declared_names_by_root[root_symbol].add(rec.declared_name)
                 if not sub_descendants:
                     concrete_named_by_root[root_symbol].append(rec)
-
     lookup_sites_by_root: dict[str, list[FamilyLookupSiteRecord]] = defaultdict(list)
     for site in all_lookup_sites:
-        for root_symbol in site.resolved_root_symbols(
-            roots_by_member_symbol, family_roots_by_simple_name
-        ):
+        for root_symbol in site.resolved_root_symbols(roots_by_member_symbol, family_roots_by_simple_name):
             lookup_sites_by_root[root_symbol].append(site)
-
-    redecodes_by_root: dict[
-        str, list[tuple[NominalMemberLookupRecord, CompactIndexedClass]]
-    ] = defaultdict(list)
+    redecodes_by_root: dict[str, list[tuple[NominalMemberLookupRecord, CompactIndexedClass]]] = defaultdict(list)
     for lookup in all_lookups:
-        if _is_wire_frame_boundary(lookup.param_type_name, lookup.attr_names):
+        if False if not lookup.attr_names or not all((attr in _WIRE_DISCRIMINATOR_ATTRS for attr in lookup.attr_names)) else any((marker in lookup.param_type_name for marker in _WIRE_FRAME_NAME_MARKERS)):
             continue
         param_symbols = class_index.symbols_by_simple_name.get(lookup.param_type_name, ())
         if not param_symbols:
@@ -459,94 +400,30 @@ def _analyze_declared_families(
         param_cls = class_index.classes_by_symbol.get(param_symbols[0])
         if param_cls is None:
             continue
-        for root_symbol in lookup.resolved_root_symbols(
-            roots_by_member_symbol, family_roots_by_simple_name
-        ):
-            if (
-                param_cls.symbol == root_symbol
-                or param_cls.symbol in descendants_by_root.get(root_symbol, frozenset())
-            ):
+        for root_symbol in lookup.resolved_root_symbols(roots_by_member_symbol, family_roots_by_simple_name):
+            if param_cls.symbol == root_symbol or param_cls.symbol in descendants_by_root.get(root_symbol, frozenset()):
                 continue
             redecodes_by_root[root_symbol].append((lookup, param_cls))
-
-    frozen_names_by_root = {
-        root_symbol: frozenset(names)
-        for root_symbol, names in declared_names_by_root.items()
-        if names
-    }
+    frozen_names_by_root = {root_symbol: frozenset(names) for root_symbol, names in declared_names_by_root.items() if names}
     foreign_overlap_by_root: dict[str, NarrowShadowOverlap] = {}
     for root_symbol, own_names in frozen_names_by_root.items():
         if not null_members_by_root.get(root_symbol):
             continue
         best_overlap: NarrowShadowOverlap | None = None
         for other_symbol, other_names in frozen_names_by_root.items():
-            if other_symbol == root_symbol:
-                continue
-            if (
-                other_symbol in descendants_by_root.get(root_symbol, frozenset())
-                or root_symbol in descendants_by_root.get(other_symbol, frozenset())
-            ):
+            if other_symbol == root_symbol or other_symbol in descendants_by_root.get(root_symbol, frozenset()) or root_symbol in descendants_by_root.get(other_symbol, frozenset()):
                 continue
             matched = _matching_foreign_keys(sorted(own_names), other_names)
-            if matched and (
-                best_overlap is None
-                or len(matched) > len(best_overlap.overlapping_keys)
-            ):
-                best_overlap = NarrowShadowOverlap(
-                    foreign_family=family_roots[other_symbol],
-                    overlapping_keys=matched,
-                )
+            if matched and (best_overlap is None or len(matched) > len(best_overlap.overlapping_keys)):
+                best_overlap = NarrowShadowOverlap(foreign_family=family_roots[other_symbol], overlapping_keys=matched)
         if best_overlap is not None:
             foreign_overlap_by_root[root_symbol] = best_overlap
-
     analyses: list[DeclaredFamilyMetaAnalysis] = []
     for root_symbol in sorted(family_roots):
         root_cls = family_roots[root_symbol]
         root_rec = member_records_by_symbol.get(root_symbol)
         overlap = foreign_overlap_by_root.get(root_symbol)
-        analyses.append(
-            DeclaredFamilyMetaAnalysis(
-                family_root=root_cls,
-                root_records=(root_rec,) if root_rec is not None else (),
-                concrete_members=tuple(
-                    sorted(
-                        concrete_members_by_root.get(root_symbol, ()),
-                        key=lambda item: (item.file_path, item.line),
-                    )
-                ),
-                concrete_leaves=tuple(
-                    sorted(
-                        concrete_leaves_by_root.get(root_symbol, ()),
-                        key=lambda item: (item.file_path, item.line),
-                    )
-                ),
-                concrete_named_leaves=tuple(
-                    sorted(
-                        concrete_named_by_root.get(root_symbol, ()),
-                        key=lambda rec: (rec.location.file_path, rec.location.line),
-                    )
-                ),
-                null_members=tuple(
-                    sorted(
-                        null_members_by_root.get(root_symbol, ()),
-                        key=lambda rec: (rec.location.file_path, rec.location.line),
-                    )
-                ),
-                nominal_redecodes=tuple(
-                    sorted(
-                        redecodes_by_root.get(root_symbol, ()),
-                        key=lambda item: (item[0].location.file_path, item[0].location.line),
-                    )
-                ),
-                lookup_sites=tuple(
-                    sorted(
-                        lookup_sites_by_root.get(root_symbol, ()),
-                        key=lambda site: (site.location.file_path, site.location.line),
-                    )
-                ),
-                foreign_overlaps=(overlap,) if overlap is not None else (),
-            )
-        )
+        analyses.append(DeclaredFamilyMetaAnalysis(family_root=root_cls, root_records=(root_rec,) if root_rec is not None else (), concrete_members=tuple(sorted(concrete_members_by_root.get(root_symbol, ()), key=lambda item: (item.file_path, item.line))), concrete_leaves=tuple(sorted(concrete_leaves_by_root.get(root_symbol, ()), key=lambda item: (item.file_path, item.line))), concrete_named_leaves=tuple(sorted(concrete_named_by_root.get(root_symbol, ()), key=lambda rec: (rec.location.file_path, rec.location.line))), null_members=tuple(sorted(null_members_by_root.get(root_symbol, ()), key=lambda rec: (rec.location.file_path, rec.location.line))), nominal_redecodes=tuple(sorted(redecodes_by_root.get(root_symbol, ()), key=lambda item: (item[0].location.file_path, item[0].location.line))), lookup_sites=tuple(sorted(lookup_sites_by_root.get(root_symbol, ()), key=lambda site: (site.location.file_path, site.location.line))), foreign_overlaps=(overlap,) if overlap is not None else ()))
     return tuple(analyses)
 
 

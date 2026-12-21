@@ -56,20 +56,19 @@ class DeclaredGitDependency:
     @classmethod
     def decode(cls, name: str, value: object) -> DeclaredGitDependency:
         match value:
-            case {"git": str(repository), **options}:
+            case {'git': str(repository), **options}:
                 references: list[tuple[str, str]] = []
                 for key, setting in options.items():
-                    match key, setting:
-                        case ("branch" | "tag" | "rev"), str(reference):
+                    match (key, setting):
+                        case ['branch' | 'tag' | 'rev', str(reference)]:
                             references.append((key, reference))
                         case _:
-                            raise ValueError(f"{name}: unsupported declared Git source option {key!r}")
+                            raise ValueError(f'{name}: unsupported declared Git source option {key!r}')
                 if len(references) > 1:
-                    raise ValueError(f"{name}: multiple Git source references")
-                selected_reference = references[0] if references else None
-                return cls(distribution_name(name), repository, selected_reference)
+                    raise ValueError(f'{name}: multiple Git source references')
+                return cls(distribution_name(name), repository, references[0] if references else None)
             case _:
-                raise ValueError(f"{name}: runtime source verification requires a Git declaration")
+                raise ValueError(f'{name}: runtime source verification requires a Git declaration')
 
     def resolved(self, source: str) -> GitDependencySource:
         parsed = urlsplit(source)

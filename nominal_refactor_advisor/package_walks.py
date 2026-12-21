@@ -42,21 +42,16 @@ class ModuleWalks(ParsedModuleFact):
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
         source = parsed_module.source
-        has_walk = "iter_modules" in source or "walk_packages" in source
-        if not has_walk and "class " not in source:
-            return cls(
-                walkers={},
-                keyword_walks={},
-                metaclasses={},
-                class_keywords={},
-            )
+        has_walk = 'iter_modules' in source or 'walk_packages' in source
+        if not has_walk and 'class ' not in source:
+            return cls(walkers={}, keyword_walks={}, metaclasses={}, class_keywords={})
         walkers: dict[str, Walker] = {}
         if has_walk:
             functions = _functions(parsed_module)
             changed = True
             while changed:
                 changed = False
-                local = {name.rpartition(".")[2]: walker for name, walker in walkers.items()}
+                local = {name.rpartition('.')[2]: walker for name, walker in walkers.items()}
                 for qualname, function in functions.items():
                     if qualname in walkers:
                         continue
@@ -64,65 +59,13 @@ class ModuleWalks(ParsedModuleFact):
                     if walker is not None:
                         walkers[qualname] = walker
                         changed = True
-        classes = {
-            f"{parsed_module.module_name}.{statement.name}": statement
-            for statement in parsed_module.module.body
-            if isinstance(statement, ast.ClassDef)
-        }
+        classes = {f'{parsed_module.module_name}.{statement.name}': statement for statement in parsed_module.module.body if isinstance(statement, ast.ClassDef)}
         if not classes:
-            return cls(
-                walkers=walkers,
-                keyword_walks={},
-                metaclasses={},
-                class_keywords={},
-            )
-        local_class_names = frozenset(node.name for node in classes.values())
-        has_metaclass_kw = any(
-            keyword.arg == "metaclass" and isinstance(keyword.value, ast.Name)
-            for node in classes.values()
-            for keyword in node.keywords
-        )
-        aliases = module_import_aliases(parsed_module) if has_metaclass_kw else {}
-        keyword_walks = (
-            {
-                symbol: walk
-                for symbol, node in classes.items()
-                if (walk := _keyword_walk(node)) is not None
-            }
-            if "RegistryConfig" in source
-            else {}
-        )
-        return cls(
-            walkers=walkers,
-            keyword_walks=keyword_walks,
-            metaclasses={
-                symbol: metaclass
-                for symbol, node in classes.items()
-                for keyword in node.keywords
-                if keyword.arg == "metaclass" and isinstance(keyword.value, ast.Name)
-                if (
-                    metaclass := _class_symbol(
-                        parsed_module.module_name,
-                        local_class_names,
-                        aliases,
-                        keyword.value.id,
-                    )
-                )
-                is not None
-            },
-            class_keywords={
-                symbol: {
-                    keyword.arg: ClassKeyword(
-                        static_module_name(keyword.value, parsed_module),
-                        ast.unparse(keyword.value),
-                    )
-                    for keyword in node.keywords
-                    if keyword.arg not in {None, "metaclass"}
-                }
-                for symbol, node in classes.items()
-                if node.keywords
-            },
-        )
+            return cls(walkers=walkers, keyword_walks={}, metaclasses={}, class_keywords={})
+        local_class_names = frozenset((node.name for node in classes.values()))
+        aliases = module_import_aliases(parsed_module) if any((keyword.arg == 'metaclass' and isinstance(keyword.value, ast.Name) for node in classes.values() for keyword in node.keywords)) else {}
+        keyword_walks = {symbol: walk for symbol, node in classes.items() if (walk := _keyword_walk(node)) is not None} if 'RegistryConfig' in source else {}
+        return cls(walkers=walkers, keyword_walks=keyword_walks, metaclasses={symbol: metaclass for symbol, node in classes.items() for keyword in node.keywords if keyword.arg == 'metaclass' and isinstance(keyword.value, ast.Name) if (metaclass := _class_symbol(parsed_module.module_name, local_class_names, aliases, keyword.value.id)) is not None}, class_keywords={symbol: {keyword.arg: ClassKeyword(static_module_name(keyword.value, parsed_module), ast.unparse(keyword.value)) for keyword in node.keywords if keyword.arg not in {None, 'metaclass'}} for symbol, node in classes.items() if node.keywords})
 
 
 ModuleWalkCalls = declare_record('ModuleWalkCalls', [('calls', 'tuple[PackageWalkCall, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(calls=_walk_calls(parsed_module)))})

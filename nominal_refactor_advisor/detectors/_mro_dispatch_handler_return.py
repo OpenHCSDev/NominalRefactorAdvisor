@@ -144,14 +144,8 @@ def _handles_decorator_extractor_fn(_target: ast.AST) -> list[str]:
     return handled_types
 
 
-def _handles_types_for_method(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[str, ...]:
-    found: list[str] = []
-    for decorator in node.decorator_list:
-        _extractor_handled_types = _handles_decorator_extractor_fn(decorator)
-        found.extend(_extractor_handled_types)
-    return tuple(dict.fromkeys(found))
+def _handles_types_for_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
+    return tuple(dict.fromkeys([_item for decorator in node.decorator_list for _item in _handles_decorator_extractor_fn(decorator)]))
 
 
 class _LiteralReturnTypeCollector(NonNestedScopeVisitor):
@@ -233,7 +227,7 @@ def _dispatch_call_scanner(_roots: Iterable[ast.AST], *, in_class_method: bool, 
                     _var_types[target_name] = type_name
                 _visit_children(_node)
             case ast.Assign():
-                rhs_type = _constructed_class_name(_node.value)
+                rhs_type = _constructed_class_probe_fn(_node.value)
                 if rhs_type:
                     for target in _node.targets:
                         target_name = _extract_simple_name(target)
@@ -267,8 +261,6 @@ def _constructed_class_probe_fn(_target: ast.AST) -> str:
     return class_name
 
 
-def _constructed_class_name(expr: ast.expr) -> str:
-    return _constructed_class_probe_fn(expr)
 
 
 def _dispatch_method_call_probe_fn(_target: ast.AST):

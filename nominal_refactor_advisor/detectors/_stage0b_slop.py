@@ -94,8 +94,7 @@ def _collect_class_defs(node: ast.AST, prefix: tuple[str, ...], out: list[tuple[
             for stmt in node.body:
                 _collect_class_defs(stmt, prefix, out)
         case ast.ClassDef():
-            qual = '.'.join((*prefix, node.name))
-            out.append((qual, node))
+            out.append(('.'.join((*prefix, node.name)), node))
             next_prefix = (*prefix, node.name)
             for stmt in node.body:
                 _collect_class_defs(stmt, next_prefix, out)
@@ -123,8 +122,6 @@ def _class_has_abc_contract(cls_node: ast.ClassDef) -> bool:
     return any((kw.arg == 'metaclass' and _leaf_name(kw.value) == 'ABCMeta' for kw in cls_node.keywords))
 
 
-def _class_has_only_known_concrete_or_empty_bases(cls_node: ast.ClassDef) -> bool:
-    return True if not cls_node.bases else all((_leaf_name(base) in _KNOWN_CONCRETE_BASES for base in cls_node.bases))
 
 
 # ---------------------------------------------------------------------------
@@ -155,35 +152,22 @@ class PseudoAbstractMethodSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "NotImplementedError" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'NotImplementedError' not in parsed_module.source:
             return
         classes: list[tuple[str, ast.ClassDef]] = []
         _collect_class_defs(parsed_module.module, (), classes)
         for qual, cls_node in classes:
             has_abc = _class_has_abc_contract(cls_node)
-            concrete_only_bases = _class_has_only_known_concrete_or_empty_bases(cls_node)
+            concrete_only_bases = True if not cls_node.bases else all((_leaf_name(base) in _KNOWN_CONCRETE_BASES for base in cls_node.bases))
             for method in _class_methods(cls_node):
                 body = [stmt for stmt in method.body if not _is_docstring_stmt(stmt)]
                 if len(body) != 1 or not _is_not_implemented_raise(body[0]):
                     continue
-                dec_names = {_leaf_name(d) for d in method.decorator_list}
-                has_abstract_dec = "abstractmethod" in dec_names
+                has_abstract_dec = 'abstractmethod' in {_leaf_name(d) for d in method.decorator_list}
                 if has_abstract_dec and (has_abc or not concrete_only_bases):
                     continue
-                reason = (
-                    "missing @abstractmethod"
-                    if not has_abstract_dec
-                    else "decorated @abstractmethod on non-ABC class"
-                )
-                yield _make_site(
-                    parsed_module.file_path,
-                    method.lineno,
-                    f"{qual}.{method.name}",
-                    reason,
-                    (f"{qual}.{method.name}: {reason}",),
-                )
+                reason = 'missing @abstractmethod' if not has_abstract_dec else 'decorated @abstractmethod on non-ABC class'
+                yield _make_site(parsed_module.file_path, method.lineno, f'{qual}.{method.name}', reason, (f'{qual}.{method.name}: {reason}',))
 
 
 class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
@@ -302,9 +286,7 @@ class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "dataclass" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'dataclass' not in parsed_module.source:
             return
         classes: list[tuple[str, ast.ClassDef]] = []
         _collect_class_defs(parsed_module.module, (), classes)
@@ -315,21 +297,17 @@ class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
             defaulted: list[str] = []
             for stmt in cls_node.body:
                 _record_dataclass_field(stmt, required, defaulted)
-            if not defaulted or (len(required) + len(defaulted)) < 2:
+            if not defaulted or len(required) + len(defaulted) < 2:
                 continue
             defaulted_set = set(defaulted)
             for method in _class_methods(cls_node):
-                if method.name.startswith("__") and method.name.endswith("__"):
-                    continue
-                if method.name in _ZERO_ARG_FACTORY_NAMES:
+                if method.name.startswith('__') and method.name.endswith('__') or method.name in _ZERO_ARG_FACTORY_NAMES:
                     continue
                 calls: list[ast.Call] = []
                 for stmt in method.body:
                     _collect_same_type_calls(stmt, cls_node.name, calls)
                 for call in calls:
-                    if call.args:
-                        continue
-                    if not all(kw.arg for kw in call.keywords):
+                    if call.args or not all((kw.arg for kw in call.keywords)):
                         continue
                     provided = {kw.arg for kw in call.keywords if kw.arg}
                     if not provided:
@@ -337,13 +315,7 @@ class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
                     omitted = sorted(defaulted_set - provided)
                     if not omitted:
                         continue
-                    yield _make_site(
-                        parsed_module.file_path,
-                        call.lineno,
-                        f"{qual}.{method.name}",
-                        ", ".join(omitted),
-                        (f"omits {", ".join(omitted)}",),
-                    )
+                    yield _make_site(parsed_module.file_path, call.lineno, f'{qual}.{method.name}', ', '.join(omitted), (f"omits {', '.join(omitted)}",))
 
 
 class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetector):
@@ -397,12 +369,7 @@ def _node_shape_token(node: ast.AST) -> str:
 
 
 def _method_shape_shingles(method: _FunctionNode) -> set[tuple[str, str, str]]:
-    tokens: list[str] = []
-    for stmt in method.body:
-        if _is_docstring_stmt(stmt):
-            continue
-        for node in ast.walk(stmt):
-            tokens.append(_node_shape_token(node))
+    tokens: list[str] = [_node_shape_token(node) for stmt in method.body if not _is_docstring_stmt(stmt) for node in ast.walk(stmt)]
     return set() if len(tokens) < 3 else {(tokens[i], tokens[i + 1], tokens[i + 2]) for i in range(len(tokens) - 2)}
 
 
@@ -440,8 +407,6 @@ def _method_statement_count(method: _FunctionNode) -> int:
     return count
 
 
-def _method_span_lines(method: _FunctionNode) -> int:
-    return (method.end_lineno or method.lineno) - method.lineno + 1
 
 
 class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
@@ -458,11 +423,7 @@ class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
         for qual, cls_node in classes:
             candidates: list[tuple[_FunctionNode, set[tuple[str, str, str]]]] = []
             for method in _class_methods(cls_node):
-                if method.name.startswith('__') and method.name.endswith('__'):
-                    continue
-                if _method_span_lines(method) < _MIN_SIBLING_LINES:
-                    continue
-                if _method_statement_count(method) < _MIN_SIBLING_STMTS:
+                if method.name.startswith('__') and method.name.endswith('__') or (method.end_lineno or method.lineno) - method.lineno + 1 < _MIN_SIBLING_LINES or _method_statement_count(method) < _MIN_SIBLING_STMTS:
                     continue
                 shingles = _method_shape_shingles(method)
                 if len(shingles) < _MIN_SIBLING_SHARED_SHINGLES:

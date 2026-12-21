@@ -286,8 +286,7 @@ class _BoundMethod:
             line_start = edits.source.rfind('\n', 0, first_start) + 1
             edits.add(line_start, line_start, f"{' ' * first.col_offset}{self.parameter.arg} = {self.bound_value}\n")
             return
-        reads = ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)
-        for node in _names(reads):
+        for node in _names(ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)):
             if node.id == self.parameter.arg:
                 node_start, node_end = geometry.required_node_offsets(node)
                 edits.rename(node_start, node_end, self.bound_value)
@@ -379,8 +378,7 @@ class _ClassBoundMethod(_ConstructorBoundMethod):
     def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         self.require_free_receiver()
         super().edit_signature(edits, geometry)
-        receiver = (*self.method.args.posonlyargs, *self.method.args.args)[0]
-        start, end = geometry.required_node_offsets(receiver)
+        start, end = geometry.required_node_offsets((*self.method.args.posonlyargs, *self.method.args.args)[0])
         edits.add(start, end, self.receiver_name)
 
     def edit_receiver_uses(
@@ -455,8 +453,7 @@ class _AboveTheBase:
     def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
         parsed = self.snapshot.parsed_module_for_source_path(self.snapshot.required_class_family_index.classes_by_symbol[owner].file_path)
         head = spelled.split('[', 1)[0].split('.', 1)[0]
-        modules = [statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]]
-        top = modules[0].split('.', 1)[0]
+        top = ([statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]])[0].split('.', 1)[0]
         if not top or top in sys.stdlib_module_names:
             return ()
         checkout = Path.cwd()
@@ -598,16 +595,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             )
         )
 
-    def _topmost(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        members: tuple[_Member, ...],
-        bound: Mapping[Method, _BoundMethod],
-    ) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
+    def _topmost(self, snapshot: CodemodSourceSnapshot, members: tuple[_Member, ...], bound: Mapping[Method, _BoundMethod]) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
         """For each bound name, the declarations no family ancestor also declares: their
-        families' calls are every call that reaches the name. Each comes with what it may
-        override above the base, for the caller to check beside every other declaration."""
-
+            families' calls are every call that reaches the name. Each comes with what it may
+            override above the base, for the caller to check beside every other declaration."""
         names = {method.name for method in bound}
         signatures: dict[str, list[CompactFunctionSignature]] = {name: [] for name in names}
         uncertain: set[str] = set()
@@ -615,37 +606,18 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             for method in _methods(member.node.body):
                 if method.name not in names:
                     continue
-                if any(
-                    ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS
-                    for decorator in method.decorator_list
-                ):
+                if any((ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS for decorator in method.decorator_list)):
                     uncertain.add(method.name)
                 before = CompactFunctionSignature.from_arguments(method.args)
                 signatures[method.name].append(before)
                 if method in bound:
-                    signatures[method.name].append(
-                        CompactFunctionSignature(tuple(
-                            parameter for parameter in before.parameters if parameter.name != self.parameter
-                        ))
-                    )
+                    signatures[method.name].append(CompactFunctionSignature(tuple((parameter for parameter in before.parameters if parameter.name != self.parameter))))
         for member in members:
             ancestors = set(snapshot.required_class_family_index.ancestor_symbols(member.target.required_symbol(snapshot)))
             for method in _methods(member.node.body):
-                if method.name not in names:
+                if method.name not in names or any((method.name in other.node_names for other in members if other.target.required_symbol(snapshot) in ancestors)):
                     continue
-                if any(
-                    method.name in other.node_names
-                    for other in members
-                    if other.target.required_symbol(snapshot) in ancestors
-                ):
-                    continue
-                yield (
-                    _AboveTheBase(snapshot, member, method, self.parameter),
-                    _BindingShapeReads(
-                        snapshot, member.target, method,
-                        () if method.name in uncertain else tuple(signatures[method.name]),
-                    ),
-                )
+                yield (_AboveTheBase(snapshot, member, method, self.parameter), _BindingShapeReads(snapshot, member.target, method, () if method.name in uncertain else tuple(signatures[method.name])))
 
     def _rewrite_call(
         self,

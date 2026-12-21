@@ -40,25 +40,7 @@ from nominal_refactor_advisor.type_checker_session import ReceiverType, TypeChec
 InheritedMethodOwner = declare_record('InheritedMethodOwner', [('owner', 'str'), ('derived_pairs', 'int'), ('members', 'int'), ('consumers', 'int')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class InheritanceAmortization(SemanticRecord):
-    """Pairs inheritance derives that typed calls reach, by the class that declares them."""
-
-    scanned_line_count: int
-    type_checker: str
-    attribute_calls: int
-    receiver_typed_calls: int
-    calls_reaching_inherited: int
-    owners: tuple[InheritedMethodOwner, ...]
-
-    @json_report_property()
-    def derived_pairs(self) -> int:
-        """(class, method) pairs that would be hand-written without their parent."""
-        return sum(owner.derived_pairs for owner in self.owners)
-
-    @json_report_property()
-    def derived_pairs_per_kloc(self) -> float:
-        return 1000 * self.derived_pairs / max(self.scanned_line_count, 1)
+InheritanceAmortization = declare_record('InheritanceAmortization', [('scanned_line_count', 'int'), ('type_checker', 'str'), ('attribute_calls', 'int'), ('receiver_typed_calls', 'int'), ('calls_reaching_inherited', 'int'), ('owners', 'tuple[InheritedMethodOwner, ...]')], _bases=(SemanticRecord,), namespace={'derived_pairs': json_report_property()(lambda self: sum((owner.derived_pairs for owner in self.owners))), 'derived_pairs_per_kloc': json_report_property()(lambda self: 1000 * self.derived_pairs / max(self.scanned_line_count, 1))})
 
 
 @ScanCache.cached
@@ -651,19 +633,7 @@ def inheritance_amortization_for_calls(
 GenericIntrospector = declare_record('GenericIntrospector', [('consumer', 'str'), ('classes', 'int'), ('fields', 'int')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class IntrospectionAmortization(SemanticRecord):
-    """Field uses generic introspection derives: without the declaration-driven
-    consumer, each (field, consumer) pair is a hand-written statement."""
-
-    trace: str
-    consumers: int
-    classes: int
-    generic: tuple[GenericIntrospector, ...]
-
-    @json_report_property()
-    def derived_field_uses(self) -> int:
-        return sum(item.fields for item in self.generic)
+IntrospectionAmortization = declare_record('IntrospectionAmortization', [('trace', 'str'), ('consumers', 'int'), ('classes', 'int'), ('generic', 'tuple[GenericIntrospector, ...]')], _bases=(SemanticRecord,), namespace={'derived_field_uses': json_report_property()(lambda self: sum((item.fields for item in self.generic)))})
 
 
 class IntrospectionSource(ABC):

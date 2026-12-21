@@ -92,10 +92,6 @@ def _scope_for_target(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarg
     return (file_path, module_node, source_text, enclosing_func, walk_function_body_nodes(enclosing_func.body) if enclosing_func is not None else ast.walk(module_node))
 
 
-def _is_pure_import_try_body(try_node: ast.Try) -> bool:
-    return bool(try_node.body) and all(
-        isinstance(stmt, (ast.Import, ast.ImportFrom)) for stmt in try_node.body
-    )
 
 
 def _single_attribute_read_hops(
@@ -143,71 +139,36 @@ class NarrowImportExceptionProof(_SingleSpanTryProof):
     handler_line: int
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        handler_line: int,
-    ) -> NarrowImportExceptionProof:
-        file_path, module_node, source_text, enclosing_func, scope_nodes = (
-            _scope_for_target(snapshot, target)
-        )
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> NarrowImportExceptionProof:
+        file_path, module_node, source_text, enclosing_func, scope_nodes = _scope_for_target(snapshot, target)
         try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
         names = caught_exception_names(handler)
-        if not ("bare except" in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)):
-            raise NeedsInput(
-                f"handler at {file_path}:{handler_line} is no longer a broad exception handler",
-                NeededInput.PROOF,
-            )
-        if not _is_pure_import_try_body(try_node):
-            raise NeedsInput(
-                f"`try` block at {file_path}:{try_node.lineno} executes non-import runtime logic; "
-                "narrow to the exact failure mode or let the error fail loud",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if not ('bare except' in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)):
+            raise NeedsInput(f'handler at {file_path}:{handler_line} is no longer a broad exception handler', NeededInput.PROOF)
+        if not (bool(try_node.body) and all((isinstance(stmt, (ast.Import, ast.ImportFrom)) for stmt in try_node.body))):
+            raise NeedsInput(f'`try` block at {file_path}:{try_node.lineno} executes non-import runtime logic; narrow to the exact failure mode or let the error fail loud', NeededInput.SOURCE_CHANGE)
         for other in try_node.handlers:
             if other is handler:
                 continue
             if set(caught_exception_names(other)) & _IMPORT_EXCEPTION_NAMES:
-                raise NeedsInput(
-                    f"`try` block at {file_path}:{try_node.lineno} already handles ImportError separately",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        if name_is_shadowed_in_scope(module_node, enclosing_func, "ImportError"):
-            raise NeedsInput(
-                f"`ImportError` is shadowed in scope at {file_path}:{handler_line}",
-                NeededInput.SOURCE_CHANGE,
-            )
+                raise NeedsInput(f'`try` block at {file_path}:{try_node.lineno} already handles ImportError separately', NeededInput.SOURCE_CHANGE)
+        if name_is_shadowed_in_scope(module_node, enclosing_func, 'ImportError'):
+            raise NeedsInput(f'`ImportError` is shadowed in scope at {file_path}:{handler_line}', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(source_text)
         if handler.type is not None:
             start, end = geometry.required_node_offsets(handler.type)
-            replacement = SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source="ImportError",
-            )
+            replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='ImportError')
         else:
             start, _ = geometry.required_node_offsets(handler)
-            line_end = source_text.find("\n", start)
+            line_end = source_text.find('\n', start)
             if line_end == -1:
                 line_end = len(source_text)
             header_slice = source_text[start:line_end]
-            colon_rel = header_slice.find(":")
-            if colon_rel == -1 or header_slice[:colon_rel].strip() != "except":
-                raise NeedsInput(
-                    f"could not locate bare `except:` header at {file_path}:{handler_line}",
-                    NeededInput.PROOF,
-                )
-            replacement = SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=start + colon_rel + 1,
-                replacement_source="except ImportError:",
-            )
-        return cls(
-            file_path=file_path,
-            handler_line=handler_line,
-            replacement=replacement,
-        )
+            colon_rel = header_slice.find(':')
+            if colon_rel == -1 or header_slice[:colon_rel].strip() != 'except':
+                raise NeedsInput(f'could not locate bare `except:` header at {file_path}:{handler_line}', NeededInput.PROOF)
+            replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=start + colon_rel + 1, replacement_source='except ImportError:')
+        return cls(file_path=file_path, handler_line=handler_line, replacement=replacement)
 
     def rationale(self) -> str:
         return (

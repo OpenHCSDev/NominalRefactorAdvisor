@@ -115,19 +115,10 @@ class _MroAlert:
         return f'L{self.read.lineno}' if self.read.src_path == mod_source_path else f'{index.relpath(self.read.src_path)}:{self.read.lineno}'
 
     def line_text(self, index: RepositoryQueryIndex, mod_source_path: str) -> str:
-        defined_note = ""
+        defined_note = ''
         if self.defining_classes:
-            defined_on = ", ".join(
-                f"{relation} {qualname}"
-                for qualname, relation in self.defining_classes[:3]
-            )
-            defined_note = (
-                f" — defined on {defined_on} (possible edit-splicing method theft)"
-            )
-        return (
-            f"    MRO ALERT: {self.read.access} ({self.location(index, mod_source_path)}) "
-            f"missing from closed MRO{defined_note}"
-        )
+            defined_note = f" — defined on {', '.join((f'{relation} {qualname}' for qualname, relation in self.defining_classes[:3]))} (possible edit-splicing method theft)"
+        return f'    MRO ALERT: {self.read.access} ({self.location(index, mod_source_path)}) missing from closed MRO{defined_note}'
 
     def payload(self, index: RepositoryQueryIndex) -> dict[str, object]:
         return {
@@ -352,45 +343,30 @@ class FileContextQueryVerb(_FileTargetQueryVerb):
     target_help = "Python file path or dotted module name"
 
     @classmethod
-    def execute_one(
-        cls,
-        index: RepositoryQueryIndex,
-        target_name: str,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         mod = index.find_module(target_name)
         if mod is None:
-            return QueryResult.not_found("module/file", target_name, index.root)
+            return QueryResult.not_found('module/file', target_name, index.root)
         rel_file = index.relpath(mod.source_path)
         classes = sorted(mod.classes, key=lambda item: (item.start_line, item.fqn))
         mro_alerts_by_cls = _collect_file_mro_alerts(mod, classes, index)
-        lines = [
-            f"FILE CONTEXT {mod.import_name} ({rel_file}) — {len(classes)} class(es)"
-        ]
+        lines = [f'FILE CONTEXT {mod.import_name} ({rel_file}) — {len(classes)} class(es)']
         entries_payload: list[dict[str, object]] = []
         for cls_rec in classes:
             mro = index.c3_mro(cls_rec.fqn)
             repo_ancs = [anc for anc in mro[1:] if anc in index.classes_by_fqn]
             mro_len = 1 + len(repo_ancs)
-            primary_base = ""
+            primary_base = ''
             concrete_subs: list[QueryClassRecord] = []
             for anc_fqn in repo_ancs:
-                subs = [
-                    sub
-                    for sub in index.all_subclasses(anc_fqn)
-                    if not sub.is_abstract
-                ]
+                subs = [sub for sub in index.all_subclasses(anc_fqn) if not sub.is_abstract]
                 if len(subs) >= 2:
                     primary_base = anc_fqn
                     concrete_subs = subs
                     break
             if not primary_base and repo_ancs:
                 primary_base = repo_ancs[0]
-                concrete_subs = [
-                    sub
-                    for sub in index.all_subclasses(primary_base)
-                    if not sub.is_abstract
-                ]
+                concrete_subs = [sub for sub in index.all_subclasses(primary_base) if not sub.is_abstract]
             sibling_count = len(concrete_subs)
             repeated_methods: list[str] = []
             if primary_base and sibling_count >= 2:
@@ -400,132 +376,49 @@ class FileContextQueryVerb(_FileTargetQueryVerb):
                     anc_rec = index.classes_by_fqn.get(anc_fqn)
                     if anc_rec is None:
                         continue
-                    base_abstract.update(
-                        member[0] for member in anc_rec.members if member[5]
-                    )
-                    base_declared.update(member[0] for member in anc_rec.members)
+                    base_abstract.update((member[0] for member in anc_rec.members if member[5]))
+                    base_declared.update((member[0] for member in anc_rec.members))
                 by_method: dict[str, int] = defaultdict(int)
                 for sub in concrete_subs:
                     for mname in _query_class_non_dunder_methods(sub):
                         by_method[mname] += 1
-                for mname, count in sorted(
-                    by_method.items(), key=lambda kv: (-kv[1], kv[0])
-                ):
+                for mname, count in sorted(by_method.items(), key=lambda kv: (-kv[1], kv[0])):
                     if count < 2:
                         continue
-                    status = (
-                        "abstract"
-                        if mname in base_abstract
-                        else ("override" if mname in base_declared else "unhooked")
-                    )
-                    repeated_methods.append(f"{mname} ({count}, {status})")
-
+                    repeated_methods.append(f"{mname} ({count}, {('abstract' if mname in base_abstract else 'override' if mname in base_declared else 'unhooked')})")
             unrooted_peers: list[str] = []
             suffix = trailing_role_suffix(cls_rec.short_name)
             if suffix and _query_class_is_unrooted_concrete(cls_rec, index):
                 own_methods = _query_class_non_dunder_methods(cls_rec)
                 if len(own_methods) >= 2:
                     for other_fqn, other in sorted(index.classes_by_fqn.items()):
-                        if (
-                            other_fqn == cls_rec.fqn
-                            or other.owner_module == cls_rec.owner_module
-                        ):
+                        if other_fqn == cls_rec.fqn or other.owner_module == cls_rec.owner_module or trailing_role_suffix(other.short_name) != suffix or (not _query_class_is_unrooted_concrete(other, index)):
                             continue
-                        if trailing_role_suffix(other.short_name) != suffix:
-                            continue
-                        if not _query_class_is_unrooted_concrete(other, index):
-                            continue
-                        shared = sorted(
-                            own_methods & _query_class_non_dunder_methods(other)
-                        )
+                        shared = sorted(own_methods & _query_class_non_dunder_methods(other))
                         if len(shared) >= 2:
-                            unrooted_peers.append(
-                                f"{other.local_qualname} ({', '.join(shared[:3])})"
-                            )
-
-            bases_text = ", ".join(cls_rec.raw_bases) if cls_rec.raw_bases else "object"
-            parts = [
-                f"{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}-{cls_rec.stop_line}): "
-                f"mro_len={mro_len} | bases=[{bases_text}]"
-            ]
+                            unrooted_peers.append(f"{other.local_qualname} ({', '.join(shared[:3])})")
+            bases_text = ', '.join(cls_rec.raw_bases) if cls_rec.raw_bases else 'object'
+            parts = [f'{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}-{cls_rec.stop_line}): mro_len={mro_len} | bases=[{bases_text}]']
             if primary_base:
-                parts.append(f"siblings={sibling_count} under {primary_base}")
+                parts.append(f'siblings={sibling_count} under {primary_base}')
             if repeated_methods:
-                parts.append(
-                    f"repeated_sibling_methods=[{', '.join(repeated_methods[:6])}]"
-                )
+                parts.append(f"repeated_sibling_methods=[{', '.join(repeated_methods[:6])}]")
             if unrooted_peers:
                 parts.append(f"unrooted_peers=[{', '.join(unrooted_peers[:4])}]")
-            lines.append("  " + " | ".join(parts))
+            lines.append('  ' + ' | '.join(parts))
             ordered_members = sorted(cls_rec.members, key=lambda m: (m[2], m[0]))
             if ordered_members:
-                member_preview = ", ".join(
-                    f"{m[0]}:{m[2]}" for m in ordered_members[:16]
-                )
-                extra_members = (
-                    f" (+{len(ordered_members) - 16} more)"
-                    if len(ordered_members) > 16
-                    else ""
-                )
-                lines.append(
-                    f"    members ({len(ordered_members)}): {member_preview}{extra_members}"
-                )
+                member_preview = ', '.join((f'{m[0]}:{m[2]}' for m in ordered_members[:16]))
+                extra_members = f' (+{len(ordered_members) - 16} more)' if len(ordered_members) > 16 else ''
+                lines.append(f'    members ({len(ordered_members)}): {member_preview}{extra_members}')
             cls_alerts = mro_alerts_by_cls.get(cls_rec.fqn, [])
-            lines.extend(
-                alert.line_text(index, mod.source_path) for alert in cls_alerts[:8]
-            )
-            entries_payload.append(
-                {
-                    "fqn": cls_rec.fqn,
-                    "line": cls_rec.start_line,
-                    "end_line": cls_rec.stop_line,
-                    "mro_length": mro_len,
-                    "direct_bases": list(cls_rec.raw_bases),
-                    "primary_base": primary_base,
-                    "sibling_count": sibling_count,
-                    "repeated_sibling_methods": repeated_methods[:8],
-                    "unrooted_peers": unrooted_peers[:4],
-                    "mro_alerts": [alert.payload(index) for alert in cls_alerts],
-                    "members": [
-                        {
-                            "name": m[0],
-                            "kind": m[1],
-                            "line": m[2],
-                            "signature": m[3],
-                        }
-                        for m in ordered_members
-                    ],
-                }
-            )
-        top_symbols = sorted(
-            (sym for sym in mod.symbols if not sym.declares(ClassDecl)),
-            key=lambda s: (s.start_line, s.local_qualname),
-        )
+            lines.extend((alert.line_text(index, mod.source_path) for alert in cls_alerts[:8]))
+            entries_payload.append({'fqn': cls_rec.fqn, 'line': cls_rec.start_line, 'end_line': cls_rec.stop_line, 'mro_length': mro_len, 'direct_bases': list(cls_rec.raw_bases), 'primary_base': primary_base, 'sibling_count': sibling_count, 'repeated_sibling_methods': repeated_methods[:8], 'unrooted_peers': unrooted_peers[:4], 'mro_alerts': [alert.payload(index) for alert in cls_alerts], 'members': [{'name': m[0], 'kind': m[1], 'line': m[2], 'signature': m[3]} for m in ordered_members]})
+        top_symbols = sorted((sym for sym in mod.symbols if not sym.declares(ClassDecl)), key=lambda s: (s.start_line, s.local_qualname))
         if top_symbols:
-            lines.append(f"  top-level symbols ({len(top_symbols)}):")
+            lines.append(f'  top-level symbols ({len(top_symbols)}):')
             for sym in top_symbols[:30]:
-                lines.append(
-                    f"    {sym.local_qualname} [{sym.decl_kind}] "
-                    f"({rel_file}:{sym.start_line}-{sym.stop_line})  :: {sym.call_sig}"
-                )
+                lines.append(f'    {sym.local_qualname} [{sym.decl_kind}] ({rel_file}:{sym.start_line}-{sym.stop_line})  :: {sym.call_sig}')
             if len(top_symbols) > 30:
-                lines.append(f"    ... +{len(top_symbols) - 30} more")
-        return QueryResult.from_lines(
-            lines,
-            {
-                "module": mod.import_name,
-                "file": rel_file,
-                "classes": entries_payload,
-                "top_level_symbols": [
-                    {
-                        "name": sym.local_qualname,
-                        "fqn": sym.fqn,
-                        "kind": sym.decl_kind,
-                        "line": sym.start_line,
-                        "end_line": sym.stop_line,
-                        "signature": sym.call_sig,
-                    }
-                    for sym in top_symbols
-                ],
-            },
-        )
+                lines.append(f'    ... +{len(top_symbols) - 30} more')
+        return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'classes': entries_payload, 'top_level_symbols': [{'name': sym.local_qualname, 'fqn': sym.fqn, 'kind': sym.decl_kind, 'line': sym.start_line, 'end_line': sym.stop_line, 'signature': sym.call_sig} for sym in top_symbols]})

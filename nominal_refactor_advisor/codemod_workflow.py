@@ -498,34 +498,14 @@ class CodemodFindingClassDelta(DataclassJsonReport):
     changes: tuple[CodemodFindingClassChange, ...]
 
     @classmethod
-    def from_findings(
-        cls,
-        before_findings: tuple[RefactorFinding, ...],
-        after_findings: tuple[RefactorFinding, ...],
-        *,
-        expected_removed_finding_ids: tuple[str, ...] = (),
-    ) -> CodemodFindingClassDelta:
+    def from_findings(cls, before_findings: tuple[RefactorFinding, ...], after_findings: tuple[RefactorFinding, ...], *, expected_removed_finding_ids: tuple[str, ...]=()) -> CodemodFindingClassDelta:
         expected_ids = frozenset(expected_removed_finding_ids)
         before_findings_by_class = cls.group_findings(before_findings)
         after_findings_by_class = cls.group_findings(after_findings)
         changes = []
-        for obligation_class in sorted(
-            set(before_findings_by_class) | set(after_findings_by_class)
-        ):
+        for obligation_class in sorted(set(before_findings_by_class) | set(after_findings_by_class)):
             before_class_findings = before_findings_by_class.get(obligation_class, ())
-            after_class_findings = after_findings_by_class.get(obligation_class, ())
-            changes.append(
-                CodemodFindingClassChange.from_findings(
-                    obligation_class,
-                    before_class_findings,
-                    after_class_findings,
-                    expected_removed_finding_ids=tuple(
-                        finding.stable_id
-                        for finding in before_class_findings
-                        if finding.stable_id in expected_ids
-                    ),
-                )
-            )
+            changes.append(CodemodFindingClassChange.from_findings(obligation_class, before_class_findings, after_findings_by_class.get(obligation_class, ()), expected_removed_finding_ids=tuple((finding.stable_id for finding in before_class_findings if finding.stable_id in expected_ids))))
         return cls(changes=tuple(changes))
 
     @staticmethod
@@ -608,68 +588,10 @@ class CodemodFindingClassDelta(DataclassJsonReport):
         )
 
 
-@dataclass(frozen=True)
-class CodemodRefactorGoalProgress(
-    CodemodFindingIdTransition,
-    DataclassJsonReport,
-):
-    """Before/after target-finding progress for one goal stage."""
-
-    before_ids: tuple[str, ...] = json_report_field(included=False)
-    after_ids: tuple[str, ...] = json_report_field(included=False)
-
-    before_target_finding_ids: ClassVar[
-        JsonReportAliasProperty[tuple[str, ...]]
-    ] = json_report_alias("before_ids")
-    after_target_finding_ids: ClassVar[
-        JsonReportAliasProperty[tuple[str, ...]]
-    ] = json_report_alias("after_ids")
-    removed_target_finding_ids: ClassVar[
-        JsonReportAliasProperty[tuple[str, ...]]
-    ] = json_report_alias("removed_ids")
-    surviving_target_finding_ids: ClassVar[
-        JsonReportAliasProperty[tuple[str, ...]]
-    ] = json_report_alias("surviving_ids")
-    removed_target_finding_count: ClassVar[JsonReportAliasProperty[int]] = (
-        json_report_alias("removed_count")
-    )
-    surviving_target_finding_count: ClassVar[JsonReportAliasProperty[int]] = (
-        json_report_alias("after_count")
-    )
-
-    @json_report_property()
-    def achieved(self) -> bool:
-        return not self.after_ids
-
-    @json_report_property()
-    def made_progress(self) -> bool:
-        return self.removed_count > 0
+CodemodRefactorGoalProgress = declare_record('CodemodRefactorGoalProgress', [('before_ids', 'tuple[str, ...]', json_report_field(included=False)), ('after_ids', 'tuple[str, ...]', json_report_field(included=False)), ('before_target_finding_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('before_ids')), ('after_target_finding_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('after_ids')), ('removed_target_finding_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('removed_ids')), ('surviving_target_finding_ids', 'ClassVar[JsonReportAliasProperty[tuple[str, ...]]]', json_report_alias('surviving_ids')), ('removed_target_finding_count', 'ClassVar[JsonReportAliasProperty[int]]', json_report_alias('removed_count')), ('surviving_target_finding_count', 'ClassVar[JsonReportAliasProperty[int]]', json_report_alias('after_count'))], _bases=(CodemodFindingIdTransition, DataclassJsonReport), namespace={'achieved': json_report_property()(lambda self: not self.after_ids), 'made_progress': json_report_property()(lambda self: self.removed_count > 0)})
 
 
-@dataclass(frozen=True)
-class CodemodRefactorGoalStage(DataclassJsonReport):
-    """One simulated or applied staged plan toward a refactor goal."""
-
-    class_plan_report: FindingRecipeClassPlanReport
-    simulation: CodemodPlanDocumentSimulation
-    progress: CodemodRefactorGoalProgress
-    applied: bool = False
-
-    @json_report_property()
-    def finding_delta(self) -> CodemodFindingDelta:
-        return CodemodFindingDelta(
-            before_ids=self.progress.before_ids,
-            after_ids=self.progress.after_ids,
-            expected_removed_finding_ids=self.expected_removed_finding_ids,
-        )
-
-    expected_removed_finding_ids = AliasProperty[tuple[str, ...]]('class_plan_report.finding_plan.expected_removed_finding_ids')
-
-    rewrite_count = AliasProperty[int]('simulation.simulation.applied_rewrite_count')
-
-    def with_applied_target_findings(self, findings: Iterable[RefactorFinding]) -> CodemodRefactorGoalStage:
-        """Record the exact post-commit target state on the final stage."""
-        return replace(self, progress=self.progress.with_after_ids(tuple((finding.stable_id for finding in findings))), applied=True)
+CodemodRefactorGoalStage = declare_record('CodemodRefactorGoalStage', [('class_plan_report', 'FindingRecipeClassPlanReport'), ('simulation', 'CodemodPlanDocumentSimulation'), ('progress', 'CodemodRefactorGoalProgress'), ('applied', 'bool', False)], _bases=(DataclassJsonReport,), namespace={'finding_delta': json_report_property()(lambda self: CodemodFindingDelta(before_ids=self.progress.before_ids, after_ids=self.progress.after_ids, expected_removed_finding_ids=self.expected_removed_finding_ids)), 'expected_removed_finding_ids': AliasProperty[tuple[str, ...]]('class_plan_report.finding_plan.expected_removed_finding_ids'), 'rewrite_count': AliasProperty[int]('simulation.simulation.applied_rewrite_count'), 'with_applied_target_findings': lambda self, findings: replace(self, progress=self.progress.with_after_ids(tuple((finding.stable_id for finding in findings))), applied=True)})
 
 class StopCause(ABC):
     """A record that explains why a run stopped short of a proof."""
@@ -936,93 +858,12 @@ class CodemodRefactorGuardRejectedTerminal(CodemodRefactorGuardEvaluatedTerminal
             raise ValueError("guard-rejected terminal requires guard violations")
 
 
-@dataclass(frozen=True)
-class CodemodRefactorUnjustifiedDebtTerminal(DataclassJsonReport):
-    """Target-free state that introduced an unproved finding obligation."""
-
-    state: CodemodRefactorTrajectoryState = json_report_field(
-        included=False,
-        compare=False,
-        repr=False,
-    )
-    finding_class_changes: tuple[CodemodFindingClassChange, ...]
-
-    @json_report_property()
-    def source_state_id(self) -> str:
-        return self.state.source_state_id
-
-    @json_report_property()
-    def stage_count(self) -> int:
-        return self.state.depth
-
-    @json_report_property()
-    def finding_count_increase(self) -> int:
-        return sum(
-            change.finding_count_increase for change in self.finding_class_changes
-        )
+CodemodRefactorUnjustifiedDebtTerminal = declare_record('CodemodRefactorUnjustifiedDebtTerminal', [('state', 'CodemodRefactorTrajectoryState', json_report_field(included=False, compare=False, repr=False)), ('finding_class_changes', 'tuple[CodemodFindingClassChange, ...]')], _bases=(DataclassJsonReport,), namespace={'source_state_id': json_report_property()(lambda self: self.state.source_state_id), 'stage_count': json_report_property()(lambda self: self.state.depth), 'finding_count_increase': json_report_property()(lambda self: sum((change.finding_count_increase for change in self.finding_class_changes)))})
 
 CodemodRefactorReachingStage = declare_record('CodemodRefactorReachingStage', [('recipe_ids', 'tuple[str, ...]'), ('finding_delta', 'CodemodFindingDelta')], _bases=(DataclassJsonReport,), namespace={'of': classmethod(lambda cls, stage: cls(recipe_ids=tuple((recipe.recipe_id for recipe in stage.simulation.document.recipes)), finding_delta=stage.finding_delta))})
 
 
-@dataclass(frozen=True)
-class CodemodRefactorTrajectoryDeadEnd(DataclassJsonReport, StopCause):
-    """One fully explored non-goal state with no executable transition."""
-
-    state: CodemodRefactorTrajectoryState = json_report_field(
-        included=False,
-        compare=False,
-        repr=False,
-    )
-    class_plan_report: FindingRecipeClassPlanReport = json_report_field(
-        compare=False,
-        repr=False,
-    )
-    partial_rejection: str = ""
-    """Why a state that ran stages is not a partial terminal; empty at depth 0."""
-
-    @json_report_property()
-    def target_outcomes(self) -> tuple[CodemodRefactorRemainingTargets, ...]:
-        """Each target this state planned, under why no stage it proposed leaves the state."""
-
-        return CodemodRefactorRemainingTargets.of_records(
-            self.class_plan_report.finding_plan.report.records
-        )
-
-    @property
-    def causes(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                (
-                    *((self.partial_rejection,) if self.partial_rejection else ()),
-                    *(group.reason for group in self.target_outcomes),
-                )
-            )
-        )
-
-    def markdown_lines(self) -> tuple[str, ...]:
-        return (
-            f"   - Dead end at depth {self.depth}"
-            + (f": {self.partial_rejection}" if self.partial_rejection else "")
-            + ", targets by reason:",
-            *(
-                f"     - {group.finding_count} {group.status.value}: {group.reason}"
-                for group in self.target_outcomes
-            ),
-        )
-
-    @json_report_property()
-    def source_state_id(self) -> str:
-        return self.state.source_state_id
-
-    @json_report_property()
-    def depth(self) -> int:
-        return self.state.depth
-
-    @json_report_property()
-    def reaching_stages(self) -> tuple[CodemodRefactorReachingStage, ...]:
-        """The executed path here, so a finding a stage removed is never silently absent."""
-
-        return tuple(CodemodRefactorReachingStage.of(stage) for stage in self.state.stages)
+CodemodRefactorTrajectoryDeadEnd = declare_record('CodemodRefactorTrajectoryDeadEnd', [('state', 'CodemodRefactorTrajectoryState', json_report_field(included=False, compare=False, repr=False)), ('class_plan_report', 'FindingRecipeClassPlanReport', json_report_field(compare=False, repr=False)), ('partial_rejection', 'str', '')], _bases=(DataclassJsonReport, StopCause), namespace={'target_outcomes': json_report_property()(lambda self: CodemodRefactorRemainingTargets.of_records(self.class_plan_report.finding_plan.report.records)), 'causes': property(lambda self: tuple(dict.fromkeys((*((self.partial_rejection,) if self.partial_rejection else ()), *(group.reason for group in self.target_outcomes))))), 'markdown_lines': lambda self: (f'   - Dead end at depth {self.depth}' + (f': {self.partial_rejection}' if self.partial_rejection else '') + ', targets by reason:', *(f'     - {group.finding_count} {group.status.value}: {group.reason}' for group in self.target_outcomes)), 'source_state_id': json_report_property()(lambda self: self.state.source_state_id), 'depth': json_report_property()(lambda self: self.state.depth), 'reaching_stages': json_report_property()(lambda self: tuple((CodemodRefactorReachingStage.of(stage) for stage in self.state.stages)))})
 
 
 @dataclass(frozen=True)
@@ -1296,110 +1137,13 @@ class CodemodProjectedFindingReport(DataclassJsonReport):
             projected_finding_report=self,
         )
 
-@dataclass(frozen=True)
-class CodemodClassPlanProjectedDelta(CodemodFindingClassDelta):
-    """Projected before/after finding-class result for one execution class plan."""
-
-    changes: tuple[CodemodFindingClassChange, ...]
-    class_plan: FindingRecipeClassPlan = json_report_field(included=False)
-
-    @classmethod
-    def from_class_plan(
-        cls,
-        class_plan: FindingRecipeClassPlan,
-        finding_class_delta: CodemodFindingClassDelta,
-    ) -> CodemodClassPlanProjectedDelta:
-        return cls(
-            class_plan=class_plan,
-            changes=finding_class_delta.changes_for_before_ids(class_plan.finding_ids),
-        )
-
-    @json_report_property()
-    def site_deltas(self) -> tuple[CodemodClassPlanSiteProjectedDelta, ...]:
-        return tuple(
-            CodemodClassPlanSiteProjectedDelta.from_synthesis_record(
-                synthesis_record,
-                self.changes,
-                expected_removed_finding_ids=(
-                    self.class_plan.expected_removed_finding_ids
-                ),
-            )
-            for synthesis_record in self.class_plan.synthesis_records
-        )
-
-    @json_report_property()
-    def fulfilled_expected_removals(self) -> bool:
-        return self.fulfills_expected_removals(
-            self.class_plan.expected_removed_finding_ids
-        )
-
-    @json_report_property()
-    def class_id(self) -> str:
-        return self.class_plan.execution_class.class_id
+CodemodClassPlanProjectedDelta = declare_record('CodemodClassPlanProjectedDelta', [('changes', 'tuple[CodemodFindingClassChange, ...]'), ('class_plan', 'FindingRecipeClassPlan', json_report_field(included=False))], _bases=(CodemodFindingClassDelta,), namespace={'from_class_plan': classmethod(lambda cls, class_plan, finding_class_delta: cls(class_plan=class_plan, changes=finding_class_delta.changes_for_before_ids(class_plan.finding_ids))), 'site_deltas': json_report_property()(lambda self: tuple((CodemodClassPlanSiteProjectedDelta.from_synthesis_record(synthesis_record, self.changes, expected_removed_finding_ids=self.class_plan.expected_removed_finding_ids) for synthesis_record in self.class_plan.synthesis_records))), 'fulfilled_expected_removals': json_report_property()(lambda self: self.fulfills_expected_removals(self.class_plan.expected_removed_finding_ids)), 'class_id': json_report_property()(lambda self: self.class_plan.execution_class.class_id)})
 
 
-@dataclass(frozen=True)
-class CodemodClassPlanSiteProjectedDelta(CodemodFindingClassDelta):
-    """Projected finding-class status for one planned site inside a class plan."""
-
-    changes: tuple[CodemodFindingClassChange, ...]
-    synthesis_record: FindingRecipeSynthesisRecord = json_report_field(included=False)
-    expected_removed_finding_ids: tuple[str, ...] = json_report_field(
-        included=False,
-        default=(),
-    )
-
-    @classmethod
-    def from_synthesis_record(
-        cls,
-        synthesis_record: FindingRecipeSynthesisRecord,
-        changes: tuple[CodemodFindingClassChange, ...],
-        *,
-        expected_removed_finding_ids: tuple[str, ...],
-    ) -> CodemodClassPlanSiteProjectedDelta:
-        return cls(
-            synthesis_record=synthesis_record,
-            changes=tuple(
-                change
-                for change in changes
-                if synthesis_record.finding_id in change.before_ids
-            ),
-            expected_removed_finding_ids=tuple(
-                finding_id
-                for finding_id in expected_removed_finding_ids
-                if finding_id == synthesis_record.finding_id
-            ),
-        )
-
-    @json_report_property()
-    def fulfilled_expected_removal(self) -> bool:
-        return self.fulfills_expected_removals(self.expected_removed_finding_ids)
-
-    @json_report_property()
-    def finding_id(self) -> str:
-        return self.synthesis_record.finding_id
+CodemodClassPlanSiteProjectedDelta = declare_record('CodemodClassPlanSiteProjectedDelta', [('changes', 'tuple[CodemodFindingClassChange, ...]'), ('synthesis_record', 'FindingRecipeSynthesisRecord', json_report_field(included=False)), ('expected_removed_finding_ids', 'tuple[str, ...]', json_report_field(included=False, default=()))], _bases=(CodemodFindingClassDelta,), namespace={'from_synthesis_record': classmethod(lambda cls, synthesis_record, changes, *, expected_removed_finding_ids: cls(synthesis_record=synthesis_record, changes=tuple((change for change in changes if synthesis_record.finding_id in change.before_ids)), expected_removed_finding_ids=tuple((finding_id for finding_id in expected_removed_finding_ids if finding_id == synthesis_record.finding_id)))), 'fulfilled_expected_removal': json_report_property()(lambda self: self.fulfills_expected_removals(self.expected_removed_finding_ids)), 'finding_id': json_report_property()(lambda self: self.synthesis_record.finding_id)})
 
 
-@dataclass(frozen=True)
-class CodemodClassPlanProjectedDeltaReport(DataclassJsonReport):
-    """Join simulated finding-class deltas back onto synthesized class plans."""
-
-    class_plan_report: FindingRecipeClassPlanReport = json_report_field(included=False)
-    projected_finding_report: CodemodProjectedFindingReport = json_report_field(
-        included=False
-    )
-
-    finding_class_delta = AliasProperty[CodemodFindingClassDelta]('projected_finding_report.finding_class_delta')
-
-    @json_report_property(field_name="classes")
-    def class_deltas(self) -> tuple[CodemodClassPlanProjectedDelta, ...]:
-        return tuple(
-            CodemodClassPlanProjectedDelta.from_class_plan(
-                class_plan,
-                self.finding_class_delta,
-            )
-            for class_plan in self.class_plan_report.classes
-        )
+CodemodClassPlanProjectedDeltaReport = declare_record('CodemodClassPlanProjectedDeltaReport', [('class_plan_report', 'FindingRecipeClassPlanReport', json_report_field(included=False)), ('projected_finding_report', 'CodemodProjectedFindingReport', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'finding_class_delta': AliasProperty[CodemodFindingClassDelta]('projected_finding_report.finding_class_delta'), 'class_deltas': json_report_property(field_name='classes')(lambda self: tuple((CodemodClassPlanProjectedDelta.from_class_plan(class_plan, self.finding_class_delta) for class_plan in self.class_plan_report.classes)))})
 
 class FindingCoverage(DataclassJsonReport):
     """Which detectors' findings a scan holds over the whole tree, and so the
@@ -1698,60 +1442,15 @@ class CodemodSimulationFindingProjection:
             text_files=self.text_files_after,
         )
 
-    def evidence_local_projected_scan(
-        self,
-        projected_modules: tuple[ParsedModule, ...],
-    ) -> CodemodWorkflowScan:
+    def evidence_local_projected_scan(self, projected_modules: tuple[ParsedModule, ...]) -> CodemodWorkflowScan:
         changed_paths = self.changed_paths
         if not changed_paths:
-            return CodemodWorkflowScan(
-                modules=ParsedModuleSet.of(projected_modules),
-                findings=list(self.findings),
-                coverage=EvidenceLocalCoverage(()),
-                text_files=self.text_files_after,
-            )
-        detector_types = default_detector_types_for_analysis()
-        detector_selection = EvidenceLocalPartialDetectorSelection.from_detector_types(
-            detector_types
-        )
-        rerun_detector_types = detector_selection.rerun_detector_family
+            return CodemodWorkflowScan(modules=ParsedModuleSet.of(projected_modules), findings=list(self.findings), coverage=EvidenceLocalCoverage(()), text_files=self.text_files_after)
+        rerun_detector_types = EvidenceLocalPartialDetectorSelection.from_detector_types(default_detector_types_for_analysis()).rerun_detector_family
         reuse_authority = EvidenceLocalFindingReuseAuthority(rerun_detector_types)
-        changed_findings = self.changed_findings(
-            projected_modules,
-            changed_paths,
-            detector_types=rerun_detector_types,
-        )
-        findings = self.report_scoped_findings(
-            sort(
-                [
-                    *EvidenceLocalFindingReuseAuthority.unchanged_findings(
-                        self.findings,
-                        changed_paths,
-                    ),
-                    *reuse_authority.retained_changed_findings(
-                        self.findings,
-                        changed_paths,
-                    ),
-                    *reuse_authority.changed_findings(
-                        changed_findings,
-                        changed_paths,
-                    ),
-                ]
-            )
-        )
-        return CodemodWorkflowScan(
-            modules=ParsedModuleSet.of(projected_modules),
-            findings=findings,
-            coverage=EvidenceLocalCoverage(
-                tuple(
-                    sorted(
-                        detector_type.effective_detector_id()
-                        for detector_type in rerun_detector_types
-                    )
-                )
-            ),
-            text_files=self.text_files_after,
-        )
+        changed_findings = self.changed_findings(projected_modules, changed_paths, detector_types=rerun_detector_types)
+        findings = self.report_scoped_findings(sort([*EvidenceLocalFindingReuseAuthority.unchanged_findings(self.findings, changed_paths), *reuse_authority.retained_changed_findings(self.findings, changed_paths), *reuse_authority.changed_findings(changed_findings, changed_paths)]))
+        return CodemodWorkflowScan(modules=ParsedModuleSet.of(projected_modules), findings=findings, coverage=EvidenceLocalCoverage(tuple(sorted((detector_type.effective_detector_id() for detector_type in rerun_detector_types)))), text_files=self.text_files_after)
 
     def changed_findings(self, projected_modules: tuple[ParsedModule, ...], changed_paths: frozenset[str], *, detector_types: tuple[type[IssueDetector], ...]) -> list[RefactorFinding]:
         if not detector_types:

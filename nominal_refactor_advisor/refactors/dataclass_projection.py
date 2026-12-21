@@ -581,8 +581,7 @@ class ReorderedDataclassPayloadProjection(WholeDataclassPayloadProjection):
             return None
         line_start = geometry.source.rfind('\n', 0, offsets[0]) + 1
         line_prefix = geometry.source[line_start:offsets[0]]
-        leading_spaces = len(line_prefix) - len(line_prefix.lstrip(' '))
-        outer_indent = ' ' * leading_spaces
+        outer_indent = ' ' * (len(line_prefix) - len(line_prefix.lstrip(' ')))
         entry_indent = f'{outer_indent}    '
         body = self._render_entries(geometry, authority, dataclasses_reference, owner_source, entry_indent)
         return None if body is None else f'{{\n{entry_indent}{body},\n{outer_indent}}}'

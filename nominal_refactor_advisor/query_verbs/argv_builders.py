@@ -61,10 +61,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         return '' if not cleaned else cleaned if cleaned.startswith('-') else f'--{cleaned}'
 
     @staticmethod
-    def _collect_family_contract(
-        index: RepositoryQueryIndex,
-        family_cls: QueryClassRecord,
-    ) -> tuple[str, str, str, dict[str, str], dict[str, str], dict[str, str], set[str]]:
+    def _collect_family_contract(index: RepositoryQueryIndex, family_cls: QueryClassRecord) -> tuple[str, str, str, dict[str, str], dict[str, str], dict[str, str], set[str]]:
         owner_rel = index.relpath(index.module_source_path(family_cls.owner_module))
         owner_name = Path(owner_rel).name
         owner_module = family_cls.owner_module
@@ -74,32 +71,19 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         short_counts: Counter[str] = Counter()
         for wire, fqn in member_names.items():
             member_fqn_to_wire[fqn] = wire
-            short = fqn.rsplit(".", 1)[-1]
+            short = fqn.rsplit('.', 1)[-1]
             short_counts[short] += 1
             member_short_to_wire[short] = wire
-        unique_short_to_wire = {
-            short: wire
-            for short, wire in member_short_to_wire.items()
-            if short_counts[short] == 1
-        }
+        unique_short_to_wire = {short: wire for short, wire in member_short_to_wire.items() if short_counts[short] == 1}
         family_flags: set[str] = set()
-        family_classes = [family_cls, *index.all_subclasses(family_cls.fqn)]
-        for cls_rec in family_classes:
+        for cls_rec in [family_cls, *index.all_subclasses(family_cls.fqn)]:
             for dc_field in cls_rec.dataclass_fields:
                 fname = dc_field[0]
-                if not fname or fname.startswith("_"):
+                if not fname or fname.startswith('_'):
                     continue
                 family_flags.add(f"--{fname.replace('_', '-')}")
-                family_flags.add(f"--{fname}")
-        return (
-            owner_rel,
-            owner_name,
-            owner_module,
-            member_names,
-            member_fqn_to_wire,
-            unique_short_to_wire,
-            family_flags,
-        )
+                family_flags.add(f'--{fname}')
+        return (owner_rel, owner_name, owner_module, member_names, member_fqn_to_wire, unique_short_to_wire, family_flags)
 
     @staticmethod
     def _preview_allows_python_subcommand(preview: str) -> bool:
@@ -177,9 +161,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             if subtrees and (not matches_subtrees(mod_rel, subtrees)):
                 continue
             for lineno, scope, kind, flags, refs, preview in mod.argv_builders:
-                if len(flags) < min_flags:
-                    continue
-                if req_flag_set and (not req_flag_set.issubset(flags)):
+                if len(flags) < min_flags or (req_flag_set and (not req_flag_set.issubset(flags))):
                     continue
                 matched_reasons: tuple[str, ...] = ()
                 if family_contract is not None:
@@ -210,13 +192,11 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             header = f'ARGV BUILDERS matching {target!r} — {len(hits)} sites{scope_note}{flag_note}' if target else f'ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}'
         lines = [header]
         limit = args.limit
-        shown = limit.take(hits)
-        for hit in shown:
+        for hit in limit.take(hits):
             flag_text = ', '.join(hit.flags[:8])
             extra_flags = f' (+{len(hit.flags) - 8})' if len(hit.flags) > 8 else ''
             reason_tag = f"  restates=[{'; '.join(hit.matched_reasons)}]" if hit.matched_reasons else ''
-            flags_part = f'  flags=[{flag_text}{extra_flags}]' if hit.flags else ''
-            lines.append(f'  {hit.location}  in {hit.enclosing_scope}  [{hit.builder_kind}]{reason_tag}{flags_part}')
+            lines.append(f"  {hit.location}  in {hit.enclosing_scope}  [{hit.builder_kind}]{reason_tag}{(f'  flags=[{flag_text}{extra_flags}]' if hit.flags else '')}")
             lines.append(f'    :: {hit.preview}')
         lines.extend(limit.more(len(hits), '  '))
         if repeated_clusters:

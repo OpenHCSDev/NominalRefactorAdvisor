@@ -85,9 +85,7 @@ def _pid_private_kib(pid: int | str) -> int:
 def _child_private_kib(parent_rss_kib: int) -> int:
     """Measure this forked worker's incremental physical RAM in KiB, excluding
     read-only COW pages shared with the parent and unrelated subprocesses."""
-    private_kib = _pid_private_kib('self')
-    self_hwm_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return max(private_kib, max(0, self_hwm_kib - parent_rss_kib))
+    return max(_pid_private_kib('self'), max(0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - parent_rss_kib))
 
 
 def _terminate_forked_children(

@@ -145,13 +145,9 @@ def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
     fallback: list[str] = []
     for member in cls_rec.members:
         name, _kind, _line, _sig, is_abstract, has_body = member[:6]
-        if is_abstract or not has_body:
+        if is_abstract or not has_body or (name.startswith('__') and name.endswith('__')) or (name in _SETUP_METHOD_NAMES):
             continue
-        if name.startswith("__") and name.endswith("__"):
-            continue
-        if name in _SETUP_METHOD_NAMES:
-            continue
-        fqn = f"{cls_rec.fqn}.{name}"
+        fqn = f'{cls_rec.fqn}.{name}'
         if name in _COMMAND_HOOK_METHODS:
             preferred.append(fqn)
         else:
@@ -217,58 +213,33 @@ def _make_candidate(
     )
 
 
-def discover_entrypoint_candidates(
-    index: RepositoryQueryIndex,
-    *,
-    include_telemetry_hooks: bool = False,
-) -> tuple[EntryPointCandidate, ...]:
+def discover_entrypoint_candidates(index: RepositoryQueryIndex, *, include_telemetry_hooks: bool=False) -> tuple[EntryPointCandidate, ...]:
     """Discover process entry points, nominal command-family subcommands, and optional telemetry hooks."""
     candidates: list[EntryPointCandidate] = []
     seen_ids: set[str] = set()
-
-    # 1. Process entry points (`pyproject.toml` scripts, `__main__.py`, `__main__` guards)
     for kind_cls in _EntryPointKind.__registry__.values():
         for ep in kind_cls.found(index):
-            entry_id = f"{kind_cls.label}:{ep.scope}"
+            entry_id = f'{kind_cls.label}:{ep.scope}'
             if entry_id in seen_ids:
                 continue
             seen_ids.add(entry_id)
-            candidates.append(
-                _make_candidate(
-                    entry_id=entry_id,
-                    group_id=f"entrypoint:{kind_cls.label}",
-                    label=f"{ep.scope} ({ep.how})",
-                    scopes=(ep.scope,),
-                    location=ep.location,
-                    kind=kind_cls.label,
-                )
-            )
-
-    # 2. Nominal command-family concrete subclasses (QueryVerb, CodemodCliVerb, _FastSubcommand,
-    #    _McpToolHandler, DeclaredFamily CliCommand / ToolRequest, etc.), root-most first.
+            candidates.append(_make_candidate(entry_id=entry_id, group_id=f'entrypoint:{kind_cls.label}', label=f'{ep.scope} ({ep.how})', scopes=(ep.scope,), location=ep.location, kind=kind_cls.label))
     accepted_family_roots: set[str] = set()
-    ordered_classes = sorted(
-        index.classes_by_fqn.items(),
-        key=lambda item: (len(index.c3_mro(item[0])), item[0]),
-    )
-    for base_fqn, base_rec in ordered_classes:
+    for base_fqn, base_rec in sorted(index.classes_by_fqn.items(), key=lambda item: (len(index.c3_mro(item[0])), item[0])):
         mro_fqns = index.c3_mro(base_fqn)
-        if any(ancestor in accepted_family_roots for ancestor in mro_fqns[1:]):
+        if any((ancestor in accepted_family_roots for ancestor in mro_fqns[1:])):
             continue
         mro_recs = _mro_records(index, base_fqn)
         key_attrs = _command_family_key_attrs(mro_recs)
         is_declared = False if key_attrs else _is_declared_command_family(index, base_rec, mro_recs)
-        if not key_attrs and not is_declared:
+        if not key_attrs and (not is_declared):
             continue
-
         prefix = _extract_mro_command_prefix(mro_recs) or base_rec.short_name
         family_members: list[tuple[str, QueryClassRecord]] = []
         if is_declared:
             for wire_name, member_fqn in sorted(index.family_member_names(base_rec).items()):
                 sub = index.classes_by_fqn.get(member_fqn)
-                if sub is None:
-                    continue
-                if sub.is_abstract or sub.fqn == base_fqn:
+                if sub is None or sub.is_abstract or sub.fqn == base_fqn:
                     continue
                 family_members.append((wire_name, sub))
         else:
@@ -278,7 +249,6 @@ def discover_entrypoint_candidates(
                 key_val = _extract_mro_attr_literal(_mro_records(index, sub.fqn), key_attrs)
                 if key_val:
                     family_members.append((key_val, sub))
-
         if not family_members:
             continue
         accepted_family_roots.add(base_fqn)
@@ -288,27 +258,16 @@ def discover_entrypoint_candidates(
                 continue
             src_path = index.module_source_path(sub.owner_module)
             rel_path = index.relpath(src_path) if src_path else sub.owner_module
-            entry_id = f"{prefix}:{key_val}"
+            entry_id = f'{prefix}:{key_val}'
             if entry_id in seen_ids:
                 continue
             seen_ids.add(entry_id)
-            candidates.append(
-                _make_candidate(
-                    entry_id=entry_id,
-                    group_id=f"family:{base_rec.short_name}",
-                    label=f"{base_rec.short_name}/{key_val} ({sub.short_name})",
-                    scopes=scopes,
-                    location=f"{rel_path}:{sub.start_line}",
-                    kind="command-family",
-                )
-            )
-
-    # 3. Explicit `record_ghost_hit("...")` telemetry hook sites (for `ghost-paths`)
+            candidates.append(_make_candidate(entry_id=entry_id, group_id=f'family:{base_rec.short_name}', label=f'{base_rec.short_name}/{key_val} ({sub.short_name})', scopes=scopes, location=f'{rel_path}:{sub.start_line}', kind='command-family'))
     if include_telemetry_hooks:
         for src_path, sites in sorted(index.call_sites_by_path.items()):
             rel_path = index.relpath(src_path)
             for callee_leaf, _dotted, lineno, scope, _depth, expr in sites:
-                if callee_leaf != "record_ghost_hit":
+                if callee_leaf != 'record_ghost_hit':
                     continue
                 match = _QUOTED_STR_RE.search(expr)
                 if not match:
@@ -317,17 +276,7 @@ def discover_entrypoint_candidates(
                 if hook_id in seen_ids:
                     continue
                 seen_ids.add(hook_id)
-                candidates.append(
-                    _make_candidate(
-                        entry_id=hook_id,
-                        group_id="telemetry-hook",
-                        label=f"hook:{hook_id} ({scope})",
-                        scopes=(scope,),
-                        location=f"{rel_path}:{lineno}",
-                        kind="telemetry-hook",
-                    )
-                )
-
+                candidates.append(_make_candidate(entry_id=hook_id, group_id='telemetry-hook', label=f'hook:{hook_id} ({scope})', scopes=(scope,), location=f'{rel_path}:{lineno}', kind='telemetry-hook'))
     return tuple(candidates)
 
 
@@ -387,11 +336,10 @@ def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: in
             cur_subj = parts[3] if len(parts) > 3 else ''
             cur_files = 1
             in_commit = True
-        elif in_commit:
-            if 'file' in line and 'changed' in line:
-                first_tok = line.split(' ', 1)[0]
-                if first_tok.isdigit():
-                    cur_files = int(first_tok)
+        elif in_commit and 'file' in line and ('changed' in line):
+            first_tok = line.split(' ', 1)[0]
+            if first_tok.isdigit():
+                cur_files = int(first_tok)
     if in_commit:
         commits.append((cur_ts, cur_subj, cur_files))
     feature_count = 0
@@ -406,9 +354,7 @@ def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: in
             if ts > last_feature_ts:
                 last_feature_ts = ts
                 last_feature_subj = subj
-    last_commit_ts = commits[0][0] if commits else 0
-    first_commit_ts = commits[-1][0] if commits else 0
-    profile = _FileGitTouchProfile(rel_path=rel_path, total_commits=len(commits), feature_commits=feature_count, mechanical_commits=mech_count, last_feature_ts=last_feature_ts, last_commit_ts=last_commit_ts, first_commit_ts=first_commit_ts, last_feature_subject=last_feature_subj)
+    profile = _FileGitTouchProfile(rel_path=rel_path, total_commits=len(commits), feature_commits=feature_count, mechanical_commits=mech_count, last_feature_ts=last_feature_ts, last_commit_ts=commits[0][0] if commits else 0, first_commit_ts=commits[-1][0] if commits else 0, last_feature_subject=last_feature_subj)
     cache[rel_path] = profile
     return profile
 
@@ -467,7 +413,6 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
         max_depth = int(args.max_depth)
         git_commits = int(args.git_commits)
         cross_repo_only = bool(args.cross_repo_only)
-        limit: ResultLimit = args.limit
         repo_map = IndexRepoMap.from_index(index)
         all_candidates = discover_entrypoint_candidates(index)
         by_group: dict[str, list[EntryPointCandidate]] = defaultdict(list)
@@ -523,7 +468,7 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
                         older_size, newer_size = (len(right_set), len(left_set))
                     pairs.append(_SupersededPair(group_id=group_id, older=older, newer=newer, older_git=older_git, newer_git=newer_git, overlap_containment=containment, jaccard=jaccard, shared_callees=tuple(sorted(shared)), older_size=older_size, newer_size=newer_size, superseded_signal=older_git.only_mechanical_recently and newer_git.feature_commits > 0 or (newer_git.feature_commits > 0 and older_git.activity_ts < newer_git.activity_ts), cross_repo=is_cross_repo))
         pairs.sort(key=lambda p: (not p.cross_repo, not p.superseded_signal, not p.older_git.only_mechanical_recently, -p.overlap_containment, -len(p.shared_callees), p.older.entry_id))
-        shown = limit.take(pairs)
+        shown = args.limit.take(pairs)
         lines = [cls.heading(index, args), f'  entry points discovered: {len(all_candidates)} across {len(by_group)} group(s) | overlapping pairs: {len(pairs)} (showing {len(shown)}; min_overlap={min_overlap:.2f}, min_shared={min_shared})']
         if not shown:
             lines.append('  No overlapping sibling entry points found at current thresholds.')

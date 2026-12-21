@@ -114,8 +114,7 @@ class DeriveAutoregisterInstanceViewOperation(
         source_path = authority_digest.file_path
         component = AutoRegisterInstanceViewComponent.from_module_authority(snapshot.module_nodes_by_file_path[source_path], authority_node.name)
         component.require_destination_key_compatibility(component.authority)
-        authority_target = ResolvedClassTarget.from_digest(target=authority_digest, node=component.authority.node)
-        authority_replacements = self.authority_replacements(authority_target, component, snapshot.sources_by_file_path)
+        authority_replacements = self.authority_replacements(ResolvedClassTarget.from_digest(target=authority_digest, node=component.authority.node), component, snapshot.sources_by_file_path)
         component.require_original_entry_values(snapshot.module_binding_proof.native_reference_environment(snapshot.parsed_module_for_source_path(source_path)))
         return (*self.registry_key_declaration_replacements(ClassMemberPromotionTargets.resolve(snapshot, source_path=source_path, class_names=component.class_names), component.entries, component.authority.key_attribute), *authority_replacements, self.assignment_replacement(source_path, component))
 
@@ -242,39 +241,18 @@ class ConvertManualRegistryToAutoregisterOperation(
             anchor_node,
         )
 
-    def candidate_native_use_requirements(
-        self, simulation: CodemodPlanDocumentSimulation
-    ) -> tuple[NativeUseRequirement, ...]:
+    def candidate_native_use_requirements(self, simulation: CodemodPlanDocumentSimulation) -> tuple[NativeUseRequirement, ...]:
         """Expose candidate creator operands, not assert registration equivalence.
 
-        Requirements retain the actual after revision and native-use provenance.
-        Import execution, construction effects and selected observation relations
-        remain separate obligations; inspecting these does not admit those effects.
-        """
-        targets = self.required_targets(
-            simulation.after_snapshot_projection.base_snapshot
-        )
+            Requirements retain the actual after revision and native-use provenance.
+            Import execution, construction effects and selected observation relations
+            remain separate obligations; inspecting these does not admit those effects.
+            """
+        targets = self.required_targets(simulation.after_snapshot_projection.base_snapshot)
         snapshot = simulation.required_after_snapshot
-        candidate = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            SourceRewriteTarget(
-                file_path=targets.file_path,
-                qualname=targets.component.authority_name,
-            ),
-        )
-        authority = AutoRegisterClassAuthority(candidate.node)
-        environment = snapshot.product_flow_repository.native_reference_environment(
-            snapshot.parsed_module_for_source_path(targets.file_path)
-        )
-        return (
-            NativeDefinitionUseRequirement(
-                type(self),
-                authority.metaclass_operand,
-                (authority.native_metaclass,),
-                environment,
-                source_state=snapshot.product_flow_repository,
-            ),
-        )
+        authority = AutoRegisterClassAuthority(ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=targets.file_path, qualname=targets.component.authority_name)).node)
+        environment = snapshot.product_flow_repository.native_reference_environment(snapshot.parsed_module_for_source_path(targets.file_path))
+        return (NativeDefinitionUseRequirement(type(self), authority.metaclass_operand, (authority.native_metaclass,), environment, source_state=snapshot.product_flow_repository),)
 
     def source_edits_from_snapshot(
         self,
@@ -343,9 +321,8 @@ class ConvertManualRegistryToAutoregisterOperation(
         return () if tuple((keyword for keyword in authority_target.node.keywords if keyword.arg == 'metaclass')) else (header.geometry.nominal_edit(replacements=(header.header_replacement(header.with_items(header.base_items, (*header.keyword_items, f'metaclass={AUTOREGISTER_META_NAME}'))),), file_path=authority_target.file_path, rationale=self.rationale_text(f'Make {authority_target.qualname!r} own class registration.')),)
 
     def existing_authority_declaration_replacements(self, authority_target: ResolvedClassTarget, source: str, component: DirectManualRegistryComponent) -> tuple[SourceTextMutation, ...]:
-        required_values = component.destination_authority.assignment_pairs
         missing = []
-        for name, expected_value in required_values:
+        for name, expected_value in component.destination_authority.assignment_pairs:
             declarations = tuple((statement for statement in authority_target.node.body if ClassDeclarationPromotionStatement(statement).name == name))
             if not declarations:
                 missing.append((name, expected_value))
@@ -430,8 +407,7 @@ class AutoRegisterMroOrderingDerivation:
             raise NeedsInput('MRO ordering derivation cannot resolve its consumer', NeededInput.PROOF)
         class_targets = cls.top_level_class_targets(context, root.file_path)
         class_nodes_by_name = {target.node.name: target for target in class_targets}
-        descendant_names = cls.descendant_names(class_nodes_by_name, root.node.name)
-        registered_leaves = cls.registered_leaf_targets(class_nodes_by_name, descendant_names, root.node.name, registry_key_name, ordering_field_name)
+        registered_leaves = cls.registered_leaf_targets(class_nodes_by_name, cls.descendant_names(class_nodes_by_name, root.node.name), root.node.name, registry_key_name, ordering_field_name)
         if registered_leaves is None or len(registered_leaves) < 2:
             raise NeedsInput('MRO ordering derivation requires incomparable single-inheritance leaves with unique integer ordering values', NeededInput.OPERATION)
         if not cls.registered_leaves_exhaust_enum_key(root.node, class_nodes_by_name, registered_leaves, registry_key_name):

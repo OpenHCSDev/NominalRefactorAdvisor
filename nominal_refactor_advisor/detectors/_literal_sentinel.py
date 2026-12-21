@@ -121,18 +121,16 @@ class _OptionalAnnotationProbe(ast.NodeVisitor):
             self.is_optional = True
             return
         if _base_name in _UNION_SUBSCRIPT_NAMES:
-            _tuple_probe_contains_none = _tuple_contains_none_probe_fn(node.slice)
-            self.is_optional = _tuple_probe_contains_none
+            self.is_optional = _tuple_contains_none_probe_fn(node.slice)
 
 
 def _tuple_contains_none_probe_fn(_target: ast.AST):
-    contains_none = False
     match _target:
         case ast.Tuple() as node:
             for elt in node.elts:
                 if _is_none_constant(elt):
                     return True
-    return contains_none
+    return False
 
 
 def _none_compare_extractor_fn(_target: ast.AST):
@@ -218,9 +216,8 @@ def _single_return_coercion_matcher_fn(_target: ast.AST, optional_attrs: frozens
             _cmp_probe_attr, _cmp_probe_is_none_branch = _none_compare_extractor_fn(node.test)
             if not _cmp_probe_attr:
                 return hit
-            none_expr = node.body if _cmp_probe_is_none_branch else node.orelse
             present_expr = node.orelse if _cmp_probe_is_none_branch else node.body
-            ok, lit = _extract_domain_literal(none_expr)
+            ok, lit = _extract_domain_literal(node.body if _cmp_probe_is_none_branch else node.orelse)
             if ok and _self_attr(present_expr) == _cmp_probe_attr:
                 hit = (_cmp_probe_attr, lit, lineno)
         case ast.BoolOp() as node:
@@ -250,9 +247,8 @@ def _guard_return_coercion_matcher_fn(_target: ast.AST, fallback_expr: ast.AST) 
             if not _branch_ret_exprs:
                 return hit
             branch_expr = _branch_ret_exprs[0]
-            none_expr = branch_expr if _cmp_probe_is_none_branch else fallback_expr
             present_expr = fallback_expr if _cmp_probe_is_none_branch else branch_expr
-            ok, lit = _extract_domain_literal(none_expr)
+            ok, lit = _extract_domain_literal(branch_expr if _cmp_probe_is_none_branch else fallback_expr)
             if ok and _self_attr(present_expr) == _cmp_probe_attr:
                 hit = (_cmp_probe_attr, lit, node.lineno)
     return hit
@@ -312,20 +308,13 @@ def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, opti
     hits: list[_CoercionHit] = []
 
     def _inspect_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in _IGNORED_DUNDERS:
-            return
-        if len(node.args.posonlyargs) + len(node.args.args) != 1:
-            return
-        if node.args.kwonlyargs:
-            return
-        if node.args.vararg or node.args.kwarg:
+        if node.name in _IGNORED_DUNDERS or len(node.args.posonlyargs) + len(node.args.args) != 1 or node.args.kwonlyargs or node.args.vararg or node.args.kwarg:
             return
         matched = _match_coercion_in_body(node.body, _optional_attrs)
         if matched is None:
             return
         attr_name, lit_val, lineno = matched
-        loc = SourceLocation(_file_path, lineno, f'{_class_name}.{node.name}')
-        hits.append((loc, attr_name, lit_val, _module_name))
+        hits.append((SourceLocation(_file_path, lineno, f'{_class_name}.{node.name}'), attr_name, lit_val, _module_name))
 
     def _visit_children(_cur: ast.AST) -> None:
         for _ch in ast.iter_child_nodes(_cur):
@@ -418,9 +407,7 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             if not includes_path(mod.path):
                 continue
             source = mod.source
-            if any((token not in source for token in ('class ', 'self.'))):
-                continue
-            if 'None' not in source and 'Optional' not in source:
+            if any((token not in source for token in ('class ', 'self.'))) or ('None' not in source and 'Optional' not in source):
                 continue
             scanner = _ClassCoercionScanner(mod.module_name, str(mod.path))
             with mod.transient_ast() as tree:
@@ -430,20 +417,16 @@ class LiteralSentinelCoercionDetector(IssueDetector):
         if not hits:
             return []
         enum_values = _collect_enum_member_values(modules)
-        wanted_member_names = frozenset((name for loc, attr_name, _lit_val, _mod_name in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and (not name.startswith('_'))))
-        reader_index = MemberReaderIndex.from_modules_for_names(modules, wanted_member_names)
+        reader_index = MemberReaderIndex.from_modules_for_names(modules, frozenset((name for loc, attr_name, _lit_val, _mod_name in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and (not name.startswith('_')))))
         findings: list[RefactorFinding] = []
         for loc, attr_name, lit_val, mod_name in hits:
             owner_pkg = package_of_module(mod_name)
             cross_enum_matches = [f'`{enum_sym}` in `{enum_mod}`' for enum_sym, enum_mod in enum_values.get(lit_val, ()) if enum_mod != mod_name and (not owner_pkg or package_of_module(enum_mod) != owner_pkg)]
             enum_note = ''
             if cross_enum_matches:
-                preview = ', '.join(cross_enum_matches[:3])
-                enum_note = f' (matches cross-stratum enum member {preview})'
-            method_name = loc.symbol.rpartition('.')[2]
-            relocation_hint = reader_index.relocation_hint_for_members((attr_name, method_name), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
-            reloc_suffix = f' {relocation_hint}' if relocation_hint else ''
-            findings.append(self.build_finding(f'`{loc.symbol}` coerces `self.{attr_name}` from `None` to hardcoded literal `{lit_val!r}`{enum_note}. Do not collapse `None` into a hardcoded domain sentinel; relocate the field to its owning layer or model the absent state nominally.{reloc_suffix}', (loc,)))
+                enum_note = f" (matches cross-stratum enum member {', '.join(cross_enum_matches[:3])})"
+            relocation_hint = reader_index.relocation_hint_for_members((attr_name, loc.symbol.rpartition('.')[2]), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
+            findings.append(self.build_finding(f"`{loc.symbol}` coerces `self.{attr_name}` from `None` to hardcoded literal `{lit_val!r}`{enum_note}. Do not collapse `None` into a hardcoded domain sentinel; relocate the field to its owning layer or model the absent state nominally.{(f' {relocation_hint}' if relocation_hint else '')}", (loc,)))
         return findings
 
 

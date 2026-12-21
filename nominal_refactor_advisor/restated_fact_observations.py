@@ -228,57 +228,30 @@ class StringDispatchSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
-        # (function, comp_scope, subject) -> node -> (symbol, literals compared at that node)
-        arms: dict[tuple[int, int, str], dict[ast.AST, tuple[str, set[str]]]] = (
-            defaultdict(dict)
-        )
+        arms: dict[tuple[int, int, str], dict[ast.AST, tuple[str, set[str]]]] = defaultdict(dict)
         branch_counts: dict[ast.AST, int] = {}
 
-        def record(
-            node_index: int,
-            node: ast.AST,
-            pairs: Iterable[tuple[str, str]],
-            branches: int,
-        ) -> None:
-            function = index.scopes[
-                index.scope_ids[node_index]
-            ].executable_function_index
+        def record(node_index: int, node: ast.AST, pairs: Iterable[tuple[str, str]], branches: int) -> None:
+            function = index.scopes[index.scope_ids[node_index]].executable_function_index
             if function < 0:
                 return
             symbol = index.lexical_symbol(node_index)
             for subject, literal in pairs:
-                comp_scope = _comprehension_scope_for_subject(index, node_index, subject)
-                _symbol, literals = arms[(function, comp_scope, subject)].setdefault(
-                    node, (symbol, set())
-                )
+                _symbol, literals = arms[function, _comprehension_scope_for_subject(index, node_index, subject), subject].setdefault(node, (symbol, set()))
                 literals.add(literal)
                 branch_counts[node] = branches
-
         for node_index, compare_node in index.indexed_nodes_of_type(ast.Compare):
             if _inside_assert(index, node_index):
                 continue
-            record(
-                node_index,
-                compare_node,
-                cls.compare_node_arms(compare_node),
-                1,
-            )
+            record(node_index, compare_node, cls.compare_node_arms(compare_node), 1)
         for node_index, match_node in index.indexed_nodes_of_type(ast.Match):
             match_arms, matched_cases = cls.match_node_arms(match_node)
             record(node_index, match_node, match_arms, matched_cases)
-
         for (_function, _comp_scope, subject), nodes in arms.items():
-            if sum(branch_counts[node] for node in nodes) < 2:
-                continue
-            if (
-                len(set().union(*(literals for _symbol, literals in nodes.values())))
-                < STRING_DISPATCH_MIN_ARMS
-            ):
+            if sum((branch_counts[node] for node in nodes)) < 2 or len(set().union(*(literals for _symbol, literals in nodes.values()))) < STRING_DISPATCH_MIN_ARMS:
                 continue
             for node, (symbol, literals) in nodes.items():
-                yield cls.site(
-                    parsed_module, node, symbol, subject, tuple(sorted(literals))
-                )
+                yield cls.site(parsed_module, node, symbol, subject, tuple(sorted(literals)))
 
     @classmethod
     def compare_node_arms(cls, node: ast.Compare) -> Iterator[tuple[str, str]]:
@@ -1099,23 +1072,9 @@ class ExactKeySetSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
         keyed = cls.string_keyed_receivers(index)
-        for node_index, node in (
-            *index.indexed_nodes_of_type(ast.Compare),
-            *index.indexed_nodes_of_type(ast.BinOp),
-            *index.indexed_nodes_of_type(ast.Call),
-            *index.indexed_nodes_of_type(ast.GeneratorExp),
-        ):
-            function = index.scopes[
-                index.scope_ids[node_index]
-            ].executable_function_index
-            for mapping, keys in cls.restatements(node, keyed[function]):
-                yield cls.site(
-                    parsed_module,
-                    node,
-                    index.lexical_symbol(node_index),
-                    f"{node.lineno}:{node.col_offset}",
-                    (ast.unparse(mapping), *keys),
-                )
+        for node_index, node in (*index.indexed_nodes_of_type(ast.Compare), *index.indexed_nodes_of_type(ast.BinOp), *index.indexed_nodes_of_type(ast.Call), *index.indexed_nodes_of_type(ast.GeneratorExp)):
+            for mapping, keys in cls.restatements(node, keyed[index.scopes[index.scope_ids[node_index]].executable_function_index]):
+                yield cls.site(parsed_module, node, index.lexical_symbol(node_index), f'{node.lineno}:{node.col_offset}', (ast.unparse(mapping), *keys))
 
     @staticmethod
     def string_keyed_receivers(index) -> dict[int, set[str]]:
@@ -1218,29 +1177,13 @@ class ForeignAbsenceSiteFamily(RestatingSiteFamily[ForeignAbsenceSiteModule]):
         resolver = ProbeOwnerResolver.of(parsed_module)
         for node_index, node in index.indexed_nodes_of_type(ast.Compare):
             match node:
-                case ast.Compare(
-                    left=ast.Attribute(value=receiver, attr=attribute),
-                    ops=[ast.Is() | ast.IsNot() as operator],
-                    comparators=[ast.Constant(value=None)],
-                ):
+                case ast.Compare(left=ast.Attribute(value=receiver, attr=attribute), ops=[ast.Is() | ast.IsNot() as operator], comparators=[ast.Constant(value=None)]):
                     pass
                 case _:
                     continue
-            if cls.is_own_or_module(receiver, node_index, index, modules):
+            if cls.is_own_or_module(receiver, node_index, index, modules) or AssertedSubject.asserts((*index.ancestor_nodes(node_index), node)):
                 continue
-            if AssertedSubject.asserts((*index.ancestor_nodes(node_index), node)):
-                continue
-            yield ForeignAbsenceSite(
-                file_path=parsed_module.file_path,
-                lineno=node.lineno,
-                symbol=index.lexical_symbol(node_index),
-                group=ast.unparse(receiver),
-                detail=(
-                    attribute,
-                    "is None" if isinstance(operator, ast.Is) else "is not None",
-                ),
-                owner=resolver.owner(receiver),
-            )
+            yield ForeignAbsenceSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), group=ast.unparse(receiver), detail=(attribute, 'is None' if isinstance(operator, ast.Is) else 'is not None'), owner=resolver.owner(receiver))
 
     @staticmethod
     def is_own_or_module(
@@ -1575,27 +1518,13 @@ class LegacyMarkerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
                 yield cls.site(parsed_module, call, symbol, symbol.rpartition('.')[2], ('warning', warned))
 
     @classmethod
-    def declaration(
-        cls,
-        parsed_module: ParsedModule,
-        index,
-        node_index: int,
-        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    ) -> Iterator[RestatingSite]:
+    def declaration(cls, parsed_module: ParsedModule, index, node_index: int, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> Iterator[RestatingSite]:
         parent = index.parent_node(node_index)
-        siblings = {
-            name
-            for statement in index.children_by_node.get(parent, ())
-            if isinstance(statement, ast.stmt)
-            for name in cls.declared_names(statement)
-        }
-        why = cls.reason(node, siblings)
+        why = cls.reason(node, {name for statement in index.children_by_node.get(parent, ()) if isinstance(statement, ast.stmt) for name in cls.declared_names(statement)})
         if why is None:
             return
         symbol = cls.declared_symbol(index.lexical_symbol(node_index), node.name)
-        yield cls.site(
-            parsed_module, node, symbol, node.name, (type(node).__name__, why)
-        )
+        yield cls.site(parsed_module, node, symbol, node.name, (type(node).__name__, why))
 
     @staticmethod
     def declared_symbol(owner: str, name: str) -> str:
@@ -1667,8 +1596,7 @@ class LegacyMarkerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
 
     @staticmethod
     def assigned_names(node: ast.Assign | ast.AnnAssign) -> Iterator[str]:
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for target in targets:
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
             if isinstance(target, ast.Name):
                 yield target.id
 
@@ -1803,47 +1731,22 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         imported: set[str] = set()
         for _node_index, node in index.indexed_nodes_of_type(ast.Import):
             for alias in node.names:
-                parts = alias.name.split(".")
-                imported.update(
-                    ".".join(parts[: stop + 1]) for stop in range(len(parts))
-                )
+                parts = alias.name.split('.')
+                imported.update(('.'.join(parts[:stop + 1]) for stop in range(len(parts))))
         for _node_index, node in index.indexed_nodes_of_type(ast.ImportFrom):
-            base = identity.resolve_import_from_module(
-                imported_module=node.module, level=node.level
-            )
+            base = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
             if base is None:
                 continue
             imported.add(base)
-            imported.update(
-                f"{base}.{alias.name}" for alias in node.names if alias.name != "*"
-            )
-        used: list[tuple[str, int]] = [
-            *(
-                (node.id, node.lineno)
-                for _i, node in index.indexed_nodes_of_type(ast.Name)
-            ),
-            *(
-                (node.attr, node.lineno)
-                for _i, node in index.indexed_nodes_of_type(ast.Attribute)
-            ),
-            *(
-                (keyword.name, keyword.value.lineno)
-                for keyword in CallKeywords.of(
-                    node for _i, node in index.indexed_nodes_of_type(ast.keyword)
-                ).named
-            ),
-        ]
+            imported.update((f'{base}.{alias.name}' for alias in node.names if alias.name != '*'))
+        used: list[tuple[str, int]] = [*((node.id, node.lineno) for _i, node in index.indexed_nodes_of_type(ast.Name)), *((node.attr, node.lineno) for _i, node in index.indexed_nodes_of_type(ast.Attribute)), *((keyword.name, keyword.value.lineno) for keyword in CallKeywords.of((node for _i, node in index.indexed_nodes_of_type(ast.keyword))).named)]
         referenced: dict[str, int] = {}
         for name, line in used:
             referenced[name] = min(line, referenced.get(name, line))
-        string_constants: dict[ast.AST, str] = {
-            node: node.value
-            for _node_index, node in index.indexed_nodes_of_type(ast.Constant)
-            if isinstance(node.value, str)
-        }
+        string_constants: dict[ast.AST, str] = {node: node.value for _node_index, node in index.indexed_nodes_of_type(ast.Constant) if isinstance(node.value, str)}
         texts = tuple(string_constants.values())
         named = {text for text in texts if cls.DOTTED_NAME.fullmatch(text)}
-        named.update(name for text in texts for name in cls.code_imports(text))
+        named.update((name for text in texts for name in cls.code_imports(text)))
         if cls._module_uses_dynamic_import(parsed_module, referenced):
             named.update(cls._resolve_relative_module_names(identity, texts))
         bound = cls.bound_modules(parsed_module)
@@ -1853,64 +1756,19 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
             if recursive is None:
                 continue
             for argument in call.args[:1]:
-                if (
-                    isinstance(argument, ast.Attribute)
-                    and argument.attr == "__path__"
-                    and isinstance(argument.value, ast.Name)
-                    and argument.value.id in bound
-                ):
-                    enumerated.add(
-                        PackageWalkRoot(bound[argument.value.id], recursive=recursive)
-                    )
-            prefix_node = (
-                call.args[1]
-                if len(call.args) >= 2
-                else next(
-                    (kw.value for kw in call.keywords if kw.arg == "prefix"),
-                    None,
-                )
-            )
-            if (
-                isinstance(prefix_node, ast.Constant)
-                and isinstance(prefix_node.value, str)
-                and prefix_node.value.endswith(".")
-            ):
-                prefix_pkg = prefix_node.value.rstrip(".")
+                if isinstance(argument, ast.Attribute) and argument.attr == '__path__' and isinstance(argument.value, ast.Name) and (argument.value.id in bound):
+                    enumerated.add(PackageWalkRoot(bound[argument.value.id], recursive=recursive))
+            prefix_node = call.args[1] if len(call.args) >= 2 else next((kw.value for kw in call.keywords if kw.arg == 'prefix'), None)
+            if isinstance(prefix_node, ast.Constant) and isinstance(prefix_node.value, str) and prefix_node.value.endswith('.'):
+                prefix_pkg = prefix_node.value.rstrip('.')
                 if prefix_pkg:
-                    enumerated.add(
-                        PackageWalkRoot(prefix_pkg, recursive=recursive)
-                    )
+                    enumerated.add(PackageWalkRoot(prefix_pkg, recursive=recursive))
         for _i, class_node in index.indexed_nodes_of_type(ast.ClassDef):
-            config_walk = registry_config_walk_root(parsed_module, class_node)
-            config_walk.collect_walk_references(enumerated)
+            registry_config_walk_root(parsed_module, class_node).collect_walk_references(enumerated)
             header_walk = cls.class_keyword_walk_root(parsed_module, class_node)
             if header_walk is not None:
                 enumerated.add(header_walk)
-        return [
-            ModuleReferenceFacts(
-                module_name=parsed_module.module_name,
-                file_path=parsed_module.file_path,
-                runs_as_script=any(
-                    cls.is_main_guard(node) for node in parsed_module.module.body
-                ),
-                enumerates_modules=any(
-                    cls.is_enumerator(call)
-                    for _i, call in index.indexed_nodes_of_type(ast.Call)
-                ),
-                imported=tuple(sorted(imported)),
-                named=tuple(sorted(named)),
-                referenced=tuple(sorted(referenced.items())),
-                enumerated=tuple(
-                    sorted(enumerated, key=lambda walk: (walk.package, walk.recursive))
-                ),
-                paths=tuple(
-                    sorted(
-                        {text for text in texts if cls.is_path(text)}
-                        | cls._path_join_paths(index, string_constants)
-                    )
-                ),
-            )
-        ]
+        return [ModuleReferenceFacts(module_name=parsed_module.module_name, file_path=parsed_module.file_path, runs_as_script=any((cls.is_main_guard(node) for node in parsed_module.module.body)), enumerates_modules=any((cls.is_enumerator(call) for _i, call in index.indexed_nodes_of_type(ast.Call))), imported=tuple(sorted(imported)), named=tuple(sorted(named)), referenced=tuple(sorted(referenced.items())), enumerated=tuple(sorted(enumerated, key=lambda walk: (walk.package, walk.recursive))), paths=tuple(sorted({text for text in texts if cls.is_path(text)} | cls._path_join_paths(index, string_constants))))]
 
     @staticmethod
     def is_path(text: str) -> bool:
@@ -2029,31 +1887,23 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     @staticmethod
     def bound_modules(parsed_module: ParsedModule) -> dict[str, str]:
         """Each name an import binds to a module: `import a.b` binds `a`, `import a.b as c`
-        binds `c` to `a.b`, `from a import b` binds `b` to `a.b`."""
-
+            binds `c` to `a.b`, `from a import b` binds `b` to `a.b`."""
         bound: dict[str, str] = {}
         identity = parsed_module.module_path_identity
         index = parsed_module.syntax_index
-        import_nodes = sorted(
-            (
-                *index.indexed_nodes_of_type(ast.Import),
-                *index.indexed_nodes_of_type(ast.ImportFrom),
-            ),
-            key=lambda pair: pair[0],
-        )
-        for _node_index, node in import_nodes:
+        for _node_index, node in sorted((*index.indexed_nodes_of_type(ast.Import), *index.indexed_nodes_of_type(ast.ImportFrom)), key=lambda pair: pair[0]):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.asname:
                         bound[alias.asname] = alias.name
                     else:
-                        first = alias.name.partition(".")[0]
+                        first = alias.name.partition('.')[0]
                         bound[first] = first
             elif isinstance(node, ast.ImportFrom):
                 base = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
                 if base is not None:
                     for alias in node.names:
-                        bound[alias.asname or alias.name] = f"{base}.{alias.name}"
+                        bound[alias.asname or alias.name] = f'{base}.{alias.name}'
         return bound
 
     @staticmethod
@@ -2107,10 +1957,6 @@ def _nearest_pyproject_for_dir(directory: Path) -> Path | None:
     return DeclaredRoot.nearest_pyproject(directory)
 
 
-def _entry_point_module_name(target: str) -> str:
-    """Return the dotted module name portion of a pyproject entry-point target."""
-
-    return target.partition("[")[0].partition(":")[0].strip()
 
 
 @ScanCache.cached
@@ -2207,15 +2053,8 @@ class ProjectEntryPoints:
 
     @classmethod
     def from_pyproject(cls, pyproject: Path) -> ProjectEntryPoints:
-        modules = frozenset(
-            module_name
-            for _name, target in cls.declared_targets(pyproject)
-            if (module_name := _entry_point_module_name(target))
-        )
-        return cls(
-            module_names=modules,
-            public_prefixes=DeclaredRoot.public_modules_for(pyproject),
-        )
+        modules = frozenset((module_name for _name, target in cls.declared_targets(pyproject) if (module_name := target.partition('[')[0].partition(':')[0].strip())))
+        return cls(module_names=modules, public_prefixes=DeclaredRoot.public_modules_for(pyproject))
 
     @classmethod
     def declared_for(cls, source_paths: Iterable[Path]) -> ProjectEntryPoints:
@@ -2444,41 +2283,22 @@ class UnreachedModules:
     )
 
     @classmethod
-    def _enclosing_repo_reference_facts(
-        cls,
-        scanned_facts: Sequence[ModuleReferenceFacts],
-        candidates: Sequence[ModuleReferenceFacts],
-    ) -> tuple[ModuleReferenceFacts, ...]:
+    def _enclosing_repo_reference_facts(cls, scanned_facts: Sequence[ModuleReferenceFacts], candidates: Sequence[ModuleReferenceFacts]) -> tuple[ModuleReferenceFacts, ...]:
         """Read candidate references from the admitted consumer context.
 
-        Live readers discover enclosing repositories; submitted readers keep their
-        complete primary/external roster. Candidate names and package-walk markers
-        still filter source before collecting or loading cached reference facts.
-        """
-
+            Live readers discover enclosing repositories; submitted readers keep their
+            complete primary/external roster. Candidate names and package-walk markers
+            still filter source before collecting or loading cached reference facts.
+            """
         inputs = PythonModuleInputs.current()
-        seen_paths = {
-            inputs.normalized_path(Path(module.file_path)) for module in scanned_facts
-        }
+        seen_paths = {inputs.normalized_path(Path(module.file_path)) for module in scanned_facts}
 
         def live_repo_roots() -> tuple[Path, ...]:
-            return tuple(sorted({
-                root for module in candidates
-                if (root := DeclaredRoot.enclosing_repo_root(Path(module.file_path))) is not None
-            }))
-
+            return tuple(sorted({root for module in candidates if (root := DeclaredRoot.enclosing_repo_root(Path(module.file_path))) is not None}))
         repo_roots = inputs.context_roots(live_repo_roots)
         if not repo_roots:
             return ()
-        needles = tuple(
-            sorted(
-                {
-                    *cls._WALK_MARKERS,
-                    *(module.module_name.rpartition(".")[2] for module in candidates),
-                    *(Path(module.file_path).name for module in candidates),
-                }
-            )
-        )
+        needles = tuple(sorted({*cls._WALK_MARKERS, *(module.module_name.rpartition('.')[2] for module in candidates), *(Path(module.file_path).name for module in candidates)}))
         family_cache_dir = InstalledModule.current_family_cache_dir()
         repo_policy = PythonSourcePathPolicy(include_tests=True)
         extra: list[ModuleReferenceFacts] = []
@@ -2489,23 +2309,15 @@ class UnreachedModules:
                     continue
                 seen_paths.add(resolved)
                 source = inputs.read_text(path_obj)
-                if not any(needle in source for needle in needles):
+                if not any((needle in source for needle in needles)):
                     continue
                 identity = inputs.identity(path_obj, repo_root)
-                cache_context = CollectedFamilyCacheContext.from_source(
-                    path=path_obj,
-                    module_name=identity.import_name,
-                    source=source,
-                    family_cache_dir=family_cache_dir,
-                )
+                cache_context = CollectedFamilyCacheContext.from_source(path=path_obj, module_name=identity.import_name, source=source, family_cache_dir=family_cache_dir)
                 cached_items = cache_context.load_items(ModuleReferenceFamily)
                 if cached_items is not None:
                     extra.extend(cached_items)
                     continue
-                parsed = SourceModule.from_path_identity(
-                    identity, source, family_cache_dir=family_cache_dir,
-                ).parse()
-                collected = tuple(ModuleReferenceFamily.collect(parsed))
+                collected = tuple(ModuleReferenceFamily.collect(SourceModule.from_path_identity(identity, source, family_cache_dir=family_cache_dir).parse()))
                 cache_context.store_items(ModuleReferenceFamily, collected)
                 extra.extend(collected)
         return tuple(extra)
@@ -2733,9 +2545,7 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
             if function_index < 0:
                 continue
             fn_node = nodes[function_index]
-            if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if cls._root_name(receiver) in imported:
+            if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or cls._root_name(receiver) in imported:
                 continue
             enclosing_class = cls._enclosing_class_symbol(parsed_module, function_index)
             if enclosing_class and isinstance(receiver, ast.Name) and (receiver.id == cls._first_param_name(fn_node)):
@@ -2894,8 +2704,7 @@ class _PolicyExprCollector(ast.NodeVisitor):
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
         guards = self._active_guards
-        test_sources = self.collect(node.test, guards)
-        combined = guards | test_sources
+        combined = guards | self.collect(node.test, guards)
         self._sources.update(self.collect(node.body, combined))
         self._sources.update(self.collect(node.orelse, combined))
 

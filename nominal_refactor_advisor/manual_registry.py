@@ -194,21 +194,10 @@ class SourceClassKeyEntry:
     def require_relocatable_key(self, module: ast.Module) -> None:
         reference_names = _relocatable_key_reference_names(self.key_node)
         if reference_names is None:
-            raise ValueError(
-                f"Registry key for {self.class_name!r} is not a relocatable "
-                "declaration expression"
-            )
-        preceding_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            statement
-            for statement in module.body
-            if statement.lineno < self.class_node.lineno
-        )
-        unresolved_names = reference_names - preceding_names
+            raise ValueError(f'Registry key for {self.class_name!r} is not a relocatable declaration expression')
+        unresolved_names = reference_names - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement for statement in module.body if statement.lineno < self.class_node.lineno))
         if unresolved_names:
-            raise ValueError(
-                f"Registry key for {self.class_name!r} depends on names not bound "
-                f"before its declaration: {tuple(sorted(unresolved_names))!r}"
-            )
+            raise ValueError(f'Registry key for {self.class_name!r} depends on names not bound before its declaration: {tuple(sorted(unresolved_names))!r}')
 
 
 @dataclass(frozen=True)
@@ -331,37 +320,17 @@ class DirectManualRegistryComponent(RegistryEntries):
         )
 
     @classmethod
-    def from_module_anchor(
-        cls,
-        module: ast.Module,
-        anchor_class_name: str,
-    ) -> DirectManualRegistryComponent:
-        class_nodes = DirectModuleClassGraph(module).classes_by_name
-        entries = cls.direct_entries(module, class_nodes)
-        registry_names = frozenset(
-            entry.registry_name
-            for entry in entries
-            if entry.class_name == anchor_class_name
-        )
+    def from_module_anchor(cls, module: ast.Module, anchor_class_name: str) -> DirectManualRegistryComponent:
+        entries = cls.direct_entries(module, DirectModuleClassGraph(module).classes_by_name)
+        registry_names = frozenset((entry.registry_name for entry in entries if entry.class_name == anchor_class_name))
         if len(registry_names) != 1:
-            raise ValueError(
-                f"Registered class {anchor_class_name!r} must identify exactly one "
-                "direct registry component"
-            )
+            raise ValueError(f'Registered class {anchor_class_name!r} must identify exactly one direct registry component')
         registry_name = next(iter(registry_names))
-        component_entries = tuple(
-            entry for entry in entries if entry.registry_name == registry_name
-        )
+        component_entries = tuple((entry for entry in entries if entry.registry_name == registry_name))
         assignments = cls.registry_assignments(module, registry_name)
         if len(assignments) != 1:
-            raise ValueError(
-                f"Registry {registry_name!r} must have exactly one module assignment"
-            )
-        component = cls(
-            module=module,
-            registry_assignment=assignments[0],
-            entries=component_entries,
-        )
+            raise ValueError(f'Registry {registry_name!r} must have exactly one module assignment')
+        component = cls(module=module, registry_assignment=assignments[0], entries=component_entries)
         component.require_complete()
         return component
 

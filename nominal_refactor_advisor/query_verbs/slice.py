@@ -16,15 +16,13 @@ from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _F
 
 def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int, used: set[str]) -> str:
     """Derive a clean snake_case target filename from the primary root symbol."""
-
-    primary = symbols[0].lstrip("_") if symbols else ""
-    snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", primary)
-    snake = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", snake).lower()
-    snake = re.sub(r"[^a-z0-9_]+", "_", snake).strip("_")
-    base = snake or f"{stem}_scc{scc_id}"
-    candidate = f"{base}.py"
+    snake = re.sub('([a-z0-9])([A-Z])', '\\1_\\2', symbols[0].lstrip('_') if symbols else '')
+    snake = re.sub('([A-Z]+)([A-Z][a-z])', '\\1_\\2', snake).lower()
+    snake = re.sub('[^a-z0-9_]+', '_', snake).strip('_')
+    base = snake or f'{stem}_scc{scc_id}'
+    candidate = f'{base}.py'
     if candidate in used:
-        candidate = f"{base}_scc{scc_id}.py"
+        candidate = f'{base}_scc{scc_id}.py'
     used.add(candidate)
     return candidate
 
@@ -49,9 +47,8 @@ class ModuleDeclarationGraph:
         for sym in mod.symbols:
             if sym.registered_owner:
                 attached_handlers[sym.registered_owner].append(sym)
-            elif "." not in sym.local_qualname:
+            elif '.' not in sym.local_qualname:
                 sym_by_name[sym.local_qualname] = sym
-
         local_names = frozenset(sym_by_name)
         edges: dict[str, set[str]] = {name: set() for name in local_names}
         for name, sym in sym_by_name.items():
@@ -61,12 +58,8 @@ class ModuleDeclarationGraph:
             for dep in combined_refs:
                 if dep in local_names and dep != name:
                     edges[name].add(dep)
-
         sccs = _tarjan_sccs(list(local_names), edges)
-        scc_index: dict[str, int] = {}
-        for idx, scc in enumerate(sccs):
-            for name in scc:
-                scc_index[name] = idx
+        scc_index: dict[str, int] = {name: idx for idx, scc in enumerate(sccs) for name in scc}
         return cls(sym_by_name, dict(attached_handlers), edges, sccs, scc_index)
 
     @property
@@ -144,8 +137,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
         extract_example: str | None = None
         if scc_records:
             leaf_sccs = [item for item in scc_records if item.is_leaf]
-            sample_scc = max(leaf_sccs or scc_records, key=lambda item: item.lines)
-            sample_syms = sample_scc.symbols
+            sample_syms = max(leaf_sccs or scc_records, key=lambda item: item.lines).symbols
             if sample_syms:
                 roots_arg = ','.join(sample_syms[:4])
                 src_path = Path(index.module_source_path(mod.import_name))
@@ -166,10 +158,8 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
                         if tgt_idx != idx_other:
                             in_dep_counts[tgt_idx] += 1
             leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
-            candidates = leaf_sccs or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)]
-            extractable_sccs = sorted(candidates, key=lambda rec: (-rec.lines, rec.scc_id))
+            extractable_sccs = sorted(leaf_sccs or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)], key=lambda rec: (-rec.lines, rec.scc_id))
             used_names: set[str] = {src_path.name}
-            steps = [['extract', str(src_path), str((dest_dir / _semantic_extract_filename(rec.symbols, src_path.stem, rec.scc_id, used_names)).resolve()), '--roots', ','.join(rec.symbols)] for rec in extractable_sccs]
-            plan_payload: dict[str, object] = {'steps': steps}
+            plan_payload: dict[str, object] = {'steps': [['extract', str(src_path), str((dest_dir / _semantic_extract_filename(rec.symbols, src_path.stem, rec.scc_id, used_names)).resolve()), '--roots', ','.join(rec.symbols)] for rec in extractable_sccs]}
             return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
         return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'declaration_count': len(sym_by_name), 'scc_count': len(sccs), 'sccs': scc_payloads, 'extract_example_command': extract_example})

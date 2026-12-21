@@ -293,13 +293,11 @@ class ModuleSymbolTable:
     @classmethod
     def ordered_declared_names_of(cls, module: ast.Module) -> tuple[str, ...]:
         """The names `module` declares itself, in source order; an import binds a name another owns
-        and `@owner.register def _(...)` singledispatch handlers belong to `owner`."""
+            and `@owner.register def _(...)` singledispatch handlers belong to `owner`."""
         top_level_functions = _top_level_function_names(module)
         names: dict[str, None] = {}
         for statement in module.body:
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                continue
-            if _is_owned_singledispatch_handler(statement, top_level_functions):
+            if isinstance(statement, (ast.Import, ast.ImportFrom)) or _is_owned_singledispatch_handler(statement, top_level_functions):
                 continue
             for name in cls.bound_names_for_statement(statement):
                 names.setdefault(name)
@@ -640,8 +638,7 @@ class ModuleSymbolTable:
             return frozenset()
         retained_statements = [statement for stmt_idx, statement in enumerate(self.module.body) if stmt_idx not in excluded_indices]
         lexical_names = ModuleLexicalDependencyProjection.from_module(self.module).referenced_names_excluding_statements(excluded_indices, candidates)
-        retained_module = ast.Module(body=retained_statements, type_ignores=[])
-        public_export = ModulePublicExportSourceAuthority.from_module(retained_module)
+        public_export = ModulePublicExportSourceAuthority.from_module(ast.Module(body=retained_statements, type_ignores=[]))
         return lexical_names | frozenset((name for name in candidates if public_export is not None and public_export.name_references(name)))
 
     def referenced_names_excluding(
@@ -942,52 +939,10 @@ AnnotatedSourceTopLevelDeclaration = declare_record('AnnotatedSourceTopLevelDecl
 WrappedSourceTopLevelDeclaration = declare_record('WrappedSourceTopLevelDeclaration', [('declaration', 'SourceTopLevelDeclaration')], _bases=(SourceTopLevelDeclaration,), namespace={'from_supported_statement': classmethod(lambda cls, source_path, statement: None), 'name': AliasProperty[str]('declaration.name'), 'bound_names': AliasProperty[tuple[str, ...]]('declaration.bound_names'), 'name_span': lambda self, source: self.declaration.name_span(source), 'assigned_binding_names': AliasProperty[frozenset[str]]('declaration.assigned_binding_names'), 'destination_boundary': AliasProperty[SourceInsertionBoundary]('declaration.destination_boundary')})
 
 
-@dataclass(frozen=True)
-class DocumentedAssignedSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
-    """An assignment and the attribute docstring under it, which moves with it."""
-
-    docstring: ast.Expr
-
-    @cached_property
-    def source_span(self) -> SourceNodeSpan:
-        return ExtendedNodeSpan(
-            self.node,
-            decorator_policy=Include,
-            through=self.docstring,
-        )
-
-    @property
-    def statements(self) -> tuple[ast.stmt, ...]:
-        return (*self.declaration.statements, self.docstring)
+DocumentedAssignedSourceTopLevelDeclaration = declare_record('DocumentedAssignedSourceTopLevelDeclaration', [('docstring', 'ast.Expr')], _bases=(WrappedSourceTopLevelDeclaration,), namespace={'source_span': cached_property(lambda self: ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.docstring)), 'statements': property(lambda self: (*self.declaration.statements, self.docstring))})
 
 
-@dataclass(frozen=True)
-class CompanionStatementsSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
-    """A top-level declaration together with non-binding companion statements that move with it."""
-
-    companions: tuple[ast.stmt, ...]
-    statement_runs: tuple[tuple[ast.stmt, ...], ...]
-
-    @cached_property
-    def source_span(self) -> SourceNodeSpan:
-        return ExtendedNodeSpan(
-            self.node,
-            decorator_policy=Include,
-            through=self.companions[-1],
-        )
-
-    @cached_property
-    def source_spans(self) -> tuple[SourceNodeSpan, ...]:
-        return tuple(
-            SourceNodeSpan(run[0], decorator_policy=Include)
-            if len(run) == 1
-            else ExtendedNodeSpan(run[0], decorator_policy=Include, through=run[-1])
-            for run in self.statement_runs
-        )
-
-    @property
-    def statements(self) -> tuple[ast.stmt, ...]:
-        return (*self.declaration.statements, *self.companions)
+CompanionStatementsSourceTopLevelDeclaration = declare_record('CompanionStatementsSourceTopLevelDeclaration', [('companions', 'tuple[ast.stmt, ...]'), ('statement_runs', 'tuple[tuple[ast.stmt, ...], ...]')], _bases=(WrappedSourceTopLevelDeclaration,), namespace={'source_span': cached_property(lambda self: ExtendedNodeSpan(self.node, decorator_policy=Include, through=self.companions[-1])), 'source_spans': cached_property(lambda self: tuple((SourceNodeSpan(run[0], decorator_policy=Include) if len(run) == 1 else ExtendedNodeSpan(run[0], decorator_policy=Include, through=run[-1]) for run in self.statement_runs))), 'statements': property(lambda self: (*self.declaration.statements, *self.companions))})
 
 
 SingledispatchSourceTopLevelDeclaration = declare_record('SingledispatchSourceTopLevelDeclaration', _bases=(CompanionStatementsSourceTopLevelDeclaration,), namespace={'handlers': AliasProperty[tuple[ast.stmt, ...]]('companions')})
@@ -1135,13 +1090,6 @@ def stays_in_shell(statement: ast.stmt, *, first: bool) -> bool:
     return True if isinstance(statement, (ast.Import, ast.ImportFrom)) or is_script_guard(statement) or (first and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)) or (isinstance(statement, ast.Assign) and all((isinstance(target, ast.Name) and target.id == '__all__' for target in statement.targets))) or ModuleOptionalImportBlock.is_optional_import_statement(statement) else isinstance(statement, ast.If) and (not statement.orelse) and all((isinstance(inner, ast.Import | ast.ImportFrom) for inner in statement.body))
 
 
-def _carried_statement(statement: ast.stmt) -> bool:
-    """What a whole module's move carries with the declaration before it: an `assert`
-    or a bare call (`register(Name)`). A script guard, an import or a binding stays."""
-
-    return isinstance(statement, ast.Assert) or (
-        isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
-    )
 
 
 @dataclass(frozen=True)
@@ -1201,18 +1149,12 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
         handlers_by_owner = self._singledispatch_handlers_by_owner
         companions_by_owner = self._post_def_companions_by_owner
         carried_companion_ids = self._claimed_companion_ids
-        type_checking_guard_ids = {
-            id(guard)
-            for guard in TypeCheckingGuardProjection.from_module(self.module).guards
-        }
+        type_checking_guard_ids = {id(guard) for guard in TypeCheckingGuardProjection.from_module(self.module).guards}
         result: list[SourceTopLevelDeclaration] = []
         for statement, following in zip(body, (*body[1:], ast.Pass())):
             if id(statement) in carried_companion_ids or id(statement) in type_checking_guard_ids:
                 continue
-            declaration = SourceTopLevelDeclaration.from_statement(
-                self.source_path,
-                statement,
-            )
+            declaration = SourceTopLevelDeclaration.from_statement(self.source_path, statement)
             if declaration is None:
                 continue
             declaration = declaration.documented_by(following)
@@ -1220,22 +1162,8 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
             post_def = companions_by_owner.get(declaration.name, ())
             if handlers or post_def:
                 all_companions = (*handlers, *post_def)
-                runs = _contiguous_statement_runs(
-                    body,
-                    (*declaration.statements, *all_companions),
-                )
-                wrapper_cls: type[CompanionStatementsSourceTopLevelDeclaration] = (
-                    SingledispatchSourceTopLevelDeclaration
-                    if handlers
-                    else CompanionStatementsSourceTopLevelDeclaration
-                )
-                declaration = wrapper_cls(
-                    source_path=self.source_path,
-                    node=declaration.node,
-                    declaration=declaration,
-                    companions=all_companions,
-                    statement_runs=runs,
-                )
+                runs = _contiguous_statement_runs(body, (*declaration.statements, *all_companions))
+                declaration = (SingledispatchSourceTopLevelDeclaration if handlers else CompanionStatementsSourceTopLevelDeclaration)(source_path=self.source_path, node=declaration.node, declaration=declaration, companions=all_companions, statement_runs=runs)
             result.append(declaration)
         return tuple(result)
 
@@ -1290,19 +1218,15 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
                     grouped[owner].append(unambiguous)
         return {owner: tuple(handlers) for owner, handlers in grouped.items()}
 
-    def stop_boundary_names(
-        self,
-        stop_at_source_symbols: Iterable[str],
-    ) -> frozenset[str]:
+    def stop_boundary_names(self, stop_at_source_symbols: Iterable[str]) -> frozenset[str]:
         """Expand stopped source symbols to their cycle-convex closure in the
-        intra-module declaration graph.
+            intra-module declaration graph.
 
-        Any declaration both reachable from and reaching stopped symbols cannot
-        move to the destination without forcing source and destination to import
-        each other; for one stopped symbol this is identically its declaration
-        SCC.
-        """
-
+            Any declaration both reachable from and reaching stopped symbols cannot
+            move to the destination without forcing source and destination to import
+            each other; for one stopped symbol this is identically its declaration
+            SCC.
+            """
         initial = frozenset(stop_at_source_symbols)
         if not initial:
             return initial
@@ -1310,11 +1234,7 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
         bound_to_canonical: dict[str, str] = {}
         for candidate in self.declarations:
             unambiguous = self.declaration_if_unambiguous(candidate.name)
-            if unambiguous is None:
-                continue
-            if ModuleLoggerDeclaration.is_logger_declaration_statements(
-                unambiguous.statements
-            ):
+            if unambiguous is None or ModuleLoggerDeclaration.is_logger_declaration_statements(unambiguous.statements):
                 continue
             canonical = unambiguous.name
             if canonical in decl_by_canonical:
@@ -1322,18 +1242,14 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
             decl_by_canonical[canonical] = unambiguous
             for bound_name in unambiguous.bound_names:
                 bound_to_canonical[bound_name] = canonical
-        seed_nodes = frozenset(
-            bound_to_canonical[name] for name in initial if name in bound_to_canonical
-        )
+        seed_nodes = frozenset((bound_to_canonical[name] for name in initial if name in bound_to_canonical))
         if not seed_nodes:
             return initial
         fwd_edges: dict[str, set[str]] = {name: set() for name in decl_by_canonical}
         rev_edges: dict[str, set[str]] = {name: set() for name in decl_by_canonical}
         named_handlers = self.named_singledispatch_handlers_by_owner
         for canonical, declaration in decl_by_canonical.items():
-            for dep_name in DeclarationDependencyProjection.from_declarations(
-                declaration.statements
-            ).names:
+            for dep_name in DeclarationDependencyProjection.from_declarations(declaration.statements).names:
                 target = bound_to_canonical.get(dep_name)
                 if target is not None and target != canonical:
                     fwd_edges[canonical].add(target)
@@ -1344,23 +1260,16 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
                     fwd_edges[canonical].add(target)
                     rev_edges[target].add(canonical)
 
-        def _reachable(
-            seeds: frozenset[str],
-            adjacency: Mapping[str, set[str]],
-        ) -> frozenset[str]:
+        def _reachable(seeds: frozenset[str], adjacency: Mapping[str, set[str]]) -> frozenset[str]:
             visited = set(seeds)
             queue = deque(seeds)
             while queue:
-                current = queue.popleft()
-                for neighbor in adjacency[current]:
+                for neighbor in adjacency[queue.popleft()]:
                     if neighbor not in visited:
                         visited.add(neighbor)
                         queue.append(neighbor)
             return frozenset(visited)
-
-        closed_nodes = _reachable(seed_nodes, fwd_edges) & _reachable(
-            seed_nodes, rev_edges
-        )
+        closed_nodes = _reachable(seed_nodes, fwd_edges) & _reachable(seed_nodes, rev_edges)
         expanded = set(initial)
         for node in closed_nodes:
             expanded.update(decl_by_canonical[node].bound_names)
@@ -1401,7 +1310,7 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
         claimed = self._claimed_companion_ids
         last = declaration.statements[-1]
         after = next((index for index, statement in enumerate(body) if statement is last)) + 1
-        carried = tuple(takewhile(lambda stmt: _carried_statement(stmt) and id(stmt) not in claimed, body[after:]))
+        carried = tuple(takewhile(lambda stmt: (isinstance(stmt, ast.Assert) or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call))) and id(stmt) not in claimed, body[after:]))
         return declaration if not carried else CarryingSourceTopLevelDeclaration(source_path=self.source_path, node=declaration.node, declaration=declaration, carried=carried)
 
     def required_declarations(
@@ -1519,8 +1428,7 @@ class ModuleOptionalImportBlock:
 
     @classmethod
     def _matching_try_and_names(cls, statement: ast.stmt) -> tuple[ast.Try, tuple[str, ...]] | None:
-        _matcher_try_stmt = _optional_import_try_visitor_fn(statement)
-        try_stmt = _matcher_try_stmt
+        try_stmt = _optional_import_try_visitor_fn(statement)
         if try_stmt is None or not try_stmt.handlers or try_stmt.finalbody:
             return None
         body_checks = tuple((_inspect_optional_import_branch_stmt(inner) for inner in try_stmt.body))
@@ -1529,41 +1437,26 @@ class ModuleOptionalImportBlock:
         other_statements = (*(inner for handler in try_stmt.handlers for inner in handler.body), *try_stmt.orelse)
         if not all((_inspect_optional_import_branch_stmt(inner)[0] for inner in other_statements)):
             return None
-        branch_statements = (*try_stmt.body, *other_statements)
-        bound_names = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(branch_statements)))
-        if not bound_names:
-            return None
-        dependency_names = DeclarationDependencyProjection.from_declarations((try_stmt,)).names
-        return None if dependency_names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT else (try_stmt, bound_names)
+        bound_names = tuple(dict.fromkeys(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((*try_stmt.body, *other_statements))))
+        return None if not bound_names else None if DeclarationDependencyProjection.from_declarations((try_stmt,)).names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT else (try_stmt, bound_names)
 
     @classmethod
     def is_optional_import_statement(cls, statement: ast.stmt) -> bool:
         return cls._matching_try_and_names(statement) is not None
 
     @classmethod
-    def from_statement(
-        cls,
-        source: str,
-        statement: ast.stmt,
-    ) -> ModuleOptionalImportBlock | None:
+    def from_statement(cls, source: str, statement: ast.stmt) -> ModuleOptionalImportBlock | None:
         matched = cls._matching_try_and_names(statement)
         if matched is None:
             return None
         try_stmt, bound_names = matched
         node_span = SourceNodeSpan(try_stmt)
         if source:
-            geometry = SourceTextGeometry(source=source)
-            start_offset, end_offset = geometry.node_span_offsets(node_span)
-            block_source = source[start_offset:end_offset].strip("\n")
+            start_offset, end_offset = SourceTextGeometry(source=source).node_span_offsets(node_span)
+            block_source = source[start_offset:end_offset].strip('\n')
         else:
             block_source = ast.unparse(try_stmt)
-        return cls(
-            statement=try_stmt,
-            bound_names=bound_names,
-            source_text=block_source,
-            start_line=node_span.start_line,
-            end_line=node_span.end_line,
-        )
+        return cls(statement=try_stmt, bound_names=bound_names, source_text=block_source, start_line=node_span.start_line, end_line=node_span.end_line)
 
 
 _OPTIONAL_IMPORT_HELPER_NAMES: frozenset[str] = frozenset(
@@ -1627,12 +1520,10 @@ class _OptionalImportCallProbe(ShallowAstNodeProbe):
             is_module_attr = True
         else:
             return
-        if not all(self._is_constant_expr(arg) for arg in node.args):
+        if not all((self._is_constant_expr(arg) for arg in node.args)):
             return
         keywords = CallKeywords.of(node.keywords)
-        if keywords.splats:
-            return
-        if not all(self._is_constant_expr(entry.value) for entry in keywords.named):
+        if keywords.splats or not all((self._is_constant_expr(entry.value) for entry in keywords.named)):
             return
         self.helper_name = helper_name
         self.is_module_attr = is_module_attr
@@ -1827,104 +1718,42 @@ class SourceTopLevelSymbolMoveSelection:
     @classmethod
     def exact(cls, source_path: str, module: ast.Module, symbol_qualnames: Iterable[str]) -> SourceTopLevelSymbolMoveSelection:
         declaration_index = SourceTopLevelDeclarationIndex(source_path=source_path, module=module)
-        names = tuple(symbol_qualnames)
-        declarations = declaration_index.required_declarations(names)
+        declarations = declaration_index.required_declarations(tuple(symbol_qualnames))
         selected_names = frozenset((bound_name for declaration in declarations for bound_name in declaration.bound_names))
         return WholeModuleSymbolMoveSelection.of(declaration_index, declarations) if ModuleSymbolTable.declared_names_of(module) <= selected_names else cls(source_path=source_path, requested_declarations=declarations, declarations=declarations)
 
     @classmethod
-    def dependency_closure(
-        cls,
-        source_path: str,
-        module: ast.Module,
-        root_symbol_qualnames: Iterable[str],
-        *,
-        stop_at_source_symbols: Iterable[str] = (),
-    ) -> SourceTopLevelSymbolMoveSelection:
+    def dependency_closure(cls, source_path: str, module: ast.Module, root_symbol_qualnames: Iterable[str], *, stop_at_source_symbols: Iterable[str]=()) -> SourceTopLevelSymbolMoveSelection:
         """Derive movable transitive source dependencies from semantic roots,
-        stopping before any source symbol named in `stop_at_source_symbols`."""
-
-        declaration_index = SourceTopLevelDeclarationIndex(
-            source_path=source_path,
-            module=module,
-        )
-        root_selection = cls.exact(
-            source_path,
-            module,
-            root_symbol_qualnames,
-        )
+            stopping before any source symbol named in `stop_at_source_symbols`."""
+        declaration_index = SourceTopLevelDeclarationIndex(source_path=source_path, module=module)
+        root_selection = cls.exact(source_path, module, root_symbol_qualnames)
         initial_stopped = frozenset(stop_at_source_symbols)
-        selected_by_name = {
-            bound_name: declaration
-            for declaration in root_selection.declarations
-            for bound_name in declaration.bound_names
-        }
+        selected_by_name = {bound_name: declaration for declaration in root_selection.declarations for bound_name in declaration.bound_names}
         overlapping_stops = tuple(sorted(initial_stopped & frozenset(selected_by_name)))
         if overlapping_stops:
-            raise ValueError(
-                "stop_at_source_symbols cannot overlap root_symbol_qualnames: "
-                f"{overlapping_stops!r}"
-            )
-        stopped = (
-            declaration_index.stop_boundary_names(initial_stopped)
-            if initial_stopped
-            else initial_stopped
-        )
-        cycle_overlapping_stops = tuple(
-            sorted((stopped - initial_stopped) & frozenset(selected_by_name))
-        )
+            raise ValueError(f'stop_at_source_symbols cannot overlap root_symbol_qualnames: {overlapping_stops!r}')
+        stopped = declaration_index.stop_boundary_names(initial_stopped) if initial_stopped else initial_stopped
+        cycle_overlapping_stops = tuple(sorted(stopped - initial_stopped & frozenset(selected_by_name)))
         if cycle_overlapping_stops:
-            raise ValueError(
-                f"stop_at_source_symbols {tuple(sorted(initial_stopped))!r} cannot be "
-                f"kept in source while moving root_symbol_qualnames "
-                f"{cycle_overlapping_stops!r}: they share a declaration cycle or "
-                "dependency path that would create a source<->destination import cycle"
-            )
-        named_register_handlers_by_owner = (
-            declaration_index.named_singledispatch_handlers_by_owner
-        )
+            raise ValueError(f'stop_at_source_symbols {tuple(sorted(initial_stopped))!r} cannot be kept in source while moving root_symbol_qualnames {cycle_overlapping_stops!r}: they share a declaration cycle or dependency path that would create a source<->destination import cycle')
+        named_register_handlers_by_owner = declaration_index.named_singledispatch_handlers_by_owner
         pending_declarations = deque(root_selection.declarations)
         while pending_declarations:
             declaration = pending_declarations.popleft()
-            source_dependencies = tuple(
-                name
-                for name in sorted(
-                    DeclarationDependencyProjection.from_declarations(
-                        declaration.statements
-                    ).names
-                )
-                if name not in selected_by_name and name not in stopped
-            )
-            for name in source_dependencies:
+            for name in tuple((name for name in sorted(DeclarationDependencyProjection.from_declarations(declaration.statements).names) if name not in selected_by_name and name not in stopped)):
                 dependency = declaration_index.declaration_if_unambiguous(name)
-                if dependency is None:
-                    continue
-                if stopped & frozenset(dependency.bound_names):
-                    continue
-                if ModuleLoggerDeclaration.is_logger_declaration_statements(
-                    dependency.statements
-                ):
+                if dependency is None or stopped & frozenset(dependency.bound_names) or ModuleLoggerDeclaration.is_logger_declaration_statements(dependency.statements):
                     continue
                 for bound_name in dependency.bound_names:
                     selected_by_name[bound_name] = dependency
                 pending_declarations.append(dependency)
             for handler in named_register_handlers_by_owner.get(declaration.name, ()):
-                if handler.name not in selected_by_name and not (
-                    stopped & frozenset(handler.bound_names)
-                ):
+                if handler.name not in selected_by_name and (not stopped & frozenset(handler.bound_names)):
                     for bound_name in handler.bound_names:
                         selected_by_name[bound_name] = handler
                     pending_declarations.append(handler)
-        return cls(
-            source_path=source_path,
-            requested_declarations=root_selection.declarations,
-            declarations=tuple(
-                sorted(
-                    dict.fromkeys(selected_by_name.values()),
-                    key=lambda declaration: declaration.node.lineno,
-                )
-            ),
-        )
+        return cls(source_path=source_path, requested_declarations=root_selection.declarations, declarations=tuple(sorted(dict.fromkeys(selected_by_name.values()), key=lambda declaration: declaration.node.lineno)))
 
 
 @dataclass(frozen=True)

@@ -147,9 +147,8 @@ class ChainProfile:
 
     @classmethod
     def of(cls, chain: ast.BoolOp) -> ChainProfile:
-        counts = collections.Counter(TermKind.of(term) for term in chain.values)
-        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].declared_position()))
-        return cls(tuple((kind.family_name, count) for kind, count in ordered))
+        ordered = sorted(collections.Counter((TermKind.of(term) for term in chain.values)).items(), key=lambda item: (-item[1], item[0].declared_position()))
+        return cls(tuple(((kind.family_name, count) for kind, count in ordered)))
 
     @property
     def dominant(self) -> type[TermKind]:
@@ -653,9 +652,7 @@ class LiteralRoster(Finding, Listed):
 
     @classmethod
     def detect(cls, package: Package) -> Iterator[Self]:
-        written = collections.Counter(values for facts in package.functions.values()
-                                      for fact in facts for values in fact.literal_sets)
-        for values, copies in written.items():
+        for values, copies in collections.Counter((values for facts in package.functions.values() for fact in facts for values in fact.literal_sets)).items():
             if copies >= 2:
                 yield cls(values, copies)
 

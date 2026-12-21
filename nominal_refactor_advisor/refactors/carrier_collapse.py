@@ -351,8 +351,7 @@ class _ClosedCarrierCollapseSourceRewrite:
         start_offset, end_offset = geometry.byte_span_offsets(source_span)
         if geometry.span_contains_comment(SourceTextSpan(start_offset, end_offset)):
             raise ValueError(f'Component call at {resolved_call.context.file_path}:{resolved_call.call.line} contains comments')
-        node = self._call_node(resolved_call.context.file_path, source_span)
-        rewritten = copy.deepcopy(node)
+        rewritten = copy.deepcopy(self._call_node(resolved_call.context.file_path, source_span))
         mapped_names = frozenset((parameter_name for _field_name, parameter_name in edge.field_mapping))
         positional_parameter_names = tuple((parameter.name for parameter in resolved_call.call_signature.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
         rewritten.args = [argument for index, argument in enumerate(rewritten.args) if index >= len(positional_parameter_names) or positional_parameter_names[index] not in mapped_names]

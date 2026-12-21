@@ -49,8 +49,6 @@ def _is_top_level_public_non_enum(indexed: CompactIndexedClass) -> bool:
     )
 
 
-def _is_standalone_capability_root(indexed: CompactIndexedClass) -> bool:
-    return False if indexed.is_abstract or indexed.abstract_method_names or indexed.is_registration_authority or indexed.resolved_base_symbols else bool(indexed.body_declarations)
 
 
 class _PrefixMentionVisitor(ast.NodeVisitor):
@@ -96,49 +94,35 @@ class _TopLevelClassLookup(ast.NodeVisitor):
         return None
 
 
-def _docstring_statement(stmt: ast.stmt) -> bool:
-    return (
-        type(stmt) is ast.Expr
-        and type(stmt.value) is ast.Constant
-        and isinstance(stmt.value.value, str)
-    )
 
 
-def _body_mentions_prefix_ast(
-    indexed: CompactIndexedClass,
-    prefix_lower: str,
-    parsed_module: ast.Module | None,
-) -> bool:
+def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, parsed_module: ast.Module | None) -> bool:
     """Check whether a class's declared members or non-docstring AST reference `prefix_lower`."""
-
     for decl in indexed.body_declarations:
         if prefix_lower in decl.name.lower():
             return True
         for bound_name, bound_target in decl.bindings:
             if bound_name == indexed.simple_name:
                 continue
-            target_leaf = bound_target.rpartition(".")[2].lower()
+            target_leaf = bound_target.rpartition('.')[2].lower()
             if prefix_lower in bound_name.lower() or prefix_lower in target_leaf:
                 return True
     for member in indexed.direct_member_declarations:
-        expression = member.expression or ""
+        expression = member.expression or ''
         if prefix_lower in member.name.lower() or prefix_lower in expression.lower():
             return True
     module_ast = parsed_module
     if module_ast is None:
         try:
-            source = Path(indexed.file_path).read_text(encoding="utf-8")
-            module_ast = ast.parse(source, filename=indexed.file_path)
+            module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
         except (OSError, SyntaxError):
             return True
-    class_node = _TopLevelClassLookup(indexed.simple_name, indexed.line).find_in(
-        module_ast
-    )
+    class_node = _TopLevelClassLookup(indexed.simple_name, indexed.line).find_in(module_ast)
     if class_node is None:
         return True
     visitor = _PrefixMentionVisitor(indexed.simple_name, prefix_lower)
     for stmt in class_node.body:
-        if _docstring_statement(stmt):
+        if type(stmt) is ast.Expr and type(stmt.value) is ast.Constant and isinstance(stmt.value.value, str):
             continue
         visitor.visit(stmt)
         if visitor.found:
@@ -280,8 +264,7 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
         )
 
     def synthesize_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer) -> FindingRecipeEvaluation:
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
+        index = context.execution_snapshot().overlap_class_index
         lead = self.members[0]
         composers = tuple((source_rewrite_target(member) for member in self.members))
         existing_core = index.classes_by_symbol.get(f'{lead.module_name}.{self.core_name}')
@@ -349,7 +332,7 @@ def _prefix_structural_maps(class_index: CompactClassFamilyIndex) -> _PrefixStru
 def _standalone_candidate_for(symbol: str, class_index: CompactClassFamilyIndex, structural: _PrefixStructuralIndex, parsed_modules_by_path: dict[str, ast.Module] | None=None) -> PrefixedStandaloneCapabilityCandidate | None:
     classes = class_index.classes_by_symbol
     indexed = classes.get(symbol)
-    if indexed is None or not _is_top_level_public_non_enum(indexed) or (not _is_standalone_capability_root(indexed)):
+    if indexed is None or not _is_top_level_public_non_enum(indexed) or (not (False if indexed.is_abstract or indexed.abstract_method_names or indexed.is_registration_authority or indexed.resolved_base_symbols else bool(indexed.body_declarations))):
         return None
     direct_subclasses = tuple((sub for sub in class_index.children_by_symbol.get(symbol, ()) if sub in classes and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[sub].file_path, indexed.file_path))))
     all_descendants = tuple((desc for desc in class_index.descendant_symbols(symbol) if desc in classes and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[desc].file_path, indexed.file_path))))
@@ -362,17 +345,7 @@ def _standalone_candidate_for(symbol: str, class_index: CompactClassFamilyIndex,
         prefix = ''.join(tokens[:split_idx])
         core_tokens = tokens[split_idx:]
         core_name = ''.join(core_tokens)
-        if len(core_name) < _MIN_CORE_LENGTH or not core_name[0].isupper():
-            continue
-        if len(core_tokens) == 1 and structural.last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT:
-            continue
-        if len(tokens) > split_idx + 1 and structural.compound_prefix_counts.get(''.join(tokens[:split_idx + 1]), 0) >= 2:
-            continue
-        if f'{indexed.module_name}.{core_name}' in classes:
-            continue
-        if {other for other in structural.module_core_suffixes.get((indexed.module_name, core_tokens), set()) if other != symbol and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}:
-            continue
-        if len({other for other in structural.repo_core_suffixes.get(core_tokens, set()) if other != symbol and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}) >= 2:
+        if len(core_name) < _MIN_CORE_LENGTH or not core_name[0].isupper() or (len(core_tokens) == 1 and structural.last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT) or (len(tokens) > split_idx + 1 and structural.compound_prefix_counts.get(''.join(tokens[:split_idx + 1]), 0) >= 2) or (f'{indexed.module_name}.{core_name}' in classes) or {other for other in structural.module_core_suffixes.get((indexed.module_name, core_tokens), set()) if other != symbol and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))} or (len({other for other in structural.repo_core_suffixes.get(core_tokens, set()) if other != symbol and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}) >= 2):
             continue
         witnesses = {other for other in structural.prefix_family_witnesses.get(prefix, set()) if other != symbol and other not in all_descendants and (not PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[other].file_path, indexed.file_path))}
         if not witnesses:
@@ -392,130 +365,64 @@ def _standalone_candidate_for(symbol: str, class_index: CompactClassFamilyIndex,
     return None
 
 
-def _repeated_suffixed_sibling_candidates(
-    class_index: CompactClassFamilyIndex,
-    last_token_counts: Counter[str],
-    target_symbols: frozenset[str] | None = None,
-) -> tuple[RepeatedSuffixedSiblingCandidate, ...]:
+def _repeated_suffixed_sibling_candidates(class_index: CompactClassFamilyIndex, last_token_counts: Counter[str], target_symbols: frozenset[str] | None=None) -> tuple[RepeatedSuffixedSiblingCandidate, ...]:
     classes = class_index.classes_by_symbol
     target_core_names: set[str] | None = None
     if target_symbols is not None:
         target_core_names = set()
         for symbol in target_symbols:
             indexed = classes.get(symbol)
-            if indexed is None or not _is_top_level_public_non_enum(indexed):
-                continue
-            if len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS:
+            if indexed is None or not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS:
                 continue
             tokens = split_camel_tokens(indexed.simple_name)
             if len(tokens) < 2:
                 continue
             for split_idx in range(1, len(tokens)):
                 core_tokens = tokens[split_idx:]
-                core_name = "".join(core_tokens)
-                if len(core_name) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper():
-                    continue
-                if (
-                    len(core_tokens) == 1
-                    and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT
-                ):
+                core_name = ''.join(core_tokens)
+                if len(core_name) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper() or (len(core_tokens) == 1 and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT):
                     continue
                 target_core_names.add(core_name)
         if not target_core_names:
             return ()
-
     suffix_groups: dict[str, list[str]] = defaultdict(list)
     for symbol, indexed in sorted(classes.items()):
-        if not _is_top_level_public_non_enum(indexed):
-            continue
-        if len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS:
+        if not _is_top_level_public_non_enum(indexed) or len(indexed.body_declarations) < _MIN_SIBLING_SHARED_MEMBERS:
             continue
         tokens = split_camel_tokens(indexed.simple_name)
         if len(tokens) < 2:
             continue
         for split_idx in range(1, len(tokens)):
             core_tokens = tokens[split_idx:]
-            core_name = "".join(core_tokens)
-            if target_core_names is not None and core_name not in target_core_names:
-                continue
-            if len(core_name) < _MIN_SIBLING_CORE_LENGTH or not core_name[0].isupper():
-                continue
-            if (
-                len(core_tokens) == 1
-                and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT
-            ):
+            core_name = ''.join(core_tokens)
+            if target_core_names is not None and core_name not in target_core_names or len(core_name) < _MIN_SIBLING_CORE_LENGTH or (not core_name[0].isupper()) or (len(core_tokens) == 1 and last_token_counts.get(core_name, 0) >= _MIN_GENERIC_SUFFIX_COUNT):
                 continue
             suffix_groups[core_name].append(symbol)
-
     emitted_pairs: set[tuple[str, str]] = set()
     candidates: list[RepeatedSuffixedSiblingCandidate] = []
-    for core_name, symbols in sorted(
-        suffix_groups.items(), key=lambda item: (-len(item[0]), item[0])
-    ):
-        if len(symbols) < 2 or len(symbols) > _MAX_SUFFIX_BUCKET_SIZE:
-            continue
-        if target_symbols is not None and not any(
-            sym in target_symbols for sym in symbols
-        ):
+    for core_name, symbols in sorted(suffix_groups.items(), key=lambda item: (-len(item[0]), item[0])):
+        if len(symbols) < 2 or len(symbols) > _MAX_SUFFIX_BUCKET_SIZE or (target_symbols is not None and (not any((sym in target_symbols for sym in symbols)))):
             continue
         for left_idx in range(len(symbols)):
             left_sym = symbols[left_idx]
             left_cls = classes[left_sym]
-            left_decls = {
-                (decl.name, decl.kind, decl.digest)
-                for decl in left_cls.body_declarations
-            }
+            left_decls = {(decl.name, decl.kind, decl.digest) for decl in left_cls.body_declarations}
             for right_idx in range(left_idx + 1, len(symbols)):
                 right_sym = symbols[right_idx]
-                if target_symbols is not None and not target_symbols.intersection(
-                    (left_sym, right_sym)
-                ):
+                if target_symbols is not None and (not target_symbols.intersection((left_sym, right_sym))):
                     continue
-                pair = (
-                    (left_sym, right_sym)
-                    if left_sym < right_sym
-                    else (right_sym, left_sym)
-                )
-                if pair in emitted_pairs:
-                    continue
-                if left_sym in class_index.ancestor_symbols(
-                    right_sym
-                ) or right_sym in class_index.ancestor_symbols(left_sym):
+                pair = (left_sym, right_sym) if left_sym < right_sym else (right_sym, left_sym)
+                if pair in emitted_pairs or left_sym in class_index.ancestor_symbols(right_sym) or right_sym in class_index.ancestor_symbols(left_sym):
                     continue
                 right_cls = classes[right_sym]
-                if left_cls.simple_name == right_cls.simple_name:
+                if left_cls.simple_name == right_cls.simple_name or PythonSourcePathPolicy.crosses_test_to_production_boundary(left_cls.file_path, right_cls.file_path) or PythonSourcePathPolicy.crosses_test_to_production_boundary(right_cls.file_path, left_cls.file_path):
                     continue
-                if PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                    left_cls.file_path, right_cls.file_path
-                ) or PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                    right_cls.file_path, left_cls.file_path
-                ):
-                    continue
-                right_decls = {
-                    (decl.name, decl.kind, decl.digest)
-                    for decl in right_cls.body_declarations
-                }
+                right_decls = {(decl.name, decl.kind, decl.digest) for decl in right_cls.body_declarations}
                 shared = left_decls & right_decls
-                if (
-                    len(shared) < _MIN_SIBLING_SHARED_MEMBERS
-                    or len(shared) / max(len(left_decls), len(right_decls))
-                    < _MIN_SIBLING_OVERLAP_RATIO
-                ):
+                if len(shared) < _MIN_SIBLING_SHARED_MEMBERS or len(shared) / max(len(left_decls), len(right_decls)) < _MIN_SIBLING_OVERLAP_RATIO:
                     continue
                 emitted_pairs.add(pair)
-                members = tuple(
-                    sorted(
-                        (left_cls, right_cls),
-                        key=lambda cls: (cls.file_path, cls.line, cls.qualname),
-                    )
-                )
-                candidates.append(
-                    RepeatedSuffixedSiblingCandidate(
-                        members=members,
-                        core_name=core_name,
-                        shared_member_names=tuple(sorted({name for name, _, _ in shared})),
-                    )
-                )
+                candidates.append(RepeatedSuffixedSiblingCandidate(members=tuple(sorted((left_cls, right_cls), key=lambda cls: (cls.file_path, cls.line, cls.qualname))), core_name=core_name, shared_member_names=tuple(sorted({name for name, _, _ in shared}))))
     return tuple(candidates)
 
 

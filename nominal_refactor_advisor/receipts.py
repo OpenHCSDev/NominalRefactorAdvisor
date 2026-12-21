@@ -43,18 +43,7 @@ class ReceiptKind(StrEnum):
         return member
 
 
-@dataclass(frozen=True)
-class Receipt(SemanticRecord):
-    """One fact behind a score: its kind, how many units, what it says, where."""
-
-    kind: ReceiptKind
-    detail: str
-    evidence: tuple[SourceLocation, ...]
-    count: int = 1
-
-    @json_report_property()
-    def weight(self) -> float:
-        return self.kind.weight * self.count
+Receipt = declare_record('Receipt', [('kind', 'ReceiptKind'), ('detail', 'str'), ('evidence', 'tuple[SourceLocation, ...]'), ('count', 'int', 1)], _bases=(SemanticRecord,), namespace={'weight': json_report_property()(lambda self: self.kind.weight * self.count)})
 
 
 KeywordCuredReceipt = declare_record('KeywordCuredReceipt', [('constructed', 'tuple[str, ...]', ())], _bases=(Receipt,))

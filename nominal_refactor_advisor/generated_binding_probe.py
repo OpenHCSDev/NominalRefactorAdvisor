@@ -392,23 +392,15 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
             if self._matches_source_input(frame):
                 super().observe(frame, event, value)
             return
-        if event != "return" or frame.f_code.co_name != "<module>":
+        if event != 'return' or frame.f_code.co_name != '<module>':
             return
         loader = self._loader_frame(frame)
-        if loader is None or not self._matches_source_input(loader):
-            return
-        if self.request.namespace_local not in loader.f_locals:
-            return
-        if frame.f_globals is not loader.f_locals[self.request.namespace_local]:
-            return
-        # Annotation eval can use these same globals. Only the complete pinned
-        # compilation supplies source provenance; other frames supply none.
-        if frame.f_code != self._compiled_source(frame.f_code.co_filename):
+        if loader is None or not self._matches_source_input(loader) or self.request.namespace_local not in loader.f_locals or (frame.f_globals is not loader.f_locals[self.request.namespace_local]) or (frame.f_code != self._compiled_source(frame.f_code.co_filename)):
             return
         namespace = frame.f_globals
         function = namespace[self.request.source_name]
         if not inspect.isfunction(function):
-            raise ValueError("Captured source did not produce a Python function")
+            raise ValueError('Captured source did not produce a Python function')
         self.executions[id(namespace)] = (namespace, function)
 
     def capture(self, frame: FrameType, value: object) -> None:

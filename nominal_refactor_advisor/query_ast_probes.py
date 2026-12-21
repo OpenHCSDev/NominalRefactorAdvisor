@@ -168,16 +168,13 @@ class _CompactExprLabelProbe(ShallowAstNodeProbe):
         self.label = node.id
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        prefix = _compact_expr_label(node.value, max_len=self._max_len)
-        self.label = f"{prefix}.{node.attr}"
+        self.label = f'{_compact_expr_label(node.value, max_len=self._max_len)}.{node.attr}'
 
     def visit_Call(self, node: ast.Call) -> None:
-        prefix = _compact_expr_label(node.func, max_len=self._max_len)
-        self.label = f"{prefix}()"
+        self.label = f'{_compact_expr_label(node.func, max_len=self._max_len)}()'
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        prefix = _compact_expr_label(node.value, max_len=self._max_len)
-        self.label = f"{prefix}[...]"
+        self.label = f'{_compact_expr_label(node.value, max_len=self._max_len)}[...]'
 
     def generic_visit(self, node: ast.AST) -> None:
         self.label = " ".join(ast.unparse(node).split())
@@ -393,19 +390,14 @@ def _nested_blocks_probe(_node: ast.AST):
 def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
     """`body` and every statement list nested in its compound statements, not entering nested
     functions or classes, whose statements run in another scope."""
-
     yield body
     for stmt in body:
-        probe = _nested_blocks_probe(stmt)
-        for block in probe:
+        for block in _nested_blocks_probe(stmt):
             yield from _statement_blocks(block)
 
 
 
 
-def _passes_literal(call: ast.Call) -> bool:
-    """Whether any argument the call passes is a literal constant (`step=0`, `None`, `True`)."""
-    return any((is_ast(arg, ast.Constant) for arg in (*call.args, *(keyword.value for keyword in call.keywords))))
 
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
@@ -538,7 +530,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         uses = self._uses.setdefault(bound, {})
         position = (node.lineno, node.col_offset)
         if rank > uses.get(position, (-1, '', False, 0, 0))[0]:
-            uses[position] = (rank, member, call is not None and _passes_literal(call), self._fn_depth, self._loop_depth)
+            uses[position] = (rank, member, call is not None and any((is_ast(arg, ast.Constant) for arg in (*call.args, *(keyword.value for keyword in call.keywords)))), self._fn_depth, self._loop_depth)
 
     def _visit_fn_scope(self, node: ast.AST) -> None:
         self._fn_depth += 1
@@ -645,7 +637,7 @@ def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
             convert = _bare_name_id(node.func)
             if sibling and (not sibling.startswith('_')):
                 _result = (sibling, 'no fallback (an alias)')
-            elif convert and _passes_one_value(node):
+            elif convert and (len(node.args) == 1 and (not node.keywords)):
                 inner = _self_call(node.args[0], leading)
                 _result = (inner, f'its result converted by `{convert}`') if inner else ('', '')
             return _result
@@ -653,9 +645,6 @@ def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
             return ('', '')
 
 
-def _passes_one_value(call: ast.Call) -> bool:
-    """A call taking exactly one positional argument and nothing else, as a converter does."""
-    return len(call.args) == 1 and not call.keywords
 
 
 def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
@@ -711,6 +700,5 @@ def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
     docstring: set[int] = set()
     if body:
         _DocstringConstantIdProbe(docstring).visit(body[0])
-    leading_docstring = bool(docstring)
-    statements = body[1:] if leading_docstring else body
+    statements = body[1:] if bool(docstring) else body
     return ('', '') if len(statements) != 1 else _answering_statement_probe(statements[0], leading)

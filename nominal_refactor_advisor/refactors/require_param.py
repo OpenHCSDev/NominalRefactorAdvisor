@@ -361,38 +361,22 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
                 raise NeedsInput(f"{where} line {name.lineno} rebinds {self.parameter_name!r}", NeededInput.SOURCE_CHANGE)
         return tuple(guards)
 
-    def _require_every_call_passes(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        file_path: str,
-        qualname: str,
-        function: FunctionDefinition,
-        slot: _Slot,
-    ) -> None:
-        if "." in qualname:
-            class_qualname, _method = qualname.rsplit(".", 1)
-            source_class = ResolvedClassTarget.from_rewrite_target(
-                snapshot, SourceRewriteTarget(file_path=file_path, qualname=class_qualname)
-            )
-            answered = AnsweredMethod(snapshot, source_class, cast(ast.FunctionDef, function))
-            answered.require_sole_dispatch(f"making {self.parameter_name!r} required")
-            calls = tuple((cast(ast.Call, call.node), call.where) for call in answered.answering_calls())
+    def _require_every_call_passes(self, snapshot: CodemodSourceSnapshot, file_path: str, qualname: str, function: FunctionDefinition, slot: _Slot) -> None:
+        if '.' in qualname:
+            class_qualname, _method = qualname.rsplit('.', 1)
+            answered = AnsweredMethod(snapshot, ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=file_path, qualname=class_qualname)), cast(ast.FunctionDef, function))
+            answered.require_sole_dispatch(f'making {self.parameter_name!r} required')
+            calls = tuple(((cast(ast.Call, call.node), call.where) for call in answered.answering_calls()))
             slot = slot.bound()
         else:
-            module = snapshot.module_import_graph.required_module_name_for_file_path(file_path)
-            symbol = f"{module}.{qualname}"
-            calls = tuple(
-                (call, f"{parsed.file_path}:{call.lineno}")
-                for parsed in snapshot.parsed_modules
-                for _index, call in parsed.syntax_index.indexed_nodes_of_type(ast.Call)
-                if ModuleNominalBindingAuthority(parsed).qualified_name_at(call.func, line=call.lineno) == symbol
-            )
+            symbol = f'{snapshot.module_import_graph.required_module_name_for_file_path(file_path)}.{qualname}'
+            calls = tuple(((call, f'{parsed.file_path}:{call.lineno}') for parsed in snapshot.parsed_modules for _index, call in parsed.syntax_index.indexed_nodes_of_type(ast.Call) if ModuleNominalBindingAuthority(parsed).qualified_name_at(call.func, line=call.lineno) == symbol))
         for call, where in calls:
             keywords = CallKeywords.of(call.keywords)
             passed = slot.passed(call, keywords, self.parameter_name)
             if any(StarredArgument.within(call.args)) or (passed is None and keywords.splats):
-                raise NeedsInput(f"{where} splats arguments over {self.parameter_name!r}", NeededInput.PROOF)
+                raise NeedsInput(f'{where} splats arguments over {self.parameter_name!r}', NeededInput.PROOF)
             if passed is None:
-                raise NeedsInput(f"{where} omits {self.parameter_name!r}", NeededInput.SOURCE_CHANGE)
+                raise NeedsInput(f'{where} omits {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
             if spells_none(passed):
-                raise NeedsInput(f"{where} passes None for {self.parameter_name!r}", NeededInput.SOURCE_CHANGE)
+                raise NeedsInput(f'{where} passes None for {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)

@@ -941,11 +941,8 @@ class ClassAttributeReaders:
             all_families.update(found)
         return tuple(sorted(all_families))
 
-    def _is_dataclass_guard_for(
-        self, module: ParsedModule, test: ast.expr, receiver_name: str
-    ) -> bool:
-        conjuncts = _AstReadShapeVisitor.boolop_and_of(test) or (test,)
-        for conjunct in conjuncts:
+    def _is_dataclass_guard_for(self, module: ParsedModule, test: ast.expr, receiver_name: str) -> bool:
+        for conjunct in _AstReadShapeVisitor.boolop_and_of(test) or (test,):
             arg = self._is_dataclass_call(module, conjunct)
             if arg is not None and _AstReadShapeVisitor.name_of(arg) == receiver_name:
                 return True
@@ -969,12 +966,9 @@ class ClassAttributeReaders:
                 return True
         return False
 
-    def guarded_dataclass_receiver(
-        self, module: ParsedModule, read: ast.expr, receiver: ast.expr
-    ) -> bool:
+    def guarded_dataclass_receiver(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> bool:
         """Whether `read` is dominated by `is_dataclass(receiver)` (positive enclosing
-        `if` or prior exiting `if not is_dataclass(receiver): return/raise`)."""
-
+            `if` or prior exiting `if not is_dataclass(receiver): return/raise`)."""
         receiver_name = _AstReadShapeVisitor.name_of(receiver)
         if receiver_name is None:
             return False
@@ -986,9 +980,8 @@ class ClassAttributeReaders:
         parent = parents.get(cursor)
         while parent is not None and parent is not scope:
             if_parts = _AstReadShapeVisitor.if_of(parent)
-            if if_parts is not None and cursor in if_parts[1]:
-                if self._is_dataclass_guard_for(module, if_parts[0], receiver_name):
-                    return True
+            if if_parts is not None and cursor in if_parts[1] and self._is_dataclass_guard_for(module, if_parts[0], receiver_name):
+                return True
             for attr_name in _STATEMENT_BLOCK_ATTRS:
                 stmts = getattr(parent, attr_name, ())
                 if stmts and self._prior_exiting_dataclass_guard(module, stmts, cursor, receiver_name):
@@ -1000,9 +993,9 @@ class ClassAttributeReaders:
     def global_typevar_bound_family(self, module: ParsedModule, parameter: ast.expr) -> str | None:
         """A single class bound of a plain, unshadowed global TypeVar.
 
-            This proves an upper-bound family, never an actual generic argument.
-            Imported TypeVars, constraints and compound bounds need separate evidence.
-            """
+                This proves an upper-bound family, never an actual generic argument.
+                Imported TypeVars, constraints and compound bounds need separate evidence.
+                """
         parameter_names = ExpressionReference.decoded(parameter).name_nodes
         if not parameter_names:
             return None
@@ -1039,8 +1032,7 @@ class ClassAttributeReaders:
                 bound = ast.copy_location(ast.parse(str(bound_literals[0].value), mode='eval').body, bound)
             except SyntaxError:
                 return None
-        reference = ExpressionReference.decoded(bound)
-        for bound_name in reference.name_nodes:
+        for bound_name in ExpressionReference.decoded(bound).name_nodes:
             if len(sources.bindings.get(bound_name.id, ())) != 1:
                 return None
         family = self.named(module, bound)
@@ -1078,7 +1070,7 @@ class ClassAttributeReaders:
 
     def _call_return_iterable_type_family(self, module: ParsedModule, scope: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> str | None:
         """The scanned class `C` when `call` invokes a scanned function or classmethod
-                whose return annotation is an iterable of `type[C]` (such as `cls.declared_engines()`)."""
+                    whose return annotation is an iterable of `type[C]` (such as `cls.declared_engines()`)."""
         class_index = self.snapshot.class_overlap_verdicts.class_index
         match call.func:
             case ast.Attribute(value=recv_expr, attr=method_name):
@@ -1091,14 +1083,12 @@ class ClassAttributeReaders:
                         owner_sym = named
                 if owner_sym is None:
                     return None
-                search_order = (owner_sym, *class_index.ancestor_symbols(owner_sym))
-                for candidate_sym in search_order:
+                for candidate_sym in (owner_sym, *class_index.ancestor_symbols(owner_sym)):
                     indexed = class_index.class_for(candidate_sym)
                     if indexed is None:
                         continue
                     candidate_mod = self.snapshot.parsed_module_for_source_path(indexed.file_path)
-                    cls_node = ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname)).node
-                    ret_ann = self._declared_return_annotation(cls_node.body, method_name)
+                    ret_ann = self._declared_return_annotation(ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname)).node.body, method_name)
                     if ret_ann is not None:
                         return self._iterable_type_family(candidate_mod, ret_ann)
                 return None
@@ -1264,9 +1254,9 @@ class ClassAttributeReaders:
 
     def is_non_type_vars_receiver(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> bool:
         """Whether `vars(receiver)` reads an instance's `__dict__` rather than a
-                    class namespace, proved either by `receiver`'s own non-`type` annotation
-                    or (for an unannotated cooperative-super mixin override) by every
-                    descendant's MRO declaring a non-`type` annotation on that parameter."""
+                        class namespace, proved either by `receiver`'s own non-`type` annotation
+                        or (for an unannotated cooperative-super mixin override) by every
+                        descendant's MRO declaring a non-`type` annotation on that parameter."""
         if not (isinstance(read, ast.Call) and isinstance(receiver, ast.Name)):
             return False
         scope = self._enclosing_function(module, read)
@@ -1324,8 +1314,7 @@ class ClassAttributeReaders:
                 anc_indexed = verdicts.class_index.class_for(anc_symbol)
                 if anc_indexed is None:
                     continue
-                anc_node = ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=anc_indexed.file_path, qualname=anc_indexed.qualname)).node
-                ann = self._method_parameter_annotation(anc_node, scope.name, positional_index=positional_index, kwonly_name=kwonly_name)
+                ann = self._method_parameter_annotation(ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=anc_indexed.file_path, qualname=anc_indexed.qualname)).node, scope.name, positional_index=positional_index, kwonly_name=kwonly_name)
                 if ann is None:
                     continue
                 if self._is_non_type_annotation(self.snapshot.parsed_module_for_source_path(anc_indexed.file_path), ann):
@@ -1412,29 +1401,21 @@ class ClassAttributeReaders:
                     return True
         return False
 
-    def _is_module_private_function(
-        self, module: ParsedModule, func_name: str
-    ) -> bool:
+    def _is_module_private_function(self, module: ParsedModule, func_name: str) -> bool:
         """Whether top-level private helper `func_name` is never imported or read outside `module`."""
-
-        if not func_name.startswith("_"):
+        if not func_name.startswith('_'):
             return False
         for other in self.snapshot.parsed_modules:
-            if other.file_path == module.file_path:
-                continue
-            if func_name not in other.source and "import *" not in other.source:
+            if other.file_path == module.file_path or (func_name not in other.source and 'import *' not in other.source):
                 continue
             refs = other.fact(_ModulePrivateNameRefs)
-            if (
-                func_name in refs.private_names
-                or module.module_name in refs.star_import_modules
-            ):
+            if func_name in refs.private_names or module.module_name in refs.star_import_modules:
                 return False
         return True
 
     def private_helper_receiver_bound(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> ClassReceiverBound | None:
         """Sound upper bound on `receiver` when `read` sits inside a module-private
-            top-level helper whose every call site passes a provably bounded class set."""
+                top-level helper whose every call site passes a provably bounded class set."""
         if not isinstance(receiver, ast.Name):
             return None
         scope = self._enclosing_function(module, read)
@@ -1462,8 +1443,7 @@ class ClassAttributeReaders:
             parent = parents.get(node)
             if isinstance(parent, ast.Call) and parent.func is node:
                 enclosing = self._enclosing_function(module, parent)
-                call_scope: _BoundScope = _FunctionBoundScope(enclosing) if enclosing is not None else _ModuleBoundScope()
-                call_sites.append((parent, call_scope))
+                call_sites.append((parent, _FunctionBoundScope(enclosing) if enclosing is not None else _ModuleBoundScope()))
             else:
                 extractor_family = self._key_extractor_owner_family(module, parents, node, param_index, is_direct_param)
                 if extractor_family is None:
@@ -1607,15 +1587,8 @@ class ClassAttributeReaders:
                 return arg
         return None
 
-    def _test_requires_dataclass(
-        self, module: ParsedModule, test: ast.expr, var_name: str
-    ) -> bool:
-        conjuncts = (
-            test.values
-            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And)
-            else [test]
-        )
-        for conjunct in conjuncts:
+    def _test_requires_dataclass(self, module: ParsedModule, test: ast.expr, var_name: str) -> bool:
+        for conjunct in test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else [test]:
             arg = self._is_dataclass_call(module, conjunct)
             if isinstance(arg, ast.Name) and arg.id == var_name:
                 return True
@@ -1630,26 +1603,12 @@ class ClassAttributeReaders:
                 return True
         return False
 
-    def _var_guarded_is_dataclass(
-        self,
-        module: ParsedModule,
-        scope: ast.FunctionDef | ast.AsyncFunctionDef,
-        var_name: str,
-    ) -> bool:
+    def _var_guarded_is_dataclass(self, module: ParsedModule, scope: ast.FunctionDef | ast.AsyncFunctionDef, var_name: str) -> bool:
         """Whether `scope` exits early with an empty/None return whenever `not is_dataclass(var_name)`."""
-
         for stmt in scope.body:
             match stmt:
-                case ast.If(test=test, body=if_body, orelse=[]) if (
-                    self._stmts_always_exit(if_body)
-                    and all(self._stmt_is_empty_exit(s) for s in if_body)
-                ):
-                    disjuncts = (
-                        test.values
-                        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or)
-                        else [test]
-                    )
-                    for disjunct in disjuncts:
+                case ast.If(test=test, body=if_body, orelse=[]) if self._stmts_always_exit(if_body) and all((self._stmt_is_empty_exit(s) for s in if_body)):
+                    for disjunct in test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) else [test]:
                         match disjunct:
                             case ast.UnaryOp(op=ast.Not(), operand=inner):
                                 arg = self._is_dataclass_call(module, inner)
@@ -2058,15 +2017,7 @@ class ClassAttributeReaders:
 
     @staticmethod
     def _stmts_always_exit(body: list[ast.stmt]) -> bool:
-        for stmt in body:
-            if isinstance(stmt, EXIT_STATEMENT_NODES):
-                return True
-            if isinstance(stmt, ast.If) and stmt.orelse:
-                if ClassAttributeReaders._stmts_always_exit(
-                    stmt.body
-                ) and ClassAttributeReaders._stmts_always_exit(stmt.orelse):
-                    return True
-        return False
+        return any((isinstance(stmt, EXIT_STATEMENT_NODES) or (isinstance(stmt, ast.If) and stmt.orelse and ClassAttributeReaders._stmts_always_exit(stmt.body) and ClassAttributeReaders._stmts_always_exit(stmt.orelse)) for stmt in body))
 
     def _issubclass_guard_target(
         self, module: ParsedModule, test: ast.expr, receiver_name: str
@@ -2087,8 +2038,8 @@ class ClassAttributeReaders:
 
     def guarded_subclass_family(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> str | None:
         """The class `C` when the read is dominated by an `issubclass(receiver, C)`
-            check: either inside `if issubclass(receiver, C):` or after an early-exit
-            `if not issubclass(receiver, C): return/raise` in the same function."""
+                check: either inside `if issubclass(receiver, C):` or after an early-exit
+                `if not issubclass(receiver, C): return/raise` in the same function."""
         if not isinstance(receiver, ast.Name):
             return None
         scope = self._enclosing_function(module, read)
@@ -2100,11 +2051,10 @@ class ClassAttributeReaders:
         cursor: ast.AST = read
         parent = parents.get(cursor)
         while parent is not None and parent is not scope:
-            if isinstance(parent, ast.If):
-                if cursor in parent.body:
-                    found = self._issubclass_guard_target(module, parent.test, receiver.id)
-                    if found is not None:
-                        return found
+            if isinstance(parent, ast.If) and cursor in parent.body:
+                found = self._issubclass_guard_target(module, parent.test, receiver.id)
+                if found is not None:
+                    return found
             for attr_name in _STATEMENT_BLOCK_ATTRS:
                 stmts = getattr(parent, attr_name, None)
                 if isinstance(stmts, list) and cursor in stmts:
@@ -2150,45 +2100,22 @@ class ClassAttributeReaders:
 class BasesReaders(ClassAttributeReaders):
     """Every read of a class's `__bases__` or `__orig_bases__` in the repository."""
 
-    def require_unread(
-        self,
-        indexed: CompactIndexedClass,
-        dropped: tuple[str, ...],
-        installed: frozenset[str] = frozenset(),
-    ) -> None:
+    def require_unread(self, indexed: CompactIndexedClass, dropped: tuple[str, ...], installed: frozenset[str]=frozenset()) -> None:
         """Each read either tests a named class none of `dropped` is, or keeps only
-        bases that subclass a named class none of `dropped` subclasses.
+            bases that subclass a named class none of `dropped` subclasses.
 
-        The reads are the repository's and those of each `installed` package: the
-        packages that declare a class or metaclass of the dropped class's ancestry.
-        Their code runs as the class is created and holds it afterwards (a registry,
-        a descendants walk), so a read of a class's bases anywhere in them may be a
-        read of this class's."""
-
+            The reads are the repository's and those of each `installed` package: the
+            packages that declare a class or metaclass of the dropped class's ancestry.
+            Their code runs as the class is created and holds it afterwards (a registry,
+            a descendants walk), so a read of a class's bases anywhere in them may be a
+            read of this class's."""
         verdicts = self.snapshot.class_overlap_verdicts
         orders = {symbol: verdicts.linearized(symbol) for symbol in dropped}
-        reads = (
-            *self.snapshot.module_set.fact(BaseListReads).reads,
-            *(
-                read
-                for package in sorted(installed)
-                for read in of(package)
-            ),
-        )
-        for module, read, parent in reads:
-            if not self.reaches(module, read, indexed):
-                continue
-            if self._pydantic_v2_read_unaffected(module, indexed, orders):
-                continue
-            if self._stdlib_read_unaffected(module, read, orders):
+        for module, read, parent in (*self.snapshot.module_set.fact(BaseListReads).reads, *(read for package in sorted(installed) for read in of(package))):
+            if not self.reaches(module, read, indexed) or self._pydantic_v2_read_unaffected(module, indexed, orders) or self._stdlib_read_unaffected(module, read, orders):
                 continue
             if not self.unaffected(module, read, parent, orders):
-                raise NeedsInput(
-                    f"{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` "
-                    f"reads bases, and dropping {', '.join(f'`{symbol.rpartition(".")[2]}`' for symbol in dropped)} "
-                    f"from `{indexed.qualname}` could change what it sees",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f"""{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` reads bases, and dropping {', '.join((f"`{symbol.rpartition('.')[2]}`" for symbol in dropped))} from `{indexed.qualname}` could change what it sees""", NeededInput.PROOF)
 
     def _pydantic_v2_read_unaffected(self, module: ParsedModule, indexed: CompactIndexedClass, orders: dict[str, tuple[str, ...]]) -> bool:
         """Pydantic v2 internal base readers that leave a non-`BaseModel`, non-`Generic`
@@ -2243,9 +2170,8 @@ class BasesReaders(ClassAttributeReaders):
                     return True
                 if isinstance(tested, ast.Name):
                     enclosing_cls = self._enclosing_classmethod_owner(module, tested)
-                    if enclosing_cls is not None:
-                        if {enclosing_cls, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(enclosing_cls)}.isdisjoint(orders):
-                            return True
+                    if enclosing_cls is not None and {enclosing_cls, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(enclosing_cls)}.isdisjoint(orders):
+                        return True
                 return False
             case ast.comprehension(iter=iterated, target=ast.Name(id=element), ifs=tests) if iterated is read:
                 if any((self.excludes(module, test, element, orders) for test in tests)):
@@ -2322,71 +2248,24 @@ class BasesReaders(ClassAttributeReaders):
                     return False
         return True
 
-    def excludes(
-        self,
-        module: ParsedModule,
-        test: ast.expr,
-        element: str,
-        orders: dict[str, tuple[str, ...]],
-    ) -> bool:
+    def excludes(self, module: ParsedModule, test: ast.expr, element: str, orders: dict[str, tuple[str, ...]]) -> bool:
         """Whether `test` is false for each dropped base: a conjunct that keeps only
-        subclasses of a named class no dropped base subclasses, only dataclasses when
-        no dropped base is a dataclass, only generic aliases, or a specific `__name__`
-        no dropped base carries."""
-
-        conjuncts = (
-            test.values
-            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And)
-            else [test]
-        )
-        for conjunct in conjuncts:
+            subclasses of a named class no dropped base subclasses, only dataclasses when
+            no dropped base is a dataclass, only generic aliases, or a specific `__name__`
+            no dropped base carries."""
+        for conjunct in test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else [test]:
             match conjunct:
-                case ast.Call(
-                    func=func_expr,
-                    args=[ast.Name(id=subject)],
-                    keywords=[],
-                ) if subject == element and self.named(module, func_expr) == "dataclasses.is_dataclass":
+                case ast.Call(func=func_expr, args=[ast.Name(id=subject)], keywords=[]) if subject == element and self.named(module, func_expr) == 'dataclasses.is_dataclass':
                     if self._orders_contain_no_dataclass(orders):
                         return True
-                case ast.Call(
-                    func=ast.Name(id="issubclass"),
-                    args=[ast.Name(id=subject), owner],
-                    keywords=[],
-                ) if subject == element:
+                case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=subject), owner], keywords=[]) if subject == element:
                     named = self.named(module, owner)
-                    if named is not None and all(
-                        named not in order for order in orders.values()
-                    ):
+                    if named is not None and all((named not in order for order in orders.values())):
                         return True
-                case ast.Call(
-                    func=ast.Name(id="isinstance"),
-                    args=[
-                        ast.NamedExpr(
-                            value=ast.Call(
-                                func=origin, args=[ast.Name(id=subject)], keywords=[]
-                            )
-                        ),
-                        ast.Name(id="type"),
-                    ],
-                    keywords=[],
-                ) if (
-                    subject == element
-                    and self.named(module, origin) == "typing.get_origin"
-                ):
+                case ast.Call(func=ast.Name(id='isinstance'), args=[ast.NamedExpr(value=ast.Call(func=origin, args=[ast.Name(id=subject)], keywords=[])), ast.Name(id='type')], keywords=[]) if subject == element and self.named(module, origin) == 'typing.get_origin':
                     return True
-                case ast.Compare(
-                    left=ast.Attribute(value=ast.Name(id=subject), attr="__name__"),
-                    ops=[ast.Eq()],
-                    comparators=[ast.Constant(value=str(expected_name))],
-                ) | ast.Compare(
-                    left=ast.Constant(value=str(expected_name)),
-                    ops=[ast.Eq()],
-                    comparators=[ast.Attribute(value=ast.Name(id=subject), attr="__name__")],
-                ) if subject == element:
-                    if all(
-                        symbol.rsplit(".", 1)[-1] != expected_name
-                        for symbol in orders
-                    ):
+                case ast.Compare(left=ast.Attribute(value=ast.Name(id=subject), attr='__name__'), ops=[ast.Eq()], comparators=[ast.Constant(value=str(expected_name))]) | ast.Compare(left=ast.Constant(value=str(expected_name)), ops=[ast.Eq()], comparators=[ast.Attribute(value=ast.Name(id=subject), attr='__name__')]) if subject == element:
+                    if all((symbol.rsplit('.', 1)[-1] != expected_name for symbol in orders)):
                         return True
                 case _:
                     direct_attr = _AstReadShapeVisitor.positive_direct_dict_attr(conjunct, element)

@@ -495,14 +495,7 @@ class _HookTargetWrite(ShallowAstNodeProbe):
             self.probe.escape_through(node.value)
 
 
-class _SkipsNestedScopes(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """A visitor of one scope's own statements: a nested function or lambda runs later."""
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        return
+_SkipsNestedScopes = declare_member('_SkipsNestedScopes', (FunctionDefVisitorMixin, ast.NodeVisitor), visit_FunctionDef=lambda self, node: None, visit_Lambda=lambda self, node: None)
 
 
 class _InitSubclassEscapeProbe(_SkipsNestedScopes):
@@ -558,9 +551,7 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
 
     def binds_on_owned(self, target: ast.expr) -> bool:
         """Whether `target` is `owner.name` for a bare name the hook owns."""
-
-        reference = ExpressionReference.decoded(target)
-        chain = reference.attribute_chain or ()
+        chain = ExpressionReference.decoded(target).attribute_chain or ()
         return len(chain) == 2 and chain[0] in self.owned
 
     def _write(self, target: ast.expr, value: ast.expr) -> None:
@@ -633,15 +624,11 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
             self.escape_opaquely()
 
     @classmethod
-    def _hook_probes(
-        cls, class_node: ast.ClassDef, hook_names: frozenset[str]
-    ) -> Iterator[_InitSubclassEscapeProbe]:
+    def _hook_probes(cls, class_node: ast.ClassDef, hook_names: frozenset[str]) -> Iterator[_InitSubclassEscapeProbe]:
         """Each named hook of `class_node`, judged."""
-
-        hooks = _NamedStatementProbe.of(class_node.body, function_names=hook_names).functions
-        for hook in hooks:
+        for hook in _NamedStatementProbe.of(class_node.body, function_names=hook_names).functions:
             probe = cls(hook)
-            if hook.name == "__new__":
+            if hook.name == '__new__':
                 probe.owned.discard(probe.cls_name)
             for statement in hook.body:
                 probe.visit(statement)
@@ -758,24 +745,12 @@ def _symbol_declares_registration(context: CodemodSelectorContext, symbol: str, 
     return False
 
 
-def _has_unknown_external_base(
-    context: CodemodSelectorContext,
-    symbol: str,
-    order: tuple[str, ...],
-) -> bool:
+def _has_unknown_external_base(context: CodemodSelectorContext, symbol: str, order: tuple[str, ...]) -> bool:
     indexed = context.execution_snapshot().class_overlap_verdicts.class_index.class_for(symbol)
     if indexed is None:
         return True
-    resolved_short_names = {entry.rpartition(".")[2] for entry in order}
-    allowed_names = (
-        resolved_short_names
-        | _INERT_REGISTRATION_BASE_NAMES
-        | _REGISTERING_METACLASS_OR_BASE_NAMES
-    )
-    return any(
-        base.rpartition(".")[2] not in allowed_names
-        for base in indexed.declared_base_names
-    )
+    allowed_names = {entry.rpartition('.')[2] for entry in order} | _INERT_REGISTRATION_BASE_NAMES | _REGISTERING_METACLASS_OR_BASE_NAMES
+    return any((base.rpartition('.')[2] not in allowed_names for base in indexed.declared_base_names))
 
 
 def _metaclass_declares_registration(
@@ -834,12 +809,9 @@ class _InitSubclassRegistryProbe(ShallowAstNodeProbe):
         self.allocates = False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name != '__init_subclass__':
+        if node.name != '__init_subclass__' or not {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)} & self.root_keywords:
             return
-        if not {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)} & self.root_keywords:
-            return
-        cls_param = node.args.args[0].arg if node.args.args else 'cls'
-        assign_probe = _RegistryDictAssignProbe(f'{cls_param}.__registry__')
+        assign_probe = _RegistryDictAssignProbe(f"{(node.args.args[0].arg if node.args.args else 'cls')}.__registry__")
         assign_probe.visit(node)
         if assign_probe.allocates_registry:
             self.allocates = True
@@ -862,19 +834,8 @@ def _init_subclass_allocates_own_registry_for_keywords(
     return False
 
 
-def _moved_class_establishes_self_owned_registry(moved_anc: ast.ClassDef, anc_node: ast.ClassDef) -> bool:
-    """Whether `moved_anc` initializes its own isolated registry on `anc_node`
-    (for example `class State(KeyedAutoRegistry, registry_key='name'):`)."""
-    return False if not _init_subclass_allocates_own_registry_for_keywords(anc_node, frozenset((kw.name for kw in CallKeywords.of(moved_anc.keywords).named if kw.name != 'metaclass' and (not _falsy_constant_probe(kw.value))))) else not _class_declares_external_registry_target(moved_anc)
 
 
-def _class_opts_out_of_declared_family_registration(class_node: ast.ClassDef) -> bool:
-    return any(
-        kw.arg == "declared_name"
-        and isinstance(kw.value, ast.Constant)
-        and kw.value.value is None
-        for kw in class_node.keywords
-    )
 
 
 def _symbol_discovered_via_subclasses(context: CodemodSelectorContext, ancestor_symbol: str) -> bool:
@@ -882,12 +843,10 @@ def _symbol_discovered_via_subclasses(context: CodemodSelectorContext, ancestor_
     short_name = ancestor_symbol.rpartition('.')[2]
     if not short_name:
         return False
-    snapshot = context.execution_snapshot()
-    for parsed in snapshot.parsed_modules:
+    for parsed in context.execution_snapshot().parsed_modules:
         if '__subclasses__' not in parsed.source:
             continue
-        index = parsed.fact(ModuleNodeIndex)
-        for attr in index.attributes_by_attr.get('__subclasses__', ()):
+        for attr in parsed.fact(ModuleNodeIndex).attributes_by_attr.get('__subclasses__', ()):
             value = attr.value
             for name in NameExpression.within((value,)):
                 if name.id == short_name or (name.id in {'cls', 'self'} and parsed.module_name == ancestor_symbol.rpartition('.')[0]):
@@ -899,7 +858,7 @@ def _symbol_discovered_via_subclasses(context: CodemodSelectorContext, ancestor_
 
 
 def _class_has_import_time_registration(context: CodemodSelectorContext, source_module: ParsedModule, class_node: ast.ClassDef, *, moved_class_defs_by_symbol: Mapping[str, ast.ClassDef] | None=None) -> bool:
-    if _class_opts_out_of_declared_family_registration(class_node):
+    if any((kw.arg == 'declared_name' and isinstance(kw.value, ast.Constant) and (kw.value.value is None) for kw in class_node.keywords)):
         return False
     symbol = f'{source_module.module_name}.{class_node.name}'
     order, linearized_ok = _linearized_or_direct_bases(context, symbol)
@@ -925,7 +884,7 @@ def _class_has_import_time_registration(context: CodemodSelectorContext, source_
             return True
         if _symbol_declares_registration(context, anc_symbol):
             located = _class_def_for_indexed(context, anc.file_path, anc.qualname)
-            if located is not None and any((_moved_class_establishes_self_owned_registry(moved_root, located[1]) for moved_root in moved_ancestors)):
+            if located is not None and any((False if not _init_subclass_allocates_own_registry_for_keywords(located[1], frozenset((kw.name for kw in CallKeywords.of(moved_root.keywords).named if kw.name != 'metaclass' and (not _falsy_constant_probe(kw.value))))) else not _class_declares_external_registry_target(moved_root) for moved_root in moved_ancestors)):
                 continue
             return True
         if not linearized_ok and _has_unknown_external_base(context, anc_symbol, order):
@@ -999,14 +958,7 @@ class _PackageDynamicSubmoduleDiscoveryProbe(ast.NodeVisitor):
 
     @staticmethod
     def _passes_dunder_path(call: ast.Call) -> bool:
-        if call.args:
-            if _dunder_path_name_probe(call.args[0]):
-                return True
-        for keyword in call.keywords:
-            if keyword.arg == "path":
-                if _dunder_path_name_probe(keyword.value):
-                    return True
-        return False
+        return True if call.args and _dunder_path_name_probe(call.args[0]) else any((keyword.arg == 'path' and _dunder_path_name_probe(keyword.value) for keyword in call.keywords))
 
 
 def _package_init_dynamically_discovers_submodules(module: ast.Module) -> bool:
@@ -1512,9 +1464,7 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         import_graph = context.module_import_graph
         dest_module_name = import_graph.module_name_for_file_path(destination_table.file_path)
         source_module_name = import_graph.module_name_for_file_path(source_table.file_path)
-        added_dest_edges = ((dest_module_name, destination_runtime_import_sources),) if dest_module_name is not None and destination_runtime_import_sources else ()
-        added_source_edges = ((source_module_name, source_runtime_import_sources),) if source_module_name is not None and source_runtime_import_sources else ()
-        added_edges = (*added_dest_edges, *added_source_edges)
+        added_edges = (*(((dest_module_name, destination_runtime_import_sources),) if dest_module_name is not None and destination_runtime_import_sources else ()), *(((source_module_name, source_runtime_import_sources),) if source_module_name is not None and source_runtime_import_sources else ()))
         retained_edges = ((source_module_name, source_retained_import_sources),) if source_module_name is not None else ()
         pkg_edits_list: list[ModuleImportMutation] = []
         skip_eager_pkg_init = not needs_registration_wiring and (not wire_source_for_left_behind_subclasses) and self_owned_complete_registration_move
@@ -1547,56 +1497,13 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         return (*pkg_edits, *downstream, *fallback_source_edits)
 
     @classmethod
-    def _append_source_pkg_init_wiring(
-        cls,
-        pkg_edits_list: list[ModuleImportMutation],
-        *,
-        import_graph: SourceModuleImportGraph,
-        pkg_init_path: str,
-        pkg_init_table: ModuleSymbolTable,
-        pkg_module_name: str,
-        source_module_name: str,
-        added_edges: tuple[tuple[str, tuple[str, ...]], ...],
-        retained_edges: tuple[tuple[str, tuple[str, ...]], ...],
-        rationale: str,
-    ) -> None:
-        if source_module_name.rpartition(".")[0] != pkg_module_name:
+    def _append_source_pkg_init_wiring(cls, pkg_edits_list: list[ModuleImportMutation], *, import_graph: SourceModuleImportGraph, pkg_init_path: str, pkg_init_table: ModuleSymbolTable, pkg_module_name: str, source_module_name: str, added_edges: tuple[tuple[str, tuple[str, ...]], ...], retained_edges: tuple[tuple[str, tuple[str, ...]], ...], rationale: str) -> None:
+        if source_module_name.rpartition('.')[0] != pkg_module_name or _package_init_dynamically_discovers_submodules(pkg_init_table.module) or _table_runtime_imports_module(pkg_init_table, source_module_name, import_graph):
             return
-        if _package_init_dynamically_discovers_submodules(pkg_init_table.module) or (
-            _table_runtime_imports_module(
-                pkg_init_table, source_module_name, import_graph
-            )
-        ):
-            return
-        src_pkg_cycle = import_graph.runtime_cycle_for_added_edge(
-            pkg_module_name,
-            source_module_name,
-            added_runtime_import_sources=added_edges,
-                    retained_runtime_import_sources=retained_edges,
-        )
+        src_pkg_cycle = import_graph.runtime_cycle_for_added_edge(pkg_module_name, source_module_name, added_runtime_import_sources=added_edges, retained_runtime_import_sources=retained_edges)
         if src_pkg_cycle is not None:
-            raise NeedsInput(
-                f"wiring `{source_module_name}` (for retained registered subclasses) "
-                f"into `{pkg_init_path}` creates a top-level import cycle: "
-                f"{' -> '.join(src_pkg_cycle)} (importing any submodule of "
-                f"`{pkg_module_name}` runs `{pkg_init_path}` first)",
-                NeededInput.SOURCE_CHANGE,
-            )
-        pkg_edits_list.append(
-            ModuleImportMutation.from_source(
-                file_path=pkg_init_path,
-                import_source=_registration_import_source(
-                    source_module_name,
-                    target_explicit_names=pkg_init_table.explicit_names,
-                ),
-                scope=ModuleImportScope.RUNTIME,
-                rationale=rationale
-                or (
-                    f"Keep retained registered subclasses in {source_module_name!r} "
-                    f"wired via package init {pkg_init_path!r}."
-                ),
-            )
-        )
+            raise NeedsInput(f"wiring `{source_module_name}` (for retained registered subclasses) into `{pkg_init_path}` creates a top-level import cycle: {' -> '.join(src_pkg_cycle)} (importing any submodule of `{pkg_module_name}` runs `{pkg_init_path}` first)", NeededInput.SOURCE_CHANGE)
+        pkg_edits_list.append(ModuleImportMutation.from_source(file_path=pkg_init_path, import_source=_registration_import_source(source_module_name, target_explicit_names=pkg_init_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Keep retained registered subclasses in {source_module_name!r} wired via package init {pkg_init_path!r}.'))
 
 
 _WiresDestinationImport = declare_member('_WiresDestinationImport', (DestinationRegistrationWiring,), satisfies_source_runtime_import=classmethod(lambda cls, *, context, source_table, destination_table, dest_module_name, destination_is_new: True))
@@ -1606,100 +1513,22 @@ class _WiresSourceImport(_WiresDestinationImport):
     """Capability: wire a runtime import of the moved destination into the source module."""
 
     @classmethod
-    def wiring_edits(
-        cls,
-        context: CodemodSelectorContext,
-        *,
-        source_table: ModuleSymbolTable,
-        destination_table: ModuleSymbolTable,
-        source_already_imports_destination: bool,
-        source_already_imports_destination_package: bool,
-        source_is_emptied: bool,
-        destination_imports_source: bool,
-        destination_is_new: bool,
-        rationale: str,
-        destination_runtime_import_sources: tuple[str, ...] = (),
-        source_runtime_import_sources: tuple[str, ...] = (),
-        source_retained_import_sources: tuple[str, ...],
-        needs_registration_wiring: bool = True,
-        self_owned_complete_registration_move: bool = False,
-        wire_source_for_left_behind_subclasses: bool = False,
-    ) -> tuple[ModuleImportMutation, ...]:
+    def wiring_edits(cls, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, source_already_imports_destination: bool, source_already_imports_destination_package: bool, source_is_emptied: bool, destination_imports_source: bool, destination_is_new: bool, rationale: str, destination_runtime_import_sources: tuple[str, ...]=(), source_runtime_import_sources: tuple[str, ...]=(), source_retained_import_sources: tuple[str, ...], needs_registration_wiring: bool=True, self_owned_complete_registration_move: bool=False, wire_source_for_left_behind_subclasses: bool=False) -> tuple[ModuleImportMutation, ...]:
         import_graph = context.module_import_graph
-        dest_module_name = import_graph.module_name_for_file_path(
-            destination_table.file_path
-        )
+        dest_module_name = import_graph.module_name_for_file_path(destination_table.file_path)
         if dest_module_name is None:
-            raise ValueError(
-                f"Destination module identity is unavailable for {destination_table.file_path!r}"
-            )
+            raise ValueError(f'Destination module identity is unavailable for {destination_table.file_path!r}')
         source_edits: tuple[ModuleImportMutation, ...] = ()
         if not source_already_imports_destination:
             if destination_imports_source:
-                raise ValueError(
-                    f"Cannot wire runtime import of {dest_module_name!r} into "
-                    f"{source_table.file_path!r} while {destination_table.file_path!r} "
-                    "imports source-local declarations: source and destination would import each other"
-                )
-            source_module_name = import_graph.module_name_for_file_path(
-                source_table.file_path
-            )
+                raise ValueError(f'Cannot wire runtime import of {dest_module_name!r} into {source_table.file_path!r} while {destination_table.file_path!r} imports source-local declarations: source and destination would import each other')
+            source_module_name = import_graph.module_name_for_file_path(source_table.file_path)
             if source_module_name is not None:
-                added_dest_edges = (
-                    ((dest_module_name, destination_runtime_import_sources),)
-                    if destination_runtime_import_sources
-                    else ()
-                )
-                src_cycle = import_graph.runtime_cycle_for_added_edge(
-                    source_module_name,
-                    dest_module_name,
-                    added_runtime_import_sources=added_dest_edges,
-                    retained_runtime_import_sources=(
-                        (source_module_name, source_retained_import_sources),
-                    ),
-                )
+                src_cycle = import_graph.runtime_cycle_for_added_edge(source_module_name, dest_module_name, added_runtime_import_sources=((dest_module_name, destination_runtime_import_sources),) if destination_runtime_import_sources else (), retained_runtime_import_sources=((source_module_name, source_retained_import_sources),))
                 if src_cycle is not None:
-                    raise NeedsInput(
-                        f"wiring runtime import of `{dest_module_name}` into "
-                        f"`{source_table.file_path}` creates a top-level import cycle: "
-                        f"{' -> '.join(src_cycle)}",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-            source_edits = (
-                ModuleImportMutation.from_source(
-                    file_path=source_table.file_path,
-                    import_source=_registration_import_source(
-                        dest_module_name,
-                        target_explicit_names=source_table.explicit_names,
-                    ),
-                    scope=ModuleImportScope.RUNTIME,
-                    rationale=rationale
-                    or (
-                        f"Keep destination {dest_module_name!r} runtime-imported "
-                        f"from {source_table.file_path!r}."
-                    ),
-                ),
-            )
-        return (
-            *source_edits,
-            *super().wiring_edits(
-                context,
-                source_table=source_table,
-                destination_table=destination_table,
-                source_already_imports_destination=source_already_imports_destination,
-                source_already_imports_destination_package=source_already_imports_destination_package,
-                source_is_emptied=source_is_emptied,
-                destination_imports_source=destination_imports_source,
-                destination_is_new=destination_is_new,
-                rationale=rationale,
-                destination_runtime_import_sources=destination_runtime_import_sources,
-                source_runtime_import_sources=source_runtime_import_sources,
-            source_retained_import_sources=source_retained_import_sources,
-                needs_registration_wiring=needs_registration_wiring,
-                self_owned_complete_registration_move=self_owned_complete_registration_move,
-                wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
-            ),
-        )
+                    raise NeedsInput(f"wiring runtime import of `{dest_module_name}` into `{source_table.file_path}` creates a top-level import cycle: {' -> '.join(src_cycle)}", NeededInput.SOURCE_CHANGE)
+            source_edits = (ModuleImportMutation.from_source(file_path=source_table.file_path, import_source=_registration_import_source(dest_module_name, target_explicit_names=source_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Keep destination {dest_module_name!r} runtime-imported from {source_table.file_path!r}.'),)
+        return (*source_edits, *super().wiring_edits(context, source_table=source_table, destination_table=destination_table, source_already_imports_destination=source_already_imports_destination, source_already_imports_destination_package=source_already_imports_destination_package, source_is_emptied=source_is_emptied, destination_imports_source=destination_imports_source, destination_is_new=destination_is_new, rationale=rationale, destination_runtime_import_sources=destination_runtime_import_sources, source_runtime_import_sources=source_runtime_import_sources, source_retained_import_sources=source_retained_import_sources, needs_registration_wiring=needs_registration_wiring, self_owned_complete_registration_move=self_owned_complete_registration_move, wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses))
 
 
 NoDestinationRegistrationWiring = declare_member('NoDestinationRegistrationWiring', (DestinationRegistrationWiring,), value='none')

@@ -155,21 +155,13 @@ class ClassFamilyTargetSelector(CodemodTargetSelector):
         return self.target_ids_for_symbols(context.source_index, class_index, symbols)
 
     @staticmethod
-    def target_ids_for_symbols(
-        source_index: SourceIndex,
-        class_index: ClassFamilyIndex,
-        symbols: Iterable[str],
-    ) -> tuple[str, ...]:
+    def target_ids_for_symbols(source_index: SourceIndex, class_index: ClassFamilyIndex, symbols: Iterable[str]) -> tuple[str, ...]:
         target_ids = []
         for symbol in symbols:
             indexed_class = class_index.class_for(symbol)
             if indexed_class is None:
                 continue
-            target = SourceRewriteTarget(
-                qualname=indexed_class.qualname,
-                file_path=indexed_class.file_path,
-            )
-            target_id = target.optional_target_id(source_index)
+            target_id = SourceRewriteTarget(qualname=indexed_class.qualname, file_path=indexed_class.file_path).optional_target_id(source_index)
             if target_id is not None:
                 target_ids.append(target_id)
         return sorted_tuple(target_ids)
@@ -191,19 +183,13 @@ class InheritanceEdgeTargetSelector(CodemodTargetSelector):
         child_filter = frozenset(self.child_symbols)
         for child_symbol, indexed_class in class_index.classes_by_symbol.items():
             for parent_symbol in indexed_class.resolved_base_symbols:
-                if parent_filter and parent_symbol not in parent_filter:
-                    continue
-                if child_filter and child_symbol not in child_filter:
+                if parent_filter and parent_symbol not in parent_filter or (child_filter and child_symbol not in child_filter):
                     continue
                 if self.include_parents:
                     selected_symbols.add(parent_symbol)
                 if self.include_children:
                     selected_symbols.add(child_symbol)
-        return ClassFamilyTargetSelector.target_ids_for_symbols(
-            context.source_index,
-            class_index,
-            selected_symbols,
-        )
+        return ClassFamilyTargetSelector.target_ids_for_symbols(context.source_index, class_index, selected_symbols)
 
 
 @dataclass(frozen=True)
@@ -251,29 +237,7 @@ class CodemodSelectorResolutionReport(DataclassJsonReport):
         return cls(selector=selector, selected_target_ids=selected_target_ids, selected_targets=tuple((context.source_index.target_by_id[target_id] for target_id in selected_target_ids if target_id in context.source_index.target_by_id)), missing_target_ids=tuple((target_id for target_id in selected_target_ids if target_id not in context.source_index.target_by_id)))
 
 
-@dataclass(frozen=True)
-class CodemodTargetSourceRecord(DataclassJsonReport):
-    """One selected source-index target with its exact source span."""
-
-    target: AstTargetDigest
-    source: str
-
-    @classmethod
-    def from_context(
-        cls,
-        target: AstTargetDigest,
-        context: CodemodSelectorContext,
-    ) -> CodemodTargetSourceRecord:
-        return cls(
-            target=target,
-            source="".join(
-                SourceTargetEditor(context.sources_by_file_path, target).target_lines
-            ),
-        )
-
-    @json_report_property()
-    def line_count(self) -> int:
-        return self.target.end_line - self.target.line + 1
+CodemodTargetSourceRecord = declare_record('CodemodTargetSourceRecord', [('target', 'AstTargetDigest'), ('source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_context': classmethod(lambda cls, target, context: cls(target=target, source=''.join(SourceTargetEditor(context.sources_by_file_path, target).target_lines))), 'line_count': json_report_property()(lambda self: self.target.end_line - self.target.line + 1)})
 
 
 @dataclass(frozen=True)

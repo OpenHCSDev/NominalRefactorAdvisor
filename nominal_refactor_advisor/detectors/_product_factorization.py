@@ -100,42 +100,21 @@ class ManualProductEnumerationDetector(
             return tuple((candidate for candidate in product_factorization_candidates(verdicts, reportable_candidates=reportable, seed_symbols=pass1_seed | pass2_seed, pass2_symbols=pass2_seed) if candidate.class_symbols & target_symbols))
         return product_factorization_candidates(verdicts)
 
-    def _build_product_recipe(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> RefactorRecipe:
+    def _build_product_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext) -> RefactorRecipe:
         bundles = finding.metrics.product_factorization_bundles()
         if not bundles:
-            raise NeedsInput(
-                "a manual product enumeration finding needs its bundles",
-                NeededInput.PROOF,
-            )
-        snapshot = context.execution_snapshot()
-        plan = plan_from_bundles(
-            snapshot,
-            finding.metrics.product_factorization_family_base(),
-            bundles,
-        )
+            raise NeedsInput('a manual product enumeration finding needs its bundles', NeededInput.PROOF)
+        plan = plan_from_bundles(context.execution_snapshot(), finding.metrics.product_factorization_family_base(), bundles)
         if plan is None:
-            raise NeedsInput(
-                "crossing capability bundles are no longer present in the current source",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('crossing capability bundles are no longer present in the current source', NeededInput.PROOF)
         base_pick = finding.metrics.picked_base
         owner_name = finding.metrics.base_pick_owner_name(finding.authority_evidence)
         explicit_axes = () if base_pick is None else base_pick.explicit_product_axes()
         if not explicit_axes:
             raise NeedsInput(plan.owner_pick_hint(owner_name), NeededInput.OWNER_PICK)
-        picks_by_members = {
-            tuple(sorted(axis_pick.members)): axis_pick
-            for axis_pick in explicit_axes
-        }
+        picks_by_members = {tuple(sorted(axis_pick.members)): axis_pick for axis_pick in explicit_axes}
         operation = plan.with_picks(plan.axes[0].anchor, picks_by_members)
-        return RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-product-mixins",
-            reason=finding.summary,
-        ).with_proved_operation(operation, context)
+        return RefactorRecipe(recipe_id=f'{finding.stable_id}-product-mixins', reason=finding.summary).with_proved_operation(operation, context)
 
     def evaluate_recipe_for_finding(
         self,

@@ -108,11 +108,10 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
             raise ValueError('flatten_tuple_return requires a class target')
         base = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         base_symbol = base.required_symbol(snapshot)
-        family_index = snapshot.required_class_family_index
         function = self._find_method(base.node, self.method_name)
         if function is None:
             raise ValueError(f'`{qualname}` does not declare `{self.method_name}`')
-        all_symbols = [base_symbol, *family_index.descendant_symbols(base_symbol)]
+        all_symbols = [base_symbol, *snapshot.required_class_family_index.descendant_symbols(base_symbol)]
         overrides: list[tuple[ResolvedClassTarget, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         for symbol in all_symbols:
             cls = snapshot.required_class_family_index.class_for(symbol)
@@ -131,8 +130,7 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
         def add(file_path: str, start: int, end: int, text: str) -> None:
             replacements.setdefault(file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text))
         for resolved_class, method in overrides:
-            classified = _classify_returns(method)
-            for ret, kind in classified:
+            for ret, kind in _classify_returns(method):
                 geo = geometry(resolved_class.file_path)
                 for optional_value in optional_values(ret):
                     start, end = geo.required_node_offsets(optional_value)
@@ -149,9 +147,7 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
                 new_annotation = self._flatten_annotation(annotation_src)
                 if new_annotation != annotation_src:
                     add(resolved_class.file_path, start, end, new_annotation)
-        answered = AnsweredMethod(snapshot, base, function)
-        calls = answered.answering_calls()
-        for use in calls:
+        for use in AnsweredMethod(snapshot, base, function).answering_calls():
             geo = geometry(use.file_path)
             self._rewrite_reader(use, snapshot, geo, replacements)
         return tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple(sorted(file_replacements, key=lambda r: r.start_offset)), rationale=self.rationale or f'Flatten `{qualname}.{self.method_name}` from zero-or-one tuple to Optional.') for file_path, file_replacements in replacements.items() if file_replacements))
@@ -230,33 +226,17 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
             f"{getattr(parent, 'lineno', '?')}"
         )
 
-    def _rewrite_for_loop(
-        self,
-        use: AnsweredUse,
-        for_node: ast.For,
-        geometry: SourceTextGeometry,
-        replacements: dict[str, list[SourceTextSpanReplacement]],
-    ) -> None:
+    def _rewrite_for_loop(self, use: AnsweredUse, for_node: ast.For, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
         """``for x in method():`` → ``if (x := method()) is not None:``"""
         if for_node.orelse:
-            raise ValueError(
-                f"{use.where} has an else clause on the for loop; "
-                "flatten_tuple_return cannot rewrite for/else"
-            )
+            raise ValueError(f'{use.where} has an else clause on the for loop; flatten_tuple_return cannot rewrite for/else')
         target_src = ast.unparse(for_node.target)
         call_src = ast.unparse(use.node)
         start, _end = geometry.required_node_offsets(for_node)
-        header_line = geometry.source[start:].split("\n", 1)[0]
-        indent = header_line[: len(header_line) - len(header_line.lstrip())]
-        new_header = f"{indent}if ({target_src} := {call_src}) is not None:"
+        header_line = geometry.source[start:].split('\n', 1)[0]
+        new_header = f'{header_line[:len(header_line) - len(header_line.lstrip())]}if ({target_src} := {call_src}) is not None:'
         end_of_header = start + len(header_line)
-        replacements.setdefault(use.file_path, []).append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end_of_header,
-                replacement_source=new_header,
-            )
-        )
+        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end_of_header, replacement_source=new_header))
 
     def _rewrite_next_iter(
         self,

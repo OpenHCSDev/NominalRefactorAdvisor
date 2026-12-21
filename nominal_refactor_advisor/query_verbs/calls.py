@@ -186,9 +186,7 @@ class CallsQueryVerb(SubtreeScoped):
             unresolved = 0
             for src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_fqn in typed.receiver_reads(index):
                 rel_path = index.relpath(src_path)
-                if not matches_subtrees(rel_path, subtrees):
-                    continue
-                if in_loop_only and loop_depth <= 0:
+                if not matches_subtrees(rel_path, subtrees) or (in_loop_only and loop_depth <= 0):
                     continue
                 if not receiver_fqn:
                     unresolved += 1
@@ -206,16 +204,14 @@ class CallsQueryVerb(SubtreeScoped):
             counts_by_target[item[3]] = counts_by_target.get(item[3], 0) + 1
         breakdown = ', '.join((f'{tok}={counts_by_target[tok]}' for tok in targets))
         scope_note = f" --in {','.join(subtrees)}" if subtrees else ''
-        loop_note = ' --in-loop' if in_loop_only else ''
-        lines = [f"CALLS {','.join(targets)!r} in {index.root}{scope_note}{loop_note} ({len(hits)} sites, {in_loop_count} in-loop; {breakdown})"]
+        lines = [f"CALLS {','.join(targets)!r} in {index.root}{scope_note}{(' --in-loop' if in_loop_only else '')} ({len(hits)} sites, {in_loop_count} in-loop; {breakdown})"]
         for typed in typed_targets:
             if (note := typed.scope_text()):
                 lines.append(f'  {typed.token}: {note}')
             if unresolved_receivers.get(typed.token):
                 lines.append(f'  {typed.token}: unresolved receivers: {unresolved_receivers[typed.token]} untyped `x.{typed.member}` reads not attributed to any class')
         limit = args.limit
-        shown = limit.take(hits)
-        for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in shown:
+        for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in limit.take(hits):
             lines.append(f"  {f'[loop={loop_depth}]':<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]")
         lines.extend(limit.more(len(hits), '  '))
         return QueryResult.from_lines(lines, {'targets': list(targets), 'in_subtrees': list(subtrees), 'in_loop_only': in_loop_only, 'total': len(hits), 'in_loop_count': in_loop_count, 'counts_by_target': counts_by_target, 'unresolved_receivers': unresolved_receivers, 'scope_notes': {typed.token: note for typed in typed_targets if (note := typed.scope_text())}, 'sites': [{'file': item[0], 'line': item[1], 'scope': item[2], 'target': item[3], 'kind': item[4], 'loop_depth': item[5], 'expr': item[6]} for item in hits]})

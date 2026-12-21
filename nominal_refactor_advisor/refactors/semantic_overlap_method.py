@@ -173,8 +173,7 @@ def _anti_unify_bodies(bodies: Sequence[tuple[ast.stmt, ...]], self_param: str) 
         return node_type(**rebuilt_fields)
     template_stmts: list[ast.stmt] = []
     for stmt_idx in range(len(bodies[0])):
-        stmt_group = tuple((body[stmt_idx] for body in bodies))
-        unified = _unify_node(stmt_group, allow_constant_slot=False)
+        unified = _unify_node(tuple((body[stmt_idx] for body in bodies)), allow_constant_slot=False)
         if not isinstance(unified, ast.stmt):
             raise NeedsInput('unified template node is not a statement', NeededInput.PROOF)
         template_stmts.append(unified)
@@ -203,28 +202,12 @@ def _render_method_from_template(template_method: FunctionNode, template_body: t
     return '\n'.join((f'{prefix} {template_method.name}({args_src}){ret_src}:', *_render_indented_statements(template_body, '    ')))
 
 
-def _allocate_classvar_names(
-    method_name: str,
-    slots: tuple[_ConstantResidueSlot, ...],
-    forbidden: frozenset[str],
-) -> tuple[str, ...]:
+def _allocate_classvar_names(method_name: str, slots: tuple[_ConstantResidueSlot, ...], forbidden: frozenset[str]) -> tuple[str, ...]:
     used = set(forbidden)
     allocated: list[str] = []
-    stem = method_name.lstrip("_").upper() or "METHOD"
+    stem = method_name.lstrip('_').upper() or 'METHOD'
     for slot in slots:
-        suffix = "LABEL" if slot.prefers_label_suffix else "VALUE"
-        base = f"{stem}_{suffix}"
-        alternatives = (
-            (f"{stem}_KEY", f"{stem}_TOKEN", f"{stem}_DETAIL")
-            if slot.prefers_label_suffix
-            else (f"{stem}_SETTING", f"{stem}_DEFAULT", f"{stem}_CONSTANT")
-        )
-        candidate = require_fresh_declaration_name(
-            base,
-            used,
-            kind="ClassVar",
-            alternatives=alternatives,
-        )
+        candidate = require_fresh_declaration_name(f"{stem}_{('LABEL' if slot.prefers_label_suffix else 'VALUE')}", used, kind='ClassVar', alternatives=(f'{stem}_KEY', f'{stem}_TOKEN', f'{stem}_DETAIL') if slot.prefers_label_suffix else (f'{stem}_SETTING', f'{stem}_DEFAULT', f'{stem}_CONSTANT'))
         used.add(candidate)
         allocated.append(candidate)
     return tuple(allocated)
@@ -301,7 +284,6 @@ class SemanticOverlapMethodProof:
         positional = (*sibling_methods[0].args.posonlyargs, *sibling_methods[0].args.args)
         if not positional:
             raise NeedsInput(f'`{method_name}` has no receiver parameter', NeededInput.PROOF)
-        self_param = positional[0].arg
         existing_base_method = _find_direct_method(base.node, method_name)
         base_abstract_method: FunctionNode | None = None
         if existing_base_method is not None:
@@ -310,17 +292,14 @@ class SemanticOverlapMethodProof:
             base_abstract_method = existing_base_method
         elif method_name in base.bound_names:
             raise NeedsInput(f'base `{base.qualname}` already binds `{method_name}`', NeededInput.SOURCE_CHANGE)
-        sibling_symbol_set = frozenset(sibling_symbols)
-        covered_by_siblings: set[str] = set(sibling_symbol_set)
+        covered_by_siblings: set[str] = set(frozenset(sibling_symbols))
         for sym in sibling_symbols:
             covered_by_siblings.update(index.descendant_symbols(sym))
         for desc_sym in sorted(base_descendants):
             if desc_sym in covered_by_siblings:
                 continue
             desc_indexed = classes.get(desc_sym)
-            if desc_indexed is None:
-                continue
-            if method_name in desc_indexed.member_binding_names:
+            if desc_indexed is None or method_name in desc_indexed.member_binding_names:
                 continue
             anc_below = set(index.ancestor_symbols(desc_sym)) & set(base_descendants)
             if any(((anc_cls := classes.get(anc)) is not None and method_name in anc_cls.member_binding_names for anc in anc_below)):
@@ -329,7 +308,7 @@ class SemanticOverlapMethodProof:
         stripped_bodies = tuple((_strip_leading_docstring(method.body) for method in sibling_methods))
         if any((not body for body in stripped_bodies)):
             raise NeedsInput(f'`{method_name}` has an empty body after stripping docstring', NeededInput.PROOF)
-        raw_template, slots = _anti_unify_bodies(stripped_bodies, self_param)
+        raw_template, slots = _anti_unify_bodies(stripped_bodies, positional[0].arg)
         family_bound_names: set[str] = set(base.bound_names)
         for sym in (*index.ancestor_symbols(base_symbol), *base_descendants):
             indexed = classes.get(sym)
@@ -344,13 +323,11 @@ class SemanticOverlapMethodProof:
             final_classvar_names = classvar_names
         else:
             final_classvar_names = _allocate_classvar_names(method_name, slots, frozenset(family_bound_names))
-        placeholder_map = {slot.placeholder_name: cv_name for slot, cv_name in zip(slots, final_classvar_names, strict=True)}
-        template_body = _substitute_placeholders(raw_template, placeholder_map)
+        template_body = _substitute_placeholders(raw_template, {slot.placeholder_name: cv_name for slot, cv_name in zip(slots, final_classvar_names, strict=True)})
         namespace_readers = NamespaceReaders(snapshot)
         for sib_sym in sibling_symbols:
             namespace_readers.require_unread(classes[sib_sym], frozenset({method_name}))
-        param_names = frozenset((arg.arg for arg in ast.walk(sibling_methods[0].args) if isinstance(arg, ast.arg)))
-        local_exclusions = param_names | names_stored_in(template_body)
+        local_exclusions = frozenset((arg.arg for arg in ast.walk(sibling_methods[0].args) if isinstance(arg, ast.arg))) | names_stored_in(template_body)
         import_edits: list[NominalSourceEdit] = []
         rationale = f"Hoist shared `{method_name}` onto `{base.qualname}` with ClassVar {', '.join((f'`{name}`' for name in final_classvar_names))}."
         if _needs_classvar_import(snapshot, base.file_path):
@@ -362,8 +339,7 @@ class SemanticOverlapMethodProof:
             sib_module = snapshot.parsed_module_for_source_path(sib.file_path)
             if sib_module.file_path == source_module.file_path:
                 continue
-            extra = _cross_module_imports_for_body(snapshot, sib_module, sib_method.lineno, base, template_body, local_exclusions, rationale=rationale)
-            for item in extra:
+            for item in _cross_module_imports_for_body(snapshot, sib_module, sib_method.lineno, base, template_body, local_exclusions, rationale=rationale):
                 if item not in import_edits:
                     import_edits.append(item)
         return cls(base=base, base_symbol=base_symbol, method_name=method_name, siblings=tuple(siblings), sibling_methods=tuple(sibling_methods), base_abstract_method=base_abstract_method, template_body=template_body, slots=slots, classvar_names=final_classvar_names, import_edits=tuple(import_edits))
@@ -392,15 +368,13 @@ class SemanticOverlapMethodProof:
             edits.append(base_geometry.nominal_edit(file_path=self.base.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_text),), rationale=rationale))
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
         for sib_idx, (sib, sib_method) in enumerate(zip(self.siblings, self.sibling_methods, strict=True)):
-            sib_geometry = SourceTextGeometry(snapshot.sources_by_file_path[sib.file_path])
-            start, end = sib_geometry.required_node_offsets(sib_method)
+            start, end = SourceTextGeometry(snapshot.sources_by_file_path[sib.file_path]).required_node_offsets(sib_method)
             indent = ' ' * sib_method.col_offset
             assign_lines = [f'{cv_name} = {ast.unparse(ast.Constant(value=slot.values[sib_idx]))}' for cv_name, slot in zip(self.classvar_names, self.slots, strict=True)]
             replacement_text = ('\n' + indent).join(assign_lines)
             replacements_by_file.setdefault(sib.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_text))
         for file_path, file_replacements in replacements_by_file.items():
-            file_geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            edits.append(file_geometry.nominal_edit(file_path=file_path, replacements=tuple(file_replacements), rationale=rationale))
+            edits.append(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(file_replacements), rationale=rationale))
         return tuple(edits)
 
 

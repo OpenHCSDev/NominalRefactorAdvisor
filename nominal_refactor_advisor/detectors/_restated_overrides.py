@@ -58,8 +58,6 @@ class OwnDictKeyReadSite(RestatingSite):
 OwnDictKeyReadModule = declare_record('OwnDictKeyReadModule', [('sites', 'tuple[OwnDictKeyReadSite, ...]')], _bases=(RestatingSiteModule,))
 
 
-def _constant_string_key(expr: ast.expr) -> str:
-    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier() else ''
 
 
 def _is_own_namespace_expr(expr: ast.expr) -> bool:
@@ -71,7 +69,7 @@ def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
     keys: dict[str, int] = {}
 
     def _record_key_expr(expr: ast.expr, lineno: int) -> None:
-        key = _constant_string_key(expr)
+        key = expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier() else ''
         if key and key not in keys:
             keys[key] = lineno
     for _node in iter_ast_preorder(_root):
@@ -96,17 +94,10 @@ class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
-        if "__dict__" not in parsed_module.source and "vars(" not in parsed_module.source:
+        if '__dict__' not in parsed_module.source and 'vars(' not in parsed_module.source:
             return
-        collector = _own_dict_key_read_collector(parsed_module.module, parsed_module)
-        for key_name, lineno in sorted(collector.items()):
-            yield OwnDictKeyReadSite(
-                file_path=parsed_module.file_path,
-                lineno=lineno,
-                symbol=parsed_module.module_name,
-                group=key_name,
-                detail=(key_name,),
-            )
+        for key_name, lineno in sorted(_own_dict_key_read_collector(parsed_module.module, parsed_module).items()):
+            yield OwnDictKeyReadSite(file_path=parsed_module.file_path, lineno=lineno, symbol=parsed_module.module_name, group=key_name, detail=(key_name,))
 
 
 class RestatedOverrideDetector(
@@ -250,30 +241,17 @@ class RestatedOverrideDetector(
             candidate.evidence,
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "deleting a restated member needs source context and its class",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
+            return self.rejected_evaluation('deleting a restated member needs source context and its class', (NeededInput.PROOF,))
+        index = context.execution_snapshot().overlap_class_index
         symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
         indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
         if indexed is None:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` left the source",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
-        return self.prove_operation_for_finding(
-            finding, context, operation, "The class inherits the same declaration: every lookup reaches an identical copy.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
-        )
+        return self.prove_operation_for_finding(finding, context, operation, 'The class inherits the same declaration: every lookup reaches an identical copy.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 
 __all__ = (

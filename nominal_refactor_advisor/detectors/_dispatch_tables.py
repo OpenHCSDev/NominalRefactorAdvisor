@@ -145,9 +145,8 @@ def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | No
     match expr:
         case ast.Call():
             chain = ExpressionReference.decoded(expr.func).attribute_chain
-            if chain and len(chain) >= 2:
-                if chain[-1] == 'get' and chain[-2] in _table_names:
-                    matched_table = chain[-2]
+            if chain and len(chain) >= 2 and (chain[-1] == 'get') and (chain[-2] in _table_names):
+                matched_table = chain[-2]
         case ast.Subscript():
             _match_receiver(expr.value)
     return matched_table
@@ -319,9 +318,7 @@ class KindKeyedHandlerTableSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "{" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or '{' not in parsed_module.source:
             return
         collector = _KindKeyedHandlerTableCollector(parsed_module)
         collector.collect_module()
@@ -392,8 +389,6 @@ class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
 
 
 
-def _is_unchecked_pop_call(node: ast.Call) -> bool:
-    return len(node.args) < 2 and not node.keywords
 
 
 class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
@@ -404,7 +399,7 @@ class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
         self.has_key_error_source = False
 
     def _record_key_error_call(self, attr_name: str, node: ast.Call) -> None:
-        if attr_name == "pop" and _is_unchecked_pop_call(node):
+        if attr_name == 'pop' and (len(node.args) < 2 and (not node.keywords)):
             self.has_key_error_source = True
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -470,22 +465,14 @@ class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "member_named" not in parsed_module.source or "KeyError" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'member_named' not in parsed_module.source or 'KeyError' not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
             visitor = _DeadExceptFamilyLookupVisitor()
             for stmt in definition.node.body:
                 visitor.visit(stmt)
             for lineno, callee in visitor.hits:
-                yield RestatingSite(
-                    file_path=parsed_module.file_path,
-                    lineno=lineno,
-                    symbol=definition.qualname,
-                    group=f"{parsed_module.file_path}:{lineno}:{definition.qualname}",
-                    detail=(callee,),
-                )
+                yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=definition.qualname, group=f'{parsed_module.file_path}:{lineno}:{definition.qualname}', detail=(callee,))
 
 
 

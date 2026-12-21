@@ -99,26 +99,13 @@ class CompactCallSpec:
 CompactInitAssignment = declare_record('CompactInitAssignment', [('attr', 'str'), ('call', 'CompactCallSpec')])
 
 
-def _walk_function_statements(
-    body: Sequence[ast.stmt],
-) -> Iterator[ast.stmt]:
+def _walk_function_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
     """Iterate statement nodes in a function body without walking expressions."""
-
     stack: list[Sequence[ast.stmt]] = [body]
     while stack:
-        stmts = stack.pop()
-        for stmt in stmts:
+        for stmt in stack.pop():
             yield stmt
-            if isinstance(
-                stmt,
-                (
-                    ast.FunctionDef,
-                    ast.AsyncFunctionDef,
-                    ast.ClassDef,
-                    ast.With,
-                    ast.AsyncWith,
-                ),
-            ):
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith)):
                 stack.append(stmt.body)
             elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                 stack.append(stmt.body)
@@ -575,8 +562,7 @@ class CompositionRoot:
         by_higher: dict[str, tuple[ComposedService, ...]] = {}
         for higher in self.services:
             higher_built_on = self.built_on[higher.name]
-            lowers: list[ComposedService] = [lower for lower in self.layers if lower.name in higher_built_on if self.by_name[lower.name].module != higher.module if not any((self.by_name[service].module == higher.module for service in self.built_on[lower.name]))]
-            by_higher[higher.name] = tuple(lowers)
+            by_higher[higher.name] = tuple([lower for lower in self.layers if lower.name in higher_built_on if self.by_name[lower.name].module != higher.module if not any((self.by_name[service].module == higher.module for service in self.built_on[lower.name]))])
         return by_higher
 
     def co_declared(self, reader: str, declaration: tuple[str, str | None]) -> tuple[str, str] | None:

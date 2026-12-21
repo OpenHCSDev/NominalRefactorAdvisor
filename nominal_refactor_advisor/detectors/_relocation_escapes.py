@@ -92,9 +92,7 @@ class NumberedSiblingDetector(
         if target_class_stems:
             target_paths = frozenset((module.path for module in target_modules))
             for module in modules:
-                if 'class ' not in module.source:
-                    continue
-                if not any((stem in module.source for stem in target_class_stems)):
+                if 'class ' not in module.source or not any((stem in module.source for stem in target_class_stems)):
                     continue
                 batch = module.in_memory_family_batch(NumberedDefinitionSiteFamily)
                 if batch is not None and batch.items:
@@ -212,8 +210,7 @@ class SingleSiteFamilyDetector(
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        target_modules = tuple((SingleSiteFamilySiteFamily.item_type(module_name=module.module_name, sites=tuple(SingleSiteFamilySiteFamily.sites(module)), facts=SingleSiteFamilySiteFamily.facts(module)) for module in modules if includes_path(module.path) and 'class ' in module.source))
-        target_sites = self._projected_sites(target_modules, class_index)
+        target_sites = self._projected_sites(tuple((SingleSiteFamilySiteFamily.item_type(module_name=module.module_name, sites=tuple(SingleSiteFamilySiteFamily.sites(module)), facts=SingleSiteFamilySiteFamily.facts(module)) for module in modules if includes_path(module.path) and 'class ' in module.source)), class_index)
         if not target_sites:
             return []
         needed_confined: set[str] = set()

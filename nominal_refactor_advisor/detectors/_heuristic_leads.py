@@ -73,35 +73,18 @@ class _DecoratorTargetProbe(ShallowAstNodeProbe):
 
 
 def _resolved_decorator_name(decorator: ast.expr, import_aliases: Mapping[str, str]) -> str:
-    target = _DecoratorTargetProbe().unwrap(decorator)
-    chain = ExpressionReference.decoded(target).attribute_chain
+    chain = ExpressionReference.decoded(_DecoratorTargetProbe().unwrap(decorator)).attribute_chain
     return '' if not chain else '.'.join((import_aliases.get(chain[0], chain[0]), *chain[1:]))
 
 
-def _is_jit_kernel_decorator(decorator: ast.expr, import_aliases: Mapping[str, str]) -> bool:
-    return True if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator) else _resolved_decorator_name(decorator, import_aliases) in _QUALIFIED_JIT_KERNEL_DECORATORS
 
 
-def _jit_kernel_function_indices(
-    module: ParsedModule,
-    index: ModuleSyntaxIndex,
-) -> frozenset[int]:
-    decorated: list[tuple[int, tuple[ast.expr, ...]]] = [
-        (fn_index, tuple(fn_node.decorator_list))
-        for fn_index, fn_node in (
-            *index.indexed_nodes_of_type(ast.FunctionDef),
-            *index.indexed_nodes_of_type(ast.AsyncFunctionDef),
-        )
-        if fn_node.decorator_list
-    ]
+def _jit_kernel_function_indices(module: ParsedModule, index: ModuleSyntaxIndex) -> frozenset[int]:
+    decorated: list[tuple[int, tuple[ast.expr, ...]]] = [(fn_index, tuple(fn_node.decorator_list)) for fn_index, fn_node in (*index.indexed_nodes_of_type(ast.FunctionDef), *index.indexed_nodes_of_type(ast.AsyncFunctionDef)) if fn_node.decorator_list]
     if not decorated:
         return frozenset()
     aliases = module_import_aliases(module)
-    return frozenset(
-        fn_index
-        for fn_index, decorators in decorated
-        if any(_is_jit_kernel_decorator(decorator, aliases) for decorator in decorators)
-    )
+    return frozenset((fn_index for fn_index, decorators in decorated if any((True if _UNAMBIGUOUS_JIT_KERNEL_DECORATORS.matches(decorator) else _resolved_decorator_name(decorator, aliases) in _QUALIFIED_JIT_KERNEL_DECORATORS for decorator in decorators))))
 
 
 class LongConditionFactoringLeadDetector(
@@ -229,81 +212,35 @@ class RepeatedLiteralRosterLeadDetector(
             current = parent
             hops += 1
 
-    def _findings_for_module(
-        self, module: ParsedModule, config: DetectorConfig
-    ) -> list[RefactorFinding]:
+    def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         index = module.syntax_index
         is_data_doc = self._is_declarative_data_document(module)
-        top_stmt_indices = {
-            stmt: stmt_idx for stmt_idx, stmt in enumerate(module.module.body)
-        }
-        literal_slices = {
-            sub.slice
-            for _sub_index, sub in index.indexed_nodes_of_type(ast.Subscript)
-            if ExpressionReference.decoded(sub.value).terminal_name == "Literal"
-        }
-        groups: dict[
-            tuple[str, tuple[str, ...]], list[tuple[SourceLocation, int, bool]]
-        ] = defaultdict(list)
-        for node_index, node in sorted(
-            (
-                *index.indexed_nodes_of_type(ast.Set),
-                *index.indexed_nodes_of_type(ast.Tuple),
-                *index.indexed_nodes_of_type(ast.List),
-            )
-        ):
+        top_stmt_indices = {stmt: stmt_idx for stmt_idx, stmt in enumerate(module.module.body)}
+        literal_slices = {sub.slice for _sub_index, sub in index.indexed_nodes_of_type(ast.Subscript) if ExpressionReference.decoded(sub.value).terminal_name == 'Literal'}
+        groups: dict[tuple[str, tuple[str, ...]], list[tuple[SourceLocation, int, bool]]] = defaultdict(list)
+        for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Set), *index.indexed_nodes_of_type(ast.Tuple), *index.indexed_nodes_of_type(ast.List))):
             if node in literal_slices:
                 continue
             values = node.elts
-            if len(values) < 2 or not all(
-                isinstance(value, ast.Constant) and isinstance(value.value, str)
-                for value in values
-            ):
+            if len(values) < 2 or not all((isinstance(value, ast.Constant) and isinstance(value.value, str) for value in values)):
                 continue
-            literals = tuple(value.value for value in values)
+            literals = tuple((value.value for value in values))
             distinct = set(literals)
             if len(distinct) < 2:
                 continue
-            # A set is a membership view; tuples and lists retain source order.
             if isinstance(node, ast.Set):
                 if len(distinct) != len(literals):
                     continue
                 literals = tuple(sorted(literals))
             kind = type(node).__name__
-            stmt_idx, is_nested_payload = self._enclosing_top_stmt_index(
-                module, node, top_stmt_indices
-            )
-            groups[(kind, literals)].append(
-                (
-                    SourceLocation(
-                        module.file_path, node.lineno, index.lexical_symbol(node_index)
-                    ),
-                    stmt_idx,
-                    is_nested_payload,
-                )
-            )
+            stmt_idx, is_nested_payload = self._enclosing_top_stmt_index(module, node, top_stmt_indices)
+            groups[kind, literals].append((SourceLocation(module.file_path, node.lineno, index.lexical_symbol(node_index)), stmt_idx, is_nested_payload))
         findings: list[RefactorFinding] = []
         for (kind, literals), entries in groups.items():
-            if len(entries) < 2:
+            if len(entries) < 2 or self._is_single_assignment_data_payload(is_data_doc, entries):
                 continue
-            if self._is_single_assignment_data_payload(is_data_doc, entries):
-                continue
-            sites = tuple(loc for loc, _, _ in entries)
-            findings.append(
-                self.build_finding(
-                    f"{module.path} repeats {kind} literals {literals} at original "
-                    f"source lines {tuple(site.line for site in sites)}; classify as "
-                    "family, capability, schema or unrelated and collapse into one "
-                    "declared owner or constant.",
-                    sites,
-                    metrics=RepeatedLiteralRosterMetrics(
-                        site_count=len(sites),
-                        module_name=module.module_name,
-                        container_kind=kind,
-                        literals=literals,
-                    ),
-                )
-            )
+            sites = tuple((loc for loc, _, _ in entries))
+            findings.append(self.build_finding(f'{module.path} repeats {kind} literals {literals} at original source lines {tuple((site.line for site in sites))}; classify as family, capability, schema or unrelated and collapse into one declared owner or constant.', sites, metrics=RepeatedLiteralRosterMetrics(site_count=len(sites), module_name=module.module_name, container_kind=kind, literals=literals)))
         return findings
 
 
@@ -431,22 +368,11 @@ class ForeignTypeSwitchDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         scope = DeclaredClassScope(tuple(scope_context.sources_by_mod))
-        repo_roots = {
-            root
-            for path in scope_context.roots
-            if (root := DeclaredRoot.enclosing_repo_root(path)) is not None
-        }
+        repo_roots = {root for path in scope_context.roots if (root := DeclaredRoot.enclosing_repo_root(path)) is not None}
         if not repo_roots:
-            repo_roots = {
-                root
-                for fp in scope_context.target_file_paths
-                if (root := DeclaredRoot.enclosing_repo_root(Path(fp))) is not None
-            }
+            repo_roots = {root for fp in scope_context.target_file_paths if (root := DeclaredRoot.enclosing_repo_root(Path(fp))) is not None}
         owner_is_repo_local: dict[str, bool] = {}
 
         def _is_external_owner(owner: str) -> bool:
@@ -454,55 +380,28 @@ class ForeignTypeSwitchDetector(
                 return False
             cached = owner_is_repo_local.get(owner)
             if cached is None:
-                cached = any(
-                    DeclaredRoot.module_file(root, owner) is not None
-                    for root in repo_roots
-                )
+                cached = any((DeclaredRoot.module_file(root, owner) is not None for root in repo_roots))
                 owner_is_repo_local[owner] = cached
             return not cached
-
         target_owners: set[str] = set()
         for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()):
             if not isinstance(item, TypeTestModule):
                 continue
             for shape in item.sites:
                 if len(shape.owners) == 1 and shape.is_foreign_to(scope):
-                    (owner,) = shape.owners
+                    owner, = shape.owners
                     if _is_external_owner(owner):
                         target_owners.add(owner)
         if not target_owners:
             return {}
         builtins_owner = builtins.__name__
         needs_builtins = builtins_owner in target_owners
-        owner_tokens = sorted(
-            {
-                owner.partition(".")[0]
-                for owner in target_owners
-                if owner != builtins_owner
-            }
-        )
-        owner_pattern = (
-            re.compile(
-                r"\b(?:" + "|".join(re.escape(tok) for tok in owner_tokens) + r")\b"
-            )
-            if owner_tokens
-            else None
-        )
-        type_test_tokens = (
-            BuiltinCallName.ISINSTANCE.value,
-            BuiltinCallName.ISSUBCLASS.value,
-            f"{BuiltinCallName.TYPE.value}(",
-            "match ",
-        )
+        owner_tokens = sorted({owner.partition('.')[0] for owner in target_owners if owner != builtins_owner})
+        owner_pattern = re.compile('\\b(?:' + '|'.join((re.escape(tok) for tok in owner_tokens)) + ')\\b') if owner_tokens else None
+        type_test_tokens = (BuiltinCallName.ISINSTANCE.value, BuiltinCallName.ISSUBCLASS.value, f'{BuiltinCallName.TYPE.value}(', 'match ')
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
-            if mod_name in req_mods:
-                continue
-            if not any(tok in source for tok in type_test_tokens):
-                continue
-            if not needs_builtins and (
-                owner_pattern is None or owner_pattern.search(source) is None
-            ):
+            if mod_name in req_mods or not any((tok in source for tok in type_test_tokens)) or (not needs_builtins and (owner_pattern is None or owner_pattern.search(source) is None)):
                 continue
             req_mods.add(mod_name)
         return {TypeTestModuleFamily: frozenset(req_mods)}

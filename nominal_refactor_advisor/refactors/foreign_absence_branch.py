@@ -433,39 +433,27 @@ def _expr_reads_subject_attrs(
     return False
 
 
-def _extract_comprehension_filter_absence_site(
-    function: FunctionNode,
-    target_lines: frozenset[int],
-    *,
-    subject_source: str | None = None,
-) -> GeneratorComprehensionAbsenceBranchSite | None:
+def _extract_comprehension_filter_absence_site(function: FunctionNode, target_lines: frozenset[int], *, subject_source: str | None=None) -> GeneratorComprehensionAbsenceBranchSite | None:
     """Locate a `ListComp`/`SetComp`/`GeneratorExp` whose last generator filters on `subject.attr is [not] None`."""
-
     for node in ast.walk(function):
         match node:
             case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
                 pass
             case _:
                 continue
-        if not node.generators or any(gen.is_async for gen in node.generators):
-            continue
-        if any(isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(node)):
+        if not node.generators or any((gen.is_async for gen in node.generators)) or any((isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(node))):
             continue
         last_gen = node.generators[-1]
         if not last_gen.ifs:
             continue
         for idx, if_expr in enumerate(last_gen.ifs):
-            probes = _unconditional_absence_probes_in(
-                if_expr, target_lines, subject_source=subject_source
-            )
+            probes = _unconditional_absence_probes_in(if_expr, target_lines, subject_source=subject_source)
             remaining_test: ast.expr | None = None
             prefix_expr: ast.expr | None = None
             if probes:
                 remaining_test = if_expr
             else:
-                split = _split_prefix_guarded_boolop(
-                    if_expr, target_lines, subject_source=subject_source
-                )
+                split = _split_prefix_guarded_boolop(if_expr, target_lines, subject_source=subject_source)
                 if split is None:
                     continue
                 op, guard_expr, rem_test, split_probes = split
@@ -477,167 +465,72 @@ def _extract_comprehension_filter_absence_site(
             assert remaining_test is not None
             subject = probes[0].subject
             subject_dump = ast.dump(subject)
-            # Ensure no other `if` clause on the same generator also probes the same subject.
-            if any(
-                other_idx != idx
-                and any(
-                    (parsed := _parse_absence_probe(child)) is not None
-                    and ast.dump(parsed.subject) == subject_dump
-                    for child in ast.walk(other_if)
-                )
-                for other_idx, other_if in enumerate(last_gen.ifs)
-            ):
+            if any((other_idx != idx and any(((parsed := _parse_absence_probe(child)) is not None and ast.dump(parsed.subject) == subject_dump for child in ast.walk(other_if))) for other_idx, other_if in enumerate(last_gen.ifs))):
                 continue
             remaining_ifs: list[ast.expr] = list(last_gen.ifs[:idx])
             if prefix_expr is not None:
                 remaining_ifs.append(prefix_expr)
-            trailing_ifs = tuple(last_gen.ifs[idx + 1 :])
-            probed_attrs = frozenset(probe.attr_name for probe in probes)
-            # If elt or trailing_ifs reads any probed attr (needing mypy narrowing) or probes
-            # the same subject in elt, emit a yielding generator method on the owner; otherwise
-            # push a clean bool predicate right into the `if` clause.
-            needs_yield = _expr_reads_subject_attrs(
-                (node.elt, *trailing_ifs), subject_dump, probed_attrs
-            ) or any(
-                (parsed := _parse_absence_probe(child)) is not None
-                and ast.dump(parsed.subject) == subject_dump
-                for child in ast.walk(node.elt)
-            )
-            probe_nodes = tuple(probe.node for probe in probes)
+            trailing_ifs = tuple(last_gen.ifs[idx + 1:])
+            probed_attrs = frozenset((probe.attr_name for probe in probes))
+            needs_yield = _expr_reads_subject_attrs((node.elt, *trailing_ifs), subject_dump, probed_attrs) or any(((parsed := _parse_absence_probe(child)) is not None and ast.dump(parsed.subject) == subject_dump for child in ast.walk(node.elt)))
+            probe_nodes = tuple((probe.node for probe in probes))
             if needs_yield:
-                # If trailing_ifs reference subject directly, fold them into the yielded guard too.
                 yield_test: ast.expr = copy.deepcopy(remaining_test)
                 kept_trailing: list[ast.expr] = []
                 for t_if in trailing_ifs:
-                    if any(
-                        isinstance(sub, ast.expr) and ast.dump(sub) == subject_dump
-                        for sub in ast.walk(t_if)
-                    ):
-                        yield_test = ast.BoolOp(
-                            op=ast.And(),
-                            values=[yield_test, copy.deepcopy(t_if)],
-                        )
+                    if any((isinstance(sub, ast.expr) and ast.dump(sub) == subject_dump for sub in ast.walk(t_if))):
+                        yield_test = ast.BoolOp(op=ast.And(), values=[yield_test, copy.deepcopy(t_if)])
                     else:
                         kept_trailing.append(t_if)
-                site: _ComprehensionFilterAbsenceBranchSite = (
-                    YieldingComprehensionFilterAbsenceBranchSite(
-                        subject=subject,
-                        probe_nodes=probe_nodes,
-                        method_body=(
-                            ast.If(
-                                test=yield_test,
-                                body=[ast.Expr(value=ast.Yield(value=copy.deepcopy(node.elt)))],
-                                orelse=[],
-                            ),
-                        ),
-                        is_whole_function=False,
-                        comp=node,
-                        remaining_last_ifs=tuple(remaining_ifs),
-                        trailing_ifs=tuple(kept_trailing),
-                        item_name=_fresh_comp_item_name(function, node),
-                    )
-                )
+                site: _ComprehensionFilterAbsenceBranchSite = YieldingComprehensionFilterAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=yield_test, body=[ast.Expr(value=ast.Yield(value=copy.deepcopy(node.elt)))], orelse=[]),), is_whole_function=False, comp=node, remaining_last_ifs=tuple(remaining_ifs), trailing_ifs=tuple(kept_trailing), item_name=_fresh_comp_item_name(function, node))
             else:
-                site = PredicateComprehensionFilterAbsenceBranchSite(
-                    subject=subject,
-                    probe_nodes=probe_nodes,
-                    method_body=(ast.Return(value=copy.deepcopy(remaining_test)),),
-                    is_whole_function=False,
-                    comp=node,
-                    remaining_last_ifs=tuple(remaining_ifs),
-                    trailing_ifs=trailing_ifs,
-                )
+                site = PredicateComprehensionFilterAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.Return(value=copy.deepcopy(remaining_test)),), is_whole_function=False, comp=node, remaining_last_ifs=tuple(remaining_ifs), trailing_ifs=trailing_ifs)
             if site.subject_allowed():
                 return site
     return None
 
 
-def _extract_any_all_comprehension_absence_site(
-    function: FunctionNode,
-    target_lines: frozenset[int],
-    *,
-    subject_source: str | None = None,
-) -> AnyAllComprehensionAbsenceBranchSite | None:
+def _extract_any_all_comprehension_absence_site(function: FunctionNode, target_lines: frozenset[int], *, subject_source: str | None=None) -> AnyAllComprehensionAbsenceBranchSite | None:
     """Locate a 1-arg `any/all(subject.attr is [not] None for ...)` on `target_lines`."""
-
     for node in ast.walk(function):
         match node:
-            case ast.Call(
-                func=ast.Name(id="any" | "all"),
-                args=[ast.GeneratorExp(elt=elt, generators=generators) as comp],
-                keywords=[],
-            ) if generators:
+            case ast.Call(func=ast.Name(id='any' | 'all'), args=[ast.GeneratorExp(elt=elt, generators=generators) as comp], keywords=[]) if generators:
                 pass
             case _:
                 continue
-        if any(isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(comp)):
+        if any((isinstance(sub, _UNPUSHABLE_EXPR_NODES) for sub in ast.walk(comp))):
             continue
         last_gen = generators[-1]
         if last_gen.is_async or not isinstance(last_gen.target, ast.Name):
             continue
         probe = _parse_absence_probe(elt)
-        if probe is None or probe.node.lineno not in target_lines:
-            continue
-        if not (isinstance(probe.subject, ast.Name) and probe.subject.id == last_gen.target.id):
-            continue
-        if subject_source is not None and ast.unparse(probe.subject) != subject_source:
+        if probe is None or probe.node.lineno not in target_lines or (not (isinstance(probe.subject, ast.Name) and probe.subject.id == last_gen.target.id)) or (subject_source is not None and ast.unparse(probe.subject) != subject_source):
             continue
         subject_dump = ast.dump(probe.subject)
-        if any(
-            ast.dump(other.subject) == subject_dump
-            for if_expr in last_gen.ifs
-            for other in _absence_probes_in(if_expr)
-        ):
+        if any((ast.dump(other.subject) == subject_dump for if_expr in last_gen.ifs for other in _absence_probes_in(if_expr))):
             continue
-        site = AnyAllComprehensionAbsenceBranchSite(
-            subject=probe.subject,
-            probe_nodes=(probe.node,),
-            method_body=(ast.Return(value=copy.deepcopy(elt)),),
-            is_whole_function=False,
-            comp=comp,
-            remaining_last_ifs=tuple(last_gen.ifs),
-        )
+        site = AnyAllComprehensionAbsenceBranchSite(subject=probe.subject, probe_nodes=(probe.node,), method_body=(ast.Return(value=copy.deepcopy(elt)),), is_whole_function=False, comp=comp, remaining_last_ifs=tuple(last_gen.ifs))
         if site.subject_allowed():
             return site
     return None
 
 
-def _extract_sum_comprehension_absence_site(
-    function: FunctionNode,
-    target_lines: frozenset[int],
-    *,
-    subject_source: str | None = None,
-) -> SumComprehensionAbsenceBranchSite | None:
+def _extract_sum_comprehension_absence_site(function: FunctionNode, target_lines: frozenset[int], *, subject_source: str | None=None) -> SumComprehensionAbsenceBranchSite | None:
     """Locate a 1-arg `sum(elt for ... if [prefix and] subject.attr is [not] None)` on `target_lines`."""
-
     for node in ast.walk(function):
         match node:
-            case ast.Call(
-                func=ast.Name(id="sum"),
-                args=[ast.GeneratorExp(elt=elt, generators=gens) as comp],
-                keywords=[],
-            ) if gens and not any(gen.is_async for gen in gens):
+            case ast.Call(func=ast.Name(id='sum'), args=[ast.GeneratorExp(elt=elt, generators=gens) as comp], keywords=[]) if gens and (not any((gen.is_async for gen in gens))):
                 last_gen = gens[-1]
-                if not last_gen.ifs:
-                    continue
-                if any(
-                    isinstance(sub, _UNPUSHABLE_EXPR_NODES)
-                    for expr in (elt, *last_gen.ifs)
-                    for sub in ast.walk(expr)
-                ):
+                if not last_gen.ifs or any((isinstance(sub, _UNPUSHABLE_EXPR_NODES) for expr in (elt, *last_gen.ifs) for sub in ast.walk(expr))):
                     continue
                 last_if = last_gen.ifs[-1]
-                probes = _unconditional_absence_probes_in(
-                    last_if, target_lines, subject_source=subject_source
-                )
+                probes = _unconditional_absence_probes_in(last_if, target_lines, subject_source=subject_source)
                 prefix_expr: ast.expr | None = None
                 pushed_cond: ast.expr | None = None
                 if probes:
                     pushed_cond = last_if
                 else:
-                    split = _split_prefix_guarded_boolop(
-                        last_if, target_lines, subject_source=subject_source
-                    )
+                    split = _split_prefix_guarded_boolop(last_if, target_lines, subject_source=subject_source)
                     if split is not None:
                         op, guard_expr, remaining_test, split_probes = split
                         if isinstance(op, ast.And):
@@ -649,22 +542,8 @@ def _extract_sum_comprehension_absence_site(
                 remaining_ifs = list(last_gen.ifs[:-1])
                 if prefix_expr is not None:
                     remaining_ifs.append(prefix_expr)
-                method_body: tuple[ast.stmt, ...] = (
-                    ast.If(
-                        test=copy.deepcopy(pushed_cond),
-                        body=[ast.Return(value=copy.deepcopy(elt))],
-                        orelse=[],
-                    ),
-                    ast.Return(value=ast.Constant(value=0)),
-                )
-                site = SumComprehensionAbsenceBranchSite(
-                    subject=probes[0].subject,
-                    probe_nodes=tuple(probe.node for probe in probes),
-                    method_body=method_body,
-                    is_whole_function=False,
-                    comp=comp,
-                    remaining_last_ifs=tuple(remaining_ifs),
-                )
+                method_body: tuple[ast.stmt, ...] = (ast.If(test=copy.deepcopy(pushed_cond), body=[ast.Return(value=copy.deepcopy(elt))], orelse=[]), ast.Return(value=ast.Constant(value=0)))
+                site = SumComprehensionAbsenceBranchSite(subject=probes[0].subject, probe_nodes=tuple((probe.node for probe in probes)), method_body=method_body, is_whole_function=False, comp=comp, remaining_last_ifs=tuple(remaining_ifs))
                 if site.subject_allowed():
                     return site
     return None
@@ -783,9 +662,8 @@ def _non_none_callee_names(snapshot: CodemodSourceSnapshot, source_path: str, en
     parsed = snapshot.parsed_module_for_source_path(source_path)
     module_identity = parsed.module_path_identity
     for decl in classes.values():
-        if decl.file_path == source_path and '.' not in decl.qualname:
-            if class_never_returns_none(decl.symbol):
-                safe.add(decl.qualname)
+        if decl.file_path == source_path and '.' not in decl.qualname and class_never_returns_none(decl.symbol):
+            safe.add(decl.qualname)
     for node in parsed.module.body:
         match node:
             case ast.ImportFrom(module=mod, names=aliases, level=level):
@@ -855,9 +733,7 @@ def _extract_absence_if_site(container: list[ast.stmt], index: int, stmt: ast.If
         end_idx = index
         for candidate_idx in range(index + 1, len(container)):
             sibling = container[candidate_idx]
-            if _has_any_return((sibling,)) or _has_loop_escape((sibling,)):
-                break
-            if subject_name is not None and subject_name in names_stored_in((sibling,)):
+            if _has_any_return((sibling,)) or _has_loop_escape((sibling,)) or (subject_name is not None and subject_name in names_stored_in((sibling,))):
                 break
             if _all_subject_probes_in((sibling,), subject_dump):
                 end_idx = candidate_idx
@@ -885,9 +761,7 @@ def _split_prefix_guarded_boolop(test: ast.expr, target_lines: frozenset[int], *
     leading: ParsedAbsenceProbe | None = None
     for idx, value in enumerate(test.values[1:], start=1):
         candidate = _leading_unconditional_probe(value)
-        if candidate is None or ast.dump(candidate.subject) != target_dump:
-            continue
-        if subject_source is not None and ast.unparse(candidate.subject) != subject_source:
+        if candidate is None or ast.dump(candidate.subject) != target_dump or (subject_source is not None and ast.unparse(candidate.subject) != subject_source):
             continue
         match_index = idx
         leading = candidate
@@ -981,9 +855,7 @@ def _extract_prefix_guarded_absence_ternary_site(node: ast.IfExp, target_lines: 
                 if next_split is None:
                     break
                 next_op, next_guard, next_rem, next_probes = next_split
-                if not isinstance(next_op, ast.And) or ast.dump(next_guard) != guard_dump or ast.dump(next_probes[0].subject) != subject_dump:
-                    break
-                if not _expr_proved_non_none(tail_expr.body, _is_not_none_guard_dumps(next_rem), subject_dump, non_none_callees) or _is_bare_subject_attr(tail_expr.body, subject_dump):
+                if not isinstance(next_op, ast.And) or ast.dump(next_guard) != guard_dump or ast.dump(next_probes[0].subject) != subject_dump or (not _expr_proved_non_none(tail_expr.body, _is_not_none_guard_dumps(next_rem), subject_dump, non_none_callees)) or _is_bare_subject_attr(tail_expr.body, subject_dump):
                     break
                 chain_arms.append((next_rem, tail_expr.body))
                 chain_probes.extend((probe.node for probe in next_probes))
@@ -1017,11 +889,7 @@ def _extract_composite_ternary_site(function: FunctionNode, body: list[ast.stmt]
         return None
     best: tuple[int, CompositeTernaryAbsenceBranchSite] | None = None
     for node in ast.walk(function):
-        if not isinstance(node, (ast.Tuple, ast.List, ast.Dict, ast.Call)):
-            continue
-        if (node.end_lineno or node.lineno) < min_target or node.lineno > max_target:
-            continue
-        if any((isinstance(sub, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for sub in ast.walk(node))):
+        if not isinstance(node, (ast.Tuple, ast.List, ast.Dict, ast.Call)) or (node.end_lineno or node.lineno) < min_target or node.lineno > max_target or any((isinstance(sub, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for sub in ast.walk(node))):
             continue
         ifexps = [sub for sub in ast.walk(node) if isinstance(sub, ast.IfExp)]
         if len(ifexps) < 2:
@@ -1036,9 +904,7 @@ def _extract_composite_ternary_site(function: FunctionNode, body: list[ast.stmt]
             if _is_bool_constant(ifexp.body) and _is_bool_constant(ifexp.orelse) or _is_zero_one_tuple_pair(ifexp.body, ifexp.orelse):
                 continue
             leading = _leading_unconditional_probe(ifexp.test)
-            if leading is None:
-                continue
-            if subject_source is not None and ast.unparse(leading.subject) != subject_source:
+            if leading is None or (subject_source is not None and ast.unparse(leading.subject) != subject_source):
                 continue
             cand_dump = ast.dump(leading.subject)
             if matched_dump is None:
@@ -1160,26 +1026,11 @@ def _extract_boolop_absence_site(
     return None
 
 
-def _enclosing_comprehension_locals(
-    function: FunctionNode,
-    target: ast.AST,
-    subject: ast.expr,
-) -> frozenset[str]:
+def _enclosing_comprehension_locals(function: FunctionNode, target: ast.AST, subject: ast.expr) -> frozenset[str]:
     """Return comprehension loop variables in scope around `target` (excluding `subject` if a Name)."""
-
     target_id = id(target)
     subject_name = subject.id if isinstance(subject, ast.Name) else None
-    found: set[str] = set()
-    for node in ast.walk(function):
-        if isinstance(
-            node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        ) and any(id(sub) == target_id for sub in ast.walk(node)):
-            for gen in node.generators:
-                for sub in ast.walk(gen.target):
-                    if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
-                        if sub.id != subject_name:
-                            found.add(sub.id)
-    return frozenset(found)
+    return frozenset((sub.id for node in ast.walk(function) if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and any((id(sub) == target_id for sub in ast.walk(node))) for gen in node.generators for sub in ast.walk(gen.target) if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and (sub.id != subject_name)))
 
 
 def find_absence_branch_site(function: FunctionNode, source_text: str, test_line: int, *, subject_source: str | None=None, non_none_callees: frozenset[str]=frozenset()) -> AbsenceBranchSite | None:
@@ -1211,8 +1062,7 @@ def find_absence_branch_site(function: FunctionNode, source_text: str, test_line
             ifexp = stmt.value
             probes = _unconditional_absence_probes_in(ifexp.test, target_lines, subject_source=subject_source)
             if probes:
-                is_whole = container is body and len(body) == 1
-                extracted = _extract_absence_ternary_site(ifexp, probes, is_whole_return=is_whole)
+                extracted = _extract_absence_ternary_site(ifexp, probes, is_whole_return=container is body and len(body) == 1)
                 if extracted is not None and extracted.subject_allowed():
                     return extracted
             extracted = _extract_prefix_guarded_absence_ternary_site(ifexp, target_lines, subject_source=subject_source, allow_found_walrus=allow_found_walrus, non_none_callees=non_none_callees)
@@ -1241,30 +1091,19 @@ def find_absence_branch_site(function: FunctionNode, source_text: str, test_line
     return comp_filter if comp_filter is not None else _extract_boolop_absence_site(function, body, target_lines, subject_source=subject_source)
 
 
-def _resolve_scanned_owner(
-    snapshot: CodemodSourceSnapshot,
-    source_path: str,
-    subject: ast.expr,
-) -> tuple[ResolvedClassTarget, DispatchKind]:
+def _resolve_scanned_owner(snapshot: CodemodSourceSnapshot, source_path: str, subject: ast.expr) -> tuple[ResolvedClassTarget, DispatchKind]:
     """Resolve `subject` to a single scanned concrete class owner and dispatch kind."""
-
     parsed = snapshot.parsed_module_for_source_path(source_path)
     index = snapshot.compact_class_index
     classes = index.classes_by_symbol
-    typing = DeclaredReceiverTyping.from_projections(
-        snapshot.compact_class_projections, index
-    )
-    path_owner = ProbeOwnerResolver.of(parsed).owner(subject)
-    declared = path_owner.path.declared(typing)
+    typing = DeclaredReceiverTyping.from_projections(snapshot.compact_class_projections, index)
+    declared = ProbeOwnerResolver.of(parsed).owner(subject).path.declared(typing)
     owner_symbol: str | None = None
     dispatch_kind: DispatchKind = InstanceDispatchKind()
     if isinstance(declared, DeclaredClassObject):
         symbols = declared.class_symbols()
         if len(symbols) != 1 or symbols[0] not in classes:
-            raise NeedsInput(
-                f"`{ast.unparse(subject)}` has no single scanned class owner",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{ast.unparse(subject)}` has no single scanned class owner', NeededInput.SOURCE_CHANGE)
         owner_symbol = symbols[0]
         dispatch_kind = ClassDispatchKind()
     elif isinstance(declared, DeclaredInstance):
@@ -1275,41 +1114,17 @@ def _resolve_scanned_owner(
         span = ReceiverSpan.of(source_path, subject)
         answer = snapshot.type_checker.receiver_types((span,)).get(span)
         if not isinstance(answer, InferredReceiverType) or not answer.classes:
-            raise NeedsInput(
-                f"`{ast.unparse(subject)}` has no single scanned instance owner class",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if (
-            re.search(r"\bNone\b", answer.spelled)
-            or len(answer.classes) != 1
-            or answer.classes[0] not in classes
-        ):
-            raise NeedsInput(
-                f"the type checker infers `{answer.spelled}` for `{ast.unparse(subject)}`, "
-                "which is not a single non-None scanned class",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{ast.unparse(subject)}` has no single scanned instance owner class', NeededInput.SOURCE_CHANGE)
+        if re.search('\\bNone\\b', answer.spelled) or len(answer.classes) != 1 or answer.classes[0] not in classes:
+            raise NeedsInput(f'the type checker infers `{answer.spelled}` for `{ast.unparse(subject)}`, which is not a single non-None scanned class', NeededInput.SOURCE_CHANGE)
         owner_symbol = answer.classes[0]
         if not answer.instances:
             dispatch_kind = ClassDispatchKind()
     owner_indexed = classes[owner_symbol]
     ancestors = frozenset((owner_symbol, *index.ancestor_symbols(owner_symbol)))
-    if ancestors & NON_CONCRETE_OWNER_BASES or any(
-        ".".join(ref.resolved_parts) in NON_CONCRETE_OWNER_BASES
-        for sym in ancestors
-        if (decl := classes.get(sym)) is not None
-        for ref in decl.base_references
-    ):
-        raise NeedsInput(
-            f"`{owner_indexed.qualname}` is a Protocol or TypedDict and cannot own concrete methods",
-            NeededInput.SOURCE_CHANGE,
-        )
-    return (
-        ResolvedClassTarget.from_rewrite_target(
-            snapshot, source_rewrite_target(owner_indexed)
-        ),
-        dispatch_kind,
-    )
+    if ancestors & NON_CONCRETE_OWNER_BASES or any(('.'.join(ref.resolved_parts) in NON_CONCRETE_OWNER_BASES for sym in ancestors if (decl := classes.get(sym)) is not None for ref in decl.base_references)):
+        raise NeedsInput(f'`{owner_indexed.qualname}` is a Protocol or TypedDict and cannot own concrete methods', NeededInput.SOURCE_CHANGE)
+    return (ResolvedClassTarget.from_rewrite_target(snapshot, source_rewrite_target(owner_indexed)), dispatch_kind)
 
 
 def _subject_probed_attributes(site: AbsenceBranchSite) -> frozenset[str]:
@@ -1347,8 +1162,7 @@ def _require_parameter_callers_within_owner(snapshot: CodemodSourceSnapshot, sou
         case _:
             return
     all_positional = (*function.args.posonlyargs, *function.args.args)
-    has_bound_receiver = enclosure.receiver_symbol(snapshot) is not None or enclosure.class_receiver_symbol(snapshot) is not None
-    call_positional = all_positional[1:] if has_bound_receiver else all_positional
+    call_positional = all_positional[1:] if enclosure.receiver_symbol(snapshot) is not None or enclosure.class_receiver_symbol(snapshot) is not None else all_positional
     kwonly_names = {arg.arg for arg in function.args.kwonlyargs}
     positional_indices = tuple((idx for idx, arg in enumerate(call_positional) if arg.arg == param_name))
     if not positional_indices and param_name not in kwonly_names:
@@ -1563,8 +1377,7 @@ def _upgrade_to_assigning_site(function: FunctionNode, site: AbsenceBranchSite, 
             body = rewritten_if_stmt.body
             match body[-1] if body else None:
                 case ast.Assign(targets=[ast.Name(id=lhs)], value=rhs) if lhs == target_name and target_name not in names_stored_in(body[:-1]):
-                    rewritten_if = ast.If(test=rewritten_if_stmt.test, body=[*body[:-1], ast.Return(value=rhs)], orelse=[])
-                    new_body = (rewritten_if, ast.Return(value=return_value))
+                    new_body = (ast.If(test=rewritten_if_stmt.test, body=[*body[:-1], ast.Return(value=rhs)], orelse=[]), ast.Return(value=return_value))
                     return site.with_assigning_targets(target_names, new_body, reassigned_targets=frozenset())
         if not has_subject_target:
             new_body = (rewritten_if_stmt, ast.Return(value=return_value))
@@ -1695,198 +1508,62 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
     method_name = AliasProperty[str]('method_target.method_name')
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        test_line: int,
-        owner_target: SourceRewriteTarget | None,
-        method_name: str,
-        docstring: str | None = None,
-        *,
-        subject_source: str | None = None,
-    ) -> ForeignAbsenceBranchProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, test_line: int, owner_target: SourceRewriteTarget | None, method_name: str, docstring: str | None=None, *, subject_source: str | None=None) -> ForeignAbsenceBranchProof:
         if not cls.is_non_dunder_identifier(method_name):
-            raise NeedsInput(
-                f"`{method_name}` is not a valid non-dunder method name",
-                NeededInput.OWNER_PICK,
-            )
+            raise NeedsInput(f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
         if has_numbered_declaration_suffix(method_name):
-            raise NeedsInput(
-                f"method name `{method_name}` uses a numbered suffix; choose a domain method name",
-                NeededInput.OWNER_PICK,
-            )
-        source_path, enclosure, function = TypeTestDispatchProof.locate_function(
-            snapshot, target, test_line=test_line
-        )
-        source_text = snapshot.sources_by_file_path[source_path]
-        non_none_callees = _non_none_callee_names(
-            snapshot, source_path, enclosure, function
-        )
-        site = find_absence_branch_site(
-            function,
-            source_text,
-            test_line,
-            subject_source=subject_source,
-            non_none_callees=non_none_callees,
-        )
+            raise NeedsInput(f'method name `{method_name}` uses a numbered suffix; choose a domain method name', NeededInput.OWNER_PICK)
+        source_path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, target, test_line=test_line)
+        site = find_absence_branch_site(function, snapshot.sources_by_file_path[source_path], test_line, subject_source=subject_source, non_none_callees=_non_none_callee_names(snapshot, source_path, enclosure, function))
         if site is None:
-            raise NeedsInput(
-                f"absence probe at {source_path}:{test_line} is not a pushable branch shape",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-        resolved_owner, dispatch_kind = _resolve_scanned_owner(
-            snapshot, source_path, site.subject
-        )
-        if PythonSourcePathPolicy.crosses_test_to_production_boundary(
-            source_path, resolved_owner.file_path
-        ):
-            raise NeedsInput(
-                f"test module {source_path} cannot push absence branch `{method_name}` onto "
-                f"production class `{resolved_owner.qualname}` in {resolved_owner.file_path}",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'absence probe at {source_path}:{test_line} is not a pushable branch shape', NeededInput.SOURCE_CHANGE)
+        resolved_owner, dispatch_kind = _resolve_scanned_owner(snapshot, source_path, site.subject)
+        if PythonSourcePathPolicy.crosses_test_to_production_boundary(source_path, resolved_owner.file_path):
+            raise NeedsInput(f'test module {source_path} cannot push absence branch `{method_name}` onto production class `{resolved_owner.qualname}` in {resolved_owner.file_path}', NeededInput.SOURCE_CHANGE)
         resolved_symbol = resolved_owner.required_symbol(snapshot)
-        _require_parameter_callers_within_owner(
-            snapshot,
-            source_path,
-            enclosure,
-            function,
-            site,
-            resolved_symbol,
-            resolved_owner.qualname,
-        )
+        _require_parameter_callers_within_owner(snapshot, source_path, enclosure, function, site, resolved_symbol, resolved_owner.qualname)
         if owner_target is not None:
             explicit = ResolvedClassTarget.from_rewrite_target(snapshot, owner_target)
             if explicit.required_symbol(snapshot) != resolved_symbol:
-                raise NeedsInput(
-                    f"explicit owner `{explicit.qualname}` does not match proved owner `{resolved_owner.qualname}`",
-                    NeededInput.PROOF,
-                )
-
+                raise NeedsInput(f'explicit owner `{explicit.qualname}` does not match proved owner `{resolved_owner.qualname}`', NeededInput.PROOF)
         if site.checks_local_store_escapes:
-            escaping = escaping_local_stores(
-                function, site.replaced_ast_nodes(), (site.method_body,)
-            )
+            escaping = escaping_local_stores(function, site.replaced_ast_nodes(), (site.method_body,))
             if escaping:
                 upgraded = _upgrade_to_assigning_site(function, site, escaping)
                 if upgraded is not None:
                     site = upgraded
                 else:
-                    raise NeedsInput(
-                        f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside the absence branch",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-
+                    raise NeedsInput(f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside the absence branch", NeededInput.SOURCE_CHANGE)
         adapter = site.as_dispatch_adapter(dispatch_kind)
-        enclosing_locals = enclosure.enclosing_local_names() | _enclosing_comprehension_locals(
-            function, site.replaced_ast_nodes()[0], site.subject
-        )
-        outer_receiver_aliases = _outer_receiver_aliases(
-            function, adapter, (site.method_body,), enclosing_locals=enclosing_locals
-        )
-        rewritten_body = _rewrite_subject_to_receiver(
-            site.method_body,
-            site.subject,
-            dispatch_kind.receiver,
-            outer_receiver_aliases=outer_receiver_aliases,
-        )
-        captured_args, is_async = _analyze_arm_bodies(
-            function,
-            adapter,
-            (rewritten_body,),
-            outer_receiver_aliases=outer_receiver_aliases,
-            enclosing_locals=enclosing_locals,
-        )
-        trampoline_reason = _optional_callback_trampoline_reason(
-            rewritten_body,
-            dispatch_kind.receiver,
-            resolved_owner.node.name,
-            frozenset(arg.param_name for arg in captured_args),
-        )
+        enclosing_locals = enclosure.enclosing_local_names() | _enclosing_comprehension_locals(function, site.replaced_ast_nodes()[0], site.subject)
+        outer_receiver_aliases = _outer_receiver_aliases(function, adapter, (site.method_body,), enclosing_locals=enclosing_locals)
+        rewritten_body = _rewrite_subject_to_receiver(site.method_body, site.subject, dispatch_kind.receiver, outer_receiver_aliases=outer_receiver_aliases)
+        captured_args, is_async = _analyze_arm_bodies(function, adapter, (rewritten_body,), outer_receiver_aliases=outer_receiver_aliases, enclosing_locals=enclosing_locals)
+        trampoline_reason = _optional_callback_trampoline_reason(rewritten_body, dispatch_kind.receiver, resolved_owner.node.name, frozenset((arg.param_name for arg in captured_args)))
         if trampoline_reason is not None:
             raise NeedsInput(trampoline_reason, NeededInput.SOURCE_CHANGE)
-        require_non_trampoline_dispatch(
-            resolved_owner.qualname,
-            (rewritten_body,),
-            captured_args,
-            dispatch_kind.receiver,
-            check_church=False,
-        )
-
-        # Verify cross-module imports are cycle-free and resolvable.
+        require_non_trampoline_dispatch(resolved_owner.qualname, (rewritten_body,), captured_args, dispatch_kind.receiver, check_church=False)
         source_module = snapshot.parsed_module_for_source_path(source_path)
-        local_exclusions = frozenset(
-            (
-                dispatch_kind.receiver,
-                *(arg.param_name for arg in captured_args),
-                *names_stored_in(rewritten_body),
-            )
-        )
+        local_exclusions = frozenset((dispatch_kind.receiver, *(arg.param_name for arg in captured_args), *names_stored_in(rewritten_body)))
         try:
-            import_edits = _cross_module_imports_for_body(
-                snapshot,
-                source_module,
-                test_line,
-                resolved_owner,
-                rewritten_body,
-                local_exclusions,
-                rationale=f"Import symbols needed by `{resolved_owner.qualname}.{method_name}`.",
-            )
+            import_edits = _cross_module_imports_for_body(snapshot, source_module, test_line, resolved_owner, rewritten_body, local_exclusions, rationale=f'Import symbols needed by `{resolved_owner.qualname}.{method_name}`.')
         except NeedsInput:
             raise
         except ValueError as error:
             raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
-
         index = snapshot.compact_class_index
         classes = index.classes_by_symbol
-        matching_existing = _matching_existing_method_names(
-            resolved_owner.node,
-            index,
-            resolved_symbol,
-            rewritten_body,
-            captured_args,
-            is_async,
-            import_edits,
-            dispatch_kind,
-        )
+        matching_existing = _matching_existing_method_names(resolved_owner.node, index, resolved_symbol, rewritten_body, captured_args, is_async, import_edits, dispatch_kind)
         method_target: OwnerAbsenceMethodTarget
         if method_name in matching_existing:
             method_target = ExistingOwnerAbsenceMethod(method_name=method_name)
         else:
-            family_symbols = (
-                resolved_symbol,
-                *index.ancestor_symbols(resolved_symbol),
-                *index.descendant_symbols(resolved_symbol),
-            )
-            for symbol in family_symbols:
+            for symbol in (resolved_symbol, *index.ancestor_symbols(resolved_symbol), *index.descendant_symbols(resolved_symbol)):
                 decl = classes.get(symbol)
                 if decl is not None and method_name in decl.member_binding_names:
-                    raise NeedsInput(
-                        f"`{decl.qualname}` already declares `{method_name}`",
-                        NeededInput.OWNER_PICK,
-                    )
-            method_target = NewOwnerAbsenceMethod(
-                method_name=method_name, docstring=docstring
-            )
-
-        return cls(
-            source_path=source_path,
-            test_line=test_line,
-            function=function,
-            site=site,
-            owner=resolved_owner,
-            owner_symbol=resolved_symbol,
-            method_body=rewritten_body,
-            captured_args=captured_args,
-            is_async=is_async,
-            method_target=method_target,
-            matching_existing_methods=matching_existing,
-            enclosure=enclosure,
-            outer_receiver_aliases=outer_receiver_aliases,
-            dispatch_kind=dispatch_kind,
-        )
+                    raise NeedsInput(f'`{decl.qualname}` already declares `{method_name}`', NeededInput.OWNER_PICK)
+            method_target = NewOwnerAbsenceMethod(method_name=method_name, docstring=docstring)
+        return cls(source_path=source_path, test_line=test_line, function=function, site=site, owner=resolved_owner, owner_symbol=resolved_symbol, method_body=rewritten_body, captured_args=captured_args, is_async=is_async, method_target=method_target, matching_existing_methods=matching_existing, enclosure=enclosure, outer_receiver_aliases=outer_receiver_aliases, dispatch_kind=dispatch_kind)
 
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         import_edits = self.method_target.import_edits(self, snapshot, rationale)
@@ -1945,11 +1622,10 @@ _AST_MODULE_NAMES = ("ast", "_ast")
 def _module_imports_ast(module: ast.Module) -> bool:
     for node in ast.walk(module):
         if isinstance(node, ast.Import):
-            if any(alias.name in _AST_MODULE_NAMES for alias in node.names):
+            if any((alias.name in _AST_MODULE_NAMES for alias in node.names)):
                 return True
-        elif isinstance(node, ast.ImportFrom):
-            if node.module in _AST_MODULE_NAMES:
-                return True
+        elif isinstance(node, ast.ImportFrom) and node.module in _AST_MODULE_NAMES:
+            return True
     return False
 
 
@@ -2044,8 +1720,7 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{PushForeignAbsenceBranchOperation.operation_key_value}', reason=planned_sites[0][3].rationale())
         try:
             for site_line, chosen_name, chosen_doc, proved_site in planned_sites:
-                operation = PushForeignAbsenceBranchOperation(target=target, test_line=site_line, owner=SourceRewriteTarget(file_path=proved_site.owner.file_path, qualname=proved_site.owner.qualname), method_name=chosen_name, docstring=chosen_doc, subject_source=subject_source)
-                recipe = recipe.with_proved_operation(operation, context)
+                recipe = recipe.with_proved_operation(PushForeignAbsenceBranchOperation(target=target, test_line=site_line, owner=SourceRewriteTarget(file_path=proved_site.owner.file_path, qualname=proved_site.owner.qualname), method_name=chosen_name, docstring=chosen_doc, subject_source=subject_source), context)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

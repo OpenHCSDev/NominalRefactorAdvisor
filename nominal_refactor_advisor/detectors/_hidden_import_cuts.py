@@ -135,8 +135,7 @@ class HiddenImportCycleDetector(
     def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:
         if snapshot is None or finding.primary_evidence is None:
             return 0
-        cuts = HiddenImportCuts.of(snapshot)
-        plans = cuts.plans_for_hub(finding.primary_evidence.symbol)
+        plans = HiddenImportCuts.of(snapshot).plans_for_hub(finding.primary_evidence.symbol)
         return 0 if not plans else next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]).synthesis_priority()
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:

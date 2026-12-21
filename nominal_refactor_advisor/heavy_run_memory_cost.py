@@ -97,13 +97,11 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
 def repository_of(directory: str) -> str:
     """The repository a directory belongs to, as its git common directory: every worktree of one
     repository answers the same. A directory outside any repository is its own."""
-
     for candidate in (Path(directory), *Path(directory).parents):
-        dot_git = candidate / ".git"
+        dot_git = candidate / '.git'
         if dot_git.is_dir():
             return str(dot_git.resolve())
         if dot_git.is_file():
-            pointer = dot_git.read_text().partition("gitdir:")[2].strip()
-            git_dir = (candidate / pointer).resolve()
-            return str(git_dir.parent.parent if git_dir.parent.name == "worktrees" else git_dir)
+            git_dir = (candidate / dot_git.read_text().partition('gitdir:')[2].strip()).resolve()
+            return str(git_dir.parent.parent if git_dir.parent.name == 'worktrees' else git_dir)
     return directory

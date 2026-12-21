@@ -337,23 +337,13 @@ def _site_key(site: FunctionCallsSite) -> tuple[str, int, str]:
     return (site.file_path, site.lineno, site.symbol)
 
 
-def _sibling_reads(
-    class_index: CompactClassFamilyIndex, modules: Sequence[FunctionCallsModule]
-) -> Iterator[SiblingQueryRead]:
+def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[FunctionCallsModule]) -> Iterator[SiblingQueryRead]:
     sites = [site for module in modules for site in module.sites]
     resolver = _MethodResolver(class_index, sites)
-    pairs = [
-        (filtered, query)
-        for filtered in sites
-        for name in filtered.subset_of
-        if (query := resolver.methods.get((filtered.class_symbol, name))) is not None
-        and query.parameters == filtered.parameters
-    ]
+    pairs = [(filtered, query) for filtered in sites for name in filtered.subset_of if (query := resolver.methods.get((filtered.class_symbol, name))) is not None and query.parameters == filtered.parameters]
     if not pairs:
         return
-    pairs_by_filtered: dict[
-        tuple[str, int, str], list[tuple[int, FunctionCallsSite, FunctionCallsSite]]
-    ] = defaultdict(list)
+    pairs_by_filtered: dict[tuple[str, int, str], list[tuple[int, FunctionCallsSite, FunctionCallsSite]]] = defaultdict(list)
     filtered_names: set[str] = set()
     for pair_index, (filtered, query) in enumerate(pairs):
         pairs_by_filtered[_site_key(filtered)].append((pair_index, filtered, query))
@@ -365,16 +355,11 @@ def _sibling_reads(
         cached = wrapper_inner_keys.get(key)
         if cached is not None:
             return cached
-        resolved_keys = frozenset(
-            _site_key(inner_method)
-            for inner_call in wrapper.calls
-            if (inner_method := resolver.resolve(wrapper, inner_call)) is not None
-        )
+        resolved_keys = frozenset((_site_key(inner_method) for inner_call in wrapper.calls if (inner_method := resolver.resolve(wrapper, inner_call)) is not None))
         wrapper_inner_keys[key] = resolved_keys
         return resolved_keys
-
     for reader in sites:
-        if not any(call.method in filtered_names for call in reader.calls):
+        if not any((call.method in filtered_names for call in reader.calls)):
             continue
         resolved: list[tuple[MethodCall, FunctionCallsSite, tuple[str, int, str]]] = []
         first_call_by_key: dict[tuple[str, int, str], MethodCall] = {}
@@ -388,10 +373,7 @@ def _sibling_reads(
             if method_key not in first_call_by_key:
                 first_call_by_key[method_key] = call
             calls_by_key[method_key].append(call)
-        matched_pairs: list[tuple[int, FunctionCallsSite, FunctionCallsSite, MethodCall]] = []
-        for method_key, filtered_call in first_call_by_key.items():
-            for pair_index, filtered, query in pairs_by_filtered.get(method_key, ()):
-                matched_pairs.append((pair_index, filtered, query, filtered_call))
+        matched_pairs: list[tuple[int, FunctionCallsSite, FunctionCallsSite, MethodCall]] = [(pair_index, filtered, query, filtered_call) for method_key, filtered_call in first_call_by_key.items() for pair_index, filtered, query in pairs_by_filtered.get(method_key, ())]
         if not matched_pairs:
             continue
         matched_pairs.sort(key=lambda item: item[0])
@@ -399,35 +381,21 @@ def _sibling_reads(
         for _pair_index, filtered, query, filtered_call in matched_pairs:
             filtered_key = _site_key(filtered)
             query_key = _site_key(query)
-            if reader_key == filtered_key or reader_key == query_key:
+            if reader_key == filtered_key or reader_key == query_key or query.name in reader.filters:
                 continue
-            if query.name in reader.filters:
-                continue
-            candidates: list[SiblingQueryRead] = [
-                SiblingQueryRead(reader, filtered, query, filtered_call, call)
-                for call in calls_by_key.get(query_key, ())
-            ]
+            candidates: list[SiblingQueryRead] = [SiblingQueryRead(reader, filtered, query, filtered_call, call) for call in calls_by_key.get(query_key, ())]
             for call, wrapper, wrapper_key in resolved:
                 if wrapper_key == filtered_key or wrapper_key == query_key:
                     continue
                 inner_keys = _inner_keys(wrapper)
                 if query_key in inner_keys and filtered_key not in inner_keys:
-                    candidates.append(
-                        WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper)
-                    )
+                    candidates.append(WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper))
             for read in candidates:
-                if _gates(reader, read.filtered_call, read.query_call):
+                if bool(reader.derived_from(read.filtered_call).intersection(read.query_call.arguments) or reader.derived_from(read.query_call).intersection(read.filtered_call.arguments)):
                     yield read
                     break
 
 
-def _gates(reader: FunctionCallsSite, first: MethodCall, second: MethodCall) -> bool:
-    """Whether one call's result reaches the other call's arguments inside `reader`."""
-
-    return bool(
-        reader.derived_from(first).intersection(second.arguments)
-        or reader.derived_from(second).intersection(first.arguments)
-    )
 
 
 class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
@@ -461,9 +429,7 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
                     continue
                 for owner in authority.lookup_prefix(receiver):
                     owner_cls = known.get(owner.symbol)
-                    if owner_cls is None:
-                        continue
-                    if call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names:
+                    if owner_cls is None or (call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names):
                         continue
                     hop1_mods.add(owner_cls.module_name)
                     if site.class_symbol and owner_cls.module_name not in target_mods and (site.name not in watch_reader_names):

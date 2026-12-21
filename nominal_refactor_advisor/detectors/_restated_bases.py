@@ -213,30 +213,17 @@ class RestatedBaseDetector(
             candidate.evidence,
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "dropping a restated base needs source context and its class",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
+            return self.rejected_evaluation('dropping a restated base needs source context and its class', (NeededInput.PROOF,))
+        index = context.execution_snapshot().overlap_class_index
         symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
         indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
         if indexed is None:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` left the source",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         operation = DropRestatedBasesOperation(target=source_rewrite_target(indexed))
-        return self.prove_operation_for_finding(
-            finding, context, operation, "Another base already supplies it: the class order and every lookup stay the same.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
-        )
+        return self.prove_operation_for_finding(finding, context, operation, 'Another base already supplies it: the class order and every lookup stay the same.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 
 __all__ = ("ClassRestatementDetector", "RestatedBaseCandidate", "RestatedBaseDetector")

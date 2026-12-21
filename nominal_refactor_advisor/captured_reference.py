@@ -543,16 +543,7 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
         return owner._item_mutation_resolution(context, mutation)
 
 
-@dataclass(frozen=True, eq=False)
-class NativeTypePremise(NativeTypeCapture, OpaqueCapturedObjectOperations):
-    """Supplied exact-type evidence, without a target object identity."""
-
-    declared_type: type
-    native_type = AliasProperty[type]("declared_type")
-    violation = CapturedReferenceViolation.UNPROVED_ACCESS
-
-    def require_closed(self) -> None:
-        pass
+NativeTypePremise = declare_record('NativeTypePremise', [('declared_type', 'type')], _bases=(NativeTypeCapture, OpaqueCapturedObjectOperations), eq=False, namespace={'native_type': AliasProperty[type]('declared_type'), 'violation': CapturedReferenceViolation.UNPROVED_ACCESS, 'require_closed': lambda self: None})
 
 
 @dataclass(frozen=True, eq=False)
@@ -1375,19 +1366,13 @@ class AdmittedExecutionPrefixABC(ABC):
                 break
         return kernel.effects.entry_contents(kernel, namespace, self)
 
-    def binding_sources(
-        self, namespace: NamespaceEvidenceABC, name: NativeDictionaryKey
-    ) -> Iterator[
-        tuple[SingleFlowPrefix, CompactBindingSource] | OpenCapturedReference
-    ]:
+    def binding_sources(self, namespace: NamespaceEvidenceABC, name: NativeDictionaryKey) -> Iterator[tuple[SingleFlowPrefix, CompactBindingSource] | OpenCapturedReference]:
         """Resolve selected writes at their actual execution interval, not a later cut.
 
-        A resumed parent's selected binding can precede a completed child's global
-        write. Its unchanged source-flow selection therefore contributes only at
-        the interval containing that installation. Unresolved selection stays open.
-        """
-        # Only Unicode keys can also be installed by lexical STORE_* events.
-        # Non-text dictionary slots still replay their original item mutations.
+            A resumed parent's selected binding can precede a completed child's global
+            write. Its unchanged source-flow selection therefore contributes only at
+            the interval containing that installation. Unresolved selection stays open.
+            """
         if type(name) is not str:
             return
         for interval in reversed(self.intervals):
@@ -1397,14 +1382,10 @@ class AdmittedExecutionPrefixABC(ABC):
                 continue
             if destination is not namespace:
                 continue
-            binding = interval.context.flow.stored_binding_resolution_for(
-                name, interval.position
-            )
-            if binding is None:
+            binding = interval.context.flow.stored_binding_resolution_for(name, interval.position)
+            if binding is None or (binding.mutation is not None and (not interval.contains(binding.mutation))):
                 continue
-            if binding.mutation is not None and not interval.contains(binding.mutation):
-                continue
-            yield interval, binding
+            yield (interval, binding)
 
     def mutation_occurrences(self) -> Iterator[ContextualMutation]:
         for interval in self.intervals:
@@ -1618,13 +1599,9 @@ class InitializerInvocationPrefix(AdmittedExecutionPrefixABC):
         activation.require_original_entry()
         parent = activation.caller_prefix.endpoint
         invocation = activation.construction.call
-        child = self.child.intervals[0]
-        if (
-            not any(invocation is call for call in parent.context.flow.calls)
-            or parent.position != invocation.position
-        ):
-            raise ValueError("Initializer entry requires its original class-call cut")
-        activation.require_fresh_callee_interval(child)
+        if not any((invocation is call for call in parent.context.flow.calls)) or parent.position != invocation.position:
+            raise ValueError('Initializer entry requires its original class-call cut')
+        activation.require_fresh_callee_interval(self.child.intervals[0])
 
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:
@@ -1923,9 +1900,7 @@ class CapturedSlotQuery:
             CapturedReferenceViolation.POSSIBLE_SLOT_WRITE, occurrence.mutation
         )
 
-    def resolve(
-        self, resolver: CapturedReferenceKernel
-    ) -> CapturedReferenceResolution | None:
+    def resolve(self, resolver: CapturedReferenceKernel) -> CapturedReferenceResolution | None:
         """Select lexical installation and subsequent writes under this query's law."""
         self.namespace.require_key(self.key)
         for candidate in self.prefix.binding_sources(self.namespace, self.key):
@@ -1933,79 +1908,38 @@ class CapturedSlotQuery:
                 return candidate
             source, binding = candidate
             if binding.mutation is not None:
-                query = replace(
-                    self, installed=ContextualMutation(source, binding.mutation)
-                )
-                result = query.intervening_value(resolver)
+                result = replace(self, installed=ContextualMutation(source, binding.mutation)).intervening_value(resolver)
                 if result is not None:
                     return result
-            return binding.resolve_binding(
-                source.capture_kernel(resolver),
-                source.context,
-                LexicalValueReference(self.key),
-                source.position,
-                self.pending,
-            )
+            return binding.resolve_binding(source.capture_kernel(resolver), source.context, LexicalValueReference(self.key), source.position, self.pending)
         result = self.intervening_value(resolver)
-        return (
-            self.prefix.entry_contents(resolver, self.namespace).member(self.key)
-            if result is None
-            else result
-        )
+        return self.prefix.entry_contents(resolver, self.namespace).member(self.key) if result is None else result
 
-    def require_independent_reference(
-        self,
-        kernel: CapturedReferenceKernel,
-        value: CapturedReferenceResolution,
-    ) -> None:
+    def require_independent_reference(self, kernel: CapturedReferenceKernel, value: CapturedReferenceResolution) -> None:
         """Require another live slot retaining this object before this slot changes.
 
-        The destination itself and duplicate frame handles cannot be witnesses.
-        Namespace membership and values derive at this same admitted cut, never
-        from historical alias spellings or the analyzer's retained references.
-        """
+            The destination itself and duplicate frame handles cannot be witnesses.
+            Namespace membership and values derive at this same admitted cut, never
+            from historical alias spellings or the analyzer's retained references.
+            """
         self.prefix.require_admitted(kernel.initial)
         value.require_closed()
-        namespaces = {
-            id(namespace): namespace
-            for namespace in self.prefix.endpoint.frame.namespace_values
-            if isinstance(namespace, NamespaceEvidenceABC)
-        }
-        for namespace in namespaces.values():
+        for namespace in {id(namespace): namespace for namespace in self.prefix.endpoint.frame.namespace_values if isinstance(namespace, NamespaceEvidenceABC)}.values():
             for name in NamespaceMemberInventory(kernel, namespace, self.prefix).names:
                 if namespace is self.namespace and name == self.key:
                     continue
-                candidate = kernel._namespace_resolution(
-                    namespace,
-                    name,
-                    self.prefix,
-                    self.pending,
-                )
+                candidate = kernel._namespace_resolution(namespace, name, self.prefix, self.pending)
                 if candidate is not None and value.proves_same_object(candidate):
                     return
-        raise ValueError("Object release has no proved independent retained reference")
+        raise ValueError('Object release has no proved independent retained reference')
 
-    def mutations_after_installation(
-        self,
-    ) -> Iterator[ContextualMutation | OpenCapturedReference]:
+    def mutations_after_installation(self) -> Iterator[ContextualMutation | OpenCapturedReference]:
         intervals = self.prefix.intervals
         anchor = -1
         if self.installed is not None:
-            matches = tuple(
-                index
-                for index, interval in enumerate(intervals)
-                if interval.context is self.installed.source.context
-                and interval.frame is self.installed.source.frame
-                and interval.contains(self.installed.mutation)
-                and any(
-                    self.installed.mutation is event
-                    for event in interval.context.flow.mutations
-                )
-            )
+            matches = tuple((index for index, interval in enumerate(intervals) if interval.context is self.installed.source.context and interval.frame is self.installed.source.frame and interval.contains(self.installed.mutation) and any((self.installed.mutation is event for event in interval.context.flow.mutations))))
             if len(matches) != 1:
-                yield OpenCapturedReference(
-                    CapturedReferenceViolation.UNPROVED_BINDING, self.installed.mutation
-                )
+                yield OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING, self.installed.mutation)
                 return
             anchor = matches[0]
         for index, interval in enumerate(intervals):
@@ -2013,29 +1947,19 @@ class CapturedSlotQuery:
                 continue
             for occurrence in interval.mutation_occurrences():
                 mutation = occurrence.mutation
-                if self.installed is not None and index == anchor:
-                    if occurrence.same_installation(self.installed):
-                        continue
-                    if not self.installed.mutation.position.may_precede(
-                        mutation.position
-                    ):
-                        continue
+                if self.installed is not None and index == anchor and (occurrence.same_installation(self.installed) or not self.installed.mutation.position.may_precede(mutation.position)):
+                    continue
                 yield occurrence
 
-    def intervening_value(
-        self, resolver: CapturedReferenceKernel
-    ) -> CapturedReferenceResolution | None:
+    def intervening_value(self, resolver: CapturedReferenceKernel) -> CapturedReferenceResolution | None:
         for occurrence in self.mutations_after_installation():
             if isinstance(occurrence, OpenCapturedReference):
                 return occurrence
             mutation = occurrence.mutation
             visit = CompactBindingVisit(occurrence.source.context, mutation)
             if visit in self.pending and mutation.target.bound_name is None:
-                return OpenCapturedReference(
-                    CapturedReferenceViolation.CYCLIC_BINDING, mutation
-                )
-            query = replace(self, pending=self.pending | {visit})
-            failure = mutation.resolve(resolver, (query, occurrence))
+                return OpenCapturedReference(CapturedReferenceViolation.CYCLIC_BINDING, mutation)
+            failure = mutation.resolve(resolver, (replace(self, pending=self.pending | {visit}), occurrence))
             if failure is not None:
                 return failure
         return None
@@ -2241,25 +2165,15 @@ class NamespaceMemberInventory(
         name = mutation.target.attribute_name
         self._write(context, receiver.attribute_namespace(kernel.initial, name), name)
 
-    def _item_mutation_resolution(
-        self,
-        context: NamespaceMembershipContext,
-        mutation: CompactMutation[CompactItemTarget],
-    ) -> None:
+    def _item_mutation_resolution(self, context: NamespaceMembershipContext, mutation: CompactMutation[CompactItemTarget]) -> None:
         occurrence, _ = context
         kernel = occurrence.source.capture_kernel(self.kernel)
-        receiver = kernel._read_use(
-            mutation.target.receiver_use, occurrence.source.context, frozenset()
-        )
-        namespace = receiver.dictionary_namespace(kernel.initial)
+        namespace = kernel._read_use(mutation.target.receiver_use, occurrence.source.context, frozenset()).dictionary_namespace(kernel.initial)
         if isinstance(namespace, OpenCapturedReference):
             namespace.require_closed()
         if namespace is not self.namespace:
             return
-        key = kernel._read_use(
-            mutation.target.index_use, occurrence.source.context, frozenset()
-        ).require_dictionary_key()
-        self._write(context, namespace, key)
+        self._write(context, namespace, kernel._read_use(mutation.target.index_use, occurrence.source.context, frozenset()).require_dictionary_key())
 
     def _receiver_mutation_resolution(
         self,

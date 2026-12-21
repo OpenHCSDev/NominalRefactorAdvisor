@@ -96,26 +96,12 @@ class _DuplicateClassPairFinder(ast.NodeVisitor):
         return None if first_node is None or second_node is None or first_idx is None or (second_idx is None) else None if first_idx >= second_idx or first_node.name != second_node.name else (body, first_idx, first_node, second_idx, second_node)
 
 
-def _statement_deletion_edit(
-    file_path: str,
-    source: str,
-    stmt: ast.stmt,
-    *,
-    enclosing_body: Sequence[ast.stmt],
-    rationale: str,
-) -> SourceSpanEdit:
-    geometry = SourceTextGeometry(source)
-    span = geometry.node_line_span(SourceNodeSpan(stmt, Include))
+def _statement_deletion_edit(file_path: str, source: str, stmt: ast.stmt, *, enclosing_body: Sequence[ast.stmt], rationale: str) -> SourceSpanEdit:
+    span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(stmt, Include))
     replacement: tuple[str, ...] = ()
     if len(enclosing_body) == 1:
         replacement = (f"{' ' * stmt.col_offset}pass\n",)
-    return SourceSpanEdit.from_replacement_lines(
-        file_path=file_path,
-        start_line=span.start_line,
-        end_line=span.end_line,
-        replacement_lines=replacement,
-        rationale=rationale,
-    )
+    return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=replacement, rationale=rationale)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -287,19 +273,16 @@ class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         if expr_stmt is None or expr_stmt.value is not node:
             return
         chain = ExpressionReference.decoded(node.func).attribute_chain
-        if chain is None or len(chain) != 2:
-            return
-        if chain[0] not in _OWN_RECEIVER_NAMES or chain[1] != self._method_name:
+        if chain is None or len(chain) != 2 or chain[0] not in _OWN_RECEIVER_NAMES or (chain[1] != self._method_name):
             return
         all_args = (*node.args, *(kw.value for kw in node.keywords))
-        if all(_is_pure_expr(arg) for arg in all_args):
+        if all((_is_pure_expr(arg) for arg in all_args)):
             self.removals.append((self._current_block, expr_stmt))
             self.removed_attr_ids.add(id(node.func))
 
     def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2:
-            if _ConstantStringProbe(self._method_name).matches(node.args[1]):
-                self.has_reflection_ref = True
+        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2 and _ConstantStringProbe(self._method_name).matches(node.args[1]):
+            self.has_reflection_ref = True
         self._maybe_record_hook_call(node)
         self.generic_visit(node)
 
@@ -367,9 +350,8 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         for parsed in snapshot.parsed_modules:
             if self.method_name not in parsed.source:
                 continue
-            mod_node = snapshot.module_nodes_by_file_path[parsed.file_path]
             scanner = _HookCallAndReflectionScanner(allowed_class_names=allowed_class_names, method_name=self.method_name)
-            scanner.visit(mod_node)
+            scanner.visit(snapshot.module_nodes_by_file_path[parsed.file_path])
             if scanner.has_reflection_ref:
                 raise NeedsInput(f'`{parsed.file_path}` references `{self.method_name}` via reflection.', NeededInput.PROOF)
             if scanner.remaining_attr_reads > 0:
@@ -509,10 +491,9 @@ def _call_callee_collector(root: ast.AST) -> set[str]:
 def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
     """Conservative set of concrete class symbols instantiated or subclassed in production code."""
     family_index = snapshot.compact_class_index
-    classes = family_index.classes_by_symbol
     produced: set[str] = set()
     by_simple_name: dict[str, list[str]] = defaultdict(list)
-    for sym, cls_facts in classes.items():
+    for sym, cls_facts in family_index.classes_by_symbol.items():
         if PythonSourcePathPolicy.is_test_path(Path(cls_facts.file_path)):
             continue
         by_simple_name[cls_facts.simple_name].append(sym)
@@ -522,8 +503,7 @@ def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str
     for parsed in snapshot.parsed_modules:
         if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
             continue
-        collector = _call_callee_collector(snapshot.module_nodes_by_file_path[parsed.file_path])
-        for callee in collector:
+        for callee in _call_callee_collector(snapshot.module_nodes_by_file_path[parsed.file_path]):
             if callee in by_simple_name:
                 produced.update(by_simple_name[callee])
     return frozenset(produced)
@@ -535,13 +515,11 @@ def _guard_site_locator_fn(_target: ast.AST, target_line: int) -> tuple[list[ast
     for _ast_node in iter_ast_nodes(_target):
         match _ast_node:
             case ast.Try() as node:
-                if node.lineno == target_line:
-                    if not node.orelse and (not node.finalbody):
-                        try_nodes.append(node)
+                if node.lineno == target_line and (not node.orelse) and (not node.finalbody):
+                    try_nodes.append(node)
             case ast.Call() as node:
-                if node.lineno == target_line and (not node.keywords):
-                    if len(node.args) == 2 and ExpressionReference.decoded(node.func).identifier == 'isinstance':
-                        isinstance_calls.append(node)
+                if node.lineno == target_line and (not node.keywords) and (len(node.args) == 2) and (ExpressionReference.decoded(node.func).identifier == 'isinstance'):
+                    isinstance_calls.append(node)
     return (try_nodes, isinstance_calls)
 
 
@@ -554,9 +532,8 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         source = snapshot.sources_by_file_path[source_path]
-        module_node = snapshot.module_nodes_by_file_path[source_path]
         geometry = SourceTextGeometry(source)
-        _locator_try_nodes, _locator_isinstance_calls = _guard_site_locator_fn(module_node, self.line)
+        _locator_try_nodes, _locator_isinstance_calls = _guard_site_locator_fn(snapshot.module_nodes_by_file_path[source_path], self.line)
         for try_node in _locator_try_nodes:
             if not _catches_only_import_error(try_node.handlers):
                 continue
@@ -565,8 +542,7 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
             first_span = geometry.node_line_span(SourceNodeSpan(try_node.body[0], Include))
             last_span = geometry.node_line_span(SourceNodeSpan(try_node.body[-1], Include))
             source_lines = source.splitlines(keepends=True)
-            raw_body = ''.join(source_lines[first_span.start_line - 1:last_span.end_line])
-            dedented = textwrap.dedent(raw_body)
+            dedented = textwrap.dedent(''.join(source_lines[first_span.start_line - 1:last_span.end_line]))
             indent = ' ' * try_node.col_offset
             reindented = tuple((f'{indent}{line}' if line.strip() else line for line in dedented.splitlines(keepends=True)))
             try_span = geometry.node_line_span(SourceNodeSpan(try_node, Include))

@@ -72,9 +72,7 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
             self._record_binding(alias.asname or top, node, alias.name, True)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if not node.module or node.level != 0:
-            return
-        if node.module.split('.', 1)[0] in sys.stdlib_module_names:
+        if not node.module or node.level != 0 or node.module.split('.', 1)[0] in sys.stdlib_module_names:
             return
         self.from_imported_modules.add(node.module)
         for alias in node.names:
@@ -182,22 +180,16 @@ class ImportOnlyForModuleNameSiteFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ModuleNameCandidateSite]:
-        if "__name__" not in parsed_module.source:
+        if '__name__' not in parsed_module.source:
             return
         scanner = _TopLevelImportAndExportScanner()
         for stmt in parsed_module.module.body:
             scanner.visit(stmt)
         exported = scanner.exported_names
-        candidates = {
-            bound: info
-            for bound, info in scanner.bindings.items()
-            if bound not in scanner.duplicate_bounds and bound not in exported
-        }
+        candidates = {bound: info for bound, info in scanner.bindings.items() if bound not in scanner.duplicate_bounds and bound not in exported}
         if not candidates:
             return
-        uses, rebound = _scan_module_name_usage(
-            parsed_module.module, frozenset(candidates)
-        )
+        uses, rebound = _scan_module_name_usage(parsed_module.module, frozenset(candidates))
         eagerly_loaded_modules = set(scanner.from_imported_modules)
         for bound, (_stmt, target_module, is_direct) in scanner.bindings.items():
             if not is_direct:
@@ -209,23 +201,10 @@ class ImportOnlyForModuleNameSiteFamily(
             if bound in rebound:
                 continue
             read_chains = uses[bound]
-            if not read_chains:
+            if not read_chains or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules)):
                 continue
-            if any(
-                loaded == target_module or loaded.startswith(f"{target_module}.")
-                for loaded in eagerly_loaded_modules
-            ):
-                continue
-            if all(chain and chain[-1] == "__name__" for chain in read_chains):
-                yield ModuleNameCandidateSite(
-                    file_path=parsed_module.file_path,
-                    lineno=stmt.lineno,
-                    symbol=bound,
-                    group=target_module,
-                    detail=(bound, target_module),
-                    target_module=target_module,
-                    is_direct_import=is_direct_import,
-                )
+            if all((chain and chain[-1] == '__name__' for chain in read_chains)):
+                yield ModuleNameCandidateSite(file_path=parsed_module.file_path, lineno=stmt.lineno, symbol=bound, group=target_module, detail=(bound, target_module), target_module=target_module, is_direct_import=is_direct_import)
 
 
 class ImportOnlyForModuleNameDetector(

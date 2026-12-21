@@ -816,310 +816,57 @@ class _DispatchExtractor:
                 return candidate
         return None
 
-    def _collect_scopes(
-        self,
-        *,
-        statements: tuple[ast.stmt, ...],
-        enclosing_prefix_bound_order: tuple[str, ...],
-        enclosing_all_prefix_bound: frozenset[str],
-        enclosing_outside_statements: tuple[ast.stmt, ...],
-        enclosing_outside_loads: frozenset[str],
-        allows_terminal: bool,
-        allows_yield_loop_tail: bool,
-        in_loop: bool,
-        param_set: frozenset[str],
-        scopes: list[_DispatchScope],
-        scope_cls: type[_DispatchScope],
-    ) -> None:
-        scopes.append(
-            scope_cls(
-                statements=statements,
-                enclosing_prefix_bound_order=enclosing_prefix_bound_order,
-                enclosing_all_prefix_bound=enclosing_all_prefix_bound,
-                enclosing_outside_statements=enclosing_outside_statements,
-                enclosing_outside_loads=enclosing_outside_loads,
-                allows_terminal=allows_terminal,
-                allows_yield_loop_tail=allows_yield_loop_tail,
-                in_loop=in_loop,
-            )
-        )
+    def _collect_scopes(self, *, statements: tuple[ast.stmt, ...], enclosing_prefix_bound_order: tuple[str, ...], enclosing_all_prefix_bound: frozenset[str], enclosing_outside_statements: tuple[ast.stmt, ...], enclosing_outside_loads: frozenset[str], allows_terminal: bool, allows_yield_loop_tail: bool, in_loop: bool, param_set: frozenset[str], scopes: list[_DispatchScope], scope_cls: type[_DispatchScope]) -> None:
+        scopes.append(scope_cls(statements=statements, enclosing_prefix_bound_order=enclosing_prefix_bound_order, enclosing_all_prefix_bound=enclosing_all_prefix_bound, enclosing_outside_statements=enclosing_outside_statements, enclosing_outside_loads=enclosing_outside_loads, allows_terminal=allows_terminal, allows_yield_loop_tail=allows_yield_loop_tail, in_loop=in_loop))
         for index, statement in enumerate(statements):
             before = statements[:index]
-            after = statements[index + 1 :]
-            before_order = _merge_ordered(
-                enclosing_prefix_bound_order,
-                _definitely_bound_names_in_order(before),
-                exclude=param_set,
-            )
-            before_all = enclosing_all_prefix_bound | (
-                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(before) - param_set
-            )
+            after = statements[index + 1:]
+            before_order = _merge_ordered(enclosing_prefix_bound_order, _definitely_bound_names_in_order(before), exclude=param_set)
+            before_all = enclosing_all_prefix_bound | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(before) - param_set
             after_loads = enclosing_outside_loads | _free_loaded_names(after)
             match statement:
-                case ast.For(target=target, body=loop_body, orelse=loop_orelse) | ast.AsyncFor(
-                    target=target, body=loop_body, orelse=loop_orelse
-                ):
+                case ast.For(target=target, body=loop_body, orelse=loop_orelse) | ast.AsyncFor(target=target, body=loop_body, orelse=loop_orelse):
                     after_loop = (*after, *loop_orelse)
                     loop_targets = _bound_target_names_in_order(target)
-                    loop_order = _merge_ordered(
-                        before_order,
-                        loop_targets,
-                        exclude=param_set,
-                    )
-                    loop_all = before_all | (frozenset(loop_targets) - param_set)
-                    self._collect_scopes(
-                        statements=tuple(loop_body),
-                        enclosing_prefix_bound_order=loop_order,
-                        enclosing_all_prefix_bound=loop_all,
-                        enclosing_outside_statements=(
-                            *enclosing_outside_statements,
-                            *before,
-                            *after_loop,
-                        ),
-                        enclosing_outside_loads=enclosing_outside_loads
-                        | _free_loaded_names(after_loop),
-                        allows_terminal=False,
-                        allows_yield_loop_tail=True,
-                        in_loop=True,
-                        param_set=param_set,
-                        scopes=scopes,
-                        scope_cls=_DispatchScope,
-                    )
+                    loop_order = _merge_ordered(before_order, loop_targets, exclude=param_set)
+                    loop_all = before_all | frozenset(loop_targets) - param_set
+                    self._collect_scopes(statements=tuple(loop_body), enclosing_prefix_bound_order=loop_order, enclosing_all_prefix_bound=loop_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *after_loop), enclosing_outside_loads=enclosing_outside_loads | _free_loaded_names(after_loop), allows_terminal=False, allows_yield_loop_tail=True, in_loop=True, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
                     if loop_orelse:
-                        self._collect_scopes(
-                            statements=tuple(loop_orelse),
-                            enclosing_prefix_bound_order=before_order,
-                            enclosing_all_prefix_bound=before_all
-                            | (
-                                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop_body)
-                                - param_set
-                            ),
-                            enclosing_outside_statements=(
-                                *enclosing_outside_statements,
-                                *before,
-                                *loop_body,
-                                *after,
-                            ),
-                            enclosing_outside_loads=after_loads,
-                            allows_terminal=allows_terminal and not after,
-                            allows_yield_loop_tail=allows_yield_loop_tail and not after,
-                            in_loop=in_loop,
-                            param_set=param_set,
-                            scopes=scopes,
-                            scope_cls=_DispatchScope,
-                        )
+                        self._collect_scopes(statements=tuple(loop_orelse), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop_body) - param_set, enclosing_outside_statements=(*enclosing_outside_statements, *before, *loop_body, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
                 case ast.While(test=while_test, body=loop_body, orelse=loop_orelse):
                     after_loop = (*after, *loop_orelse)
-                    self._collect_scopes(
-                        statements=tuple(loop_body),
-                        enclosing_prefix_bound_order=before_order,
-                        enclosing_all_prefix_bound=before_all,
-                        enclosing_outside_statements=(
-                            *enclosing_outside_statements,
-                            *before,
-                            ast.Expr(value=while_test),
-                            *after_loop,
-                        ),
-                        enclosing_outside_loads=enclosing_outside_loads
-                        | _free_loaded_names((ast.Expr(value=while_test), *after_loop)),
-                        allows_terminal=False,
-                        allows_yield_loop_tail=True,
-                        in_loop=True,
-                        param_set=param_set,
-                        scopes=scopes,
-                        scope_cls=_DispatchScope,
-                    )
+                    self._collect_scopes(statements=tuple(loop_body), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, ast.Expr(value=while_test), *after_loop), enclosing_outside_loads=enclosing_outside_loads | _free_loaded_names((ast.Expr(value=while_test), *after_loop)), allows_terminal=False, allows_yield_loop_tail=True, in_loop=True, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
                     if loop_orelse:
-                        self._collect_scopes(
-                            statements=tuple(loop_orelse),
-                            enclosing_prefix_bound_order=before_order,
-                            enclosing_all_prefix_bound=before_all
-                            | (
-                                LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop_body)
-                                - param_set
-                            ),
-                            enclosing_outside_statements=(
-                                *enclosing_outside_statements,
-                                *before,
-                                ast.Expr(value=while_test),
-                                *loop_body,
-                                *after,
-                            ),
-                            enclosing_outside_loads=after_loads,
-                            allows_terminal=allows_terminal and not after,
-                            allows_yield_loop_tail=allows_yield_loop_tail and not after,
-                            in_loop=in_loop,
-                            param_set=param_set,
-                            scopes=scopes,
-                            scope_cls=_DispatchScope,
-                        )
-                case ast.With(items=items, body=with_body) | ast.AsyncWith(
-                    items=items, body=with_body
-                ):
-                    with_targets = tuple(
-                        name
-                        for item in items
-                        for name in (
-                            _bound_target_names_in_order(item.optional_vars)
-                            if isinstance(item.optional_vars, ast.expr)
-                            else ()
-                        )
-                    )
-                    with_order = _merge_ordered(
-                        before_order,
-                        with_targets,
-                        exclude=param_set,
-                    )
-                    with_all = before_all | (frozenset(with_targets) - param_set)
-                    item_exprs = tuple(ast.Expr(value=item.context_expr) for item in items)
-                    self._collect_scopes(
-                        statements=tuple(with_body),
-                        enclosing_prefix_bound_order=with_order,
-                        enclosing_all_prefix_bound=with_all,
-                        enclosing_outside_statements=(
-                            *enclosing_outside_statements,
-                            *before,
-                            *item_exprs,
-                            *after,
-                        ),
-                        enclosing_outside_loads=after_loads,
-                        allows_terminal=allows_terminal and not after,
-                        allows_yield_loop_tail=allows_yield_loop_tail and not after,
-                        in_loop=in_loop,
-                        param_set=param_set,
-                        scopes=scopes,
-                        scope_cls=_DispatchScope,
-                    )
-                case ast.Try(
-                    body=try_body,
-                    handlers=handlers,
-                    orelse=try_orelse,
-                    finalbody=try_finalbody,
-                ) if not try_orelse:
-                    handler_stmts = tuple(
-                        h_stmt
-                        for handler in handlers
-                        for h_stmt in handler.body
-                    )
+                        self._collect_scopes(statements=tuple(loop_orelse), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(loop_body) - param_set, enclosing_outside_statements=(*enclosing_outside_statements, *before, ast.Expr(value=while_test), *loop_body, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
+                case ast.With(items=items, body=with_body) | ast.AsyncWith(items=items, body=with_body):
+                    with_targets = tuple((name for item in items for name in (_bound_target_names_in_order(item.optional_vars) if isinstance(item.optional_vars, ast.expr) else ())))
+                    with_order = _merge_ordered(before_order, with_targets, exclude=param_set)
+                    with_all = before_all | frozenset(with_targets) - param_set
+                    item_exprs = tuple((ast.Expr(value=item.context_expr) for item in items))
+                    self._collect_scopes(statements=tuple(with_body), enclosing_prefix_bound_order=with_order, enclosing_all_prefix_bound=with_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *item_exprs, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
+                case ast.Try(body=try_body, handlers=handlers, orelse=try_orelse, finalbody=try_finalbody) if not try_orelse:
+                    handler_stmts = tuple((h_stmt for handler in handlers for h_stmt in handler.body))
                     final_stmts = tuple(try_finalbody)
-                    self._collect_scopes(
-                        statements=tuple(try_body),
-                        enclosing_prefix_bound_order=before_order,
-                        enclosing_all_prefix_bound=before_all,
-                        enclosing_outside_statements=(
-                            *enclosing_outside_statements,
-                            *before,
-                            *after,
-                            *handler_stmts,
-                            *final_stmts,
-                        ),
-                        enclosing_outside_loads=enclosing_outside_loads
-                        | _free_loaded_names((*after, *handler_stmts, *final_stmts)),
-                        allows_terminal=allows_terminal
-                        and not after
-                        and not final_stmts,
-                        allows_yield_loop_tail=allows_yield_loop_tail
-                        and not after
-                        and not final_stmts,
-                        in_loop=in_loop,
-                        param_set=param_set,
-                        scopes=scopes,
-                        scope_cls=_DispatchScope,
-                    )
+                    self._collect_scopes(statements=tuple(try_body), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *after, *handler_stmts, *final_stmts), enclosing_outside_loads=enclosing_outside_loads | _free_loaded_names((*after, *handler_stmts, *final_stmts)), allows_terminal=allows_terminal and (not after) and (not final_stmts), allows_yield_loop_tail=allows_yield_loop_tail and (not after) and (not final_stmts), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
                 case ast.If():
                     prior_branch_stmts: list[ast.stmt] = []
                     current_if: ast.If = statement
                     while True:
                         test_stmt = ast.Expr(value=current_if.test)
                         next_elif = self._is_elif_continuation(current_if)
-                        remaining_siblings: tuple[ast.stmt, ...] = (
-                            tuple(current_if.orelse) if current_if.orelse else ()
-                        )
+                        remaining_siblings: tuple[ast.stmt, ...] = tuple(current_if.orelse) if current_if.orelse else ()
                         body_tuple = tuple(current_if.body)
-                        body_is_terminal_guard = (
-                            allows_terminal
-                            and not current_if.orelse
-                            and not prior_branch_stmts
-                            and self.terminal(body_tuple)
-                            and not self.selects_axis_within((test_stmt,))
-                        )
-                        branch_allows_terminal = (
-                            True
-                            if body_is_terminal_guard
-                            else (allows_terminal and not after)
-                        )
-                        branch_scope_cls = (
-                            _ReturningDispatchScope
-                            if (body_is_terminal_guard and after)
-                            else _DispatchScope
-                        )
-                        self._collect_scopes(
-                            statements=body_tuple,
-                            enclosing_prefix_bound_order=before_order,
-                            enclosing_all_prefix_bound=before_all,
-                            enclosing_outside_statements=(
-                                *enclosing_outside_statements,
-                                *before,
-                                *prior_branch_stmts,
-                                test_stmt,
-                                *remaining_siblings,
-                                *after,
-                            ),
-                            enclosing_outside_loads=after_loads,
-                            allows_terminal=branch_allows_terminal,
-                            allows_yield_loop_tail=allows_yield_loop_tail
-                            and not after,
-                            in_loop=in_loop,
-                            param_set=param_set,
-                            scopes=scopes,
-                            scope_cls=branch_scope_cls,
-                        )
+                        body_is_terminal_guard = allows_terminal and (not current_if.orelse) and (not prior_branch_stmts) and self.terminal(body_tuple) and (not self.selects_axis_within((test_stmt,)))
+                        self._collect_scopes(statements=body_tuple, enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *prior_branch_stmts, test_stmt, *remaining_siblings, *after), enclosing_outside_loads=after_loads, allows_terminal=True if body_is_terminal_guard else allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_ReturningDispatchScope if body_is_terminal_guard and after else _DispatchScope)
                         prior_branch_stmts.append(test_stmt)
                         prior_branch_stmts.extend(body_tuple)
                         if next_elif is not None:
-                            if not self.selects_axis_within(
-                                (*enclosing_outside_statements, *before, *prior_branch_stmts)
-                            ):
-                                scopes.append(
-                                    _ElifTailDispatchScope(
-                                        statements=(next_elif,),
-                                        enclosing_prefix_bound_order=before_order,
-                                        enclosing_all_prefix_bound=before_all,
-                                        enclosing_outside_statements=(
-                                            *enclosing_outside_statements,
-                                            *before,
-                                            *prior_branch_stmts,
-                                            *after,
-                                        ),
-                                        enclosing_outside_loads=after_loads,
-                                        allows_terminal=allows_terminal and not after,
-                                        allows_yield_loop_tail=allows_yield_loop_tail
-                                        and not after,
-                                        in_loop=in_loop,
-                                    )
-                                )
+                            if not self.selects_axis_within((*enclosing_outside_statements, *before, *prior_branch_stmts)):
+                                scopes.append(_ElifTailDispatchScope(statements=(next_elif,), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *prior_branch_stmts, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop))
                             current_if = next_elif
                             continue
                         if current_if.orelse:
-                            self._collect_scopes(
-                                statements=tuple(current_if.orelse),
-                                enclosing_prefix_bound_order=before_order,
-                                enclosing_all_prefix_bound=before_all,
-                                enclosing_outside_statements=(
-                                    *enclosing_outside_statements,
-                                    *before,
-                                    *prior_branch_stmts,
-                                    *after,
-                                ),
-                                enclosing_outside_loads=after_loads,
-                                allows_terminal=allows_terminal and not after,
-                                allows_yield_loop_tail=allows_yield_loop_tail
-                                and not after,
-                                in_loop=in_loop,
-                                param_set=param_set,
-                                scopes=scopes,
-                                scope_cls=_DispatchScope,
-                            )
+                            self._collect_scopes(statements=tuple(current_if.orelse), enclosing_prefix_bound_order=before_order, enclosing_all_prefix_bound=before_all, enclosing_outside_statements=(*enclosing_outside_statements, *before, *prior_branch_stmts, *after), enclosing_outside_loads=after_loads, allows_terminal=allows_terminal and (not after), allows_yield_loop_tail=allows_yield_loop_tail and (not after), in_loop=in_loop, param_set=param_set, scopes=scopes, scope_cls=_DispatchScope)
                         break
 
     def _dispatch_index_in(self, statements: tuple[ast.stmt, ...]) -> int | None:
@@ -1361,30 +1108,28 @@ class _DispatchExtractor:
                 consumed_negated_final = True
                 break
             break
-        if not consumed_negated_final and arms and (index < len(body)):
-            if not any((arm.is_guarded for arm in arms)):
-                remaining = body[index:]
-                setup_end = 0
-                while setup_end < len(remaining):
-                    match remaining[setup_end]:
-                        case ast.Assign() | ast.AnnAssign():
-                            setup_end += 1
-                        case _:
-                            break
-                if setup_end < len(remaining):
-                    match remaining[setup_end]:
-                        case ast.If(orelse=[_, *_]) as final_if:
-                            setup_stmts = remaining[:setup_end]
-                            tail_stmts = remaining[setup_end + 1:]
-                            final_literals = self.test_literals(final_if.test)
-                            setup_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(setup_stmts)
-                            setup_clean = bool(final_literals) and (not self.selects_axis_within(setup_stmts)) and (not _has_control_escape(setup_stmts))
-                            if (setup_clean and self.terminal(final_if.orelse) and (not setup_bound & (_free_loaded_names(final_if.orelse) | _free_loaded_names((ast.Expr(value=final_if.test),))))) and self.is_preservable_fallback(tuple(final_if.orelse), prefix_definitely_bound, prefix_all_bound):
-                                combined_body = self.case_statements((*setup_stmts, *final_if.body, *tail_stmts), prefix_definitely_bound, prefix_all_bound)
-                                if combined_body is not None and (not self.selects_axis_within(combined_body)):
-                                    arms.append(DispatchPolymorphismArm(final_literals, combined_body))
-                                    fallback = tuple(final_if.orelse)
-                                    consumed_negated_final = True
+        if not consumed_negated_final and arms and (index < len(body)) and (not any((arm.is_guarded for arm in arms))):
+            remaining = body[index:]
+            setup_end = 0
+            while setup_end < len(remaining):
+                match remaining[setup_end]:
+                    case ast.Assign() | ast.AnnAssign():
+                        setup_end += 1
+                    case _:
+                        break
+            if setup_end < len(remaining):
+                match remaining[setup_end]:
+                    case ast.If(orelse=[_, *_]) as final_if:
+                        setup_stmts = remaining[:setup_end]
+                        tail_stmts = remaining[setup_end + 1:]
+                        final_literals = self.test_literals(final_if.test)
+                        setup_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(setup_stmts)
+                        if ((bool(final_literals) and (not self.selects_axis_within(setup_stmts)) and (not _has_control_escape(setup_stmts))) and self.terminal(final_if.orelse) and (not setup_bound & (_free_loaded_names(final_if.orelse) | _free_loaded_names((ast.Expr(value=final_if.test),))))) and self.is_preservable_fallback(tuple(final_if.orelse), prefix_definitely_bound, prefix_all_bound):
+                            combined_body = self.case_statements((*setup_stmts, *final_if.body, *tail_stmts), prefix_definitely_bound, prefix_all_bound)
+                            if combined_body is not None and (not self.selects_axis_within(combined_body)):
+                                arms.append(DispatchPolymorphismArm(final_literals, combined_body))
+                                fallback = tuple(final_if.orelse)
+                                consumed_negated_final = True
         if not consumed_negated_final:
             fallback = body[index:]
             if not arms:
@@ -1491,9 +1236,7 @@ class _DispatchExtractor:
         for node in walk_function_body_nodes(list(statements)):
             if isinstance(node, YIELD_EXPRESSION_NODES):
                 has_yield = True
-            elif isinstance(node, LOOP_CONTROL_NODES):
-                return False
-            elif isinstance(node, ast.Return) and (not allow_bare_return or node.value is not None):
+            elif isinstance(node, LOOP_CONTROL_NODES) or (isinstance(node, ast.Return) and (not allow_bare_return or node.value is not None)):
                 return False
         return True if has_yield else isinstance(statements[-1], ast.Raise)
 
@@ -1589,10 +1332,8 @@ class _DispatchExtractor:
                 return None
         post_loaded = _free_loaded_names(post_statements) | outside_loads
         arm_bound = frozenset[str]().union(*(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(arm.statements) for arm in arms))
-        loop_carried = arm_bound & (frozenset(self.parameter_names) | prefix_all_bound) if in_loop else frozenset[str]()
-        escaped = arm_bound & post_loaded | loop_carried
-        already_bound = frozenset(self.parameter_names) | prefix_definitely_bound
-        required_in_every_arm = escaped - already_bound
+        escaped = arm_bound & post_loaded | (arm_bound & (frozenset(self.parameter_names) | prefix_all_bound) if in_loop else frozenset[str]())
+        required_in_every_arm = escaped - (frozenset(self.parameter_names) | prefix_definitely_bound)
         allow_tail_return_none = at_function_tail and (not post_statements) and (not escaped)
         allow_loop_continue = at_loop_tail and (not post_statements) and (not required_in_every_arm)
         allow_loop_break = in_loop and (not required_in_every_arm)
@@ -1679,14 +1420,8 @@ class _DispatchExtractor:
             return ()
         operator = test.ops[0]
         comparator = test.comparators[0]
-        sides = ((test.left, comparator, True), (comparator, test.left, False))
-        for subject, candidate, allow_collection in sides:
-            literals = self.dispatch_literals_for_side(
-                subject,
-                candidate,
-                operator,
-                allow_collection=allow_collection,
-            )
+        for subject, candidate, allow_collection in ((test.left, comparator, True), (comparator, test.left, False)):
+            literals = self.dispatch_literals_for_side(subject, candidate, operator, allow_collection=allow_collection)
             if literals:
                 return literals
         return ()
@@ -1696,15 +1431,10 @@ class _DispatchExtractor:
             return ()
         operator = test.ops[0]
         comparator = test.comparators[0]
-        sides = ((test.left, comparator, True), (comparator, test.left, False))
-        for subject, candidate, allow_collection in sides:
+        for subject, candidate, allow_collection in ((test.left, comparator, True), (comparator, test.left, False)):
             if not self.axis.selects(subject):
                 continue
-            if (
-                isinstance(operator, ast.NotEq)
-                and isinstance(candidate, ast.Constant)
-                and self.is_literal(candidate)
-            ):
+            if isinstance(operator, ast.NotEq) and isinstance(candidate, ast.Constant) and self.is_literal(candidate):
                 return (candidate,)
             if allow_collection and isinstance(operator, ast.NotIn):
                 return self.collection_literals(candidate)
@@ -1796,15 +1526,12 @@ class DispatchPolymorphismFunction:
     def derived_from_function(cls, node: ast.FunctionDef) -> tuple[Self, ...]:
         """Recover supported literal dispatches from one function."""
         executable_body = tuple(statements_without_docstring(node.body))
-        parameter_names = frozenset(_parameter_names_of_args(node.args))
-        root_names = parameter_names | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(executable_body)
+        root_names = frozenset(_parameter_names_of_args(node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(executable_body)
         axes = dict.fromkeys((axis for expression in _DispatchExtractor.compared_expressions(node) if (axis := DispatchAxis.decoded(expression, root_names)) is not None))
         candidates: list[Self] = []
         for axis in axes:
             extracted = _DispatchExtractor(node=node, axis=axis).extract()
-            if extracted is None:
-                continue
-            if len({ast.dump(ast.Module(body=list(arm.statements), type_ignores=[])) for arm in extracted.arms}) < 2:
+            if extracted is None or len({ast.dump(ast.Module(body=list(arm.statements), type_ignores=[])) for arm in extracted.arms}) < 2:
                 continue
             candidates.append(cls(node=node, axis=axis, extraction=extracted))
         return tuple(candidates)
@@ -2043,40 +1770,19 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
         positional = (*self.node.args.posonlyargs, *self.node.args.args)
         return positional[0].arg if positional else None
 
-    def rewrite_case_statements(
-        self,
-        statements: tuple[ast.stmt, ...],
-        target_qualname: str,
-    ) -> tuple[ast.stmt, ...]:
+    def rewrite_case_statements(self, statements: tuple[ast.stmt, ...], target_qualname: str) -> tuple[ast.stmt, ...]:
         """Lower zero-arg `super()` and `__class__` inside extracted case arms to
-        explicit `super(Owner, first_param)` and `Owner` so module strategy leaves
-        keep identical MRO dispatch without needing a class cell."""
-
+            explicit `super(Owner, first_param)` and `Owner` so module strategy leaves
+            keep identical MRO dispatch without needing a class cell."""
         owner_name = self.owner.name
         first_param = self._first_positional_param()
         is_staticmethod = self._is_staticmethod()
-        bound_in_method = frozenset(_parameter_names_of_args(self.node.args)) | (
-            LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
-        )
-        rebound_in_body = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            tuple(self.node.body)
-        )
-        rewriter = _ClassCellCaseRewriter(
-            target_qualname=target_qualname,
-            owner_name=owner_name,
-            first_param=first_param,
-            is_staticmethod=is_staticmethod,
-            owner_shadowed=owner_name in bound_in_method,
-            super_shadowed="super" in bound_in_method,
-            class_shadowed="__class__" in bound_in_method,
-            first_param_rebound=(
-                first_param is not None and first_param in rebound_in_body
-            ),
-        )
+        bound_in_method = frozenset(_parameter_names_of_args(self.node.args)) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
+        rebound_in_body = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple(self.node.body))
+        rewriter = _ClassCellCaseRewriter(target_qualname=target_qualname, owner_name=owner_name, first_param=first_param, is_staticmethod=is_staticmethod, owner_shadowed=owner_name in bound_in_method, super_shadowed='super' in bound_in_method, class_shadowed='__class__' in bound_in_method, first_param_rebound=first_param is not None and first_param in rebound_in_body)
         rewritten: list[ast.stmt] = []
         for statement in statements:
-            copied = copy.deepcopy(statement)
-            transformed = rewriter.visit(copied)
+            transformed = rewriter.visit(copy.deepcopy(statement))
             assert isinstance(transformed, ast.stmt)
             rewritten.append(transformed)
         return tuple(rewritten)
@@ -2434,34 +2140,13 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
         declared_interpreter = DeclaredInterpreter.of(Path(target_digest.file_path))
         return SourceInsertion(file_path=target_digest.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(source.family_source(self_reference_resolves=declared_interpreter.lazy_annotations or _module_defers_annotations(module_node) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)) + '\n\n\n'), rationale=self.rationale_text(f'Insert dispatch strategy family {source.base_name!r}.'))
 
-    def function_body_replacement(
-        self,
-        target_digest: AstTargetDigest,
-        source: DispatchPolymorphismSource,
-        source_by_path: Mapping[str, str],
-    ) -> SourceSpanReplacement:
+    def function_body_replacement(self, target_digest: AstTargetDigest, source: DispatchPolymorphismSource, source_by_path: Mapping[str, str]) -> SourceSpanReplacement:
         replaced_statements = source.extraction.replaced_statements
         if not replaced_statements:
-            raise NeedsInput(
-                "dispatch function has no dispatch statements",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput('dispatch function has no dispatch statements', NeededInput.OPERATION)
         body_start = replaced_statements[0].lineno
-        body_end = replaced_statements[-1].end_lineno or replaced_statements[-1].lineno
-        body_indent = SourceTargetEditor(
-            source_by_path,
-            target_digest,
-        ).indentation_for_line(body_start)
-        return SourceSpanReplacement(
-            file_path=target_digest.file_path,
-            span=SourceLineSpan(body_start, body_end),
-            replacement_lines=tuple(
-                f"{body_indent}{line}\n" for line in source.dispatch_call_lines()
-            ),
-            rationale=self.rationale_text(
-                f"Replace literal dispatch in {target_digest.qualname!r}."
-            ),
-        )
+        body_indent = SourceTargetEditor(source_by_path, target_digest).indentation_for_line(body_start)
+        return SourceSpanReplacement(file_path=target_digest.file_path, span=SourceLineSpan(body_start, replaced_statements[-1].end_lineno or replaced_statements[-1].lineno), replacement_lines=tuple((f'{body_indent}{line}\n' for line in source.dispatch_call_lines())), rationale=self.rationale_text(f'Replace literal dispatch in {target_digest.qualname!r}.'))
 
     @staticmethod
     def class_name_conflicts(
@@ -2488,82 +2173,29 @@ class LiteralDispatchFindingRecipeSynthesizer(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('literal dispatch synthesis requires a source selector context', (NeededInput.PROOF,)) if context is None else self.rejected_evaluation("synthesizing a new module-local AutoRegisterMeta dispatch family for a single dispatch site would immediately violate `single_site_family`; place the behavior on the value's owning class family or share the family across multiple sites", (NeededInput.OWNER_PICK,))
 
-    def dispatch_target(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> AstTargetDigest:
+    def dispatch_target(self, finding: RefactorFinding, context: CodemodSelectorContext) -> AstTargetDigest:
         """The one rewritable dispatch function or method, or a NeedsInput naming the premise that failed."""
-
         action_keys = self.action_keys_for_finding(finding)
         if len(action_keys) != 1:
-            raise NeedsInput(
-                f"the finding has {len(action_keys)} source action keys, not one",
-                NeededInput.PROOF,
-            )
-        (action_key,) = action_keys
-        target_ids = TargetSetExpressionSelector(
-            include=(FindingEvidenceTargetSelector.from_findings((finding,)),),
-            require=(
-                SourceIndexTargetSelector(
-                    node_kinds=(AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD),
-                    file_paths=(action_key.file_path,),
-                ),
-            ),
-        ).target_ids(context)
-        targets = tuple(
-            context.source_index.target_by_id[target_id] for target_id in target_ids
-        )
+            raise NeedsInput(f'the finding has {len(action_keys)} source action keys, not one', NeededInput.PROOF)
+        action_key, = action_keys
+        target_ids = TargetSetExpressionSelector(include=(FindingEvidenceTargetSelector.from_findings((finding,)),), require=(SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD), file_paths=(action_key.file_path,)),)).target_ids(context)
+        targets = tuple((context.source_index.target_by_id[target_id] for target_id in target_ids))
         if len(targets) > 1:
-            subject_parts = action_key.subject_name.split(".")
+            subject_parts = action_key.subject_name.split('.')
             subject_leaf = subject_parts[-1]
             subject_part_set = frozenset(subject_parts)
-            exact = tuple(
-                candidate
-                for candidate in targets
-                if candidate.qualname == action_key.subject_name
-                or candidate.qualname.replace(".<locals>.", ".") == action_key.subject_name
-                or (
-                    candidate.qualname.endswith(f".{subject_leaf}")
-                    and frozenset(
-                        candidate.qualname.replace(".<locals>.", ".").split(".")
-                    )
-                    == subject_part_set
-                )
-            )
+            exact = tuple((candidate for candidate in targets if candidate.qualname == action_key.subject_name or candidate.qualname.replace('.<locals>.', '.') == action_key.subject_name or (candidate.qualname.endswith(f'.{subject_leaf}') and frozenset(candidate.qualname.replace('.<locals>.', '.').split('.')) == subject_part_set)))
             if len(exact) == 1:
                 targets = exact
         if len(targets) != 1:
-            raise NeedsInput(
-                f"{len(targets)} function or method targets matched dispatch action "
-                f"{action_key.subject_name!r}, not one",
-                NeededInput.PROOF,
-            )
-        (target,) = targets
+            raise NeedsInput(f'{len(targets)} function or method targets matched dispatch action {action_key.subject_name!r}, not one', NeededInput.PROOF)
+        target, = targets
         module_node = context.module_nodes_by_file_path[target.file_path]
-        host = DispatchPolymorphismHost.for_target(
-            target,
-            context.ast_target_nodes_by_id[target.target_id],
-            module_node,
-        )
-        source = DispatchPolymorphismSource.from_host(
-            host,
-            existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-                module_node.body
-            ),
-        )
+        source = DispatchPolymorphismSource.from_host(DispatchPolymorphismHost.for_target(target, context.ast_target_nodes_by_id[target.target_id], module_node), existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module_node.body))
         if source is None:
-            raise NeedsInput(
-                f"{target.qualname!r} is not a mechanically supported "
-                "literal dispatch with terminal case bodies; extract the "
-                "closed-axis authority with the replacement scaffold before simulating",
-                self.non_convertible_needs,
-            )
-        _require_support_imports_preserve_dependency_boundary(
-            context,
-            target.file_path,
-            source.support_import_sources,
-        )
+            raise NeedsInput(f'{target.qualname!r} is not a mechanically supported literal dispatch with terminal case bodies; extract the closed-axis authority with the replacement scaffold before simulating', self.non_convertible_needs)
+        _require_support_imports_preserve_dependency_boundary(context, target.file_path, source.support_import_sources)
         return target
 
     def recipe_from_target(

@@ -62,8 +62,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
             raise ValueError(f"{target_symbol!r} does not list {self.old_base!r} as a direct base (it lists {', '.join(current_bases)})")
         if self.new_base in current_bases:
             raise ValueError(f'{target_symbol!r} already lists {self.new_base!r}')
-        rebased = tuple((self.new_base if base == self.old_base else base for base in current_bases))
-        self._prove_rebase(snapshot, target_symbol, current_bases, rebased)
+        self._prove_rebase(snapshot, target_symbol, current_bases, tuple((self.new_base if base == self.old_base else base for base in current_bases)))
         parsed = snapshot.parsed_module_for_source_path(target_class.file_path)
         header = ClassHeaderSpanSourceAuthority(target_class.node, snapshot.sources_by_file_path[target_class.file_path])
         if not header.can_rewrite:
@@ -184,8 +183,7 @@ def _is_shadowing_default_member(snapshot: CodemodSourceSnapshot, owner_symbol: 
     """True when `owner_symbol` declares `member_name` as an abstract or noop/default stub."""
     if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol:
         return False
-    class_node = OverlapClass.for_symbol(snapshot, owner_symbol).node
-    func = _find_method_on_class(class_node, member_name)
+    func = _find_method_on_class(OverlapClass.for_symbol(snapshot, owner_symbol).node, member_name)
     return False if func is None else True if _is_abstract_method(func) else any(_MethodBodyDefaultProbe().classify(func))
 
 
@@ -249,43 +247,25 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
         if mixin_idx < base_idx:
             raise NeedsInput(f'{target_symbol!r} already places {self.shadowed_mixin!r} ahead of {self.shadowing_base!r}', NeededInput.SOURCE_CHANGE)
         reordered_indices = (*range(0, base_idx), mixin_idx, *range(base_idx, mixin_idx), *range(mixin_idx + 1, len(direct_symbols)))
-        reordered_symbols = tuple((direct_symbols[i] for i in reordered_indices))
-        self._prove_reorder(snapshot, target_symbol, reordered_symbols)
+        self._prove_reorder(snapshot, target_symbol, tuple((direct_symbols[i] for i in reordered_indices)))
         reordered_items = tuple((header.base_items[i] for i in reordered_indices))
         return header.geometry.physical_edits(file_path=target_class.file_path, replacements=(header.header_replacement(header.with_base_items(reordered_items)),), rationale=self.rationale_text(f"Place {direct_symbols[mixin_idx].rpartition('.')[2]} ahead of {direct_symbols[base_idx].rpartition('.')[2]} on {target_class.qualname!r} so `{self.method_name}` resolves to the sibling mixin override."))
 
-    def _prove_reorder(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        target_symbol: str,
-        reordered_bases: tuple[str, ...],
-    ) -> None:
+    def _prove_reorder(self, snapshot: CodemodSourceSnapshot, target_symbol: str, reordered_bases: tuple[str, ...]) -> None:
         verdicts = snapshot.class_overlap_verdicts
-        family_index = snapshot.required_class_family_index
         overrides = {target_symbol: reordered_bases}
-        affected = (target_symbol, *sorted(family_index.descendant_symbols(target_symbol)))
+        affected = (target_symbol, *sorted(snapshot.required_class_family_index.descendant_symbols(target_symbol)))
         new_orders: dict[str, tuple[str, ...]] = {}
         try:
             for sym in affected:
                 new_orders[sym] = verdicts.linearized_with(sym, overrides)
         except (NeedsInput, ValueError) as refused:
-            raise NeedsInput(
-                f"Reordering bases of {target_symbol!r} breaks C3 linearization: {refused}",
-                NeededInput.PROOF,
-            ) from refused
+            raise NeedsInput(f'Reordering bases of {target_symbol!r} breaks C3 linearization: {refused}', NeededInput.PROOF) from refused
         target_new = new_orders[target_symbol]
         if self.shadowed_mixin not in target_new or self.shadowing_base not in target_new:
-            raise NeedsInput(
-                f"Reordering bases of {target_symbol!r} dropped {self.shadowed_mixin!r} "
-                f"or {self.shadowing_base!r} from C3 MRO",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'Reordering bases of {target_symbol!r} dropped {self.shadowed_mixin!r} or {self.shadowing_base!r} from C3 MRO', NeededInput.PROOF)
         if target_new.index(self.shadowed_mixin) > target_new.index(self.shadowing_base):
-            raise NeedsInput(
-                f"Reordering bases of {target_symbol!r} does not place "
-                f"{self.shadowed_mixin!r} before {self.shadowing_base!r} in C3 MRO",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'Reordering bases of {target_symbol!r} does not place {self.shadowed_mixin!r} before {self.shadowing_base!r} in C3 MRO', NeededInput.PROOF)
         resolver = MemberResolver(snapshot)
         for sym in affected:
             old_order = verdicts.linearized(sym)
@@ -298,16 +278,10 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
                 new_winner = resolver.answer(member, new_order, own)
                 if old_winner == new_winner:
                     continue
-                if old_winner is None or not _is_shadowing_default_member(
-                    snapshot, old_winner, member
-                ):
-                    unsafe_flips.append(f"{member} ({old_winner} -> {new_winner})")
+                if old_winner is None or not _is_shadowing_default_member(snapshot, old_winner, member):
+                    unsafe_flips.append(f'{member} ({old_winner} -> {new_winner})')
             if unsafe_flips:
-                raise NeedsInput(
-                    f"Reordering bases of {target_symbol!r} would flip non-stub resolution on "
-                    f"{sym!r}: {', '.join(unsafe_flips[:4])}",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f"Reordering bases of {target_symbol!r} would flip non-stub resolution on {sym!r}: {', '.join(unsafe_flips[:4])}", NeededInput.PROOF)
 
 
 class _SingleNameImportProbe(ShallowAstNodeProbe):

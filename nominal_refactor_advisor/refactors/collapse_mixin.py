@@ -128,10 +128,7 @@ def _sole_unsubscripted_mixin_base(mixin_node: ast.ClassDef) -> str:
 
 def _decorator_source_lines(decorators: list[ast.expr], source: str, target_indent: str) -> tuple[str, ...]:
     src_lines = source.splitlines(keepends=True)
-    rendered: list[str] = []
-    for decorator in decorators:
-        rendered.extend(reindent_source_lines(src_lines[decorator.lineno - 1:decorator.end_lineno or decorator.lineno], target_indent))
-    return tuple(rendered)
+    return tuple((_item for decorator in decorators for _item in reindent_source_lines(src_lines[decorator.lineno - 1:decorator.end_lineno or decorator.lineno], target_indent)))
 
 
 _DATACLASS_DEFAULTS: Mapping[str, bool] = {
@@ -227,9 +224,8 @@ def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: O
             mismatched = [k for k in strict_keys if mixin_opts[k] != owner_opts[k]]
             if mixin_opts['slots'] and (not owner_opts['slots']):
                 mismatched.append('slots')
-            elif owner_opts['slots'] and (not mixin_opts['slots']):
-                if _has_self_attribute_mutation(mixin.node):
-                    mismatched.append('slots')
+            elif owner_opts['slots'] and (not mixin_opts['slots']) and _has_self_attribute_mutation(mixin.node):
+                mismatched.append('slots')
             if mixin_opts['kw_only'] != owner_opts['kw_only'] and mixin_has_fields:
                 mismatched.append('kw_only')
             if mismatched:
@@ -313,22 +309,21 @@ def reindent_source_lines(lines: list[str], target_indent: str) -> list[str]:
     non_empty = [line for line in lines if line.strip()]
     if not non_empty:
         return []
-    base_indent = len(non_empty[0]) - len(non_empty[0].lstrip(" "))
+    base_indent = len(non_empty[0]) - len(non_empty[0].lstrip(' '))
     if base_indent == len(target_indent):
-        return [line if line.endswith("\n") else f"{line}\n" for line in lines]
+        return [line if line.endswith('\n') else f'{line}\n' for line in lines]
     protected = _multiline_string_continuation_lines(lines)
     result: list[str] = []
     for idx, line in enumerate(lines):
-        normalized = line if line.endswith("\n") else f"{line}\n"
+        normalized = line if line.endswith('\n') else f'{line}\n'
         if idx in protected:
             result.append(normalized)
             continue
         if not normalized.strip():
-            result.append("\n")
+            result.append('\n')
             continue
-        leading = len(normalized) - len(normalized.lstrip(" "))
-        strip_count = min(base_indent, leading)
-        result.append(f"{target_indent}{normalized[strip_count:]}")
+        strip_count = min(base_indent, len(normalized) - len(normalized.lstrip(' ')))
+        result.append(f'{target_indent}{normalized[strip_count:]}')
     return result
 
 
@@ -399,48 +394,29 @@ def _is_abstractmethod_stmt(stmt: ast.stmt) -> bool:
     return False
 
 
-def _attached_comment_start_line(
-    src_lines: list[str],
-    stmt: ast.stmt,
-    *,
-    min_line: int,
-) -> int:
+def _attached_comment_start_line(src_lines: list[str], stmt: ast.stmt, *, min_line: int) -> int:
     """Walk backwards from `stmt` over contiguous `#` comment lines at the same indent."""
     start_line = statement_start_line(stmt)
     if start_line <= min_line or start_line > len(src_lines):
         return start_line
     stmt_line = src_lines[start_line - 1]
-    stmt_indent = len(stmt_line) - len(stmt_line.lstrip(" "))
+    stmt_indent = len(stmt_line) - len(stmt_line.lstrip(' '))
     cursor = start_line - 1
     while cursor >= min_line:
         candidate = src_lines[cursor - 1]
-        stripped = candidate.lstrip(" ")
-        if not stripped.startswith("#"):
-            break
-        if len(candidate) - len(stripped) != stmt_indent:
+        stripped = candidate.lstrip(' ')
+        if not stripped.startswith('#') or len(candidate) - len(stripped) != stmt_indent:
             break
         start_line = cursor
         cursor -= 1
     return start_line
 
 
-def _extract_mixin_member_lines(
-    mixin_node: ast.ClassDef,
-    mixin_source: str,
-    owner_member_names: frozenset[str],
-    owner_indent: str,
-    *,
-    inherited_concrete_methods: frozenset[str] = frozenset(),
-    self_ref_replacements: Sequence[tuple[int, int, int, str]] = (),
-    mixin_name: str = "",
-    hoisted_owner_fields: Mapping[str, list[str]] = MappingProxyType({}),
-    type_param_subs: dict[str, str] | None = None,
-) -> tuple[list[str], list[str]]:
+def _extract_mixin_member_lines(mixin_node: ast.ClassDef, mixin_source: str, owner_member_names: frozenset[str], owner_indent: str, *, inherited_concrete_methods: frozenset[str]=frozenset(), self_ref_replacements: Sequence[tuple[int, int, int, str]]=(), mixin_name: str='', hoisted_owner_fields: Mapping[str, list[str]]=MappingProxyType({}), type_param_subs: dict[str, str] | None=None) -> tuple[list[str], list[str]]:
     """Return `(field_lines, other_lines)` to fold from `mixin_node`, skipping `__slots__ = ()`."""
     src_lines = mixin_source.splitlines(keepends=True)
     if self_ref_replacements and mixin_name:
-        rewritten = _apply_span_replacements_to_lines(src_lines, self_ref_replacements, mixin_name)
-        for lineno, updated in rewritten.items():
+        for lineno, updated in _apply_span_replacements_to_lines(src_lines, self_ref_replacements, mixin_name).items():
             src_lines[lineno - 1] = updated
     field_blocks: list[list[str]] = []
     other_blocks: list[list[str]] = []
@@ -476,7 +452,7 @@ def _extract_mixin_member_lines(
             end_line = attr_doc.end_lineno or attr_doc.lineno
             prev_end_line = max(prev_end_line, end_line)
             skip_indices.add(idx + 1)
-        reindented = reindent_source_lines(src_lines[start_line - 1 : end_line], owner_indent)
+        reindented = reindent_source_lines(src_lines[start_line - 1:end_line], owner_indent)
         if not reindented:
             continue
         if type_param_subs:
@@ -490,28 +466,18 @@ def _extract_mixin_member_lines(
         out: list[str] = []
         for block_idx, block in enumerate(blocks):
             if block_idx > 0 and blank_between:
-                out.append("\n")
+                out.append('\n')
             out.extend(block)
         return out
-
-    return (
-        _join_blocks(field_blocks, blank_between=False),
-        _join_blocks(other_blocks, blank_between=True),
-    )
+    return (_join_blocks(field_blocks, blank_between=False), _join_blocks(other_blocks, blank_between=True))
 
 
-def _kept_mixin_body_statements(
-    mixin_node: ast.ClassDef,
-    owner_member_names: frozenset[str],
-    inherited_concrete_methods: frozenset[str],
-) -> tuple[ast.stmt, ...]:
+def _kept_mixin_body_statements(mixin_node: ast.ClassDef, owner_member_names: frozenset[str], inherited_concrete_methods: frozenset[str]) -> tuple[ast.stmt, ...]:
     kept: list[ast.stmt] = []
     skip_indices: set[int] = set()
     body = mixin_node.body
     for idx, stmt in enumerate(body):
-        if idx in skip_indices:
-            continue
-        if _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt):
+        if idx in skip_indices or _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt):
             continue
         name = _statement_name(stmt)
         if name:
@@ -737,7 +703,6 @@ def _bind_super_call_to_mixin_fn(super_call: ast.Call, mixin_fn: ast.FunctionDef
     all_pos = [*args.posonlyargs, *args.args]
     if not all_pos:
         return None
-    mixin_self = all_pos[0].arg
     params_pos = all_pos[1:]
     posonly_names = {a.arg for a in args.posonlyargs[1:]}
     if any((probe.is_starred(arg) for arg in super_call.args)):
@@ -749,15 +714,10 @@ def _bind_super_call_to_mixin_fn(super_call: ast.Call, mixin_fn: ast.FunctionDef
     if args.defaults:
         for param, default_expr in zip(params_pos[-len(args.defaults):], args.defaults):
             pos_defaults[param.arg] = default_expr
-    kw_defaults: dict[str, ast.expr] = {}
-    for param, kw_def in zip(args.kwonlyargs, args.kw_defaults):
-        if kw_def is not None:
-            kw_defaults[param.arg] = kw_def
+    kw_defaults: dict[str, ast.expr] = {param.arg: kw_def for param, kw_def in zip(args.kwonlyargs, args.kw_defaults) if kw_def is not None}
     all_params = [*params_pos, *args.kwonlyargs]
     kw_allowed = {p.arg for p in all_params if p.arg not in posonly_names}
-    bound: dict[str, tuple[ast.expr, str]] = {}
-    for param, call_arg in zip(params_pos, super_call.args):
-        bound[param.arg] = (call_arg, _node_exact_source(owner_lines, call_arg))
+    bound: dict[str, tuple[ast.expr, str]] = {param.arg: (call_arg, _node_exact_source(owner_lines, call_arg)) for param, call_arg in zip(params_pos, super_call.args)}
     for kw in kw_split.named:
         if kw.name not in kw_allowed or kw.name in bound:
             return None
@@ -769,7 +729,7 @@ def _bind_super_call_to_mixin_fn(super_call: ast.Call, mixin_fn: ast.FunctionDef
         if default_node is None:
             return None
         bound[param.arg] = (default_node, _node_exact_source(mixin_lines, default_node))
-    return (mixin_self, bound)
+    return (all_pos[0].arg, bound)
 
 
 def _replace_names_in_stmt_lines(stmts: Sequence[ast.stmt], src_lines: Sequence[str], name_subst: Mapping[str, str]) -> list[str]:
@@ -804,16 +764,7 @@ def _replace_names_in_stmt_lines(stmts: Sequence[ast.stmt], src_lines: Sequence[
     return block
 
 
-def _plan_cooperative_super_inlines(
-    mixin: OverlapClass,
-    mixin_source: str,
-    owner: OverlapClass,
-    owner_source: str,
-    *,
-    type_param_subs: dict[str, str],
-    self_ref_replacements: Sequence[tuple[int, int, int, str]],
-    mixin_name: str,
-) -> tuple[tuple[tuple[int, int, tuple[str, ...]], ...], tuple[ast.stmt, ...]]:
+def _plan_cooperative_super_inlines(mixin: OverlapClass, mixin_source: str, owner: OverlapClass, owner_source: str, *, type_param_subs: dict[str, str], self_ref_replacements: Sequence[tuple[int, int, int, str]], mixin_name: str) -> tuple[tuple[tuple[int, int, tuple[str, ...]], ...], tuple[ast.stmt, ...]]:
     """Inline safe cooperative `super().<method>(...)` calls from `owner` into `mixin` (e.g. `__init__`/`__post_init__`).
 
     Raises `NeedsInput` when `owner` cooperatively calls `super()` into `mixin` in a shape
@@ -826,18 +777,14 @@ def _plan_cooperative_super_inlines(
         if fn_node is not None:
             mixin_methods[fn_node.name] = fn_node
     if not mixin_methods:
-        return (), ()
-
+        return ((), ())
     owner_lines = owner_source.splitlines(keepends=True)
     mixin_lines = mixin_source.splitlines(keepends=True)
     if self_ref_replacements and mixin_name:
-        rewritten = _apply_span_replacements_to_lines(mixin_lines, self_ref_replacements, mixin_name)
-        for lineno, updated in rewritten.items():
+        for lineno, updated in _apply_span_replacements_to_lines(mixin_lines, self_ref_replacements, mixin_name).items():
             mixin_lines[lineno - 1] = updated
-
     inline_spans: list[tuple[int, int, tuple[str, ...]]] = []
     inlined_stmts: list[ast.stmt] = []
-
     for body_node in owner.node.body:
         owner_fn = fn_probe.as_function_def(body_node)
         if owner_fn is None:
@@ -847,59 +794,41 @@ def _plan_cooperative_super_inlines(
             finder.visit(body_stmt)
         if not finder.has_super:
             continue
-        other_chained = sorted((finder.super_attrs - {owner_fn.name}) & set(mixin_methods))
+        other_chained = sorted(finder.super_attrs - {owner_fn.name} & set(mixin_methods))
         if other_chained:
-            raise NeedsInput(
-                f"`{owner.qualname}.{owner_fn.name}` calls `super().{other_chained[0]}` provided by "
-                f"`{mixin.qualname}`; collapsing `{mixin.qualname}` would drop that method.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{owner.qualname}.{owner_fn.name}` calls `super().{other_chained[0]}` provided by `{mixin.qualname}`; collapsing `{mixin.qualname}` would drop that method.', NeededInput.PROOF)
         if owner_fn.name not in mixin_methods:
             continue
-
         mixin_fn = mixin_methods[owner_fn.name]
-        refusal = (
-            f"`{owner.qualname}.{owner_fn.name}` cooperatively calls `super()` into "
-            f"`{mixin.qualname}.{owner_fn.name}`; collapsing `{mixin.qualname}` would drop "
-            f"`{mixin.qualname}.{owner_fn.name}` from the `super()` chain."
-        )
+        refusal = f'`{owner.qualname}.{owner_fn.name}` cooperatively calls `super()` into `{mixin.qualname}.{owner_fn.name}`; collapsing `{mixin.qualname}` would drop `{mixin.qualname}.{owner_fn.name}` from the `super()` chain.'
         owner_is_async = _is_async_fn_node(owner_fn)
         if owner_is_async != _is_async_fn_node(mixin_fn) or mixin_fn.decorator_list:
             raise NeedsInput(refusal, NeededInput.PROOF)
         if _count_super_calls_in_fn(owner_fn) != 1:
             raise NeedsInput(refusal, NeededInput.PROOF)
-
         matched_stmt: ast.stmt | None = None
         matched_call: ast.Call | None = None
         for b_stmt in owner_fn.body:
-            call = _match_standalone_super_stmt(
-                b_stmt, method_name=owner_fn.name, expect_async=owner_is_async
-            )
+            call = _match_standalone_super_stmt(b_stmt, method_name=owner_fn.name, expect_async=owner_is_async)
             if call is not None:
                 matched_stmt = b_stmt
                 matched_call = call
                 break
         if matched_stmt is None or matched_call is None:
             raise NeedsInput(refusal, NeededInput.PROOF)
-
         inlinable, mixin_written = _mixin_body_is_void_inlinable(mixin_fn)
         if not inlinable:
             raise NeedsInput(refusal, NeededInput.PROOF)
-
         bound_info = _bind_super_call_to_mixin_fn(matched_call, mixin_fn, owner_lines, mixin_lines)
         if bound_info is None:
             raise NeedsInput(refusal, NeededInput.PROOF)
         mixin_self, bound_params = bound_info
-
         owner_pos = [*owner_fn.args.posonlyargs, *owner_fn.args.args]
-        owner_self = owner_pos[0].arg if owner_pos else "self"
+        owner_self = owner_pos[0].arg if owner_pos else 'self'
         owner_all_names, _owner_written = _fn_bound_and_all_names(owner_fn)
         if mixin_written & owner_all_names:
             raise NeedsInput(refusal, NeededInput.PROOF)
-
-        body_stmts = [
-            st for idx_s, st in enumerate(mixin_fn.body) if not _is_docstring_or_pass(st, idx_s)
-        ]
+        body_stmts = [st for idx_s, st in enumerate(mixin_fn.body) if not _is_docstring_or_pass(st, idx_s)]
         probe = _CollapseAstProbe()
         param_read_counts: dict[str, int] = {}
         stack: list[ast.AST] = list(body_stmts)
@@ -908,12 +837,10 @@ def _plan_cooperative_super_inlines(
             if probe.nested_scope_name(cur) is not None:
                 continue
             name_node = probe.as_name(cur)
-            if name_node is not None and name_node.id in bound_params:
-                if probe.is_load_ctx(name_node.ctx):
-                    param_read_counts[name_node.id] = param_read_counts.get(name_node.id, 0) + 1
+            if name_node is not None and name_node.id in bound_params and probe.is_load_ctx(name_node.ctx):
+                param_read_counts[name_node.id] = param_read_counts.get(name_node.id, 0) + 1
             stack.extend(ast.iter_child_nodes(cur))
-
-        stmt_indent = " " * matched_stmt.col_offset
+        stmt_indent = ' ' * matched_stmt.col_offset
         temp_lines: list[str] = []
         name_subst: dict[str, str] = {}
         if mixin_self != owner_self:
@@ -925,31 +852,20 @@ def _plan_cooperative_super_inlines(
             if _is_simple_inline_arg_expr(pexpr) or param_read_counts.get(pname, 0) <= 1:
                 name_subst[pname] = ptext
             else:
-                tmp_name = f"_{mixin.facts.simple_name.lower()}_{pname}"
+                tmp_name = f'_{mixin.facts.simple_name.lower()}_{pname}'
                 if tmp_name in taken_locals:
                     raise NeedsInput(refusal, NeededInput.PROOF)
                 taken_locals.add(tmp_name)
-                temp_lines.append(f"{stmt_indent}{tmp_name} = {ptext}\n")
+                temp_lines.append(f'{stmt_indent}{tmp_name} = {ptext}\n')
                 name_subst[pname] = tmp_name
-
         spliced_lines: list[str] = list(temp_lines)
         if body_stmts:
-            raw_body = _replace_names_in_stmt_lines(body_stmts, mixin_lines, name_subst)
-            reindented = reindent_source_lines(raw_body, stmt_indent)
-            spliced_lines.extend(_apply_type_param_substitutions(reindented, type_param_subs))
+            spliced_lines.extend(_apply_type_param_substitutions(reindent_source_lines(_replace_names_in_stmt_lines(body_stmts, mixin_lines, name_subst), stmt_indent), type_param_subs))
         elif len(owner_fn.body) == 1:
-            spliced_lines.append(f"{stmt_indent}pass\n")
-
-        inline_spans.append(
-            (
-                statement_start_line(matched_stmt),
-                matched_stmt.end_lineno or matched_stmt.lineno,
-                tuple(spliced_lines),
-            )
-        )
+            spliced_lines.append(f'{stmt_indent}pass\n')
+        inline_spans.append((statement_start_line(matched_stmt), matched_stmt.end_lineno or matched_stmt.lineno, tuple(spliced_lines)))
         inlined_stmts.extend(body_stmts)
-
-    return tuple(inline_spans), tuple(inlined_stmts)
+    return (tuple(inline_spans), tuple(inlined_stmts))
 
 
 def _class_line_bounds(node: ast.ClassDef) -> tuple[int, int]:
@@ -1113,11 +1029,10 @@ class _TopLevelBindingsCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         self.import_nodes.append(node)
         for alias in node.names:
-            bound = alias.asname or alias.name.split(".")[0]
+            bound = alias.asname or alias.name.split('.')[0]
             self.all_bound.add(bound)
             self.imported_modules.add(alias.name)
-            line = f"import {alias.name} as {alias.asname}" if alias.asname else f"import {alias.name}"
-            self.import_stmt_by_name[bound] = line
+            self.import_stmt_by_name[bound] = f'import {alias.name} as {alias.asname}' if alias.asname else f'import {alias.name}'
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         self.import_nodes.append(node)
@@ -1125,17 +1040,12 @@ class _TopLevelBindingsCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         if resolved:
             self.imported_modules.add(resolved)
         for alias in node.names:
-            if alias.name == "*":
+            if alias.name == '*':
                 continue
             bound = alias.asname or alias.name
             self.all_bound.add(bound)
             if resolved:
-                line = (
-                    f"from {resolved} import {alias.name} as {alias.asname}"
-                    if alias.asname
-                    else f"from {resolved} import {alias.name}"
-                )
-                self.import_stmt_by_name[bound] = line
+                self.import_stmt_by_name[bound] = f'from {resolved} import {alias.name} as {alias.asname}' if alias.asname else f'from {resolved} import {alias.name}'
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.local_defs.add(node.name)
@@ -1200,9 +1110,8 @@ def _tuple_elts_probe(node: ast.AST):
 def _module_has_future_annotations(tree: ast.Module) -> bool:
     for stmt in tree.body:
         imp_from = _CollapseAstProbe().as_import_from(stmt)
-        if imp_from is not None and imp_from.module == "__future__":
-            if any(alias.name == "annotations" for alias in imp_from.names):
-                return True
+        if imp_from is not None and imp_from.module == '__future__' and any((alias.name == 'annotations' for alias in imp_from.names)):
+            return True
     return False
 
 
@@ -1625,26 +1534,24 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         return f"{self._owner_name}[{', '.join(projected_args)}]" if projected_args else self._owner_name
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if self._targets_annotated_subscript(node):
-            if not self._owner_is_generic or bool(self._owner_fixed_type_args) or (bool(self._mixin_type_params) and self._owner_type_params != self._mixin_type_params):
-                if self._slice_contains_target_name(node.slice):
-                    self.unsafe_ref = True
-                    self.unsafe_reason = f'nested generic subscript referencing `{self._target}` at line {node.lineno} cannot be safely rewritten into `{self._owner_name}`.'
-                    return
-                caller_args = tuple((ast.unparse(arg) for arg in _subscript_args_probe(node)))
-                replacement = self._projected_generic_subscript(caller_args, node.lineno)
-                if replacement is None:
-                    return
-                if node.end_lineno != node.lineno or node.end_col_offset is None:
-                    self.unsafe_ref = True
-                    self.unsafe_reason = f'multiline generic subscript `{self._target}[...]` at line {node.lineno} cannot be safely rewritten into `{self._owner_name}`.'
-                    return
-                if not self._has_future_annotations and self._precedes_owner_at_import_time(node.lineno):
-                    self.unsafe_ref = True
-                    self.unsafe_reason = f'import-time annotation referencing `{self._target}` at line {node.lineno} precedes `{self._owner_name}` (line {self._owner_lineno}).'
-                    return
-                self.span_replacements.append((node.lineno, node.col_offset, node.end_col_offset, replacement))
+        if self._targets_annotated_subscript(node) and (not self._owner_is_generic or bool(self._owner_fixed_type_args) or (bool(self._mixin_type_params) and self._owner_type_params != self._mixin_type_params)):
+            if self._slice_contains_target_name(node.slice):
+                self.unsafe_ref = True
+                self.unsafe_reason = f'nested generic subscript referencing `{self._target}` at line {node.lineno} cannot be safely rewritten into `{self._owner_name}`.'
                 return
+            replacement = self._projected_generic_subscript(tuple((ast.unparse(arg) for arg in _subscript_args_probe(node))), node.lineno)
+            if replacement is None:
+                return
+            if node.end_lineno != node.lineno or node.end_col_offset is None:
+                self.unsafe_ref = True
+                self.unsafe_reason = f'multiline generic subscript `{self._target}[...]` at line {node.lineno} cannot be safely rewritten into `{self._owner_name}`.'
+                return
+            if not self._has_future_annotations and self._precedes_owner_at_import_time(node.lineno):
+                self.unsafe_ref = True
+                self.unsafe_reason = f'import-time annotation referencing `{self._target}` at line {node.lineno} precedes `{self._owner_name}` (line {self._owner_lineno}).'
+                return
+            self.span_replacements.append((node.lineno, node.col_offset, node.end_col_offset, replacement))
+            return
         super().visit_Subscript(node)
 
     def _can_rewrite_to_promoted_base(self, attr_name: str) -> bool:
@@ -1771,28 +1678,12 @@ def _apply_span_replacements_to_lines(src_lines: Sequence[str], replacements: Se
     return updated_by_line
 
 
-def _rewrite_name_spans_edits(
-    file_path: str,
-    source: str,
-    replacements: list[tuple[int, int, int, str]],
-    old_name: str,
-    rationale: str,
-) -> tuple[SourceSpanEdit, ...]:
+def _rewrite_name_spans_edits(file_path: str, source: str, replacements: list[tuple[int, int, int, str]], old_name: str, rationale: str) -> tuple[SourceSpanEdit, ...]:
     """Rewrite exact `(lineno, col_offset, end_col_offset, replacement)` spans."""
     if not replacements:
         return ()
-    src_lines = source.splitlines(keepends=True)
-    updated_by_line = _apply_span_replacements_to_lines(src_lines, replacements, old_name)
-    return tuple(
-        SourceSpanEdit.from_replacement_lines(
-            file_path=file_path,
-            start_line=lineno,
-            end_line=lineno,
-            replacement_lines=(updated,),
-            rationale=rationale,
-        )
-        for lineno, updated in updated_by_line.items()
-    )
+    updated_by_line = _apply_span_replacements_to_lines(source.splitlines(keepends=True), replacements, old_name)
+    return tuple((SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=lineno, end_line=lineno, replacement_lines=(updated,), rationale=rationale) for lineno, updated in updated_by_line.items()))
 
 
 _MixinRefRewriteSpec = declare_record('_MixinRefRewriteSpec', [('target_name', 'str'), ('owner_name', 'str'), ('owner_members', 'frozenset[str]'), ('mixin_members', 'frozenset[str]'), ('promoted_base', 'str'), ('hoisted_mixin_members', 'frozenset[str]', frozenset()), ('owner_is_generic', 'bool', True), ('owner_fixed_type_args', 'tuple[str, ...]', ()), ('owner_type_params', 'tuple[str, ...]', ()), ('owner_defaulted_type_params', 'frozenset[str]', frozenset()), ('mixin_type_params', 'tuple[str, ...]', ())], slots=True, namespace={'collector': lambda self, *, excluded_ids, can_use_promoted_base, in_owner_file, owner_lineno, has_future_annotations, owner_end_lineno=0, owner_node_id=0, body_type_param_subs=MappingProxyType({}): _MixinNameRefCollector(self.target_name, self.owner_name, excluded_ids, owner_members=self.owner_members, mixin_members=self.mixin_members, promoted_base=self.promoted_base, can_use_promoted_base=can_use_promoted_base, in_owner_file=in_owner_file, owner_lineno=owner_lineno, has_future_annotations=has_future_annotations, owner_end_lineno=owner_end_lineno, owner_node_id=owner_node_id, hoisted_mixin_members=self.hoisted_mixin_members, owner_is_generic=self.owner_is_generic, owner_fixed_type_args=self.owner_fixed_type_args, owner_type_params=self.owner_type_params, owner_defaulted_type_params=self.owner_defaulted_type_params, mixin_type_params=self.mixin_type_params, body_type_param_subs=body_type_param_subs)})
@@ -1830,44 +1721,20 @@ def _resolve_mixin_import_module(
     return mixin_module_name
 
 
-def _collect_cross_file_imports(
-    mixin_node: ast.ClassDef,
-    mixin_module_name: str,
-    mixin_bindings: _TopLevelBindingsCollector,
-    owner_module_name: str,
-    owner_bindings: _TopLevelBindingsCollector,
-    mixin_name: str,
-    owner_name: str,
-    *,
-    include_decorators: bool = False,
-    carried_keywords: tuple[ast.keyword, ...] | None = None,
-    carried_bases: tuple[ast.expr, ...] | None = None,
-    carried_body: tuple[ast.stmt, ...] | None = None,
-) -> tuple[str, ...]:
+def _collect_cross_file_imports(mixin_node: ast.ClassDef, mixin_module_name: str, mixin_bindings: _TopLevelBindingsCollector, owner_module_name: str, owner_bindings: _TopLevelBindingsCollector, mixin_name: str, owner_name: str, *, include_decorators: bool=False, carried_keywords: tuple[ast.keyword, ...] | None=None, carried_bases: tuple[ast.expr, ...] | None=None, carried_body: tuple[ast.stmt, ...] | None=None) -> tuple[str, ...]:
     """Return import lines needed by `mixin_node` that are not yet bound in `owner`."""
     collector = _MixinFreeNameCollector()
     if include_decorators:
         for decorator in mixin_node.decorator_list:
             collector.visit(decorator)
-    bases_to_scan = mixin_node.bases if carried_bases is None else carried_bases
-    for base in bases_to_scan:
+    for base in mixin_node.bases if carried_bases is None else carried_bases:
         collector.visit(base)
-    keywords_to_scan = (
-        tuple(kw for kw in mixin_node.keywords if kw.arg == "metaclass")
-        if carried_keywords is None
-        else carried_keywords
-    )
-    for kw in keywords_to_scan:
+    for kw in tuple((kw for kw in mixin_node.keywords if kw.arg == 'metaclass')) if carried_keywords is None else carried_keywords:
         collector.visit(kw.value)
-    body_to_scan = mixin_node.body if carried_body is None else carried_body
-    for stmt in body_to_scan:
+    for stmt in mixin_node.body if carried_body is None else carried_body:
         collector.visit(stmt)
-    needed_names = sorted(
-        collector.loaded - collector.bound_local - owner_bindings.all_bound - {mixin_name, owner_name}
-    )
-    resolved_mixin_mod = _resolve_mixin_import_module(
-        mixin_module_name, owner_bindings, mixin_name
-    )
+    needed_names = sorted(collector.loaded - collector.bound_local - owner_bindings.all_bound - {mixin_name, owner_name})
+    resolved_mixin_mod = _resolve_mixin_import_module(mixin_module_name, owner_bindings, mixin_name)
     imports_to_add: list[str] = []
     for name in needed_names:
         if name in mixin_bindings.import_stmt_by_name:
@@ -1876,89 +1743,36 @@ def _collect_cross_file_imports(
                 imports_to_add.append(stmt_line)
         elif name in mixin_bindings.local_defs:
             if owner_module_name in mixin_bindings.imported_modules:
-                raise NeedsInput(
-                    f"cross-file mixin `{mixin_name}` uses local symbol `{name}` from "
-                    f"`{mixin_module_name}` which already imports `{owner_module_name}`.",
-                    NeededInput.PROOF,
-                )
-            stmt_line = f"from {resolved_mixin_mod} import {name}"
+                raise NeedsInput(f'cross-file mixin `{mixin_name}` uses local symbol `{name}` from `{mixin_module_name}` which already imports `{owner_module_name}`.', NeededInput.PROOF)
+            stmt_line = f'from {resolved_mixin_mod} import {name}'
             if stmt_line not in imports_to_add:
                 imports_to_add.append(stmt_line)
     return tuple(imports_to_add)
 
 
-def _apply_cross_file_import_edits(
-    edits: list[NominalSourceEdit],
-    mixin_module_name: str,
-    owner_file_path: str,
-    owner_source: str,
-    owner_mod: ast.Module,
-    owner_bindings: _TopLevelBindingsCollector,
-    mixin_name: str,
-    imports_to_add: tuple[str, ...],
-    rationale: str,
-) -> None:
+def _apply_cross_file_import_edits(edits: list[NominalSourceEdit], mixin_module_name: str, owner_file_path: str, owner_source: str, owner_mod: ast.Module, owner_bindings: _TopLevelBindingsCollector, mixin_name: str, imports_to_add: tuple[str, ...], rationale: str) -> None:
     """Drop all imports of deleted `mixin_name` in `owner_file_path` and add `imports_to_add`."""
-    matching_imports = [
-        imp_from
-        for imp in owner_bindings.import_nodes
-        if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None
-        and (
-            (resolved := owner_bindings._resolve_import_from_module(imp_from)) == mixin_module_name
-            or resolved.endswith(f".{mixin_module_name}")
-        )
-        and any(alias.name == mixin_name for alias in imp_from.names)
-    ]
-    dropped_import_lines = frozenset(
-        ln
-        for imp_from in matching_imports
-        for ln in range(imp_from.lineno, (imp_from.end_lineno or imp_from.lineno) + 1)
-    )
-    replace_in_place = bool(imports_to_add and matching_imports) and (
-        _import_insertion_line(owner_mod, owner_bindings.import_nodes, dropped_import_lines) <= 0
-    )
+    matching_imports = [imp_from for imp in owner_bindings.import_nodes if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None and ((resolved := owner_bindings._resolve_import_from_module(imp_from)) == mixin_module_name or resolved.endswith(f'.{mixin_module_name}')) and any((alias.name == mixin_name for alias in imp_from.names))]
+    dropped_import_lines = frozenset((ln for imp_from in matching_imports for ln in range(imp_from.lineno, (imp_from.end_lineno or imp_from.lineno) + 1)))
+    replace_in_place = bool(imports_to_add and matching_imports) and _import_insertion_line(owner_mod, owner_bindings.import_nodes, dropped_import_lines) <= 0
     inserted_in_place = False
     for imp_from in matching_imports:
-        if any(alias.name == mixin_name and alias.asname for alias in imp_from.names):
-            raise NeedsInput(
-                f"`{mixin_name}` is imported with an alias in `{owner_file_path}`.",
-                NeededInput.PROOF,
-            )
+        if any((alias.name == mixin_name and alias.asname for alias in imp_from.names)):
+            raise NeedsInput(f'`{mixin_name}` is imported with an alias in `{owner_file_path}`.', NeededInput.PROOF)
         start_ln = imp_from.lineno
         end_ln = imp_from.end_lineno or imp_from.lineno
         remaining = [alias for alias in imp_from.names if alias.name != mixin_name]
-        indent = " " * imp_from.col_offset
+        indent = ' ' * imp_from.col_offset
         replacement_lines: list[str] = []
         if remaining:
-            mod_str = f"{'.' * imp_from.level}{imp_from.module or ''}"
-            names_str = ", ".join(
-                f"{a.name} as {a.asname}" if a.asname else a.name for a in remaining
-            )
-            replacement_lines.append(f"{indent}from {mod_str} import {names_str}\n")
-        if replace_in_place and not inserted_in_place:
-            replacement_lines.extend(f"{line}\n" for line in imports_to_add)
+            names_str = ', '.join((f'{a.name} as {a.asname}' if a.asname else a.name for a in remaining))
+            replacement_lines.append(f"""{indent}from {f"{'.' * imp_from.level}{imp_from.module or ''}"} import {names_str}\n""")
+        if replace_in_place and (not inserted_in_place):
+            replacement_lines.extend((f'{line}\n' for line in imports_to_add))
             inserted_in_place = True
-        edits.append(
-            SourceSpanEdit.from_replacement_lines(
-                file_path=owner_file_path,
-                start_line=start_ln,
-                end_line=end_ln,
-                replacement_lines=tuple(replacement_lines),
-                rationale=rationale,
-            )
-        )
-    if imports_to_add and not inserted_in_place:
-        edits.append(
-            _append_import_lines_edit(
-                owner_file_path,
-                owner_source,
-                owner_mod,
-                owner_bindings.import_nodes,
-                imports_to_add,
-                dropped_import_lines,
-                rationale,
-            )
-        )
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner_file_path, start_line=start_ln, end_line=end_ln, replacement_lines=tuple(replacement_lines), rationale=rationale))
+    if imports_to_add and (not inserted_in_place):
+        edits.append(_append_import_lines_edit(owner_file_path, owner_source, owner_mod, owner_bindings.import_nodes, imports_to_add, dropped_import_lines, rationale))
 
 
 def _rewrite_external_mixin_references(snapshot: CodemodSourceSnapshot, mixin_file_path: str, mixin_module_name: str, mixin_node: ast.ClassDef, owner_file_path: str, owner_module_name: str, owner_node: ast.ClassDef, rationale: str, *, rewrite_spec: _MixinRefRewriteSpec) -> tuple[tuple[NominalSourceEdit, ...], dict[int, str]]:
@@ -1990,8 +1804,7 @@ def _rewrite_external_mixin_references(snapshot: CodemodSourceSnapshot, mixin_fi
                 current_owner = syntax.classes_by_line[owner_node.lineno]
                 excluded.update((id(base) for base in current_owner.bases))
                 owner_node_id = id(current_owner)
-        is_package = parsed.file_path.endswith('/__init__.py') or parsed.file_path.endswith('\\__init__.py')
-        bindings = _TopLevelBindingsCollector(f'{parsed.module_name}.__init__' if is_package else parsed.module_name)
+        bindings = _TopLevelBindingsCollector(f'{parsed.module_name}.__init__' if parsed.file_path.endswith('/__init__.py') or parsed.file_path.endswith('\\__init__.py') else parsed.module_name)
         bindings.collect_module(tree)
         can_use_promoted_base = bool(promoted_base) and (in_defining_files or promoted_base_root in bindings.all_bound)
         is_owner_file = file_path == owner_file_path
@@ -2006,9 +1819,8 @@ def _rewrite_external_mixin_references(snapshot: CodemodSourceSnapshot, mixin_fi
                     owner_updated_lines = _apply_span_replacements_to_lines(parsed.source.splitlines(keepends=True), collector.span_replacements, mixin_name)
                 else:
                     edits.extend(_rewrite_name_spans_edits(file_path, parsed.source, collector.span_replacements, mixin_name, rationale))
-                if uses_owner_name and file_path == mixin_file_path:
-                    if mixin_file_path != owner_file_path and owner_name not in bindings.all_bound:
-                        edits.append(_append_import_lines_edit(file_path, parsed.source, tree, bindings.import_nodes, (f'from {owner_module_name} import {owner_name}',), frozenset(), rationale))
+                if uses_owner_name and file_path == mixin_file_path and (mixin_file_path != owner_file_path) and (owner_name not in bindings.all_bound):
+                    edits.append(_append_import_lines_edit(file_path, parsed.source, tree, bindings.import_nodes, (f'from {owner_module_name} import {owner_name}',), frozenset(), rationale))
             continue
         matching_imports = [imp_from for imp in bindings.import_nodes if (imp_from := _CollapseAstProbe().as_import_from(imp)) is not None and ((resolved := bindings._resolve_import_from_module(imp_from)) == mixin_module_name or resolved.endswith(f'.{mixin_module_name}')) and any((alias.name == mixin_name for alias in imp_from.names))]
         if not matching_imports:
@@ -2031,9 +1843,8 @@ def _rewrite_external_mixin_references(snapshot: CodemodSourceSnapshot, mixin_fi
             remaining = [alias for alias in imp.names if alias.name != mixin_name]
             repl_lines: list[str] = []
             if remaining:
-                mod_str = f"{'.' * imp.level}{imp.module or ''}"
                 names_str = ', '.join((f'{a.name} as {a.asname}' if a.asname else a.name for a in remaining))
-                repl_lines.append(f'from {mod_str} import {names_str}\n')
+                repl_lines.append(f"""from {f"{'.' * imp.level}{imp.module or ''}"} import {names_str}\n""")
             if owner_import_line and (not inserted_in_place):
                 repl_lines.append(f'{owner_import_line}\n')
                 inserted_in_place = True
@@ -2277,38 +2088,18 @@ def _bindings_for_parsed_module(parsed: object, module_name: str, file_path: str
     return _TopLevelBindingsCollector(f'{module_name}.__init__' if file_path.endswith('/__init__.py') or file_path.endswith('\\__init__.py') else module_name)
 
 
-def _non_direct_import_refusal_reason(
-    snapshot: CodemodSourceSnapshot,
-    dropped_by_module: dict[str, frozenset[str]],
-    defining_files_by_name: dict[str, str],
-) -> str:
+def _non_direct_import_refusal_reason(snapshot: CodemodSourceSnapshot, dropped_by_module: dict[str, frozenset[str]], defining_files_by_name: dict[str, str]) -> str:
     """Refuse deleting symbols imported via re-exports, local imports, or cross-repo alias paths."""
     all_dropped_names: frozenset[str] = frozenset().union(*dropped_by_module.values())
     if not all_dropped_names:
-        return ""
-    src_mod_by_name: dict[str, str] = {}
-    for mod_name, names in dropped_by_module.items():
-        for name in names:
-            src_mod_by_name[name] = mod_name
-
-    # Map scanned modules and track which scanned modules define their own distinct symbol of the same name.
+        return ''
+    src_mod_by_name: dict[str, str] = {name: mod_name for mod_name, names in dropped_by_module.items() for name in names}
     parsed_by_mod = {parsed.module_name: parsed for parsed in snapshot.parsed_modules}
     distinct_def_mods: dict[str, set[str]] = {name: set() for name in all_dropped_names}
     for cls_facts in snapshot.overlap_class_index.classes_by_symbol.values():
-        if (
-            cls_facts.simple_name in all_dropped_names
-            and cls_facts.file_path != defining_files_by_name.get(cls_facts.simple_name, "")
-        ):
+        if cls_facts.simple_name in all_dropped_names and cls_facts.file_path != defining_files_by_name.get(cls_facts.simple_name, ''):
             distinct_def_mods[cls_facts.simple_name].add(cls_facts.module_name)
-
-    # Pre-filter to only modules mentioning at least one dropped symbol name.
-    candidate_modules = [
-        parsed
-        for parsed in snapshot.parsed_modules
-        if any(name in parsed.source for name in all_dropped_names)
-    ]
-
-    # Collect top-level bindings and all (top-level + local) ImportFrom nodes per candidate module.
+    candidate_modules = [parsed for parsed in snapshot.parsed_modules if any((name in parsed.source for name in all_dropped_names))]
     module_top_imports: dict[str, set[int]] = {}
     module_all_imports: dict[str, list[tuple[ast.ImportFrom, str]]] = {}
     module_local_defs: dict[str, frozenset[str]] = {}
@@ -2326,11 +2117,7 @@ def _non_direct_import_refusal_reason(
             if imp_from is not None:
                 all_imps.append((imp_from, bindings._resolve_import_from_module(imp_from)))
         module_all_imports[parsed.file_path] = all_imps
-
-    # Transitive re-export closure: any module importing `name` from a source of `name` becomes a re-export source.
-    reexport_mods_by_name: dict[str, set[str]] = {
-        name: {src_mod} for name, src_mod in src_mod_by_name.items()
-    }
+    reexport_mods_by_name: dict[str, set[str]] = {name: {src_mod} for name, src_mod in src_mod_by_name.items()}
     changed = True
     while changed:
         changed = False
@@ -2345,10 +2132,9 @@ def _non_direct_import_refusal_reason(
                     sources = reexport_mods_by_name[name]
                     if parsed.module_name in sources:
                         continue
-                    if any(_module_matches_name(resolved, src) for src in sources):
+                    if any((_module_matches_name(resolved, src) for src in sources)):
                         sources.add(parsed.module_name)
                         changed = True
-
     for parsed in candidate_modules:
         top_ids = module_top_imports.get(parsed.file_path, set())
         for imp_from, resolved in module_all_imports.get(parsed.file_path, ()):
@@ -2360,51 +2146,25 @@ def _non_direct_import_refusal_reason(
                 if name not in all_dropped_names:
                     continue
                 src_mod = src_mod_by_name[name]
-                # Direct top-level import from defining module is rewritten by the codemod itself.
-                if is_top_level and (
-                    resolved == src_mod or resolved.endswith(f".{src_mod}")
-                ):
-                    continue
-                # Skip if `resolved` is a DIFFERENT scanned module declaring its own distinct symbol `name`.
-                if any(_module_matches_name(resolved, dmod) for dmod in distinct_def_mods[name]):
+                if is_top_level and (resolved == src_mod or resolved.endswith(f'.{src_mod}')) or any((_module_matches_name(resolved, dmod) for dmod in distinct_def_mods[name])):
                     continue
                 resolved_parsed = parsed_by_mod.get(resolved)
-                if (
-                    resolved_parsed is not None
-                    and resolved_parsed.file_path != defining_files_by_name.get(name, "")
-                    and name in module_local_defs.get(resolved, frozenset())
-                ):
+                if resolved_parsed is not None and resolved_parsed.file_path != defining_files_by_name.get(name, '') and (name in module_local_defs.get(resolved, frozenset())):
                     continue
-
-                if not is_top_level and any(
-                    _module_matches_name(resolved, src) for src in reexport_mods_by_name[name]
-                ):
-                    return (
-                        f"`{parsed.file_path}:{imp_from.lineno}` locally imports `{name}` from "
-                        f"`{resolved}`; promote or migrate local imports before deleting `{name}`."
-                    )
-                if any(
-                    _module_matches_name(resolved, src) for src in reexport_mods_by_name[name]
-                ):
-                    return (
-                        f"`{parsed.file_path}:{imp_from.lineno}` imports `{name}` via re-export / "
-                        f"prefixed module `{resolved}` (owner: `{src_mod}`); deleting `{name}` "
-                        f"would leave `{parsed.file_path}` broken."
-                    )
+                if not is_top_level and any((_module_matches_name(resolved, src) for src in reexport_mods_by_name[name])):
+                    return f'`{parsed.file_path}:{imp_from.lineno}` locally imports `{name}` from `{resolved}`; promote or migrate local imports before deleting `{name}`.'
+                if any((_module_matches_name(resolved, src) for src in reexport_mods_by_name[name])):
+                    return f'`{parsed.file_path}:{imp_from.lineno}` imports `{name}` via re-export / prefixed module `{resolved}` (owner: `{src_mod}`); deleting `{name}` would leave `{parsed.file_path}` broken.'
                 if resolved_parsed is None:
-                    src_pkg = src_mod.split(".", 1)[0] if "." in src_mod else ""
-                    res_pkg = resolved.split(".", 1)[0] if "." in resolved else ""
-                    src_leaf = src_mod.rsplit(".", 1)[-1]
-                    res_leaf = resolved.rsplit(".", 1)[-1]
-                    same_pkg = bool(src_pkg and res_pkg and src_pkg == res_pkg)
-                    same_leaf = bool(src_leaf and src_leaf != "__init__" and src_leaf == res_leaf)
+                    src_pkg = src_mod.split('.', 1)[0] if '.' in src_mod else ''
+                    res_pkg = resolved.split('.', 1)[0] if '.' in resolved else ''
+                    src_leaf = src_mod.rsplit('.', 1)[-1]
+                    res_leaf = resolved.rsplit('.', 1)[-1]
+                    same_pkg = bool(src_pkg and res_pkg and (src_pkg == res_pkg))
+                    same_leaf = bool(src_leaf and src_leaf != '__init__' and (src_leaf == res_leaf))
                     if same_pkg or same_leaf:
-                        return (
-                            f"`{parsed.file_path}:{imp_from.lineno}` imports `{name}` from "
-                            f"cross-repo / aliased module `{resolved}` (owner: `{src_mod}`); "
-                            f"deleting `{name}` would break `{parsed.file_path}`."
-                        )
-    return ""
+                        return f'`{parsed.file_path}:{imp_from.lineno}` imports `{name}` from cross-repo / aliased module `{resolved}` (owner: `{src_mod}`); deleting `{name}` would break `{parsed.file_path}`.'
+    return ''
 
 
 def _direct_base_symbols_best_effort(snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[str, ...]:
@@ -2420,8 +2180,7 @@ def _direct_base_symbols_best_effort(snapshot: CodemodSourceSnapshot, symbol: st
     if cls_facts is None:
         return ()
     raw_candidates = [*('.'.join(ref.resolved_parts) for ref in cls_facts.base_references), *cls_facts.resolved_base_symbols]
-    covered_simple = {cand.rsplit('.', 1)[-1] for cand in raw_candidates if cand}
-    excluded_base_leaves = _KNOWN_EMPTY_BASE_NAMES | covered_simple
+    excluded_base_leaves = _KNOWN_EMPTY_BASE_NAMES | {cand.rsplit('.', 1)[-1] for cand in raw_candidates if cand}
     for declared_base in cls_facts.declared_base_names:
         base_leaf = declared_base.rsplit('.', 1)[-1]
         if base_leaf and base_leaf not in excluded_base_leaves:
@@ -2440,10 +2199,7 @@ def _direct_base_symbols_best_effort(snapshot: CodemodSourceSnapshot, symbol: st
     return tuple(out)
 
 
-def _ancestor_closure_for_symbols(
-    snapshot: CodemodSourceSnapshot,
-    symbols: Iterable[str],
-) -> frozenset[str]:
+def _ancestor_closure_for_symbols(snapshot: CodemodSourceSnapshot, symbols: Iterable[str]) -> frozenset[str]:
     """All symbols in `symbols` plus every resolved scanned/external ancestor."""
     verdicts = snapshot.class_overlap_verdicts
     closure: set[str] = set()
@@ -2456,8 +2212,7 @@ def _ancestor_closure_for_symbols(
         except (ValueError, NeedsInput):
             queue: list[str] = [sym]
             while queue:
-                cur = queue.pop(0)
-                for base_sym in _direct_base_symbols_best_effort(snapshot, cur):
+                for base_sym in _direct_base_symbols_best_effort(snapshot, queue.pop(0)):
                     if base_sym not in closure:
                         closure.add(base_sym)
                         queue.append(base_sym)
@@ -2573,8 +2328,7 @@ def _resolve_symbol_following_aliases(snapshot: CodemodSourceSnapshot, qualified
         tree_mod = _CollapseAstProbe().as_module(parsed.module)
         if tree_mod is None:
             break
-        is_package = parsed.file_path.endswith('/__init__.py') or parsed.file_path.endswith('\\__init__.py')
-        bindings = _TopLevelBindingsCollector(f'{parsed.module_name}.__init__' if is_package else parsed.module_name)
+        bindings = _TopLevelBindingsCollector(f'{parsed.module_name}.__init__' if parsed.file_path.endswith('/__init__.py') or parsed.file_path.endswith('\\__init__.py') else parsed.module_name)
         next_target = ''
         for stmt in tree_mod.body:
             match stmt:
@@ -2630,38 +2384,18 @@ def _class_declared_member_names_from_facts(facts: CompactIndexedClass) -> froze
     return frozenset(names)
 
 
-def _intervening_mro_refusal(
-    snapshot: CodemodSourceSnapshot,
-    mixin: OverlapClass,
-    owner: OverlapClass,
-    *,
-    mixin_pos: int,
-    owner_base_syms: dict[int, str],
-    kept_stmts: Sequence[ast.stmt],
-    extra_super_stmts: Sequence[ast.stmt] = (),
-) -> str:
+def _intervening_mro_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, owner: OverlapClass, *, mixin_pos: int, owner_base_syms: dict[int, str], kept_stmts: Sequence[ast.stmt], extra_super_stmts: Sequence[ast.stmt]=()) -> str:
     """Refuse when folding `mixin` onto `owner` inverts MRO precedence or breaks `super()` chains."""
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
-
-    folded_member_names: frozenset[str] = frozenset(
-        name for stmt in kept_stmts for name in _statement_declared_names(stmt)
-    )
-    folded_abstract_names: frozenset[str] = frozenset(
-        name
-        for stmt in kept_stmts
-        if _is_abstractmethod_stmt(stmt)
-        for name in _statement_declared_names(stmt)
-    )
+    folded_member_names: frozenset[str] = frozenset((name for stmt in kept_stmts for name in _statement_declared_names(stmt)))
+    folded_abstract_names: frozenset[str] = frozenset((name for stmt in kept_stmts if _is_abstractmethod_stmt(stmt) for name in _statement_declared_names(stmt)))
     mixin_declared_names = _declared_member_names(mixin.node)
-
     mixin_super_finder = _SuperCallFinder()
     for stmt in (*kept_stmts, *extra_super_stmts):
         mixin_super_finder.visit(stmt)
     mixin_folded_has_super = mixin_super_finder.has_super
     mixin_folded_super_attrs = frozenset(mixin_super_finder.super_attrs)
-
-    # Never paste @abstractmethod stubs when ANY remaining base is unresolved (it may supply a concrete impl).
     if folded_abstract_names:
         for idx, base in enumerate(owner.node.bases):
             if idx == mixin_pos:
@@ -2670,45 +2404,23 @@ def _intervening_mro_refusal(
             if base_simple in _KNOWN_EMPTY_BASE_NAMES:
                 continue
             sym = owner_base_syms.get(idx)
-            if sym is None or (
-                sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS
-                and index.classes_by_symbol.get(sym) is None
-                and verdicts.ancestor(sym) is None
-            ):
+            if sym is None or (sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS and index.classes_by_symbol.get(sym) is None and (verdicts.ancestor(sym) is None)):
                 label = sym or base_simple or ast.unparse(base)
-                return (
-                    f"`{owner.qualname}` inherits unresolved base `{label}`; folding "
-                    f"`@abstractmethod` stub(s) {', '.join(sorted(folded_abstract_names))} from "
-                    f"`{mixin.qualname}` into `{owner.qualname}` could shadow concrete "
-                    f"implementations supplied by `{label}`."
-                )
-
-    # Check direct left-hand bases of `owner` that could not be resolved to member facts.
+                return f"`{owner.qualname}` inherits unresolved base `{label}`; folding `@abstractmethod` stub(s) {', '.join(sorted(folded_abstract_names))} from `{mixin.qualname}` into `{owner.qualname}` could shadow concrete implementations supplied by `{label}`."
     if mixin_pos > 0 and (folded_member_names or mixin_folded_has_super):
         for idx in range(mixin_pos):
             base_simple = _base_simple_name(owner.node.bases[idx])
             if base_simple in _KNOWN_EMPTY_BASE_NAMES:
                 continue
             sym = owner_base_syms.get(idx)
-            if sym is None or (
-                sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS
-                and index.classes_by_symbol.get(sym) is None
-                and verdicts.ancestor(sym) is None
-            ):
+            if sym is None or (sym not in _KNOWN_EMPTY_EXTERNAL_SYMBOLS and index.classes_by_symbol.get(sym) is None and (verdicts.ancestor(sym) is None)):
                 label = sym or base_simple or ast.unparse(owner.node.bases[idx])
-                return (
-                    f"`{owner.qualname}` lists unresolved base `{label}` to the left of "
-                    f"`{mixin.qualname}`; folding `{mixin.qualname}`'s members into "
-                    f"`{owner.qualname}` moves them ahead of `{label}` in MRO."
-                )
-
-    # Collect every class strictly between `owner` and `mixin` across `owner` and all descendants.
+                return f"`{owner.qualname}` lists unresolved base `{label}` to the left of `{mixin.qualname}`; folding `{mixin.qualname}`'s members into `{owner.qualname}` moves them ahead of `{label}` in MRO."
     intervening_syms: list[str] = []
     seen_intervening: set[str] = set()
     owner_linearized_ok = False
     unlinearized_descendants: list[str] = []
-    family = (owner.symbol, *sorted(index.descendant_symbols(owner.symbol)))
-    for sym in family:
+    for sym in (owner.symbol, *sorted(index.descendant_symbols(owner.symbol))):
         try:
             before_mro = verdicts.linearized(sym)
         except (ValueError, NeedsInput):
@@ -2723,45 +2435,25 @@ def _intervening_mro_refusal(
         mixin_idx = before_mro.index(mixin.symbol)
         if mixin_idx <= owner_idx + 1:
             continue
-        for anc_sym in before_mro[owner_idx + 1 : mixin_idx]:
+        for anc_sym in before_mro[owner_idx + 1:mixin_idx]:
             if anc_sym not in seen_intervening:
                 seen_intervening.add(anc_sym)
                 intervening_syms.append(anc_sym)
-
-    # Fallback when an external base (e.g. `QWidget`) prevented full C3 linearization of `owner`
-    # or a descendant: collect ancestors of direct left-hand bases excluding shared ancestors of `mixin`.
     mixin_ancestors: frozenset[str] | None = None
     if not owner_linearized_ok and mixin_pos > 0:
         mixin_ancestors = _ancestor_closure_for_symbols(snapshot, (mixin.symbol,))
-        earlier_direct_syms = tuple(
-            sym
-            for idx in range(mixin_pos)
-            if (sym := owner_base_syms.get(idx)) is not None
-        )
+        earlier_direct_syms = tuple((sym for idx in range(mixin_pos) if (sym := owner_base_syms.get(idx)) is not None))
         for anc_sym in _ancestor_closure_for_symbols(snapshot, earlier_direct_syms):
-            if (
-                anc_sym != owner.symbol
-                and anc_sym not in mixin_ancestors
-                and anc_sym not in seen_intervening
-            ):
+            if anc_sym != owner.symbol and anc_sym not in mixin_ancestors and (anc_sym not in seen_intervening):
                 seen_intervening.add(anc_sym)
                 intervening_syms.append(anc_sym)
-
     if unlinearized_descendants:
         if mixin_ancestors is None:
             mixin_ancestors = _ancestor_closure_for_symbols(snapshot, (mixin.symbol,))
         owner_family_set = {owner.symbol, *index.descendant_symbols(owner.symbol)}
         for desc_sym in unlinearized_descendants:
             desc_bases = _direct_base_symbols_best_effort(snapshot, desc_sym)
-            owner_branch_idx = next(
-                (
-                    idx
-                    for idx, bsym in enumerate(desc_bases)
-                    if bsym in owner_family_set
-                    or owner.symbol in _ancestor_closure_for_symbols(snapshot, (bsym,))
-                ),
-                -1,
-            )
+            owner_branch_idx = next((idx for idx, bsym in enumerate(desc_bases) if bsym in owner_family_set or owner.symbol in _ancestor_closure_for_symbols(snapshot, (bsym,))), -1)
             if owner_branch_idx <= 0:
                 continue
             skip_ancs = {owner.symbol, *mixin_ancestors, *seen_intervening}
@@ -2770,59 +2462,36 @@ def _intervening_mro_refusal(
                     seen_intervening.add(anc_sym)
                     skip_ancs.add(anc_sym)
                     intervening_syms.append(anc_sym)
-
     if not intervening_syms:
-        return ""
-
+        return ''
     for anc_sym in intervening_syms:
         if anc_sym in _KNOWN_EMPTY_EXTERNAL_SYMBOLS:
             continue
         anc_facts = index.classes_by_symbol.get(anc_sym) or verdicts.ancestor(anc_sym)
         if anc_facts is None:
             if folded_member_names or mixin_folded_has_super:
-                return (
-                    f"unresolved ancestor `{anc_sym}` sits between `{owner.qualname}` and "
-                    f"`{mixin.qualname}` in MRO; folding `{mixin.qualname}` could shadow "
-                    f"`{anc_sym}`'s members or invert cooperative `super()` dispatch."
-                )
+                return f"unresolved ancestor `{anc_sym}` sits between `{owner.qualname}` and `{mixin.qualname}` in MRO; folding `{mixin.qualname}` could shadow `{anc_sym}`'s members or invert cooperative `super()` dispatch."
             continue
         anc_members = _class_declared_member_names_from_facts(anc_facts)
         shadowed = sorted(folded_member_names & anc_members)
         if shadowed:
-            return (
-                f"folding `{mixin.qualname}`'s {', '.join(shadowed)} into `{owner.qualname}` "
-                f"moves them ahead of left-hand MRO ancestor `{anc_facts.qualname}`, "
-                f"inverting precedence and shadowing `{anc_facts.qualname}`."
-            )
+            return f"folding `{mixin.qualname}`'s {', '.join(shadowed)} into `{owner.qualname}` moves them ahead of left-hand MRO ancestor `{anc_facts.qualname}`, inverting precedence and shadowing `{anc_facts.qualname}`."
         if anc_sym in index.classes_by_symbol and mixin_declared_names:
-            anc_cls = OverlapClass.for_symbol(snapshot, anc_sym)
-            for fn_stmt in FunctionDefinition.within(anc_cls.node.body):
+            for fn_stmt in FunctionDefinition.within(OverlapClass.for_symbol(snapshot, anc_sym).node.body):
                 finder = _SuperCallFinder()
                 for body_stmt in fn_stmt.body:
                     finder.visit(body_stmt)
                 if not finder.has_super:
                     continue
                 if fn_stmt.name in mixin_declared_names:
-                    return (
-                        f"left-hand MRO ancestor `{anc_facts.qualname}.{fn_stmt.name}` "
-                        f"cooperatively calls `super()` into `{mixin.qualname}`; collapsing "
-                        f"`{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain."
-                    )
+                    return f'left-hand MRO ancestor `{anc_facts.qualname}.{fn_stmt.name}` cooperatively calls `super()` into `{mixin.qualname}`; collapsing `{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain.'
                 chained = sorted(finder.super_attrs & mixin_declared_names)
                 if chained:
-                    return (
-                        f"left-hand MRO ancestor `{anc_facts.qualname}.{fn_stmt.name}` calls "
-                        f"`super().{chained[0]}` provided by `{mixin.qualname}`; collapsing "
-                        f"`{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain."
-                    )
+                    return f'left-hand MRO ancestor `{anc_facts.qualname}.{fn_stmt.name}` calls `super().{chained[0]}` provided by `{mixin.qualname}`; collapsing `{mixin.qualname}` into `{owner.qualname}` breaks that `super()` chain.'
         intercepted = sorted(mixin_folded_super_attrs & anc_members)
         if intercepted:
-            return (
-                f"folded `super().{intercepted[0]}` in `{mixin.qualname}` would dispatch to "
-                f"left-hand MRO ancestor `{anc_facts.qualname}` after collapsing into "
-                f"`{owner.qualname}`."
-            )
-    return ""
+            return f'folded `super().{intercepted[0]}` in `{mixin.qualname}` would dispatch to left-hand MRO ancestor `{anc_facts.qualname}` after collapsing into `{owner.qualname}`.'
+    return ''
 
 
 
@@ -2902,23 +2571,14 @@ def _first_mro_method_owner(
     return None
 
 
-def _post_collapse_owner_mro(
-    snapshot: CodemodSourceSnapshot,
-    owner: OverlapClass,
-    rebuilt_base_symbols: Sequence[str],
-) -> tuple[str, ...]:
+def _post_collapse_owner_mro(snapshot: CodemodSourceSnapshot, owner: OverlapClass, rebuilt_base_symbols: Sequence[str]) -> tuple[str, ...]:
     """Compute `owner`'s post-collapse MRO using C3 linearization with partial fallback."""
     verdicts = snapshot.class_overlap_verdicts
     try:
-        listed_owner = verdicts.bases(owner.symbol)
-        implicit_owner = listed_owner[len(owner.node.bases) :]
+        implicit_owner = verdicts.bases(owner.symbol)[len(owner.node.bases):]
     except (ValueError, NeedsInput):
         implicit_owner = ()
-    owner_override = tuple(
-        sym
-        for sym in (*rebuilt_base_symbols, *implicit_owner)
-        if sym and sym != "builtins.object"
-    )
+    owner_override = tuple((sym for sym in (*rebuilt_base_symbols, *implicit_owner) if sym and sym != 'builtins.object'))
     overrides = {owner.symbol: owner_override}
     try:
         return verdicts.linearized_with(owner.symbol, overrides)
@@ -2940,16 +2600,10 @@ def _pre_collapse_mro(
         return partial if partial is not None else (cls_symbol,)
 
 
-def _incompatible_kwargs_target_param(
-    target_fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    pos_count: int,
-    explicit_kw: frozenset[str],
-    kwarg_ann: str,
-) -> tuple[str, str]:
+def _incompatible_kwargs_target_param(target_fn: ast.FunctionDef | ast.AsyncFunctionDef, *, pos_count: int, explicit_kw: frozenset[str], kwarg_ann: str) -> tuple[str, str]:
     """Return `(param_name, param_ann)` if `**kwargs: kwarg_ann` fails mypy against `target_fn`."""
     probe = _CollapseAstProbe()
-    is_static = any(probe.leaf_name(dec) == "staticmethod" for dec in target_fn.decorator_list)
+    is_static = any((probe.leaf_name(dec) == 'staticmethod' for dec in target_fn.decorator_list))
     posonly = list(target_fn.args.posonlyargs)
     regular = list(target_fn.args.args)
     if not is_static:
@@ -2958,50 +2612,34 @@ def _incompatible_kwargs_target_param(
         elif regular:
             regular = regular[1:]
     pos_consumed_from_regular = max(0, pos_count - len(posonly))
-    candidate_params = (*regular[pos_consumed_from_regular:], *target_fn.args.kwonlyargs)
-    for param in candidate_params:
+    for param in (*regular[pos_consumed_from_regular:], *target_fn.args.kwonlyargs):
         if param.arg in explicit_kw:
             continue
         param_ann = _arg_annotation_text(param)
-        if not param_ann:
-            continue
-        if param_ann in _COMPATIBLE_KWARGS_PARAM_ANNOTATIONS or param_ann == kwarg_ann:
+        if not param_ann or param_ann in _COMPATIBLE_KWARGS_PARAM_ANNOTATIONS or param_ann == kwarg_ann:
             continue
         return (param.arg, param_ann)
-    return ("", "")
+    return ('', '')
 
 
-def _super_kwargs_typing_refusal(
-    snapshot: CodemodSourceSnapshot,
-    mixin: OverlapClass,
-    owner: OverlapClass,
-    *,
-    rebuilt_base_symbols: Sequence[str],
-    kept_stmts: Sequence[ast.stmt],
-    inlined_super_stmts: Sequence[ast.stmt],
-) -> str:
+def _super_kwargs_typing_refusal(snapshot: CodemodSourceSnapshot, mixin: OverlapClass, owner: OverlapClass, *, rebuilt_base_symbols: Sequence[str], kept_stmts: Sequence[ast.stmt], inlined_super_stmts: Sequence[ast.stmt]) -> str:
     """Refuse when collapsing `mixin` redirects typed `super().<m>(**kwargs)` to a narrower base."""
     probe = _CollapseAstProbe()
-    post_mro = _post_collapse_owner_mro(snapshot, owner, rebuilt_base_symbols)
-    post_tail = post_mro[1:]
+    post_tail = _post_collapse_owner_mro(snapshot, owner, rebuilt_base_symbols)[1:]
     if not post_tail:
-        return ""
+        return ''
     pre_mro_cache: dict[str, tuple[str, ...]] = {}
 
-    def _check_body(
-        enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        body_stmts: Sequence[ast.stmt],
-        pre_origin_sym: str,
-    ) -> str:
+    def _check_body(enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef, body_stmts: Sequence[ast.stmt], pre_origin_sym: str) -> str:
         kwarg_param = enclosing_fn.args.kwarg
         if kwarg_param is None:
-            return ""
+            return ''
         kwarg_ann = _arg_annotation_text(kwarg_param)
         if not kwarg_ann or kwarg_ann in _UNTYPED_KWARGS_ANNOTATIONS:
-            return ""
+            return ''
         _collector_calls = _super_kwargs_call_collector(body_stmts)
         if not _collector_calls:
-            return ""
+            return ''
         pre_mro = pre_mro_cache.get(pre_origin_sym)
         if pre_mro is None:
             pre_mro = _pre_collapse_mro(snapshot, pre_origin_sym)
@@ -3017,28 +2655,16 @@ def _super_kwargs_typing_refusal(
             pre_owner = _first_mro_method_owner(snapshot, pre_tail, method_name)
             if pre_owner is not None and pre_owner[0] == post_sym:
                 continue
-            bad_param, bad_ann = _incompatible_kwargs_target_param(
-                post_fn,
-                pos_count=pos_count,
-                explicit_kw=explicit_kw,
-                kwarg_ann=kwarg_ann,
-            )
+            bad_param, bad_ann = _incompatible_kwargs_target_param(post_fn, pos_count=pos_count, explicit_kw=explicit_kw, kwarg_ann=kwarg_ann)
             if bad_param:
-                return (
-                    f"collapsing `{mixin.qualname}` into `{owner.qualname}` redirects "
-                    f"`super().{method_name}(**{kwarg_param.arg})` (`dict[str, {kwarg_ann}]`) "
-                    f"directly to `{post_cls.qualname}.{method_name}({bad_param}: {bad_ann})`, "
-                    f"which is incompatible with `**{kwarg_param.arg}: {kwarg_ann}`."
-                )
-        return ""
-
+                return f'collapsing `{mixin.qualname}` into `{owner.qualname}` redirects `super().{method_name}(**{kwarg_param.arg})` (`dict[str, {kwarg_ann}]`) directly to `{post_cls.qualname}.{method_name}({bad_param}: {bad_ann})`, which is incompatible with `**{kwarg_param.arg}: {kwarg_ann}`.'
+        return ''
     for stmt in kept_stmts:
         folded_fn = probe.as_function_def(stmt)
         if folded_fn is not None:
             reason = _check_body(folded_fn, folded_fn.body, mixin.symbol)
             if reason:
                 return reason
-
     for stmt in owner.node.body:
         owner_fn = probe.as_function_def(stmt)
         if owner_fn is None:
@@ -3050,8 +2676,7 @@ def _super_kwargs_typing_refusal(
             reason = _check_body(owner_fn, inlined_super_stmts, owner.symbol)
             if reason:
                 return reason
-
-    return ""
+    return ''
 
 def _base_symbol_map(
     resolved_base_symbols: Sequence[str],
@@ -3113,55 +2738,36 @@ def _is_unresolved_external_symbol(snapshot: CodemodSourceSnapshot, symbol: str)
     return False if symbol in _KNOWN_EMPTY_EXTERNAL_SYMBOLS else False if symbol in snapshot.overlap_class_index.classes_by_symbol else snapshot.class_overlap_verdicts.ancestor(symbol) is None
 
 
-def _promoted_external_mro_risk(
-    snapshot: CodemodSourceSnapshot,
-    promoted_entries: Sequence[tuple[str, str | None]],
-    right_owner_syms: Sequence[str],
-) -> str:
+def _promoted_external_mro_risk(snapshot: CodemodSourceSnapshot, promoted_entries: Sequence[tuple[str, str | None]], right_owner_syms: Sequence[str]) -> str:
     """Refuse promoting an unresolved external base ahead of a right-hand base sharing that external package."""
     if not promoted_entries or not right_owner_syms:
-        return ""
+        return ''
     right_ancestors = _ancestor_closure_for_symbols(snapshot, right_owner_syms)
-    right_unresolved_pkgs = frozenset(
-        anc.split(".", 1)[0]
-        for anc in right_ancestors
-        if "." in anc and _is_unresolved_external_symbol(snapshot, anc)
-    )
+    right_unresolved_pkgs = frozenset((anc.split('.', 1)[0] for anc in right_ancestors if '.' in anc and _is_unresolved_external_symbol(snapshot, anc)))
     if not right_unresolved_pkgs:
-        return ""
+        return ''
     for src_text, sym in promoted_entries:
         if sym is None:
             return src_text
-        if "." in sym and _is_unresolved_external_symbol(snapshot, sym):
-            if sym.split(".", 1)[0] in right_unresolved_pkgs:
-                return sym
-    return ""
+        if '.' in sym and _is_unresolved_external_symbol(snapshot, sym) and (sym.split('.', 1)[0] in right_unresolved_pkgs):
+            return sym
+    return ''
 
 
-def _c3_lineage_is_consistent(
-    snapshot: CodemodSourceSnapshot,
-    owner: OverlapClass,
-    rebuilt_base_symbols: Sequence[str],
-) -> tuple[bool, str]:
+def _c3_lineage_is_consistent(snapshot: CodemodSourceSnapshot, owner: OverlapClass, rebuilt_base_symbols: Sequence[str]) -> tuple[bool, str]:
     """Verify C3 MRO consistency for `owner` and every descendant after collapsing `mixin`."""
     if not _c3_bases_are_consistent(snapshot, rebuilt_base_symbols):
         return (False, owner.qualname)
     verdicts = snapshot.class_overlap_verdicts
     try:
-        listed_owner = verdicts.bases(owner.symbol)
-        implicit_owner = listed_owner[len(owner.node.bases) :]
+        implicit_owner = verdicts.bases(owner.symbol)[len(owner.node.bases):]
     except (ValueError, NeedsInput):
         implicit_owner = ()
-    owner_override = tuple(
-        sym
-        for sym in (*rebuilt_base_symbols, *implicit_owner)
-        if sym and sym != "builtins.object"
-    )
+    owner_override = tuple((sym for sym in (*rebuilt_base_symbols, *implicit_owner) if sym and sym != 'builtins.object'))
     overrides = {owner.symbol: owner_override}
     partial_memo: dict[str, tuple[str, ...] | None] = {}
     index = snapshot.overlap_class_index
-    family = (owner.symbol, *sorted(index.descendant_symbols(owner.symbol)))
-    for sym in family:
+    for sym in (owner.symbol, *sorted(index.descendant_symbols(owner.symbol))):
         cls_facts = index.classes_by_symbol.get(sym)
         label = cls_facts.qualname if cls_facts is not None else sym
         try:
@@ -3182,7 +2788,7 @@ def _c3_lineage_is_consistent(
                 return (False, label)
         else:
             return (False, label)
-    return (True, "")
+    return (True, '')
 
 
 def _is_or_has_dataclass_descendant(
@@ -3291,8 +2897,6 @@ def _append_folded_member_edits(edits: list[NominalSourceEdit], owner: OverlapCl
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=owner.file_path, start_line=owner_end_line, end_line=owner_end_line, replacement_lines=(tail_line, '\n', *pending_other), rationale=rationale))
 
 
-def _skip_promoted_base_name(name: str, existing_base_names: frozenset[str]) -> bool:
-    return True if not name else name in _TRIVIAL_BASES or name in existing_base_names
 
 
 def _type_param_name_probe(_node: ast.AST):
@@ -3618,9 +3222,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         promoted_base_nodes: list[ast.expr] = []
         for idx, base in enumerate(mixin.node.bases):
             name = _base_simple_name(base)
-            if _skip_promoted_base_name(name, existing_base_names):
-                continue
-            if name == 'Generic' and owner_specialized_generic:
+            if (True if not name else name in _TRIVIAL_BASES or name in existing_base_names) or (name == 'Generic' and owner_specialized_generic):
                 continue
             resolved_sym = mixin_base_syms.get(idx)
             if resolved_sym is not None and resolved_sym in remaining_ancestors:
@@ -3677,9 +3279,8 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         is_dc_hierarchy = _is_or_has_dataclass_descendant(snapshot, owner, owner_becomes_dataclass=transferred_dataclass)
         hoisted_owner_fields, hoisted_owner_stmts = _dataclass_overridden_owner_fields(mixin, owner, owner_source, is_dataclass_hierarchy=is_dc_hierarchy)
         field_lines, other_lines = _extract_mixin_member_lines(mixin.node, mixin_source, owner_member_names, owner_body_indent, inherited_concrete_methods=inherited_concrete_methods, self_ref_replacements=self_ref_replacements, mixin_name=mixin_simple, hoisted_owner_fields=hoisted_owner_fields, type_param_subs=type_param_subs)
-        if (owner.facts.dataclass_declaration.generates_construction or transferred_dataclass) and (not mixin.facts.dataclass_declaration.generates_construction):
-            if _has_annassign_fields(mixin.node, excluded_names=owner_member_names):
-                raise NeedsInput(f'`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; inlining annotated attributes would turn them into dataclass fields.', NeededInput.PROOF)
+        if (owner.facts.dataclass_declaration.generates_construction or transferred_dataclass) and (not mixin.facts.dataclass_declaration.generates_construction) and _has_annassign_fields(mixin.node, excluded_names=owner_member_names):
+            raise NeedsInput(f'`{mixin.qualname}` is not a dataclass while `{owner.qualname}` is a dataclass; inlining annotated attributes would turn them into dataclass fields.', NeededInput.PROOF)
         if field_lines and is_dc_hierarchy:
             earlier_syms = tuple((sym for idx in range(mixin_pos) if (sym := owner_base_syms.get(idx)) is not None))
             earlier_dc = _earlier_base_declares_dataclass_fields(snapshot, earlier_syms)
@@ -3731,8 +3332,7 @@ def evaluate_collapse_mixin_finding(synthesizer: FindingRecipeSynthesizer, findi
     """Synthesize an executable collapse-mixin recipe for a P141 finding."""
     if len(finding.evidence) < 2:
         return synthesizer.rejected_evaluation('a single-consumer mixin finding names the mixin and its sole concrete owner', (NeededInput.PROOF,))
-    snapshot = context.execution_snapshot()
-    index = snapshot.overlap_class_index
+    index = context.execution_snapshot().overlap_class_index
     mixin_ev, owner_ev = (finding.evidence[0], finding.evidence[1])
     mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
     if mixin_sym is None or mixin_sym not in index.classes_by_symbol:

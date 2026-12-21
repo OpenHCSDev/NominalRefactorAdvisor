@@ -88,49 +88,10 @@ StructuralOverlapReportLimits = declare_record('StructuralOverlapReportLimits', 
 StructuralOverlapKey = declare_record('StructuralOverlapKey', [('axis', 'StructuralOverlapAxis'), ('value', 'str'), ('label', 'str')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class StructuralOverlapGroup(DataclassJsonReport):
-    """Non-actionable evidence that findings share a structural coordinate."""
-
-    key: StructuralOverlapKey
-    covered_finding_ids: tuple[str, ...]
-    detector_ids: tuple[str, ...]
-    pattern_ids: tuple[int, ...]
-    confidence_levels: tuple[str, ...]
-    certification_levels: tuple[str, ...]
-    file_paths: tuple[str, ...]
-    symbols: tuple[str, ...]
-    evidence_count: int
-
-    @json_report_property()
-    def finding_count(self) -> int:
-        return len(self.covered_finding_ids)
-
-    @json_report_property()
-    def detector_count(self) -> int:
-        return len(self.detector_ids)
-
-    @json_report_property()
-    def file_count(self) -> int:
-        return len(self.file_paths)
+StructuralOverlapGroup = declare_record('StructuralOverlapGroup', [('key', 'StructuralOverlapKey'), ('covered_finding_ids', 'tuple[str, ...]'), ('detector_ids', 'tuple[str, ...]'), ('pattern_ids', 'tuple[int, ...]'), ('confidence_levels', 'tuple[str, ...]'), ('certification_levels', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]'), ('symbols', 'tuple[str, ...]'), ('evidence_count', 'int')], _bases=(DataclassJsonReport,), namespace={'finding_count': json_report_property()(lambda self: len(self.covered_finding_ids)), 'detector_count': json_report_property()(lambda self: len(self.detector_ids)), 'file_count': json_report_property()(lambda self: len(self.file_paths))})
 
 
-@dataclass(frozen=True)
-class StructuralOverlapReport(DataclassJsonReport):
-    """Stable, non-actionable structural-overlap evidence for one scan."""
-
-    groups: tuple[StructuralOverlapGroup, ...]
-    limits: StructuralOverlapReportLimits = field(
-        default_factory=StructuralOverlapReportLimits
-    )
-    observed_key_count: int = 0
-    actionability: StructuralOverlapActionability = (
-        StructuralOverlapActionability.EVIDENCE_ONLY
-    )
-
-    @json_report_property()
-    def group_count(self) -> int:
-        return len(self.groups)
+StructuralOverlapReport = declare_record('StructuralOverlapReport', [('groups', 'tuple[StructuralOverlapGroup, ...]'), ('limits', 'StructuralOverlapReportLimits', field(default_factory=StructuralOverlapReportLimits)), ('observed_key_count', 'int', 0), ('actionability', 'StructuralOverlapActionability', StructuralOverlapActionability.EVIDENCE_ONLY)], _bases=(DataclassJsonReport,), namespace={'group_count': json_report_property()(lambda self: len(self.groups))})
 
 
 @dataclass(frozen=True)

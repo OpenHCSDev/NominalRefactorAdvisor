@@ -108,11 +108,10 @@ class ExecutionCancelToken:
     )
 
     @classmethod
-    def check(cls, stage: str = "") -> None:
+    def check(cls, stage: str='') -> None:
         event = cls._current.get()
         if event is not None and event.is_set():
-            detail = f" during {stage}" if stage else ""
-            raise ExecutionCancelled(f"execution cancelled{detail}")
+            raise ExecutionCancelled(f"execution cancelled{(f' during {stage}' if stage else '')}")
 
     @classmethod
     def is_cancelled(cls) -> bool:

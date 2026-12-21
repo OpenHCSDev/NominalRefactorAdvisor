@@ -183,16 +183,13 @@ class Repository:
 
     def changed_lines(self, base: str, head: str, path: str) -> frozenset[int]:
         """The head's lines that the patch of one path changes."""
-        patch = self._run("diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-                          "--unified=0", "--inter-hunk-context=0", base, head, "--", path)
+        patch = self._run('diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--inter-hunk-context=0', base, head, '--', path)
         lines: set[int] = set()
         for header in patch.decode().splitlines():
-            if header.startswith("@@ "):
-                # Git owns this hunk header, not the inspected Python source.
-                span = header.split()[2].removeprefix("+").split(",")
+            if header.startswith('@@ '):
+                span = header.split()[2].removeprefix('+').split(',')
                 start = int(span[0])
-                count = int(span[1]) if len(span) == 2 else 1
-                lines.update(range(start, start + count))
+                lines.update(range(start, start + (int(span[1]) if len(span) == 2 else 1)))
         return frozenset(lines)
 
 
@@ -358,36 +355,4 @@ class ChangedPaths:
                             tuple(move for change in changes for move in change.moved()))
 
 
-@dataclass(frozen=True)
-class ChangedSource:
-    """One head module, its base revision, and the new-side lines changed by its Git patch.
-    A path missing at the base is empty there, as in every per-file measure."""
-
-    path: str
-    source: bytes
-    lines: frozenset[int]
-    base_source: bytes
-
-    @cached_property
-    def head(self) -> ModuleScope:
-        """The head module, walked once for every measure that reads it."""
-        return scoped(self.source, self.path)
-
-    @cached_property
-    def base(self) -> ModuleScope:
-        return scoped(self.base_source, self.path)
-
-    @cached_property
-    def tokens(self) -> tuple[tokenize.TokenInfo, ...]:
-        return tuple(tokenize.tokenize(io.BytesIO(self.source).readline))
-
-    @classmethod
-    def read(cls, repo: Repository, base: str, head: str, path: str) -> ChangedSource:
-        return cls(path, repo.blob(head, path), repo.changed_lines(base, head, path),
-                   repo.contents(base, path))
-
-    @classmethod
-    def departed(cls, repo: Repository, base: str, head: str, path: str) -> ChangedSource:
-        """A changed module present at the base, read for what left it; a module the head
-        deleted is empty there."""
-        return cls(path, repo.contents(head, path), frozenset(), repo.blob(base, path))
+ChangedSource = declare_record('ChangedSource', [('path', 'str'), ('source', 'bytes'), ('lines', 'frozenset[int]'), ('base_source', 'bytes')], namespace={'head': cached_property(lambda self: scoped(self.source, self.path)), 'base': cached_property(lambda self: scoped(self.base_source, self.path)), 'tokens': cached_property(lambda self: tuple(tokenize.tokenize(io.BytesIO(self.source).readline))), 'read': classmethod(lambda cls, repo, base, head, path: cls(path, repo.blob(head, path), repo.changed_lines(base, head, path), repo.contents(base, path))), 'departed': classmethod(lambda cls, repo, base, head, path: cls(path, repo.contents(head, path), frozenset(), repo.blob(base, path)))})

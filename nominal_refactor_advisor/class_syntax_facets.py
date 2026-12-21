@@ -103,16 +103,14 @@ class CompactClassMemberDeclaration(NamedTuple):
         return None if wrapper is None else False if wrapper.qualified_name != 'typing.ClassVar' else caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
 
 
-def _is_lambda_ast(node: ast.AST) -> bool:
-    return is_ast(node, ast.Lambda)
 
 
 def _is_lambda_source(expression_source: str) -> bool:
     try:
-        node = ast.parse(expression_source, mode="eval").body
+        node = ast.parse(expression_source, mode='eval').body
     except SyntaxError:
         return False
-    return _is_lambda_ast(node)
+    return is_ast(node, ast.Lambda)
 
 
 def _is_non_callable_literal_ast(node: ast.AST) -> bool:
@@ -330,9 +328,7 @@ def annotation_type_names(node: ast.AST) -> tuple[str, ...]:
     return ()
 
 
-def _compact_keyed_table_axes(
-    parsed_module: ParsedModule,
-) -> tuple[CompactKeyedTableAxis, ...]:
+def _compact_keyed_table_axes(parsed_module: ParsedModule) -> tuple[CompactKeyedTableAxis, ...]:
     axes: list[CompactKeyedTableAxis] = []
     for statement in parsed_module.module.body:
         table_name: str | None = None
@@ -342,42 +338,20 @@ def _compact_keyed_table_axes(
             if isinstance(target, ast.Name):
                 table_name = target.id
                 value = statement.value
-        elif isinstance(statement, ast.AnnAssign) and isinstance(
-            statement.target, ast.Name
-        ):
+        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
             table_name = statement.target.id
             value = statement.value
-        if table_name is None or not isinstance(value, ast.Dict):
+        if table_name is None or not isinstance(value, ast.Dict) or len(value.keys) < 2 or any((key is None for key in value.keys)):
             continue
-        if len(value.keys) < 2 or any(key is None for key in value.keys):
-            continue
-        case_names = tuple(ast.unparse(key) for key in value.keys if key is not None)
-        key_type_names = {
-            case_name.split(".", 1)[0] for case_name in case_names if "." in case_name
-        }
+        case_names = tuple((ast.unparse(key) for key in value.keys if key is not None))
+        key_type_names = {case_name.split('.', 1)[0] for case_name in case_names if '.' in case_name}
         if len(key_type_names) != 1:
             continue
         value_shape_name: str | None = None
-        value_constructor_names = {
-            ast.unparse(item.func)
-            for item in value.values
-            if isinstance(item, ast.Call)
-        }
-        if (
-            all(isinstance(item, ast.Call) for item in value.values)
-            and len(value_constructor_names) == 1
-        ):
+        value_constructor_names = {ast.unparse(item.func) for item in value.values if isinstance(item, ast.Call)}
+        if all((isinstance(item, ast.Call) for item in value.values)) and len(value_constructor_names) == 1:
             value_shape_name = next(iter(value_constructor_names))
-        axes.append(
-            CompactKeyedTableAxis(
-                file_path=parsed_module.file_path,
-                line=statement.lineno,
-                table_name=table_name,
-                key_type_name=next(iter(key_type_names)),
-                case_names=sorted_tuple(case_names),
-                value_shape_name=value_shape_name,
-            )
-        )
+        axes.append(CompactKeyedTableAxis(file_path=parsed_module.file_path, line=statement.lineno, table_name=table_name, key_type_name=next(iter(key_type_names)), case_names=sorted_tuple(case_names), value_shape_name=value_shape_name))
     return tuple(axes)
 
 
@@ -798,8 +772,7 @@ def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoreg
         branch = tuple((part for case in node.cases for part in (case.pattern, case.guard) if part is not None))
         for tally in (enum_member_tally, receiver_field_tally):
             tally.add(active_function_id, branch, receivers_by_function_id[active_function_id])
-    guard_node_indices = indices_by_type.get(ast.If, ()) if is_test_module else merge(indices_by_type.get(ast.If, ()), indices_by_type.get(ast.Assert, ()))
-    for node_index in guard_node_indices:
+    for node_index in indices_by_type.get(ast.If, ()) if is_test_module else merge(indices_by_type.get(ast.If, ()), indices_by_type.get(ast.Assert, ())):
         scope_id = syntax_index.scope_ids[node_index]
         if not active_function_ids_by_scope[scope_id]:
             continue
@@ -816,13 +789,11 @@ def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoreg
         if parsed_module.fact(ModuleFunctionScopeBindings).binds_name('type', active_function_ids_by_scope[scope_id]):
             continue
         subject, type_reference, matches_exact_type_when_true, expression = predicate
-        reference_node = ClassSymbolResolutionAuthority.reference_node(type_reference)
-        parts = ExpressionReference.decoded(reference_node).attribute_chain
+        parts = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(type_reference)).attribute_chain
         if parts is None:
             continue
         exact_type_guards.append(CompactExactTypeGuard(file_path=file_path, line=node.lineno, qualname=scope_qualnames[scope_id], subject_expression=ast.unparse(subject), type_reference_expression=ast.unparse(type_reference), type_reference_parts=parts, matches_exact_type_when_true=matches_exact_type_when_true, expression=expression))
-    builders = tuple((builders_by_function_id[id(function)] for _qualname, function in syntax_index.named_functions)) if collect_autoregister else ()
-    autoregister_index = _compact_autoregister_reference_projection(builders)
+    autoregister_index = _compact_autoregister_reference_projection(tuple((builders_by_function_id[id(function)] for _qualname, function in syntax_index.named_functions)) if collect_autoregister else ())
     closed_axis_functions: list[CompactClosedAxisBranchFunction] = []
     for qualname, function in syntax_index.named_functions:
         axes = enum_member_tally.facts(id(function))

@@ -585,8 +585,7 @@ class IfPresentProbeSite(SingleNodeProbeSite):
                 part_start, part_end = geometry.required_node_offsets(part)
                 text = geometry.source[part_start:part_end]
                 if rename:
-                    part_reads = [node for node in ast.walk(part) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
-                    for rnode in sorted(part_reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
+                    for rnode in sorted([node for node in ast.walk(part) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
                         rs, re_ = geometry.required_node_offsets(rnode)
                         text = text[:rs - part_start] + name + text[re_ - part_start:]
                 if isinstance(part, ast.BoolOp | ast.NamedExpr | ast.IfExp | ast.Lambda):
@@ -668,19 +667,10 @@ class SpliceProbeSite(SingleNodeProbeSite):
 
     def replacements(self, authority):
         decoded = self.decoder.single(authority.source_of(self.subject))
-        replaced: ast.AST = (
-            authority.parents[self.expression] if self.starred else self.expression
-        )
-        start, end = authority.geometry.required_node_offsets(replaced)
+        start, end = authority.geometry.required_node_offsets(authority.parents[self.expression] if self.starred else self.expression)
         if authority.geometry.span_contains_comment(SourceTextSpan(start, end)):
-            raise authority.refusal(self.expression, "the splice holds a comment")
-        return (
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=f"*{decoded}" if self.starred else decoded,
-            ),
-        )
+            raise authority.refusal(self.expression, 'the splice holds a comment')
+        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'*{decoded}' if self.starred else decoded),)
 
 
 def _is_pure_fallback(expression: ast.expr) -> bool:
@@ -875,12 +865,10 @@ class EarlyExitAbsentProbeSite(SingleNodeProbeSite):
         indentation = geometry.source[geometry.line_offsets[statement.lineno - 1]:start]
         tail_line_start = geometry.line_offsets[self.tail[0].lineno - 1]
         tail_source = geometry.source[tail_line_start:tail_end]
-        reads = [node for stmt in self.tail for node in ast.walk(stmt) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
-        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
+        for rnode in sorted([node for stmt in self.tail for node in ast.walk(stmt) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
             tail_source = tail_source[:rs - tail_line_start] + name + tail_source[re_ - tail_line_start:]
-        extra_levels = 1 + bool(self.prefix_guards) + bool(self.suffix_guards)
-        extra_indent = '    ' * extra_levels
+        extra_indent = '    ' * (1 + bool(self.prefix_guards) + bool(self.suffix_guards))
         indented_tail = ''.join((f'{extra_indent}{line}' if line.strip() else line for line in tail_source.splitlines(keepends=True)))
         decoded = self.decoder.single(authority.source_of(self.subject))
         loop_indent = f'{indentation}    ' if self.prefix_guards else indentation
@@ -890,12 +878,7 @@ class EarlyExitAbsentProbeSite(SingleNodeProbeSite):
             inner_loop = f'{loop_indent}for {name} in {decoded}:\n{suffix_hdr}\n{indented_tail}'
         else:
             inner_loop = f'{loop_indent}for {name} in {decoded}:\n{indented_tail}'
-        if self.prefix_guards:
-            negated = ' and '.join((_negated_guard_source(guard, authority) for guard in self.prefix_guards))
-            guard_hdr = _format_if_header(indentation, negated, authority.line_length)
-            loop_block = f'{guard_hdr[len(indentation):]}\n{inner_loop}'
-        else:
-            loop_block = inner_loop[len(indentation):]
+        loop_block = f"{_format_if_header(indentation, ' and '.join((_negated_guard_source(guard, authority) for guard in self.prefix_guards)), authority.line_length)[len(indentation):]}\n{inner_loop}" if self.prefix_guards else inner_loop[len(indentation):]
         if self.is_loop_continue:
             rewritten = loop_block
         else:
@@ -954,10 +937,7 @@ class FallbackTernaryProbeSite(SingleNodeProbeSite):
                 fallback, value_expr = (expression.body, expression.orelse)
             else:
                 return None
-        if not _same_expression(value_expr, probe.left):
-            if not _reads_same_attribute((value_expr,), subject, field) or any((isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await)) for node in ast.walk(value_expr))):
-                return None
-        return None if not _is_pure_fallback(fallback) or _reads_same_attribute((fallback,), subject, field) else cls(authority.decoder, probe, ast.unparse(subject), subject, field, expression, value_expr, fallback, guards)
+        return None if not _same_expression(value_expr, probe.left) and (not _reads_same_attribute((value_expr,), subject, field) or any((isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await)) for node in ast.walk(value_expr)))) else None if not _is_pure_fallback(fallback) or _reads_same_attribute((fallback,), subject, field) else cls(authority.decoder, probe, ast.unparse(subject), subject, field, expression, value_expr, fallback, guards)
 
     anchor = AliasProperty[ast.AST]('expression')
 
@@ -980,8 +960,7 @@ class FallbackTernaryProbeSite(SingleNodeProbeSite):
                 raise authority.refusal(self.expression, f'`{name}` is already used here')
             val_start, val_end = geometry.required_node_offsets(self.value_expr)
             val_source = geometry.source[val_start:val_end]
-            reads = [node for node in ast.walk(self.value_expr) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
-            for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
+            for rnode in sorted([node for node in ast.walk(self.value_expr) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
                 rs, re_ = geometry.required_node_offsets(rnode)
                 val_source = val_source[:rs - val_start] + name + val_source[re_ - val_start:]
             candidate = f'next(({val_source} for {name} in {decoded}), {fallback_source})'
@@ -1046,26 +1025,16 @@ class SingleNodeComprehensionFilterProbeSite(SingleNodeProbeSite):
     def replacements(self, authority):
         geometry = authority.geometry
         name = self.decoder.present_name()
-        if name in authority.bound_names or any(
-            isinstance(node, ast.Name) and node.id == name
-            for node in ast.walk(self.comprehension_node)
-        ):
-            raise authority.refusal(self.probe, f"`{name}` is already used here")
+        if name in authority.bound_names or any((isinstance(node, ast.Name) and node.id == name for node in ast.walk(self.comprehension_node))):
+            raise authority.refusal(self.probe, f'`{name}` is already used here')
         comp_start, comp_end = geometry.required_node_offsets(self.comprehension_node)
         if geometry.span_contains_comment(SourceTextSpan(comp_start, comp_end)):
-            raise authority.refusal(self.probe, "the comprehension holds a comment")
-        prev_node: ast.AST = (
-            self.clause.ifs[self.if_index - 1]
-            if self.if_index
-            else self.clause.iter
-        )
-        prev_end = geometry.required_node_offsets(prev_node)[1]
+            raise authority.refusal(self.probe, 'the comprehension holds a comment')
+        prev_end = geometry.required_node_offsets(self.clause.ifs[self.if_index - 1] if self.if_index else self.clause.iter)[1]
         cond_start, cond_end = geometry.required_node_offsets(self.condition)
-        separator = re.fullmatch(
-            r"((?:\s*\))*)\s+if\s+", geometry.source[prev_end:cond_start]
-        )
+        separator = re.fullmatch('((?:\\s*\\))*)\\s+if\\s+', geometry.source[prev_end:cond_start])
         if separator is None:
-            raise authority.refusal(self.probe, "the filter is not a bare `if`")
+            raise authority.refusal(self.probe, 'the filter is not a bare `if`')
         if_start = prev_end + len(separator.group(1))
         decoded = self.decoder.single(authority.source_of(self.subject))
 
@@ -1075,42 +1044,21 @@ class SingleNodeComprehensionFilterProbeSite(SingleNodeProbeSite):
                 part_start, part_end = geometry.required_node_offsets(part)
                 text = geometry.source[part_start:part_end]
                 if rename:
-                    part_reads = [
-                        node
-                        for node in ast.walk(part)
-                        if isinstance(node, ast.Attribute)
-                        and node.attr == self.field
-                        and _same_expression(node.value, self.subject)
-                    ]
-                    for rnode in sorted(
-                        part_reads,
-                        key=lambda read: geometry.required_node_offsets(read)[0],
-                        reverse=True,
-                    ):
+                    for rnode in sorted([node for node in ast.walk(part) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
                         rs, re_ = geometry.required_node_offsets(rnode)
-                        text = text[: rs - part_start] + name + text[re_ - part_start :]
+                        text = text[:rs - part_start] + name + text[re_ - part_start:]
                 if isinstance(part, ast.BoolOp | ast.NamedExpr | ast.IfExp | ast.Lambda):
-                    text = f"({text})"
+                    text = f'({text})'
                 rendered.append(text)
-            return " and ".join(rendered)
-
+            return ' and '.join(rendered)
         pieces: list[str] = []
         if self.pre_guards:
-            pieces.append(f"if {_render_conjunction(self.pre_guards, rename=False)}")
-        pieces.append(f"for {name} in {decoded}")
+            pieces.append(f'if {_render_conjunction(self.pre_guards, rename=False)}')
+        pieces.append(f'for {name} in {decoded}')
         if self.post_guards:
-            pieces.append(f"if {_render_conjunction(self.post_guards, rename=True)}")
-        edits: list[SourceTextSpanReplacement] = [
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=if_start,
-                end_offset=cond_end,
-                replacement_source=" " + " ".join(pieces),
-            )
-        ]
-        downstream_roots: list[ast.AST] = [
-            *self.clause.ifs[self.if_index + 1 :],
-            *self.comprehension_node.generators[self.clause_index + 1 :],
-        ]
+            pieces.append(f'if {_render_conjunction(self.post_guards, rename=True)}')
+        edits: list[SourceTextSpanReplacement] = [SourceTextSpanReplacement.from_offsets(start_offset=if_start, end_offset=cond_end, replacement_source=' ' + ' '.join(pieces))]
+        downstream_roots: list[ast.AST] = [*self.clause.ifs[self.if_index + 1:], *self.comprehension_node.generators[self.clause_index + 1:]]
         match self.comprehension_node:
             case ast.DictComp(key=key, value=value):
                 downstream_roots.extend((key, value))
@@ -1118,11 +1066,7 @@ class SingleNodeComprehensionFilterProbeSite(SingleNodeProbeSite):
                 downstream_roots.append(self.comprehension_node.elt)
         for root in downstream_roots:
             for node in ast.walk(root):
-                if (
-                    isinstance(node, ast.Attribute)
-                    and node.attr == self.field
-                    and _same_expression(node.value, self.subject)
-                ):
+                if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject):
                     edits.append(authority.renamed(node, name))
         return (authority.fitted_rewrite(self.comprehension_node, edits),)
 
@@ -1179,8 +1123,7 @@ class DisjunctiveAbsentProbeSite(SingleNodeProbeSite):
         rest_start = geometry.required_node_offsets(self.rest[0])[0]
         rest_end = geometry.required_node_offsets(self.rest[-1])[1]
         rest_source = src[rest_start:rest_end]
-        reads = [node for part in self.rest for node in ast.walk(part) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
-        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
+        for rnode in sorted([node for part in self.rest for node in ast.walk(part) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
             rest_source = rest_source[:rs - rest_start] + name + rest_source[re_ - rest_start:]
         decoded = self.decoder.single(authority.source_of(self.subject))
@@ -1506,8 +1449,7 @@ class PairedIfPresentProbeSite(SingleNodeProbeSite):
         body_start = geometry.line_offsets[self.first_stmt.body[0].lineno - 1]
         _, first_end = geometry.required_node_offsets(self.first_stmt)
         body_source = geometry.source[body_start:first_end]
-        reads = [node for stmt in self.first_stmt.body for node in ast.walk(stmt) if isinstance(node, ast.Attribute) and node.attr == self.first_field and _same_expression(node.value, self.subject)]
-        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
+        for rnode in sorted([node for stmt in self.first_stmt.body for node in ast.walk(stmt) if isinstance(node, ast.Attribute) and node.attr == self.first_field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
             body_source = body_source[:rs - body_start] + name + body_source[re_ - body_start:]
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'for {name} in {self.decoder.single(authority.source_of(self.subject))}:\n{body_source}'),)
@@ -1588,8 +1530,7 @@ class PairedAnyPresentProbeSite(SingleNodeProbeSite):
         rest_start = geometry.required_node_offsets(self.first_branch.values[1])[0]
         rest_end = geometry.required_node_offsets(self.first_branch.values[-1])[1]
         pred_source = src[rest_start:rest_end]
-        reads = [node for expr in self.first_branch.values[1:] for node in ast.walk(expr) if isinstance(node, ast.Attribute) and node.attr == self.first_field and _same_expression(node.value, self.subject)]
-        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
+        for rnode in sorted([node for expr in self.first_branch.values[1:] for node in ast.walk(expr) if isinstance(node, ast.Attribute) and node.attr == self.first_field and _same_expression(node.value, self.subject)], key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
             pred_source = pred_source[:rs - rest_start] + name + pred_source[re_ - rest_start:]
         decoded = self.decoder.single(authority.source_of(self.subject))
@@ -2324,20 +2265,11 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
                     return True
         return False
 
-    def _positive_isinstance_classes(
-        self, test: ast.expr, subject: ast.expr
-    ) -> frozenset[str]:
-        parts = (
-            test.values
-            if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And)
-            else [test]
-        )
-        for part in parts:
+    def _positive_isinstance_classes(self, test: ast.expr, subject: ast.expr) -> frozenset[str]:
+        for part in test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else [test]:
             match part:
-                case ast.Call(
-                    func=ast.Name(id="isinstance"), args=[checked, classes]
-                ) if _same_expression(checked, subject):
-                    if found := self.ast_classes(classes):
+                case ast.Call(func=ast.Name(id='isinstance'), args=[checked, classes]) if _same_expression(checked, subject):
+                    if (found := self.ast_classes(classes)):
                         return found
         return frozenset()
 
@@ -2391,8 +2323,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
                                 if (found := self._positive_isinstance_classes(assert_test, subject)):
                                     return found
                             case ast.If(test=guard_test, body=early_body, orelse=[]) if early_body and isinstance(early_body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)):
-                                guard_parts = guard_test.values if isinstance(guard_test, ast.BoolOp) and isinstance(guard_test.op, ast.Or) else [guard_test]
-                                for part in guard_parts:
+                                for part in guard_test.values if isinstance(guard_test, ast.BoolOp) and isinstance(guard_test.op, ast.Or) else [guard_test]:
                                     if (found := self._negated_isinstance_classes(part, subject)):
                                         return found
         return frozenset()
@@ -2513,8 +2444,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
         if self.snapshot is None:
             return frozenset()
         path = ProbeOwnerResolver.of(self.parsed_module).builder.path_of(iterable)
-        element_path = ReceiverPath(path.root, (*path.steps, ElementStep()))
-        return self._ast_classes_from_declared(element_path.declared(self.snapshot.declared_receiver_typing))
+        return self._ast_classes_from_declared(ReceiverPath(path.root, (*path.steps, ElementStep())).declared(self.snapshot.declared_receiver_typing))
 
     @staticmethod
     def _ast_classes_from_declared(declared: object) -> frozenset[str]:
@@ -3095,63 +3025,32 @@ class PendingDecoderMigration:
     def consumers(self) -> tuple[RoutedConsumer | Unroutable, ...]:
         """Every consumer probing a pending decoder's field, routed or needing more input.
 
-        Each routing is proved on the current source with the generated module
-        in place. That state is needed only here, so the migration, which its
-        source state holds, does not keep it."""
-
-        pending_with_fields = tuple(
-            (decoder, decoder.field_names()) for decoder in self.owners.pending
-        )
+            Each routing is proved on the current source with the generated module
+            in place. That state is needed only here, so the migration, which its
+            source state holds, does not keep it."""
+        pending_with_fields = tuple(((decoder, decoder.field_names()) for decoder in self.owners.pending))
         if not pending_with_fields:
             return ()
-        all_fields = frozenset(
-            field_name
-            for _decoder, fields in pending_with_fields
-            for field_name in fields
-        )
-        snapshot = self.owners.snapshot.with_virtual_sources(
-            {self.owners.generated_path(): self.owners.generated_source()}
-        )
+        all_fields = frozenset((field_name for _decoder, fields in pending_with_fields for field_name in fields))
+        snapshot = self.owners.snapshot.with_virtual_sources({self.owners.generated_path(): self.owners.generated_source()})
         found: list[RoutedConsumer | Unroutable] = []
-        for parsed in sorted(
-            self.owners.snapshot.parsed_modules, key=lambda module: str(module.path)
-        ):
-            if parsed.module_name.partition(".")[0] != self.owners.root:
+        for parsed in sorted(self.owners.snapshot.parsed_modules, key=lambda module: str(module.path)):
+            if parsed.module_name.partition('.')[0] != self.owners.root:
                 continue
             source = parsed.source
-            if "None" not in source or not any(
-                field_name in source for field_name in all_fields
-            ):
-                continue
-            if not any(
-                _none_probe(node) and node.left.attr in all_fields
-                for _, node in parsed.syntax_index.indexed_nodes_of_type(ast.Compare)
-            ):
+            if 'None' not in source or not any((field_name in source for field_name in all_fields)) or (not any((_none_probe(node) and node.left.attr in all_fields for _, node in parsed.syntax_index.indexed_nodes_of_type(ast.Compare)))):
                 continue
             for qualname, function in _functions(parsed.module):
-                fn_attrs = {
-                    node.left.attr
-                    for node in ast.walk(function)
-                    if _none_probe(node) and node.left.attr in all_fields
-                }
+                fn_attrs = {node.left.attr for node in ast.walk(function) if _none_probe(node) and node.left.attr in all_fields}
                 if not fn_attrs:
                     continue
-                paired_first = sorted(
-                    pending_with_fields,
-                    key=lambda item: 0 if len(item[1]) > 1 else 1,
-                )
+                paired_first = sorted(pending_with_fields, key=lambda item: 0 if len(item[1]) > 1 else 1)
                 claimed_offsets: list[tuple[int, int]] = []
                 for decoder, fields in paired_first:
                     if fn_attrs & fields:
-                        attempt = RoutedConsumer.attempt(
-                            snapshot, str(parsed.path), qualname, decoder
-                        )
+                        attempt = RoutedConsumer.attempt(snapshot, str(parsed.path), qualname, decoder)
                         if isinstance(attempt, RoutedConsumer):
-                            if any(
-                                start < o_end and o_start < end
-                                for start, end in attempt.routed_offset_spans
-                                for o_start, o_end in claimed_offsets
-                            ):
+                            if any((start < o_end and o_start < end for start, end in attempt.routed_offset_spans for o_start, o_end in claimed_offsets)):
                                 continue
                             claimed_offsets.extend(attempt.routed_offset_spans)
                         found.append(attempt)

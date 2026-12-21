@@ -71,8 +71,6 @@ def _base_restated_identity_slot() -> list[_RestatedIdentityBaseline | None]:
     return [None]
 
 
-def _module_declarations_semantically_equal(old: ModuleDeclarations, new: ModuleDeclarations) -> bool:
-    return True if old is new else False if old.module_name != new.module_name or old.imports != new.imports or old.from_imports != new.from_imports or (old.rebound != new.rebound) or (old.renamed != new.renamed) or (old.imported != new.imported) or (old.names != new.names) or (len(old.classes) != len(new.classes)) or (tuple((name for name, _line in old.bound_after)) != tuple((name for name, _line in new.bound_after))) else all((replace(a, line=0) == replace(b, line=0) for a, b in zip(old.classes, new.classes, strict=True)))
 
 
 class RestatedIdentityDetector(
@@ -163,7 +161,7 @@ class RestatedIdentityDetector(
                         old_dm = base_decl_by_path.get(dm.file_path)
                         if old_dm is dm:
                             continue
-                        if old_dm is None or not _module_declarations_semantically_equal(old_dm, dm):
+                        if old_dm is None or not (True if old_dm is dm else False if old_dm.module_name != dm.module_name or old_dm.imports != dm.imports or old_dm.from_imports != dm.from_imports or (old_dm.rebound != dm.rebound) or (old_dm.renamed != dm.renamed) or (old_dm.imported != dm.imported) or (old_dm.names != dm.names) or (len(old_dm.classes) != len(dm.classes)) or (tuple((name for name, _line in old_dm.bound_after)) != tuple((name for name, _line in dm.bound_after))) else all((replace(a, line=0) == replace(b, line=0) for a, b in zip(old_dm.classes, dm.classes, strict=True)))):
                             decls_sem_equal = False
                             changed_decl_mods.append(dm)
                 else:
@@ -184,15 +182,11 @@ class RestatedIdentityDetector(
                                     resolved.append(found)
                     return super().findings_from_sites(resolved, context.with_carriers(resolved))
                 base_id = base.identities
-                dirty_site_mods: set[str] = set()
-                for sm in site_modules:
-                    if base_site_mod_by_name.get(sm.module_name) is not sm:
-                        dirty_site_mods.add(sm.module_name)
+                dirty_site_mods: set[str] = {sm.module_name for sm in site_modules if base_site_mod_by_name.get(sm.module_name) is not sm}
                 changed_classes = {k for k in base_id.classes.keys() | context.classes.keys() if base_id.classes.get(k) != context.classes.get(k)}
                 for cname in changed_classes:
                     dirty_site_mods.update(base.mods_by_class_lit.get(cname, ()))
-                changed_modules = {k for k in base_id.modules.keys() | context.modules.keys() if base_id.modules.get(k) != context.modules.get(k)}
-                for mname in changed_modules:
+                for mname in {k for k in base_id.modules.keys() | context.modules.keys() if base_id.modules.get(k) != context.modules.get(k)}:
                     dirty_site_mods.update(base.mods_by_module_lit.get(mname, ()))
                 changed_members = {k for k in base_id.members.keys() | context.members.keys() if base_id.members.get(k) != context.members.get(k)}
                 bases_changed = base_id.bases != context.bases
@@ -208,8 +202,7 @@ class RestatedIdentityDetector(
                 if changed_classes or changed_members or bases_changed or lookups_changed:
                     for method in base_id.all_lookup_methods | context.all_lookup_methods:
                         dirty_site_mods.update(base.mods_by_lookup_method.get(method, ()))
-                changed_enum_lits = {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}
-                for lit in changed_enum_lits:
+                for lit in {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}:
                     dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
                 if changed_decl_mods or len(decl_modules) != len(base_decl_by_path):
                     for dm in changed_decl_mods:

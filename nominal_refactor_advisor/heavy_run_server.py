@@ -110,18 +110,6 @@ def _serve_forked_resident_fd(fd: int) -> None:
     )
 
 
-def _serve_zygote_fd(fd: int, spawn_fd: int = -1) -> None:
-    """Entry point for a spawned single-threaded `Zygote` worker process."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    spawn_channel = socket.socket(fileno=spawn_fd) if spawn_fd >= 0 else None
-    run_zygote(
-        Connection(fd),
-        _run_in_this_process,
-        HeavyAnswer.failed,
-        HeavyRunServer._warm_zygote,
-        spawn_channel=spawn_channel,
-        spawn_resident=_serve_forked_resident_fd if spawn_channel is not None else None,
-    )
 
 
 def _serve_resident_fd(fd: int) -> None:
@@ -1090,13 +1078,12 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 return True
             if job.job_id in self._cancelled:
                 self._waiting.pop(job.job_id, None)
-                reason = self._cancel_reasons.pop(job.job_id, "") or "cancelled"
-                waiting.set_result(HeavyAnswer.failed(reason))
+                waiting.set_result(HeavyAnswer.failed(self._cancel_reasons.pop(job.job_id, '') or 'cancelled'))
                 return True
         target: _WorkerTarget = job.admission_lane.select_backend(self)
         with self._sending:
             if self._stopping:
-                self._fail_waiting(job.job_id, OtherNraCode("heavy-run server is stopping"))
+                self._fail_waiting(job.job_id, OtherNraCode('heavy-run server is stopping'))
                 return False
             target.dispatch(job)
         return True
@@ -1302,17 +1289,10 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             self._zygote_target.stop_all()
         self._zygote_target.reap_and_close_all()
 
-    def _receive_answers(
-        self,
-        backend: _WorkerBackend,
-        target: _WorkerTarget,
-        proc: _WorkerProcess,
-        conn: Connection,
-    ) -> None:
+    def _receive_answers(self, backend: _WorkerBackend, target: _WorkerTarget, proc: _WorkerProcess, conn: Connection) -> None:
         """Hand each answer a backend sends to the thread waiting for it; when a backend
-        exits unexpectedly, fail only the jobs sent to that dead backend and mark it for
-        respawn on the next request instead of permanently bricking the server."""
-
+            exits unexpectedly, fail only the jobs sent to that dead backend and mark it for
+            respawn on the next request instead of permanently bricking the server."""
         backend_pid = proc.pid
         try:
             while True:
@@ -1326,17 +1306,12 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     backend.dead = True
             _WorkerBackend.reap_process(proc)
             exit_detail = _WorkerBackend.format_exit_status(proc)
-            gone = OtherNraCode(
-                "heavy-run server is stopping (runtime upgrade or shutdown)"
-                if self._stopping
-                else f"its {backend.name} (PID {backend_pid}) {exit_detail}"
-            )
+            gone = OtherNraCode('heavy-run server is stopping (runtime upgrade or shutdown)' if self._stopping else f'its {backend.name} (PID {backend_pid}) {exit_detail}')
             to_resolve: list[tuple[Future[HeavyAnswer], str]] = []
             with self._cancel_lock:
-                dead_ids = self._in_flight.pop(backend_pid, set())
-                for job_id in dead_ids:
+                for job_id in self._in_flight.pop(backend_pid, set()):
                     self._job_targets.pop(job_id, None)
-                    cancel_reason = self._cancel_reasons.pop(job_id, "")
+                    cancel_reason = self._cancel_reasons.pop(job_id, '')
                     waiting = self._waiting.pop(job_id, None)
                     if waiting is not None:
                         to_resolve.append((waiting, cancel_reason))
@@ -1403,8 +1378,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         journal = ReceiptJournal.default()
         journal.change(operation, lambda receipt: receipt.submitted())
         response = super()._handle_execute(message)
-        accepted = ExecutionSubmissionResponse.from_wire(response)
-        execution_id = accepted.require_execution_id('Durable NRA admission')
+        execution_id = ExecutionSubmissionResponse.from_wire(response).require_execution_id('Durable NRA admission')
         journal.change(operation, lambda receipt: receipt.admitted(execution_id))
         return response
 

@@ -58,35 +58,17 @@ class _TypeErasedParamCollector(ShallowMethodVisitor):
         self._prefix_stack.pop()
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        prefix = "".join(f"{part}." for part in self._prefix_stack)
-        func_symbol = f"{prefix}{node.name}"
+        func_symbol = f"{''.join((f'{part}.' for part in self._prefix_stack))}{node.name}"
         if not _is_dunder_name(node.name):
             erased = _function_erased_parameters(node)
             if erased:
-                for (
-                    param_arg,
-                    assert_stmt,
-                    class_expr,
-                ) in _leading_narrowing_asserts(node, erased):
+                for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(node, erased):
                     ann = param_arg.annotation
                     if ann is None:
                         continue
                     probe = _annotation_name_probe(ann)
                     expr_source = ast.unparse(class_expr)
-                    self.sites.append(
-                        CompactTypeErasedParamSite(
-                            file_path=self._module.file_path,
-                            lineno=ann.lineno,
-                            symbol=f"{func_symbol}.{param_arg.arg}",
-                            group=func_symbol,
-                            detail=(param_arg.arg, expr_source),
-                            module_name=self._module.module_name,
-                            param_name=param_arg.arg,
-                            annotation_name=probe,
-                            assert_line=assert_stmt.lineno,
-                            asserted_type_source=expr_source,
-                        )
-                    )
+                    self.sites.append(CompactTypeErasedParamSite(file_path=self._module.file_path, lineno=ann.lineno, symbol=f'{func_symbol}.{param_arg.arg}', group=func_symbol, detail=(param_arg.arg, expr_source), module_name=self._module.module_name, param_name=param_arg.arg, annotation_name=probe, assert_line=assert_stmt.lineno, asserted_type_source=expr_source))
         self._prefix_stack.append(node.name)
         for stmt in node.body:
             self.visit(stmt)
@@ -186,11 +168,7 @@ class TypeErasedParameterDetector(
         if not target_modules:
             return []
         param_modules = tuple((projection for module in target_modules for projection in collect_family_items(module, TypeErasedParameterProjectionFamily)))
-        if not any((mod.sites for mod in param_modules)):
-            return []
-        class_projections = tuple((projection for module in target_modules for projection in collect_family_items(module, CompactModuleClassProjectionFamily)))
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        return self._normalize_findings(self._findings_from_param_modules(param_modules, class_projections, class_index), config)
+        return [] if not any((mod.sites for mod in param_modules)) else self._normalize_findings(self._findings_from_param_modules(param_modules, tuple((projection for module in target_modules for projection in collect_family_items(module, CompactModuleClassProjectionFamily))), CompactClassFamilyIndex.from_modules(tuple(modules))), config)
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2:

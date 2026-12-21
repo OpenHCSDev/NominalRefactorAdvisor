@@ -118,42 +118,30 @@ class FunctionNominalParameterBindingAuthority:
         names = set(self.class_bound_names)
         names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.function))
         names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.function.body))
-        parents = self.module_bindings.parsed_module.syntax_index.parent_by_node
-        for scope in LEXICAL_SCOPE_BINDING_AUTHORITY.enclosing_comprehensions(
-            reference, self.function, parents
-        ):
-            names.update(
-                FunctionBindingProjection.from_comprehension(scope).local_names
-            )
+        for scope in LEXICAL_SCOPE_BINDING_AUTHORITY.enclosing_comprehensions(reference, self.function, self.module_bindings.parsed_module.syntax_index.parent_by_node):
+            names.update(FunctionBindingProjection.from_comprehension(scope).local_names)
         return frozenset(names)
 
     @cached_property
     def receiver_field_annotations(self) -> dict[str, ast.AST | None]:
         """Constructor assignments, retaining unresolved writes as explicit entries.
 
-        Nominal source evidence only; not a proof of runtime object integrity.
-        """
+                Nominal source evidence only; not a proof of runtime object integrity.
+                """
         positional = (*self.function.args.posonlyargs, *self.function.args.args)
-        if self.function.name != "__init__" or not positional:
+        if self.function.name != '__init__' or not positional:
             return {}
         receiver = positional[0].arg
-        rebound = receiver in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            self.function.body
-        )
+        rebound = receiver in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.function.body)
         syntax = self.module_bindings.parsed_module.syntax_index
         writes: dict[str, list[ast.AST | None]] = defaultdict(list)
         for index, target in syntax.indexed_nodes_of_type(ast.Attribute):
-            if self.function not in syntax.ancestor_nodes(index):
-                continue
-            if not isinstance(target.ctx, (ast.Store, ast.Del)):
-                continue
-            if not isinstance(target.value, ast.Name) or target.value.id != receiver:
+            if self.function not in syntax.ancestor_nodes(index) or not isinstance(target.ctx, (ast.Store, ast.Del)) or (not isinstance(target.value, ast.Name)) or (target.value.id != receiver):
                 continue
             statement = syntax.parent_node(index)
             value = None
-            if statement in self.function.body and isinstance(statement, ast.Assign):
-                if statement.targets == [target]:
-                    value = statement.value
+            if statement in self.function.body and isinstance(statement, ast.Assign) and (statement.targets == [target]):
+                value = statement.value
             writes[target.attr].append(value)
         result: dict[str, ast.AST | None] = {}
         for name, values in writes.items():

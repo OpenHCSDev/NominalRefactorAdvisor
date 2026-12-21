@@ -75,12 +75,6 @@ _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 ModuleClassOverlapProjectionFamily = declare_member('ModuleClassOverlapProjectionFamily', (CollectedFamily[CompactModuleClassProjection],), item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes, collect=classmethod(lambda cls, parsed_module: [parsed_module.fact(ModuleClassOverlapProjection).projection]))
 
 
-def _header_only_projection(
-    header: CompactModuleClassHeader,
-) -> CompactModuleClassProjection:
-    return CompactModuleClassProjection(
-        **{name: getattr(header, name) for name in _HEADER_FIELD_NAMES}
-    )
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
@@ -95,7 +89,7 @@ def _focused_header_overlap_state(modules: ParsedModuleSet) -> tuple[tuple[Compa
             alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassHeader] = light_projections
         else:
             headers = CompactModuleClassHeader.from_modules(module_tuple)
-            light_projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else _header_only_projection(header) for module, header in zip(module_tuple, headers)))
+            light_projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjection(**{name: getattr(header, name) for name in _HEADER_FIELD_NAMES}) for module, header in zip(module_tuple, headers)))
             class_index = CompactClassFamilyIndex.from_modules(module_tuple)
             alias_sources = headers
         bodies = ClassBodyIndex.from_projections(light_projections)
@@ -298,9 +292,7 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
         for name in shared_names:
             first_owner = first_resolved[name].owner.symbol
             second_owner = second_resolved[name].owner.symbol
-            if first_owner == second_owner or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second):
-                continue
-            if first_owner in second_ancestors or second_owner in first_ancestors:
+            if first_owner == second_owner or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second) or (first_owner in second_ancestors) or (second_owner in first_ancestors):
                 continue
             has_candidate_inherited = True
             break
@@ -336,27 +328,16 @@ class FocusedClassOverlapDetectorBase(
     supports_focused_report_scope = True
 
     @classmethod
-    def prebuild_in_memory_shared_context(
-        cls,
-        projections_by_family: Mapping[type[CollectedFamily], Sequence[object]],
-        shared_contexts: MutableMapping[Hashable, object],
-        config: DetectorConfig,
-    ) -> None:
-        super().prebuild_in_memory_shared_context(
-            projections_by_family, shared_contexts, config
-        )
+    def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None:
+        super().prebuild_in_memory_shared_context(projections_by_family, shared_contexts, config)
         builder = cls.compact_shared_context_builder
         family = cls.module_projection_family
         if builder is None or family not in projections_by_family:
             return
-        context = cast(
-            CompactClassRepositoryContext,
-            shared_contexts[CompactProjectionContextCacheKey(family, builder)],
-        )
+        context = cast(CompactClassRepositoryContext, shared_contexts[CompactProjectionContextCacheKey(family, builder)])
         if context.focused_class_symbols is not None:
             return
-        verdicts = cls._verdicts_for_compact_context(context)
-        _ = verdicts.candidates
+        _ = cls._verdicts_for_compact_context(context).candidates
 
     @staticmethod
     def _verdicts_for_compact_context(

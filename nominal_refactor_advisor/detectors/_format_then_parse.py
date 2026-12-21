@@ -93,9 +93,8 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
                 return _result
             if _is_string_literal_probe(receiver):
                 return assembly_label
-            if attr_probe.attr == 'join':
-                if _string_assembly_probe(receiver, assembled_locals):
-                    _result = assembly_label
+            if attr_probe.attr == 'join' and _string_assembly_probe(receiver, assembled_locals):
+                _result = assembly_label
             return _result
         case _:
             return ''
@@ -220,9 +219,7 @@ class FormatThenParseProjectionFamily(RestatingSiteFamily[FormatThenParseModule]
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[FormatThenParseSite]:
-        if PythonSourcePathPolicy.is_test_path(Path(parsed_module.file_path)):
-            return
-        if not any(token in parsed_module.source for token in _PARSE_CALL_TOKENS):
+        if PythonSourcePathPolicy.is_test_path(Path(parsed_module.file_path)) or not any((token in parsed_module.source for token in _PARSE_CALL_TOKENS)):
             return
         collector = _FormatThenParseCollector(parsed_module)
         collector.visit(parsed_module.module)
@@ -259,63 +256,18 @@ class FormatThenParseDetector(
         (ObservationTag.ATTRIBUTE_PROBE,),
     )
 
-    def _findings_from_sites(
-        self,
-        site_modules: Sequence[FormatThenParseModule],
-        headers: Sequence[CompactModuleClassHeader],
-        class_index: CompactClassFamilyIndex,
-    ) -> list[RefactorFinding]:
-        class_resolver = CompactClassReferenceResolver.from_index(
-            headers, class_index
-        )
+    def _findings_from_sites(self, site_modules: Sequence[FormatThenParseModule], headers: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
+        class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
         findings: list[RefactorFinding] = []
         for mod in site_modules:
             for site in mod.sites:
-                resolved = class_resolver.symbol_for(
-                    module_name=site.module_name,
-                    reference_parts=site.receiver_parts,
-                )
-                if not resolved or resolved not in class_index.classes_by_symbol:
-                    continue
-                if site.enclosing_class_symbol and (
-                    resolved == site.enclosing_class_symbol
-                    or resolved
-                    in class_index.ancestor_symbols(site.enclosing_class_symbol)
-                ):
+                resolved = class_resolver.symbol_for(module_name=site.module_name, reference_parts=site.receiver_parts)
+                if not resolved or resolved not in class_index.classes_by_symbol or (site.enclosing_class_symbol and (resolved == site.enclosing_class_symbol or resolved in class_index.ancestor_symbols(site.enclosing_class_symbol))):
                     continue
                 target_decl = class_index.classes_by_symbol[resolved]
-                structured_factories = sorted(
-                    m
-                    for m in target_decl.method_names
-                    if not m.startswith("_")
-                    and m not in _PARSE_METHOD_NAMES
-                    and m.startswith(_FACTORY_PREFIXES)
-                )
-                factory_hint = (
-                    f"; `{target_decl.simple_name}` already exposes structured factories "
-                    f"({', '.join(f'`{name}`' for name in structured_factories[:5])})"
-                    if structured_factories
-                    else ""
-                )
-                findings.append(
-                    self.build_finding(
-                        f"`{site.symbol}` builds a {site.assembly_kind} and passes it straight into "
-                        f"`{target_decl.qualname}.{site.parse_method}(...)` (`{resolved}`, BOUND-4)"
-                        f"{factory_hint} — construct `{target_decl.simple_name}` directly from structured values.",
-                        (
-                            SourceLocation(
-                                site.file_path,
-                                site.lineno,
-                                site.symbol,
-                            ),
-                            SourceLocation(
-                                target_decl.file_path,
-                                target_decl.line,
-                                target_decl.qualname,
-                            ),
-                        ),
-                    )
-                )
+                structured_factories = sorted((m for m in target_decl.method_names if not m.startswith('_') and m not in _PARSE_METHOD_NAMES and m.startswith(_FACTORY_PREFIXES)))
+                factory_hint = f"; `{target_decl.simple_name}` already exposes structured factories ({', '.join((f'`{name}`' for name in structured_factories[:5]))})" if structured_factories else ''
+                findings.append(self.build_finding(f'`{site.symbol}` builds a {site.assembly_kind} and passes it straight into `{target_decl.qualname}.{site.parse_method}(...)` (`{resolved}`, BOUND-4){factory_hint} — construct `{target_decl.simple_name}` directly from structured values.', (SourceLocation(site.file_path, site.lineno, site.symbol), SourceLocation(target_decl.file_path, target_decl.line, target_decl.qualname))))
         return findings
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:

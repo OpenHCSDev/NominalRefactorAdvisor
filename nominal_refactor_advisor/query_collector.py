@@ -117,7 +117,7 @@ def _annotation_elem_type_probe(node: ast.AST, collector: _ReferenceAndFieldColl
             if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
                 seq = _SequenceEltsProbe()
                 seq.visit(node.slice)
-                return _result if _positional_tuple(seq.elts) else collector._type_from_annotation(seq.elts[0] if seq.elts else node.slice)
+                return _result if len(seq.elts) > 1 and ast.unparse(seq.elts[1]) != '...' else collector._type_from_annotation(seq.elts[0] if seq.elts else node.slice)
             if base_tail in _MAPPING_VALUE_WRAPPERS:
                 seq = _SequenceEltsProbe()
                 seq.visit(node.slice)
@@ -129,10 +129,6 @@ def _annotation_elem_type_probe(node: ast.AST, collector: _ReferenceAndFieldColl
             return ''
 
 
-def _positional_tuple(elts: Sequence[ast.expr]) -> bool:
-    """`tuple[A, B]`: each position has its own type, so no one type is the element type
-    (`tuple[A, ...]` is homogeneous)."""
-    return len(elts) > 1 and ast.unparse(elts[1]) != "..."
 
 
 def _decorator_tails(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
@@ -361,8 +357,7 @@ def _expr_chain_probe(node: ast.AST, collector: _ReferenceAndFieldCollector):
                     head, sep, rest = dotted.partition('.')
                     resolved = collector._resolve_head(head)
                     if resolved:
-                        target = f'{resolved}.{rest}' if sep else resolved
-                        _result = f'@F:{target}'
+                        _result = f"@F:{(f'{resolved}.{rest}' if sep else resolved)}"
                 return _result
             unwrap = _CallFuncUnwrapProbe()
             unwrap.visit(node.func)
@@ -426,8 +421,7 @@ def _roster_key_probe(node: ast.AST, collector: _ReferenceAndFieldCollector) -> 
             if node.attr in _MEMBER_ROSTER_ATTR_NAMES:
                 dotted = _dotted_name(node.value)
                 if dotted:
-                    resolved = collector._resolve_type_symbol(dotted) or dotted
-                    _result.append(f'@member:{resolved}')
+                    _result.append(f'@member:{collector._resolve_type_symbol(dotted) or dotted}')
             return _result
         case _:
             return []
@@ -719,30 +713,18 @@ class _CallFuncDispatchProbe(ShallowAstNodeProbe):
             self._collector._mark_covered_dotted(self._call.func)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        owner_label = _compact_expr_label(node.value)
-        callee_dotted = f"{owner_label}.{node.attr}"
+        callee_dotted = f'{_compact_expr_label(node.value)}.{node.attr}'
         line = self._call.lineno
-        self._collector._add_call(
-            node.attr,
-            callee_dotted,
-            line=line,
-            expr=f"{callee_dotted}(...)",
-        )
+        self._collector._add_call(node.attr, callee_dotted, line=line, expr=f'{callee_dotted}(...)')
         dotted = _dotted_name(self._call.func)
         handler = _SpecialBuiltinCallHandler.__registry__.get(dotted)
         if handler is not None:
             handler.handle(self._collector, self._call)
         if dotted:
-            head, sep, rest = dotted.partition(".")
+            head, sep, rest = dotted.partition('.')
             resolved = self._collector._resolve_head(head)
             if resolved:
-                target = f"{resolved}.{rest}" if sep else resolved
-                self._collector._add_ref(
-                    target,
-                    line=line,
-                    role="call",
-                    expr=f"{dotted}(...)",
-                )
+                self._collector._add_ref(f'{resolved}.{rest}' if sep else resolved, line=line, role='call', expr=f'{dotted}(...)')
                 self._collector._mark_covered_dotted(self._call.func)
 
 
@@ -762,13 +744,10 @@ class _TypeTestArgProbe(_TupleDescentProbe):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         dotted = _dotted_name(node)
         if dotted:
-            head, sep, rest = dotted.partition(".")
+            head, sep, rest = dotted.partition('.')
             resolved = self._collector._resolve_head(head)
             if resolved:
-                target = f"{resolved}.{rest}" if sep else resolved
-                self._collector._add_ref(
-                    target, line=self._line, role="type_test", expr=dotted
-                )
+                self._collector._add_ref(f'{resolved}.{rest}' if sep else resolved, line=self._line, role='type_test', expr=dotted)
                 self._collector._mark_covered_dotted(node)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
@@ -1025,8 +1004,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
             return self._local_imports[name]
         if any((name in frame for frame in self._local_bound_stack)):
             return ''
-        snapshot = self._module_bindings.final_snapshot if self._local_bound_stack else self._module_snapshot
-        binding = snapshot.binding_for(name)
+        binding = (self._module_bindings.final_snapshot if self._local_bound_stack else self._module_snapshot).binding_for(name)
         return binding.qualified_name if binding is not None else f'{self._module_name}.{name}' if name in self._local_top_level else ''
 
     def _resolve_type_symbol(self, dotted: str) -> str:
@@ -1202,17 +1180,8 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
     def _extract_roster_key(self, node: ast.expr) -> tuple[str, ...]:
         return tuple(_roster_key_probe(node, self))
 
-    def _record_roster(
-        self,
-        node: ast.AST,
-        *,
-        lineno: int,
-        container_kind: str,
-        key_nodes: Sequence[ast.expr | None],
-    ) -> None:
-        if id(node) in self._covered_roster_ids:
-            return
-        if len(key_nodes) < 2 or len(key_nodes) > _MAX_ROSTER_LITERAL_ITEMS:
+    def _record_roster(self, node: ast.AST, *, lineno: int, container_kind: str, key_nodes: Sequence[ast.expr | None]) -> None:
+        if id(node) in self._covered_roster_ids or len(key_nodes) < 2 or len(key_nodes) > _MAX_ROSTER_LITERAL_ITEMS:
             return
         keys: list[str] = []
         seen: set[str] = set()
@@ -1221,7 +1190,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                 return
             extracted = self._extract_roster_key(item)
             if not extracted:
-                if container_kind != "dict":
+                if container_kind != 'dict':
                     return
                 continue
             key_val = extracted[0]
@@ -1362,26 +1331,12 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
             self.visit(item.context_expr)
             if item.optional_vars is None:
                 continue
-            # The target receives the entry method's result, not the manager.
-            # Use the same local/remote return inference as an explicit call.
-            entry_call = ast.Call(
-                func=ast.Attribute(
-                    value=item.context_expr, attr=enter_method, ctx=ast.Load()
-                ),
-                args=[],
-                keywords=[],
-            )
-            inferred_type, inferred_chain = self._receiver_type_and_chain(entry_call)
+            inferred_type, inferred_chain = self._receiver_type_and_chain(ast.Call(func=ast.Attribute(value=item.context_expr, attr=enter_method, ctx=ast.Load()), args=[], keywords=[]))
             bound: set[str] = set()
             _collect_bound_targets(item.optional_vars, bound)
             for name in bound:
-                self._bind_var_type(name, "")
-            _bind_target_var_or_self_field(
-                self,
-                item.optional_vars,
-                inferred_type,
-                expr_chain=inferred_chain,
-            )
+                self._bind_var_type(name, '')
+            _bind_target_var_or_self_field(self, item.optional_vars, inferred_type, expr_chain=inferred_chain)
             self.visit(item.optional_vars)
         for stmt in node.body:
             self.visit(stmt)
@@ -1493,9 +1448,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         return True if self._argparse_decl_depth > 0 or self._joined_str_depth > 0 else id(node) in self._docstring_const_ids
 
     def _record_argv_sequence(self, node: ast.Tuple | ast.List, *, kind: str) -> None:
-        if self._argparse_decl_depth > 0 or id(node) in self._covered_argv_ids:
-            return
-        if len(node.elts) < 2 or len(node.elts) > 64:
+        if self._argparse_decl_depth > 0 or id(node) in self._covered_argv_ids or len(node.elts) < 2 or (len(node.elts) > 64):
             return
         flags: list[str] = []
         refs: list[str] = []
@@ -1512,9 +1465,8 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                 if prev_was_dash_m and self._is_cli_module_token(raw):
                     refs.append(f'-m {raw}')
                 prev_was_dash_m = raw == '-m'
-                if idx == 0:
-                    if raw.rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS or has_cli_runner_token(raw):
-                        has_runner = True
+                if idx == 0 and (raw.rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS or has_cli_runner_token(raw)):
+                    has_runner = True
                 continue
             prev_was_dash_m = False
             label = _compact_expr_label(elt, max_len=32)
@@ -1619,11 +1571,10 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         for base in node.bases:
             dotted = _dotted_name(base)
             if dotted:
-                head, sep, rest = dotted.partition(".")
+                head, sep, rest = dotted.partition('.')
                 resolved = self._resolve_head(head)
                 if resolved:
-                    target = f"{resolved}.{rest}" if sep else resolved
-                    self._add_ref(target, line=base.lineno, role="base", expr=dotted)
+                    self._add_ref(f'{resolved}.{rest}' if sep else resolved, line=base.lineno, role='base', expr=dotted)
                     self._mark_covered_dotted(base)
             self.visit(base)
         for kw in node.keywords:
@@ -1633,14 +1584,11 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         self._loop_depth = 0
         self._scope_stack.append(node.name)
         self._class_stack.append(node.name)
-        self._receiver_stack.append("")
-        self._class_receiver_stack.append("")
+        self._receiver_stack.append('')
+        self._class_receiver_stack.append('')
         cur_cls_fqn = self._current_class_fqn()
-        self._class_scope_bindings[self._scope()] = ScopeBindingProjection.from_nodes(
-            node.body, node=node
-        )
-        member_types = self._class_member_types.setdefault(cur_cls_fqn, {})
-        precollect = _ClassBodyPrecollectProbe(self, member_types)
+        self._class_scope_bindings[self._scope()] = ScopeBindingProjection.from_nodes(node.body, node=node)
+        precollect = _ClassBodyPrecollectProbe(self, self._class_member_types.setdefault(cur_cls_fqn, {}))
         for stmt in node.body:
             precollect.visit(stmt)
         self._mark_leading_docstring(node.body)
@@ -1814,24 +1762,11 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
     def _record_keyword_signature(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         decorators = {_name_or_attr_tail(decorator) for decorator in node.decorator_list}
         if decorators <= _SIGNATURE_KEEPING_DECORATORS:
-            in_class = bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]
-            implicit = int(in_class and "staticmethod" not in decorators)
+            implicit = int((bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]) and 'staticmethod' not in decorators)
             explicit = (*node.args.posonlyargs, *node.args.args)[implicit:]
             leading = explicit[0] if explicit else None
-            answered_from, fallback = (
-                _answered_from(node.body, leading.arg) if leading and implicit else ("", "")
-            )
-            self.signatures.append(
-                (
-                    f"{self._scope()}.{node.name}",
-                    tuple(arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)),
-                    bool(node.args.kwarg),
-                    leading.arg if leading else "",
-                    ast.unparse(leading.annotation) if leading and leading.annotation else "",
-                    answered_from,
-                    fallback,
-                )
-            )
+            answered_from, fallback = _answered_from(node.body, leading.arg) if leading and implicit else ('', '')
+            self.signatures.append((f'{self._scope()}.{node.name}', tuple((arg.arg for arg in (*node.args.args, *node.args.kwonlyargs))), bool(node.args.kwarg), leading.arg if leading else '', ast.unparse(leading.annotation) if leading and leading.annotation else '', answered_from, fallback))
 
     def _record_call_args(self, node: ast.Call) -> None:
         owner_key, member, is_class_receiver = self._callee_key_with_receiver(node.func)
@@ -1936,37 +1871,19 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
     def visit_Attribute(self, node: ast.Attribute) -> None:
         ctx_probe = _CtxModeProbe()
         ctx_probe.visit(node.ctx)
-        mode = (WriteAccess if ctx_probe.is_write else ReadAccess).label
         owner_hint = _compact_expr_label(node.value)
         receiver_type, receiver_chain = self._receiver_type_and_chain(node.value)
-        self._add_field(
-            node.attr,
-            line=node.lineno,
-            mode=mode,
-            owner_hint=owner_hint,
-            receiver_type=receiver_type,
-            receiver_chain=receiver_chain,
-        )
+        self._add_field(node.attr, line=node.lineno, mode=(WriteAccess if ctx_probe.is_write else ReadAccess).label, owner_hint=owner_hint, receiver_type=receiver_type, receiver_chain=receiver_chain)
         if id(node) not in self._covered_ref_node_ids:
             owner_probe = _DottedOwnerProbe()
             owner_probe.visit(node.value)
             if owner_probe.is_dotted_owner:
                 dotted_owner = _dotted_name(node.value)
                 if dotted_owner:
-                    head, sep, rest = dotted_owner.partition(".")
+                    head, sep, rest = dotted_owner.partition('.')
                     resolved = self._resolve_head(head)
-                    if resolved and not _is_receiver_param_name(head):
-                        target = (
-                            f"{resolved}.{rest}.{node.attr}"
-                            if sep
-                            else f"{resolved}.{node.attr}"
-                        )
-                        self._add_ref(
-                            target,
-                            line=node.lineno,
-                            role="reference",
-                            expr=f"{dotted_owner}.{node.attr}",
-                        )
+                    if resolved and (not _is_receiver_param_name(head)):
+                        self._add_ref(f'{resolved}.{rest}.{node.attr}' if sep else f'{resolved}.{node.attr}', line=node.lineno, role='reference', expr=f'{dotted_owner}.{node.attr}')
                         self._mark_covered_dotted(node)
         self.generic_visit(node)
 

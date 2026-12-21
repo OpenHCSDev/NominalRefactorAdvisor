@@ -193,8 +193,7 @@ def _git_main_checkout_root(repo_root: Path) -> Path:
         return repo_root
     if not first_line.startswith('gitdir:'):
         return repo_root
-    raw_gitdir = first_line.partition(':')[2].strip()
-    gitdir = Path(raw_gitdir)
+    gitdir = Path(first_line.partition(':')[2].strip())
     gitdir = gitdir.resolve() if gitdir.is_absolute() else (repo_root / gitdir).resolve()
     return gitdir.parent.parent.parent if gitdir.parent.name == 'worktrees' and gitdir.parent.parent.name == '.git' else repo_root
 
@@ -449,9 +448,7 @@ def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: i
     by_project: dict[str, SiblingConsumerRepository] = {}
 
     def _register(consumer: SiblingConsumerRepository) -> None:
-        if own_name is not None and consumer.project_name == own_name:
-            return
-        if consumer.repo_root in {repo_root, main_root}:
+        if own_name is not None and consumer.project_name == own_name or consumer.repo_root in {repo_root, main_root}:
             return
         existing = by_project.get(consumer.project_name)
         by_project[consumer.project_name] = consumer if existing is None else consumer.preferred_over(existing)
@@ -768,8 +765,7 @@ class _ModuleTopLevelSurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            bound = alias.asname or alias.name.split(".", 1)[0]
-            self._record_top_level_name(bound)
+            self._record_top_level_name(alias.asname or alias.name.split('.', 1)[0])
 
     def generic_visit(self, node: ast.AST) -> None:
         return None
@@ -882,15 +878,10 @@ class _RemovedPublicSurface:
 
 
 @ScanCache.scope()
-def _removed_public_surfaces_by_repo(
-    before_modules: tuple[ParsedModule, ...],
-    rewritten_sources_by_path: Mapping[str, str],
-    deleted_file_paths: frozenset[str],
-) -> tuple[_RemovedPublicSurface, ...]:
+def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str]) -> tuple[_RemovedPublicSurface, ...]:
     touched_paths = frozenset((*rewritten_sources_by_path, *deleted_file_paths))
     if not touched_paths:
         return ()
-
     before_by_path = {mod.file_path: mod for mod in before_modules}
     after_surfaces: dict[str, _ModulePublicSurface] = {}
     for file_path, source in rewritten_sources_by_path.items():
@@ -900,24 +891,17 @@ def _removed_public_surfaces_by_repo(
             after_surfaces[file_path] = _ModulePublicSurface.from_source(source, file_path)
         except SyntaxError:
             continue
-
     members_by_class_name = _ModulePublicSurface.member_union(after_surfaces.values())
 
     @cache
     def unchanged_members_by_class_name() -> dict[str, set[str]]:
-        return _ModulePublicSurface.member_union(
-            _ModulePublicSurface.from_source(mod.source, mod.file_path)
-            for mod in before_modules
-            if mod.file_path not in touched_paths
-        )
-
+        return _ModulePublicSurface.member_union((_ModulePublicSurface.from_source(mod.source, mod.file_path) for mod in before_modules if mod.file_path not in touched_paths))
     deleted_by_repo: dict[Path, set[str]] = {}
     symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
     private_symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
     members_by_repo: dict[Path, set[tuple[str, str, str]]] = {}
     ep_groups_by_repo: dict[Path, dict[str, tuple[str, str]]] = {}
     source_roots_by_repo: dict[Path, tuple[Path, ...]] = {}
-
     for file_path in sorted(touched_paths):
         if _is_test_path(file_path):
             continue
@@ -927,20 +911,13 @@ def _removed_public_surfaces_by_repo(
         repo_root = _enclosing_repo_root(Path(file_path))
         if repo_root is None:
             continue
-        before_surface = _ModulePublicSurface.from_source(
-            before_mod.source, before_mod.file_path
-        )
+        before_surface = _ModulePublicSurface.from_source(before_mod.source, before_mod.file_path)
         repo_source_roots = source_roots_by_repo.get(repo_root)
         if repo_source_roots is None:
             repo_source_roots = _source_roots_for_checkout(repo_root)
             source_roots_by_repo[repo_root] = repo_source_roots
         repo_mod_name = _repo_module_name(Path(file_path), repo_source_roots)
-        mod_names = (
-            (before_mod.module_name, repo_mod_name)
-            if repo_mod_name is not None and repo_mod_name != before_mod.module_name
-            else (before_mod.module_name,)
-        )
-
+        mod_names = (before_mod.module_name, repo_mod_name) if repo_mod_name is not None and repo_mod_name != before_mod.module_name else (before_mod.module_name,)
         if file_path in deleted_file_paths:
             for mod_name in mod_names:
                 deleted_by_repo.setdefault(repo_root, set()).add(mod_name)
@@ -953,11 +930,9 @@ def _removed_public_surfaces_by_repo(
                 for group in groups:
                     ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, cls_name)
             continue
-
         after_surface = after_surfaces.get(file_path)
         if after_surface is None or after_surface.has_dynamic_exports:
             continue
-
         removed_top = before_surface.top_level_symbols - after_surface.top_level_symbols
         primary_mod = repo_mod_name or before_mod.module_name
         for sym in removed_top:
@@ -965,24 +940,16 @@ def _removed_public_surfaces_by_repo(
                 symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
             for group in before_surface.class_entry_point_groups.get(sym, ()):
                 ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, sym)
-
-        removed_private = (
-            before_surface.private_top_level_symbols - after_surface.private_top_level_symbols
-        )
-        for sym in removed_private:
+        for sym in before_surface.private_top_level_symbols - after_surface.private_top_level_symbols:
             for mod_name in mod_names:
                 private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
-
         for cls_name, before_cls_members in before_surface.class_members.items():
             if cls_name in removed_top or cls_name not in after_surface.class_members:
                 continue
             missing_members = before_cls_members - after_surface.class_members[cls_name]
             if not missing_members:
                 continue
-            added_bases = (
-                after_surface.class_base_names.get(cls_name, frozenset())
-                - before_surface.class_base_names.get(cls_name, frozenset())
-            )
+            added_bases = after_surface.class_base_names.get(cls_name, frozenset()) - before_surface.class_base_names.get(cls_name, frozenset())
             hoisted: set[str] = set()
             if added_bases:
                 for base_name in added_bases:
@@ -994,24 +961,10 @@ def _removed_public_surfaces_by_repo(
             for member in missing_members - hoisted:
                 for mod_name in mod_names:
                     members_by_repo.setdefault(repo_root, set()).add((mod_name, cls_name, member))
-
-    all_repos = sorted(
-        set(deleted_by_repo)
-        | set(symbols_by_repo)
-        | set(private_symbols_by_repo)
-        | set(members_by_repo)
-        | set(ep_groups_by_repo)
-    )
+    all_repos = sorted(set(deleted_by_repo) | set(symbols_by_repo) | set(private_symbols_by_repo) | set(members_by_repo) | set(ep_groups_by_repo))
     results: list[_RemovedPublicSurface] = []
     for repo_root in all_repos:
-        surface_diff = _RemovedPublicSurface(
-            repo_root=repo_root,
-            deleted_modules=frozenset(deleted_by_repo.get(repo_root, ())),
-            removed_symbols=frozenset(symbols_by_repo.get(repo_root, ())),
-            removed_private_symbols=frozenset(private_symbols_by_repo.get(repo_root, ())),
-            removed_members=frozenset(members_by_repo.get(repo_root, ())),
-            removed_entry_point_groups=ep_groups_by_repo.get(repo_root, {}),
-        )
+        surface_diff = _RemovedPublicSurface(repo_root=repo_root, deleted_modules=frozenset(deleted_by_repo.get(repo_root, ())), removed_symbols=frozenset(symbols_by_repo.get(repo_root, ())), removed_private_symbols=frozenset(private_symbols_by_repo.get(repo_root, ())), removed_members=frozenset(members_by_repo.get(repo_root, ())), removed_entry_point_groups=ep_groups_by_repo.get(repo_root, {}))
         if surface_diff.has_same_repo_removals:
             results.append(surface_diff)
     return tuple(results)
@@ -1251,44 +1204,17 @@ def _consumer_files_mentioning_package(
     return tuple(matches)
 
 
-def _scan_consumer_python_text(
-    file_path: Path,
-    text: str,
-    consumer: SiblingConsumerRepository,
-    removed: _RemovedPublicSurface,
-    removed_members_by_class: Mapping[tuple[str, str], frozenset[str]],
-    *,
-    consumer_package: str | None = None,
-) -> list[CrossRepoConsumerReference]:
-    if not any(token in text for token in removed.prefilter_tokens):
+def _scan_consumer_python_text(file_path: Path, text: str, consumer: SiblingConsumerRepository, removed: _RemovedPublicSurface, removed_members_by_class: Mapping[tuple[str, str], frozenset[str]], *, consumer_package: str | None=None) -> list[CrossRepoConsumerReference]:
+    if not any((token in text for token in removed.prefilter_tokens)):
         return []
     try:
         tree = ast.parse(text, filename=str(file_path))
     except SyntaxError:
         return []
-
-    rel_display = (
-        str(file_path.relative_to(consumer.repo_root))
-        if file_path.is_relative_to(consumer.repo_root)
-        else str(file_path)
-    )
-    import_visitor = _ConsumerImportVisitor(
-        consumer,
-        rel_display,
-        removed,
-        removed_members_by_class,
-        consumer_package=consumer_package,
-    )
+    import_visitor = _ConsumerImportVisitor(consumer, str(file_path.relative_to(consumer.repo_root)) if file_path.is_relative_to(consumer.repo_root) else str(file_path), removed, removed_members_by_class, consumer_package=consumer_package)
     import_visitor.visit(tree)
-
     if import_visitor.imported_modules or import_visitor.imported_classes:
-        watched_member_names = frozenset(
-            member
-            for cls_key in import_visitor.imported_classes.values()
-            for member in removed_members_by_class.get(cls_key, ())
-        )
-        _ConsumerAttributeVisitor(import_visitor, watched_member_names).visit(tree)
-
+        _ConsumerAttributeVisitor(import_visitor, frozenset((member for cls_key in import_visitor.imported_classes.values() for member in removed_members_by_class.get(cls_key, ())))).visit(tree)
     return import_visitor.hits
 
 
@@ -1337,8 +1263,7 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
         frozen_members_by_class = {key: frozenset(values) for key, values in removed_members_by_class.items()}
         own_data = _load_pyproject(removed.repo_root / 'pyproject.toml')
         if own_data and removed.has_removals:
-            own_consumer = CheckoutConsumerRepository.from_checkout(removed.repo_root, data=own_data, own_pyproject_only=True)
-            references.extend(_check_entry_points(own_consumer, removed))
+            references.extend(_check_entry_points(CheckoutConsumerRepository.from_checkout(removed.repo_root, data=own_data, own_pyproject_only=True), removed))
         own_repo_consumer = CheckoutConsumerRepository.from_checkout(removed.repo_root, data=own_data)
         same_repo_removed = removed.with_private_symbols()
         same_repo_packages = tuple(sorted(same_repo_removed.top_packages))

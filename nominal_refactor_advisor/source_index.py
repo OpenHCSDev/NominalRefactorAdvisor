@@ -85,31 +85,7 @@ class AstTargetNodeKind(AttributedStrEnum):
         return self.is_function or self.is_method
 
 
-@dataclass(frozen=True, slots=True)
-class SourceFileDigest(DataclassJsonReport):
-    """Stable source id for one parsed file."""
-
-    file_id: str
-    module_path_identity: PythonModulePathIdentity = json_report_field(included=False)
-
-    @classmethod
-    def from_module(cls, module: ParsedModule) -> SourceFileDigest:
-        return cls(
-            file_id=STABLE_ID_AUTHORITY.file_id(module.file_path),
-            module_path_identity=module.module_path_identity,
-        )
-
-    @json_report_property()
-    def file_path(self) -> str:
-        return self.module_path_identity.file_path
-
-    @json_report_property()
-    def module_name(self) -> str:
-        return self.module_path_identity.import_name
-
-    @json_report_property()
-    def is_package_init(self) -> bool:
-        return self.module_path_identity.is_package_init
+SourceFileDigest = declare_record('SourceFileDigest', [('file_id', 'str'), ('module_path_identity', 'PythonModulePathIdentity', json_report_field(included=False))], _bases=(DataclassJsonReport,), slots=True, namespace={'from_module': classmethod(lambda cls, module: cls(file_id=STABLE_ID_AUTHORITY.file_id(module.file_path), module_path_identity=module.module_path_identity)), 'file_path': json_report_property()(lambda self: self.module_path_identity.file_path), 'module_name': json_report_property()(lambda self: self.module_path_identity.import_name), 'is_package_init': json_report_property()(lambda self: self.module_path_identity.is_package_init)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,27 +236,12 @@ def evidence_digest_builder_append_finding(_source_location_index: UniqueIdentit
         _finding_ids_by_evidence_id.append(evidence_id, finding.stable_id)
 
 
-def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAuthority[
-        str, SourceLocation, SourceLocation
-    ], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], *, file_ids_by_path: dict[str, str], target_resolver: EvidenceTargetResolver) -> tuple[EvidenceDigest, ...]:
+def evidence_digest_builder_build(_source_location_index: UniqueIdentityIndexAuthority[str, SourceLocation, SourceLocation], _finding_ids_by_evidence_id: TupleListIndexBuilder[str, str], *, file_ids_by_path: dict[str, str], target_resolver: EvidenceTargetResolver) -> tuple[EvidenceDigest, ...]:
     finding_ids_by_evidence = _finding_ids_by_evidence_id.to_tuple_index()
     source_locations_by_id = _source_location_index.values_by_handle()
-    return tuple(
-        EvidenceDigest(
-            evidence_id=evidence_id,
-            file_id=_optional_file_id(source_location.file_path, file_ids_by_path),
-            file_path=source_location.file_path,
-            line=source_location.line,
-            symbol=source_location.symbol,
-            finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])),
-            target_ids=target_resolver.target_ids_for_evidence(source_location),
-        )
-        for evidence_id, source_location in sorted(source_locations_by_id.items())
-    )
+    return tuple((EvidenceDigest(evidence_id=evidence_id, file_id=None if source_location.file_path not in file_ids_by_path else file_ids_by_path[source_location.file_path], file_path=source_location.file_path, line=source_location.line, symbol=source_location.symbol, finding_ids=sorted_tuple(set(finding_ids_by_evidence[evidence_id])), target_ids=target_resolver.target_ids_for_evidence(source_location)) for evidence_id, source_location in sorted(source_locations_by_id.items())))
 
 
-def _optional_file_id(file_path: str, file_ids_by_path: dict[str, str]) -> str | None:
-    return None if file_path not in file_ids_by_path else file_ids_by_path[file_path]
 
 
 @dataclass
@@ -446,71 +407,26 @@ class SourceIndex(DataclassJsonReport):
     def finding_ids_for_target_id(self, target_id: str) -> tuple[str, ...]:
         return () if target_id not in self.finding_ids_by_target_id else self.finding_ids_by_target_id[target_id]
 
-    def source_target_keys_for_finding(
-        self, finding: RefactorFinding
-    ) -> tuple[SourceTargetKey, ...]:
+    def source_target_keys_for_finding(self, finding: RefactorFinding) -> tuple[SourceTargetKey, ...]:
         """Return deterministic AST target declarations touched by a finding."""
-
         keys_by_target_id: dict[str, SourceTargetKey] = {}
         for source_location in finding.evidence:
             evidence_id = stable_source_location_id(source_location)
             if evidence_id not in self.evidence_by_id:
                 continue
-            evidence = self.evidence_by_id[evidence_id]
-            for target_id in evidence.target_ids:
+            for target_id in self.evidence_by_id[evidence_id].target_ids:
                 if target_id not in self.target_by_id:
                     continue
                 target = self.target_by_id[target_id]
                 if target_id not in keys_by_target_id:
-                    keys_by_target_id[target_id] = SourceTargetKey(
-                        target_id=target_id,
-                        label=f"{target.file_path}:{target.qualname}",
-                    )
-        return tuple(
-            keys_by_target_id[target_id] for target_id in sorted(keys_by_target_id)
-        )
+                    keys_by_target_id[target_id] = SourceTargetKey(target_id=target_id, label=f'{target.file_path}:{target.qualname}')
+        return tuple((keys_by_target_id[target_id] for target_id in sorted(keys_by_target_id)))
 
 
 IndexedSourceAuthority = declare_record('IndexedSourceAuthority', [('source_index', 'SourceIndex'), ('sources_by_file_path', 'Mapping[str, str]')])
 
 
-@dataclass(frozen=True)
-class CodemodSourceIndexReport(DataclassJsonReport):
-    """JSON-ready target discovery report for codemod DSL authors."""
-
-    source_index: SourceIndex = json_report_field(included=False)
-
-    @json_report_property()
-    def target_count(self) -> int:
-        return len(self.source_index.ast_targets)
-
-    @json_report_property()
-    def file_count(self) -> int:
-        return len(self.source_index.files)
-
-    @json_report_property()
-    def evidence_count(self) -> int:
-        return len(self.source_index.evidence)
-
-    @json_report_property()
-    def files(self) -> tuple[SourceFileDigest, ...]:
-        return self.source_index.files
-
-    @json_report_property(field_name="targets")
-    def ast_targets(self) -> tuple[AstTargetDigest, ...]:
-        return self.source_index.ast_targets
-
-    @json_report_property()
-    def evidence(self) -> tuple[EvidenceDigest, ...]:
-        return self.source_index.evidence
-
-    @json_report_property()
-    def target_ids_by_finding_id(self) -> TupleIndex[str, str]:
-        return self.source_index.target_ids_by_finding_id
-
-    @json_report_property()
-    def finding_ids_by_target_id(self) -> TupleIndex[str, str]:
-        return self.source_index.finding_ids_by_target_id
+CodemodSourceIndexReport = declare_record('CodemodSourceIndexReport', [('source_index', 'SourceIndex', json_report_field(included=False))], _bases=(DataclassJsonReport,), namespace={'target_count': json_report_property()(lambda self: len(self.source_index.ast_targets)), 'file_count': json_report_property()(lambda self: len(self.source_index.files)), 'evidence_count': json_report_property()(lambda self: len(self.source_index.evidence)), 'files': json_report_property()(lambda self: self.source_index.files), 'ast_targets': json_report_property(field_name='targets')(lambda self: self.source_index.ast_targets), 'evidence': json_report_property()(lambda self: self.source_index.evidence), 'target_ids_by_finding_id': json_report_property()(lambda self: self.source_index.target_ids_by_finding_id), 'finding_ids_by_target_id': json_report_property()(lambda self: self.source_index.finding_ids_by_target_id)})
 
 
 @dataclass(frozen=True)
@@ -740,7 +656,7 @@ class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
         end_line = node.end_lineno or line
         parameters = self._parameters(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ()
         decorators = _decorator_names(node.decorator_list)
-        base_names = _base_names(node.bases) if isinstance(node, ast.ClassDef) else ()
+        base_names = SURFACE_NAME_PROJECTION.project(node.bases, expand_subscripts=True) if isinstance(node, ast.ClassDef) else ()
         target_id = STABLE_ID_AUTHORITY.ast_target_id(file_path=self.file_path, node_kind=node_kind, qualname=qualname, line=line, end_line=end_line)
         target = AstTargetDigest(target_id=target_id, file_id=self.file_id, file_path=self.file_path, node_kind=node_kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=parameters, decorators=decorators, base_names=base_names)
         self.targets.append(target)
@@ -789,8 +705,6 @@ def _decorator_names(decorators: Iterable[ast.expr]) -> tuple[str, ...]:
     return SURFACE_NAME_PROJECTION.project(decorators, expand_calls=True)
 
 
-def _base_names(bases: Iterable[ast.expr]) -> tuple[str, ...]:
-    return SURFACE_NAME_PROJECTION.project(bases, expand_subscripts=True)
 
 
 def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetBuildArtifacts:

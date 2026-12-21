@@ -418,34 +418,20 @@ class SourceExecutionEffectEvidence:
     sites: tuple[SourceEffectSite, ...]
     completed_scopes: tuple[LexicalScopeABC, ...]
 
-    def occurrences(
-        self, source: SourceProductFlowProjection, interval: SingleFlowPrefix
-    ) -> Iterator[SourceEffectOccurrence]:
+    def occurrences(self, source: SourceProductFlowProjection, interval: SingleFlowPrefix) -> Iterator[SourceEffectOccurrence]:
         """Select original obligations once for every consumer of execution effects."""
-        owner = source.source_nodes_by_owner[id(interval.context.flow.owner)]
-        for site, effect in self.definition_effects(owner, source.module):
+        for site, effect in self.definition_effects(source.source_nodes_by_owner[id(interval.context.flow.owner)], source.module):
             operations = effect.application_operations(site, source)
             if operations is not None:
                 for operation in operations:
-                    if (
-                        operation.owner is interval.context.flow.owner
-                        and interval.contains(operation.event)
-                    ):
+                    if operation.owner is interval.context.flow.owner and interval.contains(operation.event):
                         yield OperationEffectOccurrence(effect, interval, operation)
                 continue
-            evaluations = tuple(
-                evaluation
-                for evaluation in source.evaluation_bounds_by_node.get(site.trigger, ())
-                if evaluation.owner is interval.context.flow.owner
-            )
+            evaluations = tuple((evaluation for evaluation in source.evaluation_bounds_by_node.get(site.trigger, ()) if evaluation.owner is interval.context.flow.owner))
             if not evaluations:
-                raise ValueError(
-                    "Source effect has no actual operation or evaluation bound"
-                )
+                raise ValueError('Source effect has no actual operation or evaluation bound')
             for evaluation in evaluations:
-                if interval.may_overlap_positions(
-                    effect.earliest_application(source, evaluation), evaluation.exit
-                ):
+                if interval.may_overlap_positions(effect.earliest_application(source, evaluation), evaluation.exit):
                     yield EvaluationEffectOccurrence(effect, interval, evaluation)
 
     def definition_effects(
@@ -562,12 +548,7 @@ class _ClassNamespaceEffectProjection(ast.NodeVisitor):
     visit_ImportFrom = visit_Import
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        effect_type = (
-            ReferenceAccessEffect
-            if isinstance(node.ctx, ast.Load)
-            else NamespaceWriteEffect
-        )
-        self._record_effect(effect_type, node)
+        self._record_effect(ReferenceAccessEffect if isinstance(node.ctx, ast.Load) else NamespaceWriteEffect, node)
 
     def visit_Expr(self, node: ast.Expr) -> None:
         self._record_effect(ExpressionStatementEffect, node)
@@ -611,12 +592,7 @@ class _ClassNamespaceEffectProjection(ast.NodeVisitor):
         self._record_effect(CallClassNamespaceEffect, node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        effect_type = (
-            SubscriptionClassNamespaceEffect
-            if isinstance(node.ctx, ast.Load)
-            else ItemWriteEffect
-        )
-        self._record_effect(effect_type, node)
+        self._record_effect(SubscriptionClassNamespaceEffect if isinstance(node.ctx, ast.Load) else ItemWriteEffect, node)
 
     def visit_Dict(self, node: ast.Dict) -> None:
         self._record_effect(DictionaryConstructionEffect, node)

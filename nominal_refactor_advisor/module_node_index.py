@@ -206,7 +206,6 @@ class ModuleNodeIndex(ParsedModuleFact):
         strings: list[ast.Constant] = []
         calls: list[ast.Call] = []
         names: dict[str, list[ast.Name]] = {}
-        parents = parsed_module.syntax_index.parent_index
         loads: Counter[str] = Counter()
         attribute_bases: set[str] = set()
         attributes_by_attr: dict[str, list[ast.Attribute]] = {}
@@ -219,25 +218,21 @@ class ModuleNodeIndex(ParsedModuleFact):
                     imports.append(node)
                     for alias in aliases:
                         if alias.asname is None:
-                            package_heads.add(alias.name.split(".")[0])
+                            package_heads.add(alias.name.split('.')[0])
                         else:
                             bound[alias.asname] += 1
-                        sites.setdefault(
-                            ImportBoundNameProjection(node).alias_bound_name(alias), []
-                        ).append(node)
+                        sites.setdefault(ImportBoundNameProjection(node).alias_bound_name(alias), []).append(node)
                 case ast.ImportFrom(names=aliases):
                     imports.append(node)
                     for alias in aliases:
-                        if alias.name != "*":
+                        if alias.name != '*':
                             bound_name = ImportBoundNameProjection(node).alias_bound_name(alias)
                             bound[bound_name] += 1
                             sites.setdefault(bound_name, []).append(node)
                 case ast.arg(arg=name):
                     bound[name] += 1
                     sites.setdefault(name, []).append(node)
-                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(
-                    name=name
-                ):
+                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                     bound[name] += 1
                     sites.setdefault(name, []).append(node)
                 case ast.ExceptHandler(name=str() as name):
@@ -259,26 +254,7 @@ class ModuleNodeIndex(ParsedModuleFact):
                 case ast.Attribute(attr=attr_name) if not isinstance(node.value, ast.Name):
                     attributes_by_attr.setdefault(attr_name, []).append(node)
         bound.update(package_heads)
-        return cls(
-            module=parsed_module.module,
-            imports=tuple(imports),
-            string_constants=tuple(strings),
-            calls=tuple(calls),
-            names_by_id={name: tuple(nodes) for name, nodes in names.items()},
-            parents=parents,
-            loads=loads,
-            attribute_bases=frozenset(attribute_bases),
-            attributes_by_attr={
-                name: tuple(nodes) for name, nodes in attributes_by_attr.items()
-            },
-            bound_name_counts=bound,
-            binding_sites={name: tuple(nodes) for name, nodes in sites.items()},
-            identifier_text=(
-                parsed_module.source
-                if parsed_module.source.isascii()
-                else unicodedata.normalize("NFKC", parsed_module.source)
-            ),
-        )
+        return cls(module=parsed_module.module, imports=tuple(imports), string_constants=tuple(strings), calls=tuple(calls), names_by_id={name: tuple(nodes) for name, nodes in names.items()}, parents=parsed_module.syntax_index.parent_index, loads=loads, attribute_bases=frozenset(attribute_bases), attributes_by_attr={name: tuple(nodes) for name, nodes in attributes_by_attr.items()}, bound_name_counts=bound, binding_sites={name: tuple(nodes) for name, nodes in sites.items()}, identifier_text=parsed_module.source if parsed_module.source.isascii() else unicodedata.normalize('NFKC', parsed_module.source))
 
     def import_froms(self) -> tuple[ast.ImportFrom, ...]:
         return tuple(node for node in self.imports if isinstance(node, ast.ImportFrom))

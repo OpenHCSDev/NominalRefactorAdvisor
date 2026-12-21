@@ -131,8 +131,6 @@ def _body_referenced_classes_by_owner(
     return referenced
 
 
-def _is_capability_mixin_candidate(indexed: CompactIndexedClass) -> bool:
-    return False if indexed.dataclass_declaration.fields or indexed.direct_enum_member_names or indexed.simple_name.startswith('_') else bool(indexed.method_names or indexed.abstract_method_names or indexed.body_declarations)
 
 
 def _universal_registry_framework_roots(
@@ -164,17 +162,13 @@ def _universal_registry_framework_roots(
     return frozenset(framework_roots)
 
 
-def _external_nominal_bases(
-    index: CompactClassFamilyIndex,
-    symbol: str,
-) -> frozenset[str]:
+def _external_nominal_bases(index: CompactClassFamilyIndex, symbol: str) -> frozenset[str]:
     """Return external nominal bases inherited by `symbol` or any indexed ancestor.
 
     External concrete/framework bases (e.g. GUI widgets, screens, C-extension types)
     are outside the repository index, so inheriting an uninherited external base into a
     peer class cannot be proved layout- or identity-safe statically.
     """
-
     classes = index.classes_by_symbol
     external: set[str] = set()
     for current in (symbol, *index.ancestor_symbols(symbol)):
@@ -182,18 +176,10 @@ def _external_nominal_bases(
         if indexed is None:
             continue
         resolved = set(indexed.resolved_base_symbols)
-        resolved_simple = {
-            classes[base_symbol].simple_name
-            for base_symbol in resolved
-            if base_symbol in classes
-        }
+        resolved_simple = {classes[base_symbol].simple_name for base_symbol in resolved if base_symbol in classes}
         for reference in indexed.base_references:
-            qualified = reference.qualified_name or ".".join(reference.source_parts)
-            if not ClassSymbolResolutionAuthority.establishes_nominal_family(qualified):
-                continue
-            if qualified in classes or qualified in resolved:
-                continue
-            if reference.source_parts[-1] in resolved_simple:
+            qualified = reference.qualified_name or '.'.join(reference.source_parts)
+            if not ClassSymbolResolutionAuthority.establishes_nominal_family(qualified) or qualified in classes or qualified in resolved or (reference.source_parts[-1] in resolved_simple):
                 continue
             external.add(qualified)
     return frozenset(external)
@@ -237,12 +223,7 @@ def _competes_on_shared_other_family(
     return not cap_methods.isdisjoint(leaf_methods)
 
 
-def _under_hoisted_capability_candidates_for_index(
-    index: CompactClassFamilyIndex,
-    projections_loader: Callable[[frozenset[str]], Sequence[CompactModuleClassProjection]],
-    *,
-    target_class_symbols: frozenset[str] | None = None,
-) -> tuple[UnderHoistedCapabilityCandidate, ...]:
+def _under_hoisted_capability_candidates_for_index(index: CompactClassFamilyIndex, projections_loader: Callable[[frozenset[str]], Sequence[CompactModuleClassProjection]], *, target_class_symbols: frozenset[str] | None=None) -> tuple[UnderHoistedCapabilityCandidate, ...]:
     classes = index.classes_by_symbol
     relevant_bases: set[str] | None = None
     if target_class_symbols is not None:
@@ -260,25 +241,13 @@ def _under_hoisted_capability_candidates_for_index(
             return ()
     leaves_by_base = _concrete_leaf_symbols_by_base(index)
     if relevant_bases is not None:
-        base_items = [
-            (base_symbol, leaves_by_base[base_symbol])
-            for base_symbol in sorted(relevant_bases)
-            if base_symbol in leaves_by_base
-        ]
+        base_items = [(base_symbol, leaves_by_base[base_symbol]) for base_symbol in sorted(relevant_bases) if base_symbol in leaves_by_base]
         if not base_items:
             return ()
     else:
         base_items = sorted(leaves_by_base.items())
     framework_roots = _universal_registry_framework_roots(index)
-
-    planned: list[
-        tuple[
-            str,
-            frozenset[str],
-            tuple[str, ...],
-            list[tuple[str, tuple[str, ...]]],
-        ]
-    ] = []
+    planned: list[tuple[str, frozenset[str], tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = []
     candidate_leaf_owners: set[str] = set()
     for base_symbol, leaves in base_items:
         if base_symbol in framework_roots:
@@ -292,9 +261,7 @@ def _under_hoisted_capability_candidates_for_index(
         cap_entries: list[tuple[str, tuple[str, ...]]] = []
         for cap_symbol, inheriting_leaves in sorted(inheritors_by_cap.items()):
             cap_class = classes[cap_symbol]
-            if base_symbol in index.ancestor_symbols(cap_symbol):
-                continue
-            if not _is_capability_mixin_candidate(cap_class):
+            if base_symbol in index.ancestor_symbols(cap_symbol) or not (False if cap_class.dataclass_declaration.fields or cap_class.direct_enum_member_names or cap_class.simple_name.startswith('_') else bool(cap_class.method_names or cap_class.abstract_method_names or cap_class.body_declarations)):
                 continue
             inheriting_set = frozenset(inheriting_leaves)
             non_inheriting = [leaf for leaf in leaves if leaf not in inheriting_set]
@@ -302,28 +269,19 @@ def _under_hoisted_capability_candidates_for_index(
                 continue
             if target_class_symbols is not None:
                 cap_in_target = cap_symbol in target_class_symbols
-                leaf_in_target = any(
-                    leaf in target_class_symbols for leaf in non_inheriting
-                )
-                if not cap_in_target and not leaf_in_target:
+                leaf_in_target = any((leaf in target_class_symbols for leaf in non_inheriting))
+                if not cap_in_target and (not leaf_in_target):
                     continue
             cap_entries.append((cap_symbol, tuple(inheriting_leaves)))
             candidate_leaf_owners.update(non_inheriting)
         if cap_entries:
             planned.append((base_symbol, base_ancestors, leaves, cap_entries))
-
     if not planned:
         return ()
-
     owner_set = frozenset(candidate_leaf_owners)
-    referenced_by_owner = _body_referenced_classes_by_owner(
-        projections_loader(owner_set),
-        index,
-        allowed_owners=owner_set,
-    )
+    referenced_by_owner = _body_referenced_classes_by_owner(projections_loader(owner_set), index, allowed_owners=owner_set)
     if not referenced_by_owner:
         return ()
-
     external_bases_cache: dict[str, frozenset[str]] = {}
 
     def external_bases_of(symbol: str) -> frozenset[str]:
@@ -332,7 +290,6 @@ def _under_hoisted_capability_candidates_for_index(
             cached = _external_nominal_bases(index, symbol)
             external_bases_cache[symbol] = cached
         return cached
-
     seen: set[tuple[str, frozenset[str], frozenset[str]]] = set()
     candidates: list[UnderHoistedCapabilityCandidate] = []
     for base_symbol, base_ancestors, leaves, cap_entries in planned:
@@ -344,20 +301,10 @@ def _under_hoisted_capability_candidates_for_index(
             hand_wired: list[tuple[str, str, int]] = []
             hand_wired_symbols: list[str] = []
             for leaf in leaves:
-                if leaf in inheriting_set:
-                    continue
-                if cap_symbol not in referenced_by_owner.get(leaf, ()):
-                    continue
-                if cap_external_bases - external_bases_of(leaf):
-                    continue
-                if _competes_on_shared_other_family(
-                    index, cap_symbol, leaf, base_ancestors,
-                ):
+                if leaf in inheriting_set or cap_symbol not in referenced_by_owner.get(leaf, ()) or cap_external_bases - external_bases_of(leaf) or _competes_on_shared_other_family(index, cap_symbol, leaf, base_ancestors):
                     continue
                 leaf_class = classes[leaf]
-                hand_wired.append(
-                    (leaf_class.simple_name, leaf_class.file_path, leaf_class.line)
-                )
+                hand_wired.append((leaf_class.simple_name, leaf_class.file_path, leaf_class.line))
                 hand_wired_symbols.append(leaf)
             if not hand_wired:
                 continue
@@ -365,20 +312,7 @@ def _under_hoisted_capability_candidates_for_index(
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
-            candidates.append(
-                UnderHoistedCapabilityCandidate(
-                    base_symbol=base_symbol,
-                    base_name=base_class.simple_name,
-                    capability_symbol=cap_symbol,
-                    capability_name=cap_class.simple_name,
-                    capability_file_path=cap_class.file_path,
-                    capability_line=cap_class.line,
-                    inheriting_names=sorted_tuple(
-                        classes[leaf].simple_name for leaf in cap_inheriting_leaves
-                    ),
-                    hand_wired_leaves=tuple(sorted(hand_wired)),
-                )
-            )
+            candidates.append(UnderHoistedCapabilityCandidate(base_symbol=base_symbol, base_name=base_class.simple_name, capability_symbol=cap_symbol, capability_name=cap_class.simple_name, capability_file_path=cap_class.file_path, capability_line=cap_class.line, inheriting_names=sorted_tuple((classes[leaf].simple_name for leaf in cap_inheriting_leaves)), hand_wired_leaves=tuple(sorted(hand_wired))))
     return tuple(candidates)
 
 

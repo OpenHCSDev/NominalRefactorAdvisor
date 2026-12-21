@@ -80,31 +80,9 @@ class PartialSiblingCapabilityCandidate:
 
     def summary(self) -> str:
         total = len(self.with_mixin_leaves) + len(self.omitted_leaves)
-        omitted_names = ", ".join(
-            f"`{leaf.simple_name}`" for leaf in self.omitted_leaves[:4]
-        )
-        extra = (
-            f" (+{len(self.omitted_leaves) - 4} more)"
-            if len(self.omitted_leaves) > 4
-            else ""
-        )
-        autoreg_note = (
-            f" (note: `{self.base.simple_name}` uses `AutoRegisterMeta`; if it sets a "
-            "concrete registry key, shadow that key with `None` on an abstract intermediate)"
-            if self.base.declares_autoregister_meta
-            else ""
-        )
-        return (
-            f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{total} concrete leaves "
-            f"directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} "
-            f"leaf MI headers (`A_mixin ⊊ A_base`, edit locations > 1), while "
-            f"{len(self.omitted_leaves)} sibling(s) omit it ({omitted_names}{extra}); "
-            f"if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto "
-            f"`{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make "
-            f"`{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the "
-            f"{len(self.attachment_sites)} leaves stop repeating both bases{autoreg_note} "
-            "(Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2)."
-        )
+        omitted_names = ', '.join((f'`{leaf.simple_name}`' for leaf in self.omitted_leaves[:4]))
+        extra = f' (+{len(self.omitted_leaves) - 4} more)' if len(self.omitted_leaves) > 4 else ''
+        return f"`{self.base.qualname}` has {len(self.with_mixin_leaves)}/{total} concrete leaves directly repeating `{self.mixin.qualname}` in {len(self.attachment_sites)} leaf MI headers (`A_mixin ⊊ A_base`, edit locations > 1), while {len(self.omitted_leaves)} sibling(s) omit it ({omitted_names}{extra}); if the omitted sibling(s) should have `{self.mixin.simple_name}`, hoist it onto `{self.base.simple_name}` via `nra codemod hoist-base`; otherwise make `{self.mixin.simple_name}` inherit `{self.base.simple_name}` so the {len(self.attachment_sites)} leaves stop repeating both bases{(f' (note: `{self.base.simple_name}` uses `AutoRegisterMeta`; if it sets a concrete registry key, shadow that key with `None` on an abstract intermediate)' if self.base.declares_autoregister_meta else '')} (Paper1 Prop 4.2, Thm 4.6, Thm 4.14, Cor 6.2)."
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
@@ -144,23 +122,6 @@ def _has_mutually_exclusive_sibling_partition(
     )
 
 
-def _is_partitioned_by_sub_family(
-    base_sym: str,
-    mixin_sym: str,
-    with_m: frozenset[str],
-    without_m: frozenset[str],
-    descendants: dict[str, set[str]],
-    mro_sets: dict[str, frozenset[str]],
-) -> bool:
-    """True when a strict descendant sub-family of `base_sym` isolates all `with_m` leaves from `without_m`."""
-
-    return any(
-        sub_base != mixin_sym
-        and mixin_sym not in mro_sets[sub_base]
-        and with_m <= descendants[sub_base]
-        and without_m.isdisjoint(descendants[sub_base])
-        for sub_base in descendants[base_sym]
-    )
 
 
 def _mro_has_methods(
@@ -255,15 +216,12 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
             method_bearing[sym] = val
         return val
     raw_hits: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
-    base_iter = sorted(relevant_bases) if relevant_bases is not None else sorted(descendants.keys())
-    for base_sym in base_iter:
+    for base_sym in sorted(relevant_bases) if relevant_bases is not None else sorted(descendants.keys()):
         desc = descendants[base_sym]
         if not _is_public_top_level_class(classes[base_sym]):
             continue
         base_leaves = desc & concrete_leaves
-        if len(base_leaves) < _MIN_BASE_LEAVES:
-            continue
-        if in_scope_syms is not None and (not (base_sym in in_scope_syms or not desc.isdisjoint(in_scope_syms) or any((b in in_scope_syms for leaf in base_leaves for b in classes[leaf].resolved_base_symbols)))):
+        if len(base_leaves) < _MIN_BASE_LEAVES or (in_scope_syms is not None and (not (base_sym in in_scope_syms or not desc.isdisjoint(in_scope_syms) or any((b in in_scope_syms for leaf in base_leaves for b in classes[leaf].resolved_base_symbols))))):
             continue
         base_mro = mro_sets[base_sym]
         attach_by_mixin: dict[str, set[str]] = defaultdict(set)
@@ -272,11 +230,7 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
             if len(direct_bases) < 2:
                 continue
             for mixin_sym in direct_bases:
-                if mixin_sym in base_mro or mixin_sym not in classes:
-                    continue
-                if not _is_public_top_level_class(classes[mixin_sym]):
-                    continue
-                if not _has_behavior(mixin_sym):
+                if mixin_sym in base_mro or mixin_sym not in classes or (not _is_public_top_level_class(classes[mixin_sym])) or (not _has_behavior(mixin_sym)):
                     continue
                 mixin_mro = mro_sets[mixin_sym]
                 if base_sym in mixin_mro:
@@ -284,21 +238,11 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
                 if any((other != mixin_sym and other in mro_sets and (base_sym in mro_sets[other]) and (mixin_sym not in mro_sets[other]) and (other not in mixin_mro) for other in direct_bases)):
                     attach_by_mixin[mixin_sym].add(sub_sym)
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
-            if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES:
-                continue
-            if sum((1 for site in attach_sites if base_sym in classes[site].resolved_base_symbols)) < _MIN_DIRECT_LEAF_MI_SITES:
-                continue
-            if (descendants[mixin_sym] & concrete_leaves) - base_leaves:
+            if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES or sum((1 for site in attach_sites if base_sym in classes[site].resolved_base_symbols)) < _MIN_DIRECT_LEAF_MI_SITES or (descendants[mixin_sym] & concrete_leaves) - base_leaves:
                 continue
             with_m = frozenset((leaf for leaf in base_leaves if mixin_sym in mro_sets[leaf]))
             without_m = frozenset(base_leaves - with_m)
-            if not without_m:
-                continue
-            if len(with_m) * _MIN_DOMINANCE_DENOMINATOR < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR:
-                continue
-            if _has_mutually_exclusive_sibling_partition(mixin_sym, without_m, mros, mro_sets, classes):
-                continue
-            if _is_partitioned_by_sub_family(base_sym, mixin_sym, with_m, without_m, descendants, mro_sets):
+            if not without_m or len(with_m) * _MIN_DOMINANCE_DENOMINATOR < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR or _has_mutually_exclusive_sibling_partition(mixin_sym, without_m, mros, mro_sets, classes) or any((sub_base != mixin_sym and mixin_sym not in mro_sets[sub_base] and (with_m <= descendants[sub_base]) and without_m.isdisjoint(descendants[sub_base]) for sub_base in descendants[base_sym])):
                 continue
             raw_hits.append((base_sym, mixin_sym, with_m, without_m, frozenset(attach_sites)))
     by_mixin: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
@@ -336,9 +280,8 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
         if ForgottenCapabilityCandidate.for_pair(class_index, base_sym, mixin_sym) is not None:
             continue
         reverse = pair_map.get((mixin_sym, base_sym))
-        if reverse:
-            if (len(hit[2]) + len(hit[3]), base_sym) < (len(reverse[2]) + len(reverse[3]), mixin_sym):
-                continue
+        if reverse and (len(hit[2]) + len(hit[3]), base_sym) < (len(reverse[2]) + len(reverse[3]), mixin_sym):
+            continue
         candidates.append(PartialSiblingCapabilityCandidate(base=classes[base_sym], mixin=classes[mixin_sym], with_mixin_leaves=tuple((classes[s] for s in sorted(hit[2]))), omitted_leaves=tuple((classes[s] for s in sorted(hit[3]))), attachment_sites=tuple((classes[s] for s in sorted(hit[4])))))
     return tuple(candidates)
 
@@ -472,9 +415,7 @@ def _suitcase_module_collector(_root, parsed_module: ParsedModule):
                 visit_children(node, _visit)
                 _scope_stack.pop()
             case ast.Assign() as node:
-                if len(node.targets) != 1:
-                    return
-                if ExpressionReference.decoded(node.targets[0]).identifier != '_':
+                if len(node.targets) != 1 or ExpressionReference.decoded(node.targets[0]).identifier != '_':
                     return
                 _probe_elements, _probe_matched = _collection_elements_probe_fn(node.value)
                 if not _probe_matched or len(_probe_elements) < _MIN_SUITCASE_CLASSES:
@@ -482,8 +423,7 @@ def _suitcase_module_collector(_root, parsed_module: ParsedModule):
                 chains: list[tuple[str, ...]] = []
                 names: list[str] = []
                 for element in _probe_elements:
-                    ref = ExpressionReference.decoded(element)
-                    chain = ref.attribute_chain
+                    chain = ExpressionReference.decoded(element).attribute_chain
                     if not chain:
                         return
                     chains.append(chain)
@@ -515,13 +455,9 @@ def _shared_family_root(symbols: tuple[str, ...], class_index: CompactClassFamil
     """Return a shared ancestor name when >= 2 resolved classes belong to one family, else ''."""
     ancestor_counts: dict[str, int] = defaultdict(int)
     for sym in symbols:
-        seen_for_sym: set[str] = set()
-        for anc in class_index.ancestor_symbols(sym):
-            if anc != sym and anc in class_index.classes_by_symbol:
-                seen_for_sym.add(anc)
-        decl = class_index.classes_by_symbol[sym]
+        seen_for_sym: set[str] = {anc for anc in class_index.ancestor_symbols(sym) if anc != sym and anc in class_index.classes_by_symbol}
         family_base_name = DeclaredFamily.__name__
-        for raw_base in decl.declared_base_names:
+        for raw_base in class_index.classes_by_symbol[sym].declared_base_names:
             if raw_base.rsplit('.', 1)[-1] == family_base_name:
                 seen_for_sym.add(family_base_name)
         for anc in seen_for_sym:
@@ -567,8 +503,7 @@ class SubclassImportSuitcaseDetector(
     )
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: CompactClassFamilyIndex, config: DetectorConfig) -> list[RefactorFinding]:
-        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
-        resolver = CompactClassReferenceResolver.from_index(class_projections, context)
+        resolver = CompactClassReferenceResolver.from_index(CompactModuleClassProjectionFamily.modules_in(projections_by_family), context)
         suitcase_modules = SubclassImportSuitcaseSiteFamily.modules_in(projections_by_family)
         findings: list[RefactorFinding] = []
         for mod in suitcase_modules:

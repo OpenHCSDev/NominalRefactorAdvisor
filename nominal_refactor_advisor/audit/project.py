@@ -239,8 +239,7 @@ class Project[Guard](MechanismOwners, Repository, ABC):
         return digest.digest()
 
     def cached(self, *parts: str) -> Path:
-        key = hashlib.sha256(b"\0".join((self.code, *(part.encode() for part in parts))))
-        identity = key.hexdigest()
+        identity = hashlib.sha256(b'\x00'.join((self.code, *(part.encode() for part in parts)))).hexdigest()
         return self.cache_directory() / identity[:2] / identity
 
     def stored(self, *parts: str) -> tuple[object, ...]:

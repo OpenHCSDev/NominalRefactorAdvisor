@@ -245,9 +245,7 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
 
         return (site.file_path, site.symbol, site.group)
 
-    def findings_from_sites(
-        self, sites: Iterable[SiteT], context: ContextT
-    ) -> list[RefactorFinding]:
+    def findings_from_sites(self, sites: Iterable[SiteT], context: ContextT) -> list[RefactorFinding]:
         groups: dict[tuple[str, str, str], list[SiteT]] = defaultdict(list)
         for site in sites:
             if self.restates(site, context):
@@ -257,23 +255,7 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
             ordered = sorted(group, key=lambda site: (site.file_path, site.lineno, site.detail))
             if not self.admits(ordered, context):
                 continue
-            summary = (
-                f"{self.describe(ordered, context)} {self.restated.fact} "
-                f"Owner: {self.owner(ordered, context)} "
-                f"Factoring: {self.restated.factoring} {self.restated.recipe_status}"
-            )
-            findings.append(
-                self.build_finding(
-                    summary,
-                    self.evidence(ordered, context),
-                    **{
-                        "compression_certificate": self.compression_certificate(
-                            ordered, context
-                        ),
-                        **self.finding_context(ordered, context),
-                    },
-                )
-            )
+            findings.append(self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), **{'compression_certificate': self.compression_certificate(ordered, context), **self.finding_context(ordered, context)}))
         return findings
 
 
@@ -493,33 +475,12 @@ class CoincidentSpellingDetector(
             f"{_listed(f'line {site.lineno}' for site in sites)}."
         )
 
-    def _recipe_for_evidence_site(
-        self,
-        finding: RefactorFinding,
-        site: SourceLocation,
-        snapshot: CodemodSourceSnapshot,
-    ) -> RefactorRecipe:
-        source_path = SourceRewriteTarget(file_path=site.file_path).required_file_path(
-            snapshot.source_index
-        )
-        spellings = ModuleSpellings(snapshot.parsed_module_for_source_path(source_path))
-        compared = frozenset(comparison.symbol for comparison in spellings.in_consumer(site.symbol))
+    def _recipe_for_evidence_site(self, finding: RefactorFinding, site: SourceLocation, snapshot: CodemodSourceSnapshot) -> RefactorRecipe:
+        spellings = ModuleSpellings(snapshot.parsed_module_for_source_path(SourceRewriteTarget(file_path=site.file_path).required_file_path(snapshot.source_index)))
+        compared = frozenset((comparison.symbol for comparison in spellings.in_consumer(site.symbol)))
         family = self.owning_family(snapshot, compared)
-        operation = RealignCoincidentSpellingOperation(
-            target=SourceRewriteTarget(file_path=site.file_path),
-            family=class_target(snapshot, family.family_symbol),
-            coincident=tuple(
-                class_target(snapshot, symbol)
-                for symbol in sorted(compared - family.members)
-            ),
-        )
-        return RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-            reason=(
-                f"Name `{family.family_symbol}` members in `{site.symbol}`'s declared-name "
-                "comparisons, where the spelling coincides with another family's."
-            ),
-        ).with_proved_operation(operation, snapshot)
+        operation = RealignCoincidentSpellingOperation(target=SourceRewriteTarget(file_path=site.file_path), family=class_target(snapshot, family.family_symbol), coincident=tuple((class_target(snapshot, symbol) for symbol in sorted(compared - family.members))))
+        return RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f"Name `{family.family_symbol}` members in `{site.symbol}`'s declared-name comparisons, where the spelling coincides with another family's.").with_proved_operation(operation, snapshot)
 
     @staticmethod
     def owning_family(snapshot: CodemodSourceSnapshot, compared: frozenset[str]) -> SpellingOwner:
@@ -964,8 +925,7 @@ class ExactKeySetDetector(
             return self.rejected_evaluation(f'source for {site_loc.file_path} is unavailable', (NeededInput.PROOF,))
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_loc.file_path, site_loc.line, site_loc.line)
         enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
-        scope_nodes: Iterable[ast.AST] = walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node)
-        extracted = _extract_set_literal_node(scope_nodes, site_loc.line)
+        extracted = _extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_loc.line)
         if extracted is None:
             return self.rejected_evaluation(f'no unique literal set of 2+ string keys found at {site_loc.file_path}:{site_loc.line}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
         _lit_node, _container_kind, key_set = extracted
@@ -1088,133 +1048,55 @@ def _probe_owner_rel_path(path: str, common_root: str) -> str:
         return path
 
 
-def _probe_owner_span_cache_key(
-    file_paths: frozenset[str],
-    spans: tuple[ReceiverSpan, ...],
-    source_bytes_by_path: Mapping[str, bytes] | None = None,
-) -> str | None:
+def _probe_owner_span_cache_key(file_paths: frozenset[str], spans: tuple[ReceiverSpan, ...], source_bytes_by_path: Mapping[str, bytes] | None=None) -> str | None:
     """Exact content-addressed key over relative span coordinates + every closure file's bytes."""
     common_root = _probe_owner_common_root(file_paths, spans)
     if common_root is None:
         return None
     hasher = hashlib.blake2s(digest_size=16)
-    mypy_version = getattr(
-        importlib.import_module("mypy.version"), "__version__", "unknown"
-    )
-    hasher.update(
-        f"probe-owner-spans-v2|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}|".encode(
-            "utf-8"
-        )
-    )
-    rel_spans = sorted(
-        (
-            _probe_owner_rel_path(span.file_path, common_root),
-            span.line,
-            span.column,
-            span.end_line,
-            span.end_column,
-        )
-        for span in spans
-    )
-    for rel_path, line, column, end_line, end_column in rel_spans:
-        hasher.update(
-            f"S:{rel_path}:{line}:{column}:{end_line}:{end_column}\n".encode("utf-8")
-        )
-    rel_files = sorted(
-        (_probe_owner_rel_path(file_path, common_root), file_path)
-        for file_path in file_paths
-    )
-    for rel_path, file_path in rel_files:
-        raw = (
-            source_bytes_by_path.get(file_path)
-            if source_bytes_by_path is not None
-            else None
-        )
+    mypy_version = getattr(importlib.import_module('mypy.version'), '__version__', 'unknown')
+    hasher.update(f'probe-owner-spans-v2|{sys.version_info[0]}.{sys.version_info[1]}|{mypy_version}|'.encode('utf-8'))
+    for rel_path, line, column, end_line, end_column in sorted(((_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column) for span in spans)):
+        hasher.update(f'S:{rel_path}:{line}:{column}:{end_line}:{end_column}\n'.encode('utf-8'))
+    for rel_path, file_path in sorted(((_probe_owner_rel_path(file_path, common_root), file_path) for file_path in file_paths)):
+        raw = source_bytes_by_path.get(file_path) if source_bytes_by_path is not None else None
         if raw is None:
             try:
                 raw = Path(file_path).read_bytes()
             except OSError:
                 return None
         file_digest = hashlib.blake2s(raw, digest_size=16).hexdigest()
-        hasher.update(f"F:{rel_path}:{file_digest}\n".encode("utf-8"))
+        hasher.update(f'F:{rel_path}:{file_digest}\n'.encode('utf-8'))
     return hasher.hexdigest()
 
 
-def _probe_owner_context_cached(
-    query: ProbeOwnerQuery,
-    sources: TypeCheckerSources,
-    source_bytes_by_path: Mapping[str, bytes] | None = None,
-) -> ProbeOwnerContext:
+def _probe_owner_context_cached(query: ProbeOwnerQuery, sources: TypeCheckerSources, source_bytes_by_path: Mapping[str, bytes] | None=None) -> ProbeOwnerContext:
     if not query.spans:
         return ProbeOwnerContext(query.classes, {}, query.typing)
     common_root = _probe_owner_common_root(query.file_paths, query.spans)
-    cache_key = (
-        _probe_owner_span_cache_key(
-            query.file_paths,
-            query.spans,
-            source_bytes_by_path,
-        )
-        if common_root is not None
-        else None
-    )
+    cache_key = _probe_owner_span_cache_key(query.file_paths, query.spans, source_bytes_by_path) if common_root is not None else None
     cache_path: Path | None = None
     if common_root is not None and cache_key is not None:
-        cache_dir = advisor_cache_layout.type_baseline_cache_dir() / "probe-owner-spans-v2"
-        cache_path = cache_dir / f"{cache_key}.pkl"
+        cache_path = advisor_cache_layout.type_baseline_cache_dir() / 'probe-owner-spans-v2' / f'{cache_key}.pkl'
         if cache_path.is_file():
             try:
                 loaded = pickle.loads(cache_path.read_bytes())
                 if isinstance(loaded, dict):
-                    cached_answers = cast(
-                        dict[ReceiverSpan, InferredReceiverType], loaded
-                    )
-                    rel_to_span = {
-                        ReceiverSpan(
-                            _probe_owner_rel_path(span.file_path, common_root),
-                            span.line,
-                            span.column,
-                            span.end_line,
-                            span.end_column,
-                        ): span
-                        for span in query.spans
-                    }
-                    return ProbeOwnerContext(
-                        query.classes,
-                        {
-                            orig_span: answer.owner(query.classes)
-                            for rel_span, answer in cached_answers.items()
-                            if (orig_span := rel_to_span.get(rel_span)) is not None
-                        },
-                        query.typing,
-                    )
+                    cached_answers = cast(dict[ReceiverSpan, InferredReceiverType], loaded)
+                    rel_to_span = {ReceiverSpan(_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column): span for span in query.spans}
+                    return ProbeOwnerContext(query.classes, {orig_span: answer.owner(query.classes) for rel_span, answer in cached_answers.items() if (orig_span := rel_to_span.get(rel_span)) is not None}, query.typing)
             except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
                 pass
     answers = dict(TypeCheckerSession.answers(sources, query.spans))
     if common_root is not None and cache_path is not None:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            staged = cache_path.with_suffix(f".{os.getpid()}.tmp")
-            normalized_answers = {
-                ReceiverSpan(
-                    _probe_owner_rel_path(span.file_path, common_root),
-                    span.line,
-                    span.column,
-                    span.end_line,
-                    span.end_column,
-                ): answer
-                for span, answer in answers.items()
-            }
-            staged.write_bytes(
-                pickle.dumps(normalized_answers, protocol=pickle.HIGHEST_PROTOCOL)
-            )
+            staged = cache_path.with_suffix(f'.{os.getpid()}.tmp')
+            staged.write_bytes(pickle.dumps({ReceiverSpan(_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column): answer for span, answer in answers.items()}, protocol=pickle.HIGHEST_PROTOCOL))
             staged.replace(cache_path)
         except (OSError, pickle.PickleError):
             pass
-    return ProbeOwnerContext(
-        query.classes,
-        {span: answer.owner(query.classes) for span, answer in answers.items()},
-        query.typing,
-    )
+    return ProbeOwnerContext(query.classes, {span: answer.owner(query.classes) for span, answer in answers.items()}, query.typing)
 
 
 def _probe_owner_context_from_modules(
@@ -1297,22 +1179,20 @@ class ForeignAbsenceProbeDetector(
     @classmethod
     def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None:
         """Build the AST-free probe query once in the parent, warming stub caches
-            before fork without reading disk source files."""
+                before fork without reading disk source files."""
         families = cls.compact_projection_families()
         if not all((family in projections_by_family for family in families)):
             return
         key = CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)
         if key not in shared_contexts:
-            grouped: CompactProjectionGroups = {family: projections_by_family[family] for family in families}
-            shared_contexts[key] = ProbeOwnerQuery.of(grouped)
+            shared_contexts[key] = ProbeOwnerQuery.of({family: projections_by_family[family] for family in families})
 
     def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]:
         families = type(self).compact_projection_families()
         if not all((family in projections_by_family for family in families)):
             return self.detect(modules, config)
         grouped: CompactProjectionGroups = {family: projections_by_family[family] for family in families}
-        key = CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)
-        cached_query = shared_contexts.get(key)
+        cached_query = shared_contexts.get(CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of))
         return self._normalize_findings(self._findings_from_compact_projection_groups_context(grouped, _probe_owner_context_from_modules(cast(ProbeOwnerQuery, cached_query) if cached_query is not None else ProbeOwnerQuery.of(grouped), modules), config), config)
 
     def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
@@ -1565,18 +1445,8 @@ class ForwardingFacadeDetector(
     def describe(self, sites: Sequence[RestatingSite], context: CompactClassFamilyIndex) -> str:
         facade = sites[0]
         held_class = facade.detail[1]
-        resolved = (
-            f"of class `{held_class}`"
-            if held_class
-            else "of a class neither annotated nor constructed in the facade"
-        )
-        forwarded = [
-            f"{site.detail[0]} -> {site.detail[2]}" for site in self.forwards(sites)
-        ]
-        return (
-            f"`{facade.symbol}` holds `self.{facade.group}` ({resolved}) and forwards "
-            f"{len(forwarded)} member(s) to it: {_listed(forwarded)}."
-        )
+        forwarded = [f'{site.detail[0]} -> {site.detail[2]}' for site in self.forwards(sites)]
+        return f"`{facade.symbol}` holds `self.{facade.group}` ({(f'of class `{held_class}`' if held_class else 'of a class neither annotated nor constructed in the facade')}) and forwards {len(forwarded)} member(s) to it: {_listed(forwarded)}."
 
     def evidence(
         self, sites: Sequence[RestatingSite], context: CompactClassFamilyIndex
@@ -1647,8 +1517,7 @@ class DeadModuleDetector(
         target_sites = [site for m in target_modules for item in collect_family_items(m, DeadModuleSiteFamily) for site in item.sites]
         if not target_sites:
             return []
-        candidate_names = {site.group for site in target_sites}
-        remaining = set(candidate_names)
+        remaining = set({site.group for site in target_sites})
         leaf_by_name = {name: name.rsplit('.', 1)[-1] for name in remaining}
         for other in modules.modules:
             if not remaining:
@@ -1687,10 +1556,7 @@ class DeadModuleDetector(
                         for name in matching_names:
                             if name in reached:
                                 remaining.discard(name)
-        if not remaining:
-            return []
-        all_facts = tuple((facts for module in modules for facts in collect_family_items(module, ModuleReferenceFamily)))
-        return self.findings_from_sites(target_sites, UnreachedModules.from_facts(all_facts))
+        return [] if not remaining else self.findings_from_sites(target_sites, UnreachedModules.from_facts(tuple((facts for module in modules for facts in collect_family_items(module, ModuleReferenceFamily)))))
 
     def admits(self, sites: Sequence[RestatingSite], context: UnreachedModules) -> bool:
         return sites[0].group in context.module_names
@@ -1878,156 +1744,74 @@ PartialPolicyBypassGroup = declare_record('PartialPolicyBypassGroup', [('family_
 PartialPolicyBypassContext = declare_record('PartialPolicyBypassContext', [('groups', 'tuple[PartialPolicyBypassGroup, ...]')])
 
 
-def _partial_policy_bypass_context(
-    projections_by_family: CompactProjectionGroups,
-) -> PartialPolicyBypassContext:
+def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroups) -> PartialPolicyBypassContext:
     index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
     scanned = index.classes_by_symbol
 
     def _has_external_base(lineage: frozenset[str]) -> bool:
-        return any(
-            ".".join(ref.resolved_parts) not in scanned
-            and ".".join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES
-            for sym in lineage
-            if sym in scanned
-            for ref in scanned[sym].base_references
-        )
-
-    candidate_families: list[
-        tuple[str, CompactIndexedClass, frozenset[str], frozenset[str], list[str]]
-    ] = []
+        return any(('.'.join(ref.resolved_parts) not in scanned and '.'.join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES for sym in lineage if sym in scanned for ref in scanned[sym].base_references))
+    candidate_families: list[tuple[str, CompactIndexedClass, frozenset[str], frozenset[str], list[str]]] = []
     candidate_family_symbols: set[str] = set()
     for root_sym in sorted(scanned):
-        descendants = frozenset(
-            sym for sym in index.descendant_symbols(root_sym) if sym in scanned
-        )
+        descendants = frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))
         if not descendants:
             continue
         root_indexed = scanned[root_sym]
-        ancestors = frozenset(
-            sym for sym in index.ancestor_symbols(root_sym) if sym in scanned
-        )
+        ancestors = frozenset((sym for sym in index.ancestor_symbols(root_sym) if sym in scanned))
         family = frozenset((root_sym, *descendants))
         lineage = family | ancestors
         if not _has_external_base(lineage):
             continue
-
-        ancestor_methods = frozenset(
-            method_name
-            for anc in ancestors
-            for method_name in scanned[anc].method_names
-        )
-        # Polymorphic policy methods declared at `root_sym` and overridden by >= 1 descendant.
-        policy_methods = sorted(
-            method_name
-            for method_name in root_indexed.method_names
-            if not method_name.startswith("_")
-            and method_name not in ancestor_methods
-            and method_name not in _GENERIC_EXTERNAL_METHODS
-            and any(method_name in scanned[desc].method_names for desc in descendants)
-        )
+        ancestor_methods = frozenset((method_name for anc in ancestors for method_name in scanned[anc].method_names))
+        policy_methods = sorted((method_name for method_name in root_indexed.method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))
         if not policy_methods:
             continue
-        candidate_families.append(
-            (root_sym, root_indexed, family, lineage, policy_methods)
-        )
+        candidate_families.append((root_sym, root_indexed, family, lineage, policy_methods))
         candidate_family_symbols.update(family)
-
     if not candidate_families:
         return PartialPolicyBypassContext(())
-
     projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
     call_modules = ReceiverMethodCallSiteFamily.modules_in(projections_by_family)
-
-    # Collect class `self.<method>` delegation graphs across all scanned modules.
-    self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {}
-    for mod in call_modules:
-        for profile in mod.class_self_calls:
-            self_calls_by_class[profile.class_symbol] = {
-                m: frozenset(calls) for m, calls in profile.method_self_calls
-            }
-
-    # Precompute declared members and policy-honoring method sets before resolving
-    # any consumer site receiver types: a PartialPolicyBypassGroup requires >= 1
-    # adopter site calling both a raw external method and a policy-honoring method.
-    family_metadata: list[
-        tuple[
-            str,
-            CompactIndexedClass,
-            frozenset[str],
-            frozenset[str],
-            list[str],
-            frozenset[str],
-            dict[str, frozenset[str]],
-            frozenset[str],
-        ]
-    ] = []
+    self_calls_by_class: dict[str, dict[str, frozenset[str]]] = {profile.class_symbol: {m: frozenset(calls) for m, calls in profile.method_self_calls} for mod in call_modules for profile in mod.class_self_calls}
+    family_metadata: list[tuple[str, CompactIndexedClass, frozenset[str], frozenset[str], list[str], frozenset[str], dict[str, frozenset[str]], frozenset[str]]] = []
     families_by_symbol: dict[str, list[int]] = defaultdict(list)
     all_honoring_methods: set[str] = set()
     for root_sym, root_indexed, family, lineage, policy_methods in candidate_families:
-        declared_members = frozenset(
-            member
-            for sym in lineage
-            for member in scanned[sym].member_binding_names
-        )
+        declared_members = frozenset((member for sym in lineage for member in scanned[sym].member_binding_names))
         reverse_self_edges: dict[str, set[str]] = defaultdict(set)
         for sym in lineage:
             for caller_method, callees in self_calls_by_class.get(sym, {}).items():
                 for callee in callees:
                     reverse_self_edges[callee].add(caller_method)
-
         honoring_by_policy: dict[str, frozenset[str]] = {}
         family_honoring: set[str] = set()
         for policy in policy_methods:
             honoring: set[str] = {policy}
             worklist = [policy]
             while worklist:
-                current = worklist.pop()
-                for caller in reverse_self_edges.get(current, ()):
+                for caller in reverse_self_edges.get(worklist.pop(), ()):
                     if caller not in honoring:
                         honoring.add(caller)
                         worklist.append(caller)
             frozen_honoring = frozenset(honoring)
             honoring_by_policy[policy] = frozen_honoring
             family_honoring.update(frozen_honoring)
-
         fam_idx = len(family_metadata)
-        family_metadata.append(
-            (
-                root_sym,
-                root_indexed,
-                family,
-                lineage,
-                policy_methods,
-                declared_members,
-                honoring_by_policy,
-                frozenset(family_honoring),
-            )
-        )
+        family_metadata.append((root_sym, root_indexed, family, lineage, policy_methods, declared_members, honoring_by_policy, frozenset(family_honoring)))
         all_honoring_methods.update(family_honoring)
         for sym in family:
             families_by_symbol[sym].append(fam_idx)
-
     if not all_honoring_methods:
         return PartialPolicyBypassContext(())
-
     typing = DeclaredReceiverTyping.from_projections(projections, index)
-
-    # Phase 2 (adopter-first): only resolve receiver types on sites that call at
-    # least one policy-honoring method across any candidate family. This finds
-    # every possible adopter AND every function-level policy-honoring suppression
-    # (`fn_honored_methods`) while skipping 95-100% of unrelated consumer sites.
     resolved_honoring_sites: dict[tuple[int, int], frozenset[str]] = {}
     fn_honored_methods: dict[tuple[int, tuple[str, str]], set[str]] = defaultdict(set)
-    adopters_by_triple: dict[
-        tuple[int, str, str], dict[tuple[str, str], SourceLocation]
-    ] = defaultdict(dict)
+    adopters_by_triple: dict[tuple[int, str, str], dict[tuple[str, str], SourceLocation]] = defaultdict(dict)
     active_raw_methods_by_family: dict[int, set[str]] = defaultdict(set)
     active_policies_by_family_raw: dict[tuple[int, str], set[str]] = defaultdict(set)
-
     for mod_idx, mod in enumerate(call_modules):
         for site_idx, site in enumerate(mod.sites):
-            if not any(m in all_honoring_methods for m, _ in site.called_methods):
+            if not any((m in all_honoring_methods for m, _ in site.called_methods)):
                 continue
             inst_syms = site.owner.instance_class_symbols(typing)
             if not inst_syms:
@@ -2035,38 +1819,21 @@ def _partial_policy_bypass_context(
             sym_set = frozenset(inst_syms)
             if sym_set.isdisjoint(candidate_family_symbols):
                 continue
-            resolved_honoring_sites[(mod_idx, site_idx)] = sym_set
+            resolved_honoring_sites[mod_idx, site_idx] = sym_set
             method_map = dict(site.called_methods)
             fn_key = (site.file_path, site.symbol)
-
             matching_fam_indices: set[int] = set()
             for sym in sym_set:
                 matching_fam_indices.update(families_by_symbol.get(sym, ()))
             for fam_idx in matching_fam_indices:
-                (
-                    _root_sym,
-                    _root_indexed,
-                    family,
-                    lineage,
-                    policy_methods,
-                    declared_members,
-                    honoring_by_policy,
-                    fam_honoring_set,
-                ) = family_metadata[fam_idx]
-                if not (sym_set <= family):
-                    continue
-                if site.enclosing_class_symbol in lineage:
+                _root_sym, _root_indexed, family, lineage, policy_methods, declared_members, honoring_by_policy, fam_honoring_set = family_metadata[fam_idx]
+                if not sym_set <= family or site.enclosing_class_symbol in lineage:
                     continue
                 hit_honoring = fam_honoring_set.intersection(method_map)
                 if not hit_honoring:
                     continue
-                fn_honored_methods[(fam_idx, fn_key)].update(hit_honoring)
-                raw_methods = [
-                    method_name
-                    for method_name in method_map
-                    if method_name not in declared_members
-                    and method_name not in _GENERIC_EXTERNAL_METHODS
-                ]
+                fn_honored_methods[fam_idx, fn_key].update(hit_honoring)
+                raw_methods = [method_name for method_name in method_map if method_name not in declared_members and method_name not in _GENERIC_EXTERNAL_METHODS]
                 if not raw_methods:
                     continue
                 flow_pairs = frozenset(site.policy_flow_pairs)
@@ -2077,45 +1844,21 @@ def _partial_policy_bypass_context(
                     if not honoring_hits:
                         continue
                     for raw_method in raw_methods:
-                        if not any(
-                            (honored, raw_method) in flow_pairs
-                            for honored in honoring_hits
-                        ):
+                        if not any(((honored, raw_method) in flow_pairs for honored in honoring_hits)):
                             continue
-                        loc = SourceLocation(
-                            site.file_path, method_map[raw_method], site.symbol
-                        )
-                        adopters_by_triple[(fam_idx, raw_method, policy)].setdefault(
-                            fn_key, loc
-                        )
+                        loc = SourceLocation(site.file_path, method_map[raw_method], site.symbol)
+                        adopters_by_triple[fam_idx, raw_method, policy].setdefault(fn_key, loc)
                         active_raw_methods_by_family[fam_idx].add(raw_method)
-                        active_policies_by_family_raw[(fam_idx, raw_method)].add(
-                            policy
-                        )
-
+                        active_policies_by_family_raw[fam_idx, raw_method].add(policy)
     if not adopters_by_triple:
         return PartialPolicyBypassContext(())
-
-    # Phase 3 (bypassers): only resolve sites calling a raw method that already
-    # has >= 1 confirmed adopter in some candidate family.
-    all_active_raw_methods: frozenset[str] = frozenset(
-        raw_method
-        for methods in active_raw_methods_by_family.values()
-        for raw_method in methods
-    )
+    all_active_raw_methods: frozenset[str] = frozenset((raw_method for methods in active_raw_methods_by_family.values() for raw_method in methods))
     active_families = frozenset(active_raw_methods_by_family)
-    active_family_symbols = frozenset(
-        sym
-        for fam_idx in active_families
-        for sym in family_metadata[fam_idx][2]
-    )
-    bypassers_by_triple: dict[
-        tuple[int, str, str], dict[tuple[str, str], SourceLocation]
-    ] = defaultdict(dict)
-
+    active_family_symbols = frozenset((sym for fam_idx in active_families for sym in family_metadata[fam_idx][2]))
+    bypassers_by_triple: dict[tuple[int, str, str], dict[tuple[str, str], SourceLocation]] = defaultdict(dict)
     for mod_idx, mod in enumerate(call_modules):
         for site_idx, site in enumerate(mod.sites):
-            if not any(m in all_active_raw_methods for m, _ in site.called_methods):
+            if not any((m in all_active_raw_methods for m, _ in site.called_methods)):
                 continue
             sym_set_cached = resolved_honoring_sites.get((mod_idx, site_idx))
             if sym_set_cached is None:
@@ -2127,57 +1870,23 @@ def _partial_policy_bypass_context(
                 continue
             method_map = dict(site.called_methods)
             fn_key = (site.file_path, site.symbol)
-
-            matching_fam_indices = set()
-            for sym in sym_set_cached:
-                for fam_idx in families_by_symbol.get(sym, ()):
-                    if fam_idx in active_families:
-                        matching_fam_indices.add(fam_idx)
+            matching_fam_indices = {fam_idx for sym in sym_set_cached for fam_idx in families_by_symbol.get(sym, ()) if fam_idx in active_families}
             for fam_idx in matching_fam_indices:
-                (
-                    _root_sym,
-                    _root_indexed,
-                    family,
-                    lineage,
-                    _policy_methods,
-                    _declared_members,
-                    honoring_by_policy,
-                    _family_honoring,
-                ) = family_metadata[fam_idx]
-                if not (sym_set_cached <= family):
-                    continue
-                if site.enclosing_class_symbol in lineage:
+                _root_sym, _root_indexed, family, lineage, _policy_methods, _declared_members, honoring_by_policy, _family_honoring = family_metadata[fam_idx]
+                if not sym_set_cached <= family or site.enclosing_class_symbol in lineage:
                     continue
                 fam_active_raws = active_raw_methods_by_family[fam_idx]
-                fn_honored: set[str] | frozenset[str] = fn_honored_methods.get(
-                    (fam_idx, fn_key), frozenset()
-                )
+                fn_honored: set[str] | frozenset[str] = fn_honored_methods.get((fam_idx, fn_key), frozenset())
                 for raw_method in method_map:
                     if raw_method not in fam_active_raws:
                         continue
-                    loc = SourceLocation(
-                        site.file_path, method_map[raw_method], site.symbol
-                    )
-                    for policy in active_policies_by_family_raw[(fam_idx, raw_method)]:
+                    loc = SourceLocation(site.file_path, method_map[raw_method], site.symbol)
+                    for policy in active_policies_by_family_raw[fam_idx, raw_method]:
                         policy_honoring = honoring_by_policy[policy]
-                        if not policy_honoring.intersection(
-                            method_map
-                        ) and not policy_honoring.intersection(fn_honored):
-                            bypassers_by_triple[(fam_idx, raw_method, policy)].setdefault(
-                                fn_key, loc
-                            )
-
+                        if not policy_honoring.intersection(method_map) and (not policy_honoring.intersection(fn_honored)):
+                            bypassers_by_triple[fam_idx, raw_method, policy].setdefault(fn_key, loc)
     groups: list[PartialPolicyBypassGroup] = []
-    for fam_idx, (
-        root_sym,
-        root_indexed,
-        _family,
-        _lineage,
-        policy_methods,
-        _declared_members,
-        _honoring_by_policy,
-        _family_honoring,
-    ) in enumerate(family_metadata):
+    for fam_idx, (root_sym, root_indexed, _family, _lineage, policy_methods, _declared_members, _honoring_by_policy, _family_honoring) in enumerate(family_metadata):
         fam_active_raws_opt = active_raw_methods_by_family.get(fam_idx)
         if not fam_active_raws_opt:
             continue
@@ -2186,32 +1895,11 @@ def _partial_policy_bypass_context(
                 adopter_by_fn = adopters_by_triple.get((fam_idx, raw_method, policy))
                 if not adopter_by_fn:
                     continue
-                bypasser_by_fn = dict(
-                    bypassers_by_triple.get((fam_idx, raw_method, policy), {})
-                )
+                bypasser_by_fn = dict(bypassers_by_triple.get((fam_idx, raw_method, policy), {}))
                 for fn_key in adopter_by_fn:
                     bypasser_by_fn.pop(fn_key, None)
                 if len(adopter_by_fn) >= 1 and len(bypasser_by_fn) >= 2:
-                    groups.append(
-                        PartialPolicyBypassGroup(
-                            family_root=root_sym,
-                            family_qualname=root_indexed.qualname,
-                            raw_method=raw_method,
-                            policy_method=policy,
-                            policy_location=SourceLocation(
-                                root_indexed.file_path,
-                                root_indexed.line,
-                                f"{root_indexed.qualname}.{policy}",
-                            ),
-                            adopters=tuple(
-                                adopter_by_fn[k] for k in sorted(adopter_by_fn)
-                            ),
-                            bypassers=tuple(
-                                bypasser_by_fn[k] for k in sorted(bypasser_by_fn)
-                            ),
-                        )
-                    )
-
+                    groups.append(PartialPolicyBypassGroup(family_root=root_sym, family_qualname=root_indexed.qualname, raw_method=raw_method, policy_method=policy, policy_location=SourceLocation(root_indexed.file_path, root_indexed.line, f'{root_indexed.qualname}.{policy}'), adopters=tuple((adopter_by_fn[k] for k in sorted(adopter_by_fn))), bypassers=tuple((bypasser_by_fn[k] for k in sorted(bypasser_by_fn)))))
     return PartialPolicyBypassContext(tuple(groups))
 
 
@@ -2255,105 +1943,39 @@ class PartialPolicyBypassDetector(
     compact_shared_group_context_builder = staticmethod(_partial_policy_bypass_context)
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         index = scope_context.class_index
         scanned = index.classes_by_symbol
         target_paths = scope_context.target_file_paths
 
         def _has_external_base(lineage: frozenset[str]) -> bool:
-            return any(
-                ".".join(ref.resolved_parts) not in scanned
-                and ".".join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES
-                for sym in lineage
-                if sym in scanned
-                for ref in scanned[sym].base_references
-            )
-
+            return any(('.'.join(ref.resolved_parts) not in scanned and '.'.join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES for sym in lineage if sym in scanned for ref in scanned[sym].base_references))
         candidate_families: list[tuple[str, frozenset[str], frozenset[str], list[str]]] = []
         for root_sym in sorted(scanned):
-            descendants = frozenset(
-                sym for sym in index.descendant_symbols(root_sym) if sym in scanned
-            )
+            descendants = frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))
             if not descendants:
                 continue
-            ancestors = frozenset(
-                sym for sym in index.ancestor_symbols(root_sym) if sym in scanned
-            )
+            ancestors = frozenset((sym for sym in index.ancestor_symbols(root_sym) if sym in scanned))
             family = frozenset((root_sym, *descendants))
             lineage = family | ancestors
             if not _has_external_base(lineage):
                 continue
-            ancestor_methods = frozenset(
-                method_name
-                for anc in ancestors
-                for method_name in scanned[anc].method_names
-            )
-            policy_methods = sorted(
-                method_name
-                for method_name in scanned[root_sym].method_names
-                if not method_name.startswith("_")
-                and method_name not in ancestor_methods
-                and method_name not in _GENERIC_EXTERNAL_METHODS
-                and any(method_name in scanned[desc].method_names for desc in descendants)
-            )
+            ancestor_methods = frozenset((method_name for anc in ancestors for method_name in scanned[anc].method_names))
+            policy_methods = sorted((method_name for method_name in scanned[root_sym].method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))
             if policy_methods:
                 candidate_families.append((root_sym, family, lineage, policy_methods))
         if not candidate_families:
             return {}
-
-        target_call_modules = tuple(
-            item
-            for item in scope_context.target_items_by_family.get(
-                ReceiverMethodCallSiteFamily, ()
-            )
-            if isinstance(item, ReceiverMethodCallModule)
-        )
-        root_in_target = {
-            root_sym
-            for root_sym, _fam, _lin, _pms in candidate_families
-            if scanned[root_sym].file_path in target_paths
-        }
-        candidate_target_sites = tuple(
-            (site, non_generic)
-            for mod in target_call_modules
-            for site in mod.sites
-            if (
-                non_generic := frozenset(
-                    name
-                    for name, _line in site.called_methods
-                    if name not in _GENERIC_EXTERNAL_METHODS
-                )
-            )
-        )
-        if not root_in_target and not candidate_target_sites:
+        target_call_modules = tuple((item for item in scope_context.target_items_by_family.get(ReceiverMethodCallSiteFamily, ()) if isinstance(item, ReceiverMethodCallModule)))
+        root_in_target = {root_sym for root_sym, _fam, _lin, _pms in candidate_families if scanned[root_sym].file_path in target_paths}
+        candidate_target_sites = tuple(((site, non_generic) for mod in target_call_modules for site in mod.sites if (non_generic := frozenset((name for name, _line in site.called_methods if name not in _GENERIC_EXTERNAL_METHODS)))))
+        if not root_in_target and (not candidate_target_sites):
             return {}
         if root_in_target:
             return None
-
-        typing = DeclaredReceiverTyping.from_projections(
-            scope_context.class_projections, index
-        )
-        container_stub_roots = frozenset(
-            ("builtins", "typing", "typing_extensions", "collections")
-        )
-        candidate_ext_roots = frozenset(
-            ref.resolved_parts[0]
-            for _r, _f, lin, _pms in candidate_families
-            for sym in lin
-            if sym in scanned
-            for ref in scanned[sym].base_references
-            if ref.resolved_parts
-        )
-        target_typing = typing.scanned_instance_typing(
-            allowed_stub_roots=container_stub_roots | candidate_ext_roots
-        )
+        target_typing = DeclaredReceiverTyping.from_projections(scope_context.class_projections, index).scanned_instance_typing(allowed_stub_roots=frozenset(('builtins', 'typing', 'typing_extensions', 'collections')) | frozenset((ref.resolved_parts[0] for _r, _f, lin, _pms in candidate_families for sym in lin if sym in scanned for ref in scanned[sym].base_references if ref.resolved_parts)))
         owner_syms_cache: dict[object, frozenset[str]] = {}
-        target_site_records: list[
-            tuple[ReceiverMethodCallSite, frozenset[str], frozenset[str]]
-        ] = []
+        target_site_records: list[tuple[ReceiverMethodCallSite, frozenset[str], frozenset[str]]] = []
         for site, non_generic in candidate_target_sites:
             cached_syms = owner_syms_cache.get(site.owner)
             if cached_syms is None:
@@ -2362,24 +1984,12 @@ class PartialPolicyBypassDetector(
                 owner_syms_cache[site.owner] = cached_syms
             if cached_syms:
                 target_site_records.append((site, cached_syms, non_generic))
-
         req_mods = set(scope_context.target_module_names)
         watch_methods: set[str] = set()
         has_active = False
         for root_sym, family, lineage, _policy_methods in candidate_families:
-            declared_members = frozenset(
-                member
-                for sym in lineage
-                for member in scanned[sym].member_binding_names
-            )
-            target_raw_methods = frozenset(
-                method_name
-                for site, sym_set, called_names in target_site_records
-                if sym_set <= family and site.enclosing_class_symbol not in lineage
-                for method_name in called_names
-                if method_name not in declared_members
-                and method_name not in _GENERIC_EXTERNAL_METHODS
-            )
+            declared_members = frozenset((member for sym in lineage for member in scanned[sym].member_binding_names))
+            target_raw_methods = frozenset((method_name for site, sym_set, called_names in target_site_records if sym_set <= family and site.enclosing_class_symbol not in lineage for method_name in called_names if method_name not in declared_members and method_name not in _GENERIC_EXTERNAL_METHODS))
             if not target_raw_methods:
                 continue
             has_active = True
@@ -2390,20 +2000,13 @@ class PartialPolicyBypassDetector(
                     req_mods.add(indexed.module_name)
         if not has_active:
             return {}
-        watch_pattern = re.compile(
-            r"\.\s*(?:" + "|".join(re.escape(name) for name in sorted(watch_methods)) + r")\b"
-        )
+        watch_pattern = re.compile('\\.\\s*(?:' + '|'.join((re.escape(name) for name in sorted(watch_methods))) + ')\\b')
         ident_methods = [name for name in watch_methods if name.isidentifier()]
-        cand_mods = (
-            scope_context.modules_mentioning_identifiers(ident_methods)
-            if len(ident_methods) == len(watch_methods)
-            else scope_context.sources_by_mod.keys()
-        )
-        for mod_name in cand_mods:
+        for mod_name in scope_context.modules_mentioning_identifiers(ident_methods) if len(ident_methods) == len(watch_methods) else scope_context.sources_by_mod.keys():
             if mod_name in req_mods:
                 continue
             source = scope_context.sources_by_mod[mod_name]
-            if "(" in source and watch_pattern.search(source) is not None:
+            if '(' in source and watch_pattern.search(source) is not None:
                 req_mods.add(mod_name)
         return {ReceiverMethodCallSiteFamily: frozenset(req_mods)}
 
@@ -2415,8 +2018,7 @@ class PartialPolicyBypassDetector(
         for group in context.groups:
             adopter_list = _listed((f'`{loc.symbol}` ({loc.file_path}:{loc.line})' for loc in group.adopters))
             bypasser_list = _listed((f'`{loc.symbol}` ({loc.file_path}:{loc.line})' for loc in group.bypassers))
-            summary = f'{len(group.bypassers)} consumer(s) call `.{group.raw_method}()` on `{group.family_qualname}` without consulting polymorphic policy `.{group.policy_method}()` ({bypasser_list}), while peer consumer(s) {adopter_list} pair `.{group.raw_method}()` with `.{group.policy_method}()`. {self.restated.fact} Owner: `{group.family_qualname}` ({group.policy_location.file_path}:{group.policy_location.line}). Factoring: {self.restated.factoring} {self.restated.recipe_status}'
-            findings.append(self.build_finding(summary, (*group.bypassers, group.policy_location), authority_evidence=group.policy_location))
+            findings.append(self.build_finding(f'{len(group.bypassers)} consumer(s) call `.{group.raw_method}()` on `{group.family_qualname}` without consulting polymorphic policy `.{group.policy_method}()` ({bypasser_list}), while peer consumer(s) {adopter_list} pair `.{group.raw_method}()` with `.{group.policy_method}()`. {self.restated.fact} Owner: `{group.family_qualname}` ({group.policy_location.file_path}:{group.policy_location.line}). Factoring: {self.restated.factoring} {self.restated.recipe_status}', (*group.bypassers, group.policy_location), authority_evidence=group.policy_location))
         return findings
 
 

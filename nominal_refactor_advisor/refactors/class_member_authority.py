@@ -344,18 +344,11 @@ class ParallelMirroredLeafFamilyTargets:
     role_classes: tuple[ClassMemberPromotionTargets, ...]
 
     @classmethod
-    def required_for_root_target(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        root_target: AstTargetDigest,
-    ) -> ParallelMirroredLeafFamilyTargets:
+    def required_for_root_target(cls, snapshot: CodemodSourceSnapshot, root_target: AstTargetDigest) -> ParallelMirroredLeafFamilyTargets:
         if not root_target.node_kind.is_class:
-            raise ValueError("parallel leaf-family authority target must be a class")
+            raise ValueError('parallel leaf-family authority target must be a class')
         root_symbol = snapshot.source_index.symbol_for_target(root_target)
-        component = snapshot.parallel_mirrored_leaf_family_component_builder.required_proven_component(
-            root_symbol
-        )
-        targets = cls.resolve(snapshot, component)
+        targets = cls.resolve(snapshot, snapshot.parallel_mirrored_leaf_family_component_builder.required_proven_component(root_symbol))
         failure = targets.validation_failure()
         if failure is not None:
             raise ValueError(failure)
@@ -871,8 +864,7 @@ class ModuleDeclarationRelocation:
     def require_safe(self, snapshot: CodemodSourceSnapshot) -> None:
         if not self.requires_relocation:
             return
-        source_lines = self.source.splitlines()
-        preceding_separator = source_lines[self.span.start_line - 3:self.span.start_line - 1]
+        preceding_separator = self.source.splitlines()[self.span.start_line - 3:self.span.start_line - 1]
         if len(preceding_separator) != 2 or any((line.strip() for line in preceding_separator)):
             raise ValueError(f'Relocating {self.name!r} requires a complete top-level separator')
         module = snapshot.module_nodes_by_file_path[self.file_path]
@@ -955,32 +947,16 @@ class PromoteExactLeafMethodsToAncestorOperation(
 ):
     """Re-prove and promote one authority-wide exact leaf-method component."""
 
-    def _source_rewrite(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> _ExactLeafMethodAncestorPromotionSourceRewrite:
-        _target_identifier, authority_target, _authority_node = (
-            self.target_node_from_context(snapshot)
-        )
+    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> _ExactLeafMethodAncestorPromotionSourceRewrite:
+        _target_identifier, authority_target, _authority_node = self.target_node_from_context(snapshot)
         if not authority_target.node_kind.is_class:
-            raise ValueError("exact method authority target must be a class")
+            raise ValueError('exact method authority target must be a class')
         authority_symbol = snapshot.source_index.symbol_for_target(authority_target)
-        component = (
-            snapshot.exact_leaf_method_component_builder.required_proven_component(
-                authority_symbol
-            )
-        )
-        targets = ExactLeafMethodAncestorPromotionTargets.resolve(
-            snapshot,
-            component,
-        )
+        targets = ExactLeafMethodAncestorPromotionTargets.resolve(snapshot, snapshot.exact_leaf_method_component_builder.required_proven_component(authority_symbol))
         failure = targets.validation_failure()
         if failure is not None:
             raise ValueError(failure)
-        return _ExactLeafMethodAncestorPromotionSourceRewrite(
-            targets=targets,
-            rationale=self.rationale,
-        )
+        return _ExactLeafMethodAncestorPromotionSourceRewrite(targets=targets, rationale=self.rationale)
 
 
 _ParallelMirroredLeafFamilySourceRewrite = declare_record('_ParallelMirroredLeafFamilySourceRewrite', [('targets', 'ParallelMirroredLeafFamilyTargets'), ('rationale', 'str')], _bases=(ClassMemberAuthoritySourceRewriteABC,), namespace={'source_edits': lambda self: tuple((edit for role, role_targets in zip(self.targets.component.roles, self.targets.role_classes, strict=True) for edit in LayoutNeutralClassMemberPromotionReplacementPlan(base_name=role.authority_name, member_names=self.targets.component.contract_method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(role_targets)))})
@@ -1377,16 +1353,11 @@ def _statement_free_names(statement: ast.stmt) -> frozenset[str]:
     return frozenset(_collector_loaded - _collector_bound)
 
 
-def _require_remaining_source_declarations_independent(
-    source_class: ResolvedClassTarget,
-    promoted_names: frozenset[str],
-) -> None:
+def _require_remaining_source_declarations_independent(source_class: ResolvedClassTarget, promoted_names: frozenset[str]) -> None:
     """Reject promoting a class declaration still referenced in the remaining source class body."""
     for statement in source_class.node.body:
         projection = ClassMemberPromotionStatement.for_statement(statement)
-        if projection is None:
-            continue
-        if projection.promoted_name_set & promoted_names:
+        if projection is None or projection.promoted_name_set & promoted_names:
             continue
         projection.require_independent_of_promoted(source_class, promoted_names)
 
@@ -1480,12 +1451,7 @@ def _require_structural_mro_owner_safe(owner: IndexedClass) -> None:
         )
 
 
-def _structural_declaration_mro_type(
-    snapshot: CodemodSourceSnapshot,
-    hierarchy: SourceNativeClassMro,
-    classes: Mapping[str, IndexedClass],
-    source_class: IndexedClass,
-) -> DeclarationMroType:
+def _structural_declaration_mro_type(snapshot: CodemodSourceSnapshot, hierarchy: SourceNativeClassMro, classes: Mapping[str, IndexedClass], source_class: IndexedClass) -> DeclarationMroType:
     """Compute Python C3 MRO for pure source hierarchies independent of unrelated module imports."""
     dependencies: dict[str, tuple[str, ...]] = {}
     projected: dict[str, type] = {}
@@ -1498,40 +1464,32 @@ def _structural_declaration_mro_type(
         if owner is None:
             native = hierarchy.native_declarations.get(symbol)
             if native is None:
-                raise ValueError(f"MRO base {symbol!r} remains unproved")
+                raise ValueError(f'MRO base {symbol!r} remains unproved')
             projected[symbol] = native.mro_type
             continue
         _require_structural_mro_owner_safe(owner)
-        parsed_module = snapshot.parsed_module_for_source_path(owner.file_path)
-        line_snapshot = parsed_module.fact(ClassLineBindingSnapshots).snapshots[
-            owner.node.lineno
-        ]
+        line_snapshot = snapshot.parsed_module_for_source_path(owner.file_path).fact(ClassLineBindingSnapshots).snapshots[owner.node.lineno]
         bases: list[str] = []
         for base in owner.node.bases:
-            reference = ClassSymbolResolutionAuthority.reference_node(base)
-            decoded = ExpressionReference.decoded(reference)
+            decoded = ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(base))
             chain = decoded.attribute_chain if decoded is not None else None
             if not chain:
-                raise ValueError("MRO base has no closed declaration binding")
-            bound = line_snapshot.reference_for(chain)
-            qualified_name = bound.qualified_name
+                raise ValueError('MRO base has no closed declaration binding')
+            qualified_name = line_snapshot.reference_for(chain).qualified_name
             if not qualified_name:
-                raise ValueError("MRO base has no closed declaration binding")
+                raise ValueError('MRO base has no closed declaration binding')
             bases.append(qualified_name)
         dependencies[symbol] = tuple(bases)
         pending.extend(bases)
     try:
         for symbol in TopologicalSorter(dependencies).static_order():
             if symbol not in projected:
-                projected[symbol] = DeclarationMroType.from_declaration(
-                    classes[symbol],
-                    tuple(projected[base] for base in dependencies[symbol]),
-                )
+                projected[symbol] = DeclarationMroType.from_declaration(classes[symbol], tuple((projected[base] for base in dependencies[symbol])))
     except (CycleError, TypeError) as error:
-        raise ValueError("Hierarchy has no consistent native C3 order") from error
+        raise ValueError('Hierarchy has no consistent native C3 order') from error
     result = projected[source_class.symbol]
     if not isinstance(result, DeclarationMroType):
-        raise ValueError("Target is not a source class")
+        raise ValueError('Target is not a source class')
     return result
 
 
@@ -1585,9 +1543,8 @@ class ClassMemberMoveSelection:
 
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         source = self.context.source
-        destination_source = self.context.destination_source or source
         destination = self.context.destination_class
-        body_authority = ClassBodySourceAuthority(destination.node, destination_source)
+        body_authority = ClassBodySourceAuthority(destination.node, self.context.destination_source or source)
         deletion = StatementDeletionSource(source=source, node=self.context.source_class.node, file_path=self.context.source_class.file_path)
         return (*((SourceInsertion(file_path=destination.file_path, insertion_line=self.destination_import_insertion_line, inserted_lines=self.required_import_lines, rationale=rationale or f'Import dependencies for promoted members into {destination.qualname!r}.'),) if self.required_import_lines and self.destination_import_insertion_line is not None else ()), *body_authority.geometry.physical_edits(file_path=destination.file_path, replacements=(body_authority.member_insertion_replacement(tuple((member.source_from(source, indentation=body_authority.indentation) for member in self.members))),), rationale=rationale or f'Promote class members into {destination.qualname!r}.'), *deletion.physical_edits(file_path=deletion.file_path, replacements=deletion.replacements_for_statements(tuple((member.statement for member in self.members))), rationale=rationale or f'Remove promoted members from {self.context.source_class.qualname!r}.'))
 

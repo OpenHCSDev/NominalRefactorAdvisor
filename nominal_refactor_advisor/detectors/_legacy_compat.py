@@ -60,14 +60,11 @@ def _root_package(module_name: str) -> str:
     return module_name.partition(".")[0]
 
 
-def _is_schema_key(text: str) -> bool:
-    """True for wire/dict/variant schema identifiers (excluding routes, flags, dunders, ENV)."""
-    return False if len(text) < _MIN_KEY_LENGTH or not _SCHEMA_KEY_RE.fullmatch(text) else False if text.startswith('__') and text.endswith('__') else not text.isupper()
 
 
 def _extract_str_key(node: ast.AST) -> str:
     text = _string_constant(node)
-    return '' if text is None or not _is_schema_key(text) else text
+    return '' if text is None or not (False if len(text) < _MIN_KEY_LENGTH or not _SCHEMA_KEY_RE.fullmatch(text) else False if text.startswith('__') and text.endswith('__') else not text.isupper()) else text
 
 
 def _bare_identifier(node: ast.AST) -> str:
@@ -128,9 +125,7 @@ class _DictGetCallProbe(_FallbackCallProbe):
 
     def visit_Call(self, node: ast.Call) -> None:
         ref = ExpressionReference.decoded(node.func)
-        if not ref.attribute_chain or ref.terminal_name != "get":
-            return
-        if len(node.args) < 1 or len(node.args) > 2:
+        if not ref.attribute_chain or ref.terminal_name != 'get' or len(node.args) < 1 or (len(node.args) > 2):
             return
         key = _extract_str_key(node.args[0])
         if not key:
@@ -139,7 +134,7 @@ class _DictGetCallProbe(_FallbackCallProbe):
         if not receiver_chain:
             return
         self.matched = True
-        self.receiver_text = ".".join(receiver_chain)
+        self.receiver_text = '.'.join(receiver_chain)
         self.key_name = key
         if len(node.args) == 2:
             self.default_expr = node.args[1]
@@ -594,40 +589,26 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def _scan_function_call_shims(self, node: ast.Call, ref: ExpressionReference) -> None:
         scope = self._func_stack[-1]
-        if ref.attribute_chain and ref.terminal_name in _DICT_READ_METHODS:
-            if node.args and len(ref.attribute_chain) == 2:
-                key = _extract_str_key(node.args[0])
-                if key:
-                    scope.record_dict_read(ref.attribute_chain[0], key, node.lineno)
-
-        # Chained dict.get("new", d.get("old"))
+        if ref.attribute_chain and ref.terminal_name in _DICT_READ_METHODS and node.args and (len(ref.attribute_chain) == 2):
+            key = _extract_str_key(node.args[0])
+            if key:
+                scope.record_dict_read(ref.attribute_chain[0], key, node.lineno)
         outer_get = _DictGetCallProbe.decode(node)
         if outer_get.matched and outer_get.default_expr:
             inner_get = _DictGetCallProbe.decode(outer_get.default_expr)
             if outer_get.chains_to(inner_get):
-                self._record_chained(node.lineno, "chained_dict_get", outer_get, inner_get)
-
-        # Chained getattr(x, "new", getattr(x, "old", ...))
+                self._record_chained(node.lineno, 'chained_dict_get', outer_get, inner_get)
         outer_ga = _GetattrCallProbe.decode(node)
         if outer_ga.matched and outer_ga.default_expr:
             inner_ga = _GetattrCallProbe.decode(outer_ga.default_expr)
             if outer_ga.chains_to(inner_ga):
-                self._record_chained(node.lineno, "chained_getattr", outer_ga, inner_ga)
-
-        # isinstance(x, NewType | OldType) / isinstance(x, (NewType, OldType))
-        if _bare_identifier(node.func) == "isinstance" and len(node.args) == 2:
+                self._record_chained(node.lineno, 'chained_getattr', outer_ga, inner_ga)
+        if _bare_identifier(node.func) == 'isinstance' and len(node.args) == 2:
             collector = _UnionTypeNamesCollector()
             collector.visit(node.args[1])
             unique_names = tuple(dict.fromkeys(collector.names))
             if collector.saw_union and len(unique_names) >= 2:
-                self.union_isinstance_checks.append(
-                    UnionIsInstanceRecord(
-                        location=SourceLocation(
-                            self._module.file_path, node.lineno, scope.symbol
-                        ),
-                        class_names=unique_names,
-                    )
-                )
+                self.union_isinstance_checks.append(UnionIsInstanceRecord(location=SourceLocation(self._module.file_path, node.lineno, scope.symbol), class_names=unique_names))
 
     def visit_Call(self, node: ast.Call) -> None:
         func_name = _bare_identifier(node.func)

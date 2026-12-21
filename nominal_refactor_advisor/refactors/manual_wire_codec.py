@@ -77,19 +77,10 @@ def _declared_dataclass_fields(class_node: ast.ClassDef) -> tuple[_DeclaredDatac
     for stmt in class_node.body:
         match stmt:
             case ast.AnnAssign(target=ast.Name(id=field_name), annotation=ann, value=val):
-                ann_names = {
-                    node.id for node in ast.walk(ann) if isinstance(node, ast.Name)
-                }
-                if "ClassVar" in ann_names or "InitVar" in ann_names:
+                ann_names = {node.id for node in ast.walk(ann) if isinstance(node, ast.Name)}
+                if 'ClassVar' in ann_names or 'InitVar' in ann_names:
                     continue
-                default_exprs = () if val is None else (val,)
-                result.append(
-                    _DeclaredDataclassField(
-                        name=field_name,
-                        annotation=ann,
-                        default_exprs=default_exprs,
-                    )
-                )
+                result.append(_DeclaredDataclassField(name=field_name, annotation=ann, default_exprs=() if val is None else (val,)))
     return tuple(result)
 
 
@@ -153,28 +144,11 @@ class DeriveWireRecordProof:
     def rationale(self) -> str:
         return self.detail
 
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         result: list[NominalSourceEdit] = []
         if self.import_statement:
-            result.append(
-                ModuleImportMutation.from_source(
-                    file_path=self.file_path,
-                    import_source=self.import_statement,
-                    rationale=rationale,
-                )
-            )
-        geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
-        result.append(
-            geometry.nominal_edit(
-                file_path=self.file_path,
-                replacements=self.replacements,
-                rationale=rationale,
-            )
-        )
+            result.append(ModuleImportMutation.from_source(file_path=self.file_path, import_source=self.import_statement, rationale=rationale))
+        result.append(SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale))
         return tuple(result)
 
 
@@ -234,8 +208,7 @@ class _RedundantCoerceWireFieldRepair(_WireCodecRepairRule):
             if nested_indexed is None or not _inherits_any_named_base(class_index, nested_indexed, _SELF_REGISTERING_WIRE_BASES):
                 raise NeedsInput(f'`{nested_source}` does not inherit `CoercedWireRecord`/`WireValue`; make the field type own its wire form in source', NeededInput.SOURCE_CHANGE)
             matched_fields.append(field_name)
-        geometry = SourceTextGeometry(source_text)
-        start, end, text = _statement_delete_offsets(geometry, method_node, class_node.body, frozenset({id(method_node)}))
+        start, end, text = _statement_delete_offsets(SourceTextGeometry(source_text), method_node, class_node.body, frozenset({id(method_node)}))
         return DeriveWireRecordProof(file_path=file_path, method_symbol=f'{class_node.name}.{method_node.name}', import_statement='', replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text),), detail=f"Delete redundant `{class_node.name}._coerce_wire_field` for {', '.join((repr(f) for f in matched_fields))}; `CoercedWireRecord` already derives decoding from the field's declared wire type.")
 
     @classmethod
@@ -332,9 +305,7 @@ class _PureFromWireRepair(_WireCodecRepairRule):
             if coerced_base.module_name != class_indexed.module_name and (not _module_binds_name(module_node, _COERCED_WIRE_RECORD_NAME)):
                 import_stmt = f'from {coerced_base.module_name} import {_COERCED_WIRE_RECORD_NAME}'
             hdr_start, hdr_end = _class_header_offsets(geometry, class_node)
-            new_bases = [*(ast.unparse(b) for b in class_node.bases), _COERCED_WIRE_RECORD_NAME]
-            new_keywords = [ast.unparse(kw) for kw in class_node.keywords]
-            raw_edits.append((hdr_start, hdr_end, _format_class_header(class_node, new_bases, new_keywords)))
+            raw_edits.append((hdr_start, hdr_end, _format_class_header(class_node, [*(ast.unparse(b) for b in class_node.bases), _COERCED_WIRE_RECORD_NAME], [ast.unparse(kw) for kw in class_node.keywords])))
         del_start, del_end, del_text = _statement_delete_offsets(geometry, method_node, class_node.body, frozenset({id(method_node)}))
         raw_edits.append((del_start, del_end, del_text))
         raw_edits.sort(key=lambda item: (item[0], item[1]))

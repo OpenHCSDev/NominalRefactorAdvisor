@@ -54,79 +54,32 @@ class ReturnedTupleSourceAuthority:
             ).required_references()
         )
 
-    def expression_source(
-        self,
-        expression: ast.expr,
-        destination: FunctionReturnProjectionTarget,
-    ) -> str:
+    def expression_source(self, expression: ast.expr, destination: FunctionReturnProjectionTarget) -> str:
         if self.source.source_path != destination.source_path:
-            raise ValueError("Tuple element copy requires the same source module")
+            raise ValueError('Tuple element copy requires the same source module')
         if self.source.target.target_id == destination.target.target_id:
-            raise ValueError("Tuple source and destination must be distinct functions")
+            raise ValueError('Tuple source and destination must be distinct functions')
         if type(self.source.node) is not type(destination.node):
-            raise ValueError("Tuple copy requires the same coroutine function kind")
+            raise ValueError('Tuple copy requires the same coroutine function kind')
         dependencies = ClassScopeDependency.from_node(expression)
         if dependencies:
-            raise ValueError(
-                "Tuple element depends on its original class scope: "
-                + ", ".join(dependencies)
-            )
+            raise ValueError('Tuple element depends on its original class scope: ' + ', '.join(dependencies))
         placeholder = destination.required_placeholder()
         projected_expression = copy.deepcopy(expression)
-        projected_destination = copy.deepcopy(
-            destination.node, {id(placeholder): projected_expression}
-        )
-        destination_globals = frozenset(
-            ModuleLexicalDependencyProjection.from_module(
-                ast.Module(body=[projected_destination], type_ignores=[])
-            ).external_name_references
-        )
-        original_roots = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[ast.Expr(value=expression)], type_ignores=[])
-        ).external_name_references
-        source_parameters = (
-            *self.source.node.args.posonlyargs,
-            *self.source.node.args.args,
-        )
-        destination_parameters = (
-            *destination.node.args.posonlyargs,
-            *destination.node.args.args,
-        )
-        if (
-            self.source.owner_qualname != destination.owner_qualname
-            and source_parameters
-            and destination_parameters
-            and source_parameters[0].arg == destination_parameters[0].arg
-            and any(root.id == source_parameters[0].arg for root in original_roots)
-        ):
-            raise ValueError(
-                "Cross-owner tuple copy needs an explicit leading-parameter projection; "
-                "equal receiver spellings do not prove equal receivers"
-            )
-        projected_roots = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[ast.Expr(value=projected_expression)], type_ignores=[])
-        ).external_name_references
-        parameter_names = frozenset(
-            root.id for root in original_roots if root in self.source_parameter_roots
-        )
-        destination_parameter_roots = frozenset(
-            FunctionParameterBindings(
-                projected_destination, parameter_names
-            ).required_references()
-        )
+        projected_destination = copy.deepcopy(destination.node, {id(placeholder): projected_expression})
+        destination_globals = frozenset(ModuleLexicalDependencyProjection.from_module(ast.Module(body=[projected_destination], type_ignores=[])).external_name_references)
+        original_roots = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=expression)], type_ignores=[])).external_name_references
+        source_parameters = (*self.source.node.args.posonlyargs, *self.source.node.args.args)
+        destination_parameters = (*destination.node.args.posonlyargs, *destination.node.args.args)
+        if self.source.owner_qualname != destination.owner_qualname and source_parameters and destination_parameters and (source_parameters[0].arg == destination_parameters[0].arg) and any((root.id == source_parameters[0].arg for root in original_roots)):
+            raise ValueError('Cross-owner tuple copy needs an explicit leading-parameter projection; equal receiver spellings do not prove equal receivers')
+        projected_roots = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=projected_expression)], type_ignores=[])).external_name_references
+        destination_parameter_roots = frozenset(FunctionParameterBindings(projected_destination, frozenset((root.id for root in original_roots if root in self.source_parameter_roots))).required_references())
         for original, projected in zip(original_roots, projected_roots, strict=True):
-            if (
-                original in self.source_parameter_roots
-                and projected not in destination_parameter_roots
-            ):
-                raise ValueError(
-                    f"Tuple parameter {original.id!r} is captured by the destination body"
-                )
+            if original in self.source_parameter_roots and projected not in destination_parameter_roots:
+                raise ValueError(f'Tuple parameter {original.id!r} is captured by the destination body')
             if (original in self.source_globals) != (projected in destination_globals):
-                raise ValueError(
-                    f"Tuple element name {original.id!r} changes its lexical bound/free role; "
-                    "supply its binding projection or destination binding first"
-                )
+                raise ValueError(f'Tuple element name {original.id!r} changes its lexical bound/free role; supply its binding projection or destination binding first')
         start, end = self.geometry.required_node_offsets(expression)
         return self.source_text[start:end]
 
@@ -262,8 +215,7 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
         edits = authority.geometry.physical_edits(file_path=source.source_path, replacements=replacements, rationale=self.rationale or 'Project tuple reads into the declared receiving frame.')
         rendered = SourceTargetEditor(snapshot.sources_by_file_path, source.target).replacement_source(NominalEditBatch(snapshot, edits).windows)
         frame_source = f'if True:\n{rendered}' if source.node.col_offset else rendered
-        parsed = ast.parse(frame_source)
-        outer = parsed.body[0]
+        outer = ast.parse(frame_source).body[0]
         frame = outer.body[0] if isinstance(outer, ast.If) else outer
         if not isinstance(frame, ast.FunctionDef | ast.AsyncFunctionDef):
             raise ValueError('Rendered binding projection must remain a function declaration')

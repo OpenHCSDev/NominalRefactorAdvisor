@@ -81,64 +81,21 @@ def _known_member_names_for_classes(
     return frozenset(names)
 
 
-def _verify_provably_absent_attribute(
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-    receiver_source: str,
-    attr_name: str,
-    line_number: int,
-    answer: object,
-) -> None:
+def _verify_provably_absent_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, receiver_source: str, attr_name: str, line_number: int, answer: object) -> None:
     if not isinstance(answer, InferredReceiverType):
-        raise NeedsInput(
-            f"receiver `{receiver_source}` has no inferred type at line {line_number}",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'receiver `{receiver_source}` has no inferred type at line {line_number}', NeededInput.PROOF)
     if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
-        raise NeedsInput(
-            f"receiver `{receiver_source}` has inferred type `{answer.spelled}`, "
-            "which is not a closed non-None scanned instance",
-            NeededInput.PROOF,
-        )
-    if not answer.classes or any(
-        sym not in class_index.classes_by_symbol for sym in answer.classes
-    ):
-        raise NeedsInput(
-            f"receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned graph",
-            NeededInput.PROOF,
-        )
-    reachable = tuple(
-        sorted(
-            {
-                reached
-                for sym in answer.classes
-                for reached in (sym, *class_index.descendant_symbols(sym))
-            }
-        )
-    )
-    concrete = tuple(
-        sym
-        for sym in reachable
-        if (indexed := class_index.class_for(sym)) is not None
-        and not is_effectively_abstract_class(class_index, indexed)
-    )
+        raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a closed non-None scanned instance', NeededInput.PROOF)
+    if not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)):
+        raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned graph', NeededInput.PROOF)
+    reachable = tuple(sorted({reached for sym in answer.classes for reached in (sym, *class_index.descendant_symbols(sym))}))
+    concrete = tuple((sym for sym in reachable if (indexed := class_index.class_for(sym)) is not None and (not is_effectively_abstract_class(class_index, indexed))))
     checked = concrete or reachable
-    if not all(
-        _class_provably_lacks_attribute(snapshot, class_index, sym, attr_name)
-        for sym in checked
-    ):
-        raise NeedsInput(
-            f"attribute `{attr_name}` is not provably absent from every concrete class of `{answer.spelled}`",
-            NeededInput.PROOF,
-        )
-    known = _known_member_names_for_classes(snapshot, class_index, checked)
-    close = difflib.get_close_matches(attr_name, sorted(known), n=1, cutoff=_TYPO_CUTOFF)
+    if not all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)):
+        raise NeedsInput(f'attribute `{attr_name}` is not provably absent from every concrete class of `{answer.spelled}`', NeededInput.PROOF)
+    close = difflib.get_close_matches(attr_name, sorted(_known_member_names_for_classes(snapshot, class_index, checked)), n=1, cutoff=_TYPO_CUTOFF)
     if close:
-        raise NeedsInput(
-            f"absent attribute `{attr_name}` on `{receiver_source}` closely matches declared member "
-            f"`{close[0]}`; fix the attribute name or confirm deletion in source",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'absent attribute `{attr_name}` on `{receiver_source}` closely matches declared member `{close[0]}`; fix the attribute name or confirm deletion in source', NeededInput.PROOF)
 
 
 _STMT_LIST_FIELDS = frozenset({"body", "orelse", "finalbody"})
@@ -174,17 +131,14 @@ def _fold_dead_if_statement(geometry: SourceTextGeometry, if_node: ast.If, paren
         return (line_start, line_end + 1 if line_end != -1 else end, '')
     if len(if_node.orelse) == 1 and isinstance(if_node.orelse[0], ast.If):
         else_offsets = geometry.node_offsets(if_node.orelse[0])
-        if else_offsets is not None:
-            if geometry.source[geometry.source.rfind('\n', 0, else_offsets[0]) + 1:else_offsets[0] + 4].lstrip().startswith('elif'):
-                return None
+        if else_offsets is not None and geometry.source[geometry.source.rfind('\n', 0, else_offsets[0]) + 1:else_offsets[0] + 4].lstrip().startswith('elif'):
+            return None
     first_offsets = geometry.node_offsets(if_node.orelse[0])
     last_offsets = geometry.node_offsets(if_node.orelse[-1])
     if first_offsets is None or last_offsets is None:
         return None
     else_block_start = geometry.source.rfind('\n', 0, first_offsets[0]) + 1
-    raw_else = geometry.source[else_block_start:last_offsets[1]]
-    dedented = textwrap.dedent(raw_else)
-    return (line_start, end, textwrap.indent(dedented, indent))
+    return (line_start, end, textwrap.indent(textwrap.dedent(geometry.source[else_block_start:last_offsets[1]]), indent))
 
 
 def _format_default_replacement(
@@ -235,8 +189,7 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
             if not _is_pure_receiver(call.receiver_node):
                 raise NeedsInput(f'receiver `{receiver_source}` at line {call.call_node.lineno} may have side effects; cannot fold probe automatically', NeededInput.SOURCE_CHANGE)
             _verify_provably_absent_attribute(snapshot, class_index, receiver_source, call.attr_name, call.call_node.lineno, inferred_map.get(span))
-            replacement = cls._replacement_for_call(geometry, scope_nodes, call, receiver_source)
-            offset_replacements.append(replacement)
+            offset_replacements.append(cls._replacement_for_call(geometry, scope_nodes, call, receiver_source))
             attributes.append(call.attr_name)
         offset_replacements.sort(key=lambda item: (item[0], item[1]))
         for prev, nxt in itertools.pairwise(offset_replacements):

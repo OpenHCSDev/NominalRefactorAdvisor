@@ -327,8 +327,6 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
     return matched_names
 
 
-def _local_names_bound_from(body: list[ast.stmt], producer_ast: ast.expr) -> frozenset[str]:
-    return frozenset(_local_binding_visitor(body, producer_ast))
 
 
 class _PatternScanner(ast.NodeVisitor):
@@ -381,7 +379,7 @@ class _ProducerScopedPatternScanner(_PatternScanner):
         self.producer_ast = producer_ast
 
     def scope_for_body(self, body: list[ast.stmt]) -> frozenset[str]:
-        return _local_names_bound_from(body, self.producer_ast)
+        return frozenset(_local_binding_visitor(body, self.producer_ast))
 
     def accepts(
         self,
@@ -425,8 +423,6 @@ def _position(node: ast.expr | ast.stmt) -> tuple[int, int]:
     return node.lineno, node.col_offset
 
 
-def _end_position(node: ast.stmt) -> tuple[int, int]:
-    return node.end_lineno or node.lineno, node.end_col_offset or 0
 
 
 def _dead_deletes_index(parsed: ParsedModule) -> ModuleNodeIndex:
@@ -457,32 +453,19 @@ def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, m
     replaced: set[int] = set()
     kept: set[int] = set()
     for matched, bindings in matches:
-        replaced.update(id(sub) for sub in ast.walk(matched))
+        replaced.update((id(sub) for sub in ast.walk(matched)))
         for bound in bindings.values():
-            kept.update(id(sub) for sub in ast.walk(bound))
+            kept.update((id(sub) for sub in ast.walk(bound)))
     blocks = StatementBlocks.of(parsed.module)
     found: list[SourceTextSpanReplacement] = []
     for statement, name in _dead_deletes_deletes_of_read_names(parsed, read_names):
         scope = _dead_deletes_index(parsed).scope_of(statement)
-        after = _end_position(statement)
-        reads = sorted(
-            _position(matched)
-            for matched, _bindings in matches
-            if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after
-        )
+        after = (statement.end_lineno or statement.lineno, statement.end_col_offset or 0)
+        reads = sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))
         if not reads:
             continue
-        original = [
-            node
-            for node in _dead_deletes_index(parsed).names(name)
-            if _position(node) > after
-            and (id(node) not in replaced or id(node) in kept)
-            and _dead_deletes_index(parsed).binder_of(node, name) is scope
-        ]
-        if any(
-            _position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx)
-            for node in original
-        ):
+        original = [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)]
+        if any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in original)):
             continue
         removal = _dead_deletes_removal(geometry, statement, blocks)
         if removal is not None:
@@ -540,32 +523,15 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     drop_dead_del: bool = False
     """Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit."""
 
-    def reproved_simulation_reports(
-        self, simulation: CodemodPlanDocumentSimulation
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
+    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
         if self.add_import is not None:
-            edited_paths = frozenset(
-                edit.file_path for edit in simulation.edit_batch.physical_edits
-            )
+            edited_paths = frozenset((edit.file_path for edit in simulation.edit_batch.physical_edits))
             if edited_paths:
                 added_names, is_star = _imported_binding_names(self.add_import)
                 snapshot = simulation.required_after_snapshot
                 verdicts = snapshot.class_overlap_verdicts
                 family_index = snapshot.required_class_family_index
-                affected = {
-                    descendant
-                    for symbol, indexed in verdicts.bodies.classes_by_symbol.items()
-                    if indexed.file_path in edited_paths
-                    and (
-                        is_star
-                        or any(
-                            base.split(".", 1)[0] in added_names
-                            for base in indexed.declared_base_names
-                        )
-                    )
-                    for descendant in (symbol, *family_index.descendant_symbols(symbol))
-                }
-                for symbol in sorted(affected):
+                for symbol in sorted({descendant for symbol, indexed in verdicts.bodies.classes_by_symbol.items() if indexed.file_path in edited_paths and (is_star or any((base.split('.', 1)[0] in added_names for base in indexed.declared_base_names))) for descendant in (symbol, *family_index.descendant_symbols(symbol))}):
                     verdicts.linearized(symbol)
         return super().reproved_simulation_reports(simulation)
 

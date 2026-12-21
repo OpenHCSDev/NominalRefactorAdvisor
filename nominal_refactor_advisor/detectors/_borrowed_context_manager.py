@@ -115,35 +115,20 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if "with " not in parsed_module.source:
+        if 'with ' not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
             node = definition.node
             decorators = _decorator_leaf_names(node)
-            if node.name.startswith("test_") or (decorators & _CM_DECORATOR_NAMES):
+            if node.name.startswith('test_') or decorators & _CM_DECORATOR_NAMES:
                 continue
-            has_receiver = (
-                is_ast(definition.owner, ast.ClassDef)
-                and "staticmethod" not in decorators
-            )
-            parameters = (
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-            )
+            has_receiver = is_ast(definition.owner, ast.ClassDef) and 'staticmethod' not in decorators
+            parameters = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
             eligible: dict[str, str] = {}
             for pos, arg in enumerate(parameters):
-                if pos == 0 and has_receiver:
+                if pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES:
                     continue
-                if arg.arg in _REUSABLE_CONTEXT_NAMES:
-                    continue
-                ann_leaf = next(
-                    (
-                        ast.unparse(annotation).split("[", 1)[0].rsplit(".", 1)[-1]
-                        for annotation in declared_annotations(arg)
-                    ),
-                    "",
-                )
+                ann_leaf = next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')
                 if ann_leaf in _REUSABLE_CONTEXT_ANNOTATIONS:
                     continue
                 eligible[arg.arg] = ann_leaf
@@ -158,13 +143,7 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
                 if param_name in collector.rebound_names or param_name in seen_names:
                     continue
                 seen_names.add(param_name)
-                yield cls.site(
-                    parsed_module,
-                    with_node,
-                    fn_symbol,
-                    f"{fn_symbol}:{param_name}",
-                    (param_name, eligible[param_name]),
-                )
+                yield cls.site(parsed_module, with_node, fn_symbol, f'{fn_symbol}:{param_name}', (param_name, eligible[param_name]))
 
 
 class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):

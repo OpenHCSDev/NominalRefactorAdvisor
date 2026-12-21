@@ -223,23 +223,17 @@ class GitSourceListing(SourceListing):
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
         """The live git-listed Python files that the scan's policy admits.
 
-        Tracked files stay admitted even inside hidden directories (such as
-        `.github/scripts/`), while untracked files inside hidden or ignored
-        directories (such as `unsloth_compiled_cache/.locks/`) are pruned by
-        `allows_directory_name`.
-        """
-
+            Tracked files stay admitted even inside hidden directories (such as
+            `.github/scripts/`), while untracked files inside hidden or ignored
+            directories (such as `unsloth_compiled_cache/.locks/`) are pruned by
+            `allows_directory_name`.
+            """
         policy = discovery.source_policy
-        admitted: set[str] = set()
-        for relative in self.relative_paths:
-            if policy.allows_file_path(discovery.root / relative):
-                admitted.add(relative)
+        admitted: set[str] = {relative for relative in self.relative_paths if policy.allows_file_path(discovery.root / relative)}
         for relative in self.untracked_relative_paths:
             rel_path = Path(relative)
-            if not all(
-                policy.allows_directory_name(part) for part in rel_path.parts[:-1]
-            ):
+            if not all((policy.allows_directory_name(part) for part in rel_path.parts[:-1])):
                 continue
             if policy.allows_file_path(discovery.root / relative):
                 admitted.add(relative)
-        return tuple(discovery.root / relative for relative in sorted(admitted))
+        return tuple((discovery.root / relative for relative in sorted(admitted)))

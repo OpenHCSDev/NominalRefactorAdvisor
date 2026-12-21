@@ -662,35 +662,7 @@ class DeclaredDefinition:
         return Counter(ast.dump(part) for part in self.parts)
 
 
-@dataclass(frozen=True, eq=False)
-class ChangedModules:
-    """The changed modules of one comparison, each revision of each walked once: the heads
-    the changed lines are read in, the bases of every module present at the base, and the
-    moves the declarations prove, which no measure changes."""
-
-    sources: tuple[ChangedSource, ...]
-    left: tuple[ChangedSource, ...]
-
-    @cached_property
-    def heads(self) -> dict[str, dict[str, DeclaredClass]]:
-        """Each changed head module's top-level classes, read from the trees the changed lines
-        are counted in."""
-        return {source.path: DeclaredClass.top(source.head) for source in self.sources}
-
-    @cached_property
-    def bases(self) -> dict[str, dict[str, DeclaredClass]]:
-        """Each changed module's top-level classes at the base."""
-        return {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}
-
-    @cached_property
-    def kept(self) -> tuple[tuple[DeclaredClass, DeclaredClass], ...]:
-        """Each class present in the same module at both revisions, base then head."""
-        return tuple((self.bases[path][name], classes[name]) for path, classes in self.heads.items()
-                     for name in sorted(self.bases[path].keys() & classes.keys()))
-
-    @cached_property
-    def moves(self) -> tuple[Move, ...]:
-        return tuple(move for member in ProvedMove.members() for move in member.moves(self))
+ChangedModules = declare_record('ChangedModules', [('sources', 'tuple[ChangedSource, ...]'), ('left', 'tuple[ChangedSource, ...]')], eq=False, namespace={'heads': cached_property(lambda self: {source.path: DeclaredClass.top(source.head) for source in self.sources}), 'bases': cached_property(lambda self: {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}), 'kept': cached_property(lambda self: tuple(((self.bases[path][name], classes[name]) for path, classes in self.heads.items() for name in sorted(self.bases[path].keys() & classes.keys())))), 'moves': cached_property(lambda self: tuple((move for member in ProvedMove.members() for move in member.moves(self))))})
 
 
 class ProvedMove(Family, ABC, root=True, affix="Move"):
@@ -955,62 +927,33 @@ class CleanChangedLines(NonBlockingCompared, OccurrenceMeasure):
                 if cls.owns(key) and value > 0 and key not in introduced]
 
     @classmethod
-    def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]],
-                      extracted: Counter[ast.AST]) -> list[int]:
+    def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]], extracted: Counter[ast.AST]) -> list[int]:
         """The line of each occurrence written there that the base lacks and no changed module
-        gave up; a moved occurrence spends the departure it came from, and an occurrence a
-        proved move carried spends its credit.
+            gave up; a moved occurrence spends the departure it came from, and an occurrence a
+            proved move carried spends its credit.
 
-        An occurrence is its scope and text, not its lines: one whose identity is new is
-        written even where the patch kept its lines, as when Git aligns a method's unchanged
-        text across the class header that moved around it. Occurrences on changed lines are
-        paid first, so a site points at the line that changed when one did."""
+            An occurrence is its scope and text, not its lines: one whose identity is new is
+            written even where the patch kept its lines, as when Git aligns a method's unchanged
+            text across the class header that moved around it. Occurrences on changed lines are
+            paid first, so a site points at the line that changed when one did."""
         scopes = source.head.names.found
         unwritten = cls.identities(repo, source.head)
         unwritten.subtract(cls.identities(repo, source.base))
-        counted = [(node, count, cls.position.lines(node)) for node in cls.sites(repo, source.head)
-                   if (count := cls.occurrences(node))]
+        counted = [(node, count, cls.position.lines(node)) for node in cls.sites(repo, source.head) if (count := cls.occurrences(node))]
         sites = []
         for node, count, lines in sorted(counted, key=lambda site: not source.lines.intersection(site[2])):
-            identity = scopes[node], cls.occurrence_text(node)
+            identity = (scopes[node], cls.occurrence_text(node))
             arrived = max(0, min(count, unwritten[identity]))
             unwritten[identity] -= arrived
             moved = min(arrived, departed[identity])
             departed[identity] -= moved
             carried = min(arrived - moved, extracted[node])
             extracted[node] -= carried
-            line = min(source.lines.intersection(lines), default=lines.start)
-            sites.extend([line] * (arrived - moved - carried))
+            sites.extend([min(source.lines.intersection(lines), default=lines.start)] * (arrived - moved - carried))
         return sites
 
 
-@dataclass(frozen=True)
-class Comparison(DataclassJsonReport):
-    """The JSON report: the compared revisions and paths, then each count keyed by its text."""
-
-    root: str
-    base_revision: str
-    head_revision: str
-    paths: tuple[str, ...]
-    base: dict[MeasureCount, int]
-    head: dict[MeasureCount, int]
-    introduced: dict[FileCount, list[int]]
-    found: dict[MeasureCount, list[Site]]
-
-    @json_report_property()
-    def delta(self) -> dict[MeasureCount, int]:
-        return {name: value - self.base[name] for name, value in self.head.items()}
-
-    @json_report_property()
-    def missing(self) -> list[MeasureCount]:
-        """Counts whose measure's required evidence the comparison lacks, in order."""
-        return sorted(key for measure in Compared.members()
-                      for key in measure.missing(self.head, self.introduced))
-
-    @property
-    def failed(self) -> bool:
-        return (any(measure.blocks(self.delta) for measure in Compared.members())
-                or any(self.introduced.values()) or bool(self.missing))
+Comparison = declare_record('Comparison', [('root', 'str'), ('base_revision', 'str'), ('head_revision', 'str'), ('paths', 'tuple[str, ...]'), ('base', 'dict[MeasureCount, int]'), ('head', 'dict[MeasureCount, int]'), ('introduced', 'dict[FileCount, list[int]]'), ('found', 'dict[MeasureCount, list[Site]]')], _bases=(DataclassJsonReport,), namespace={'delta': json_report_property()(lambda self: {name: value - self.base[name] for name, value in self.head.items()}), 'missing': json_report_property()(lambda self: sorted((key for measure in Compared.members() for key in measure.missing(self.head, self.introduced)))), 'failed': property(lambda self: any((measure.blocks(self.delta) for measure in Compared.members())) or any(self.introduced.values()) or bool(self.missing))})
 
 
 def compare(repo: Project, base: str, head: str, root: str, workers: int,

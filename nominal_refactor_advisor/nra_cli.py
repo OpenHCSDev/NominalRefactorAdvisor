@@ -6,6 +6,7 @@ loading command payloads from the installed build.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -93,16 +94,7 @@ class _VerifySubcommand(_FastSubcommand):
         return cast(_CliVerifyModule, import_module(f'{__package__}.verify')).run_verify_argv(argv)
 
 
-class _RuntimeInstallSubcommand(_FastSubcommand):
-    """Commands sharing the runtime publication payload."""
-
-    @classmethod
-    def delegate_unmanaged_runtime(cls, running: RuntimeRef, argv: Sequence[str]) -> None:
-        return
-
-    @staticmethod
-    def module() -> _CliInstallModule:
-        return cast(_CliInstallModule, import_module(f"{__package__}.runtime_install"))
+_RuntimeInstallSubcommand = declare_member('_RuntimeInstallSubcommand', (_FastSubcommand,), delegate_unmanaged_runtime=classmethod(lambda cls, running, argv: None), module=staticmethod(lambda: cast(_CliInstallModule, import_module(f'{__package__}.runtime_install'))))
 
 
 class _InstallSubcommand(_RuntimeInstallSubcommand):
@@ -224,9 +216,8 @@ class _CodemodSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        sub = argv[0] if argv and not argv[0].startswith("-") else "help"
-        record_ghost_hit(f"nra:codemod:{sub}", repo="NominalRefactorAdvisor")
-        return int(import_module(f"{__package__}.codemod_cli").run_codemod_argv(tuple(argv)))
+        record_ghost_hit(f"nra:codemod:{(argv[0] if argv and (not argv[0].startswith('-')) else 'help')}", repo='NominalRefactorAdvisor')
+        return int(import_module(f'{__package__}.codemod_cli').run_codemod_argv(tuple(argv)))
 
 
 class _FixSubcommand(_FastSubcommand):
@@ -248,16 +239,11 @@ def _run_full_cli_in_process() -> int:
         cli_module.flush_family_sqlite_stores()
 
 
-def _exec_published_runtime_if_installed(
-    running: RuntimeRef,
-    argv: Sequence[str],
-) -> None:
+def _exec_published_runtime_if_installed(running: RuntimeRef, argv: Sequence[str]) -> None:
     """Delegate bare `nra` from another app's venv (missing `nra-runtime.json`) to the
     host's published NRA runtime when one is installed.
     """
-    if running.manifest_path.is_file():
-        return
-    if not Path(__file__).resolve().is_relative_to(running.root):
+    if running.manifest_path.is_file() or not Path(__file__).resolve().is_relative_to(running.root):
         return
     layout = RuntimeLayout.default()
     if not layout.current.exists():
@@ -265,7 +251,7 @@ def _exec_published_runtime_if_installed(
     published = layout.current_ref()
     if published.root == running.root:
         return
-    launcher = published.script("nra")
+    launcher = published.script('nra')
     if launcher.is_file():
         os.execv(str(launcher), [str(launcher), *argv])
 

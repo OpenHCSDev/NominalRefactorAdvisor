@@ -166,8 +166,7 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         class_name, lenient = qualname.rsplit('.', 1)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         base_lenient = self._declared(base.node, lenient, f'{source_path}:{base.node.lineno} `{class_name}`')
-        base_strict = self._declared(base.node, self.strict, f'{source_path}:{base.node.lineno} `{class_name}`')
-        strict_type, view_type = (base_strict.returns, base_lenient.returns)
+        strict_type, view_type = (self._declared(base.node, self.strict, f'{source_path}:{base.node.lineno} `{class_name}`').returns, base_lenient.returns)
         if strict_type is None or view_type is None:
             raise NeedsInput(f"{source_path}:{base.node.lineno} `{self.strict}` and `{lenient}` need return annotations to type the fact's `require()` and `view()`", NeededInput.SOURCE_CHANGE)
         classes = snapshot.required_class_family_index.classes_by_symbol
@@ -194,8 +193,7 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         for declaration in declarations:
             self._rewrite_declaration(snapshot, declaration, names, lenient, conversion, edits)
         inside = {id(node) for declaration in declarations for node in ast.walk(declaration.method)}
-        answered = FamilySuperReads(snapshot, base, base_lenient)
-        for use in answered.answering_calls():
+        for use in FamilySuperReads(snapshot, base, base_lenient).answering_calls():
             if id(use.node) in inside:
                 continue
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[use.file_path])

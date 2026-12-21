@@ -303,19 +303,7 @@ class EconomicsProofReport(DataclassJsonReport):
         self.change_budget.record_regression_reasons(reasons)
         return tuple(reasons)
 
-@dataclass(frozen=True)
-class LineChangeBudget(DataclassJsonReport):
-    """Added/deleted line budget for one repository category."""
-
-    added: int = 0
-    deleted: int = 0
-
-    @json_report_property()
-    def net_added(self) -> int:
-        return self.added - self.deleted
-
-    def formatted(self, name: str) -> str:
-        return f"{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})"
+LineChangeBudget = declare_record('LineChangeBudget', [('added', 'int', 0), ('deleted', 'int', 0)], _bases=(DataclassJsonReport,), namespace={'net_added': json_report_property()(lambda self: self.added - self.deleted), 'formatted': lambda self, name: f'{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})'})
 
 
 @dataclass(frozen=True)
@@ -363,8 +351,7 @@ class RepositoryChangeBudget(DataclassJsonReport):
         repo_result = _run_git_command(start_path, 'rev-parse', '--show-toplevel')
         if repo_result.returncode != 0:
             return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
-        repo_root = repo_result.stdout.strip()
-        diff_result = _run_git_command(Path(repo_root), 'diff', '--numstat', compare_ref)
+        diff_result = _run_git_command(Path(repo_result.stdout.strip()), 'diff', '--numstat', compare_ref)
         return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if diff_result.returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
 
     @staticmethod
@@ -395,5 +382,4 @@ def build_economics_proof_report(root: Path, *, config: DetectorConfig | None=No
     else:
         parsed_modules = parse_python_modules(repo_root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     package_root = package_path.resolve()
-    package_modules = ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root)))
-    return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, package_modules, config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))
+    return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root))), config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))

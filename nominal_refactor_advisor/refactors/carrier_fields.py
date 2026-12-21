@@ -131,9 +131,9 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
 
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         """Every construction of the class, in any module, passes the projected
-                fields off one carrier value and becomes `carrier=value`; every read of a
-                projected field on a receiver typed to the class becomes a read through
-                the carrier. A construction or a read this proof cannot rewrite refuses."""
+                    fields off one carrier value and becomes `carrier=value`; every read of a
+                    projected field on a receiver typed to the class becomes a read through
+                    the carrier. A construction or a read this proof cannot rewrite refuses."""
         _target_identifier, target, class_node = self.target_node_from_context(context)
         if not isinstance(class_node, ast.ClassDef):
             raise ValueError('Field carrier replacement requires a class target')
@@ -166,8 +166,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             if cls is None:
                 continue
             resolved_cls = ResolvedClassTarget.from_rewrite_target(context, SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname))
-            existing = family_class_nodes.get(cls.file_path, frozenset())
-            family_class_nodes[cls.file_path] = existing | frozenset((id(resolved_cls.node),))
+            family_class_nodes[cls.file_path] = family_class_nodes.get(cls.file_path, frozenset()) | frozenset((id(resolved_cls.node),))
         replacements: dict[str, list[SourceTextSpanReplacement]] = {target.file_path: list(self.class_field_replacements(class_node, geometry(target.file_path)))}
         carrier_receivers: list[TypedReceiver] = []
         for parsed in context.parsed_modules:
@@ -303,51 +302,22 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         return (carrier_symbol, import_edit)
 
     @staticmethod
-    def require_carrier_receivers_typed(
-        context: CodemodSourceSnapshot,
-        carrier_symbol: str,
-        receivers: list[TypedReceiver],
-    ) -> None:
+    def require_carrier_receivers_typed(context: CodemodSourceSnapshot, carrier_symbol: str, receivers: list[TypedReceiver]) -> None:
         """Prove every rewritten construction site actually passes an instance of
-        `carrier_symbol` (or a subclass), never an unrelated look-alike record."""
-
+            `carrier_symbol` (or a subclass), never an unrelated look-alike record."""
         carrier_cls = context.compact_class_index.classes_by_symbol.get(carrier_symbol)
         if carrier_cls is None:
-            raise NeedsInput(
-                f"carrier `{carrier_symbol}` does not resolve to one unique source declaration",
-                NeededInput.PROOF,
-            )
-        carrier_target = ResolvedClassTarget.from_rewrite_target(
-            context,
-            SourceRewriteTarget(file_path=carrier_cls.file_path, qualname=carrier_cls.qualname),
-        )
+            raise NeedsInput(f'carrier `{carrier_symbol}` does not resolve to one unique source declaration', NeededInput.PROOF)
+        carrier_target = ResolvedClassTarget.from_rewrite_target(context, SourceRewriteTarget(file_path=carrier_cls.file_path, qualname=carrier_cls.qualname))
         carrier_node = carrier_target.node
-        carrier_stmt = next(
-            (
-                stmt
-                for stmt in carrier_node.body
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                or (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name))
-                or (
-                    isinstance(stmt, ast.Assign)
-                    and len(stmt.targets) == 1
-                    and isinstance(stmt.targets[0], ast.Name)
-                )
-            ),
-            None,
-        )
+        carrier_stmt = next((stmt for stmt in carrier_node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) or (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)) or (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name))), None)
         if carrier_stmt is None:
             return
-        probe = AnsweredMethod(context, carrier_target, carrier_stmt)
-        reached = probe.reaching(receivers)
+        reached = AnsweredMethod(context, carrier_target, carrier_stmt).reaching(receivers)
         reached_anchors = {id(receiver.anchor) for receiver, _binding in reached}
         for receiver in receivers:
             if id(receiver.anchor) not in reached_anchors:
-                raise NeedsInput(
-                    f"{receiver.where} passes `{ast.unparse(receiver.expression)}`, which is not "
-                    f"proved to be an instance of `{carrier_symbol.rpartition('.')[2]}`",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f"{receiver.where} passes `{ast.unparse(receiver.expression)}`, which is not proved to be an instance of `{carrier_symbol.rpartition('.')[2]}`", NeededInput.PROOF)
 
     def construction_replacements(self, call: ast.Call, geometry: SourceTextGeometry, file_path: str) -> tuple[tuple[SourceTextSpanReplacement, ...], ast.Attribute]:
         """One construction with its projected keywords replaced by the carrier: line

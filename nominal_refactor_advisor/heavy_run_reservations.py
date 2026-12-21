@@ -169,8 +169,7 @@ class AdmissionLane(ABC):
         same_pool = tuple((item for item in live if self.shares_slot_pool_with(item.lane)))
         if len(same_pool) >= self.slot_limit() or any((item.channel == channel for item in same_pool)):
             return False
-        has_active_counted = bool(live)
-        required = budget.required_spare_kib(self, forecast_kib, has_active_counted=has_active_counted)
+        required = budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
 

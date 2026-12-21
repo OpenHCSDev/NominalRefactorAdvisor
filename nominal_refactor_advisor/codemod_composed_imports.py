@@ -173,11 +173,8 @@ class ModuleTree:
             return
         if module.existing_fact(ModuleImportFromTargets) is None:
             cached_may_fail = self._cached_refs_may_have_unbound(module, targets)
-            if cached_may_fail is False:
+            if cached_may_fail is False or (cached_may_fail is None and (not _may_import_any_target(module, tuple(dict.fromkeys((target.rsplit('.', 1)[-1] for target in targets))) if stems is None else stems, tuple((f'{target}.' for target in targets)) if prefixes is None else prefixes))):
                 return
-            if cached_may_fail is None:
-                if not _may_import_any_target(module, tuple(dict.fromkeys((target.rsplit('.', 1)[-1] for target in targets))) if stems is None else stems, tuple((f'{target}.' for target in targets)) if prefixes is None else prefixes):
-                    return
         for node, target in module.fact(ModuleImportFromTargets).entries:
             if target in targets:
                 yield from self._unbound(module, node, target)

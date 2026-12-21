@@ -125,22 +125,13 @@ class _CompactMethodFamilyDetectorBase(
         CompactClassRepositoryContext.from_projections
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
         if not in_scope_paths:
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         classes = class_index.classes_by_symbol
-        in_scope_syms = {
-            sym for sym, cls in classes.items() if cls.file_path in in_scope_paths
-        }
+        in_scope_syms = {sym for sym, cls in classes.items() if cls.file_path in in_scope_paths}
         if not in_scope_syms:
             return []
         touched_bases = set(in_scope_syms)
@@ -151,17 +142,8 @@ class _CompactMethodFamilyDetectorBase(
         for base_sym in touched_bases:
             needed_syms.update(class_index.descendant_symbols(base_sym))
             needed_syms.update(class_index.ancestor_symbols(base_sym))
-        needed_paths = (
-            frozenset(
-                classes[sym].file_path for sym in needed_syms if sym in classes
-            )
-            | in_scope_paths
-        )
-        context = _focused_method_family_context(modules, needed_paths)
-        return [
-            self._finding_for_candidate(candidate)
-            for candidate in self._candidates_from_compact_context(context, config)
-        ]
+        context = _focused_method_family_context(modules, frozenset((classes[sym].file_path for sym in needed_syms if sym in classes)) | in_scope_paths)
+        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_compact_context(context, config)]
 
     @classmethod
     def _compact_context_from_projections(cls, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> CompactMethodFamilyContext:

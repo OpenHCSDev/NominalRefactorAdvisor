@@ -246,14 +246,12 @@ def _module_calls_by_line(tree: ast.AST) -> dict[int, tuple[ast.Call, ...]]:
     return {line: tuple(calls) for line, calls in visitor.calls_by_line.items()}
 
 
-def _is_admitted_pure_builtin_name(name: str, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
-    return False if name not in _PURE_BUILTIN_CALLS or not hasattr(builtins, name) else name not in bound_names and name not in changed_leaf_names
 
 
 def _is_unshadowed_pure_builtin_call(node: ast.Call, bound_names: frozenset[str], changed_leaf_names: frozenset[str]) -> bool:
     probe = _PureBuiltinCallProbe(changed_leaf_names)
     name = probe.probe_callee(node.func)
-    return False if name is None or not _is_admitted_pure_builtin_name(name, bound_names, changed_leaf_names) else not probe.probe_args(node)
+    return False if name is None or not (False if name not in _PURE_BUILTIN_CALLS or not hasattr(builtins, name) else name not in bound_names and name not in changed_leaf_names) else not probe.probe_args(node)
 
 
 
@@ -487,10 +485,8 @@ def _callable_header_visitor(_root, module_name: str, lines: tuple[str, ...]):
 
     def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         qualname = '.'.join((*_scope_names, node.name))
-        owner_class = _class_qualnames[-1] if _class_depth_flags and _class_depth_flags[-1] else None
-        symbol = f'{_module_name}.{qualname}'
-        entry = _CallableHeaderEntry(owner_class_qualname=owner_class, raw_header=_raw_callable_header(_lines, node), node=node)
-        headers.setdefault(symbol, []).append(entry)
+        entry = _CallableHeaderEntry(owner_class_qualname=_class_qualnames[-1] if _class_depth_flags and _class_depth_flags[-1] else None, raw_header=_raw_callable_header(_lines, node), node=node)
+        headers.setdefault(f'{_module_name}.{qualname}', []).append(entry)
         _scope_names.append(node.name)
         _class_depth_flags.append(False)
         _visit_statements(node.body)
@@ -568,8 +564,6 @@ class _ModuleCallableHeaders(ParsedModuleFact):
         )
 
 
-def _header_entries_equal(before_entries: list[_CallableHeaderEntry] | None, after_entries: list[_CallableHeaderEntry] | None) -> bool:
-    return False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) for before, after in zip(before_entries, after_entries, strict=True)))
 
 
 @dataclass(frozen=True)
@@ -617,18 +611,14 @@ class ChangedCallBindingProof:
         )
 
     @classmethod
-    def changed_header_symbols(
-        cls,
-        before_modules: tuple[ParsedModule, ...],
-        after_modules: tuple[ParsedModule, ...],
-    ) -> frozenset[str]:
+    def changed_header_symbols(cls, before_modules: tuple[ParsedModule, ...], after_modules: tuple[ParsedModule, ...]) -> frozenset[str]:
         """Return only callable symbols whose header fingerprint or multiplicity changed.
 
-        `CompactFunctionDeclaration`'s `binding_kind`, `signature_decorator_hazard`, and
-        `signature` are pure functions of each `FunctionDef`/`AsyncFunctionDef`'s enclosing
-        class owner, `args`, and `decorator_list`. Checking those AST headers directly avoids
-        running bytecode `source_product_flow_projection` on unchanged-signature modules.
-        """
+                `CompactFunctionDeclaration`'s `binding_kind`, `signature_decorator_hazard`, and
+                `signature` are pure functions of each `FunctionDef`/`AsyncFunctionDef`'s enclosing
+                class owner, `args`, and `decorator_list`. Checking those AST headers directly avoids
+                running bytecode `source_product_flow_projection` on unchanged-signature modules.
+                """
         unchanged = cls.unchanged_source_module_identities(before_modules, after_modules)
         before_headers: dict[str, list[_CallableHeaderEntry]] = {}
         after_headers: dict[str, list[_CallableHeaderEntry]] = {}
@@ -646,24 +636,19 @@ class ChangedCallBindingProof:
                 after_headers.setdefault(symbol, []).extend(entries)
 
         def _exists_in_unchanged(symbol: str) -> bool:
-            parts = symbol.split(".")
+            parts = symbol.split('.')
             for length in range(1, len(parts) + 1):
-                prefix = ".".join(parts[:length])
-                for module in unchanged_by_name.get(prefix, ()):
+                for module in unchanged_by_name.get('.'.join(parts[:length]), ()):
                     if symbol in module.fact(_ModuleCallableHeaders).headers:
                         return True
             return False
-
         changed: set[str] = set()
         for symbol in before_headers.keys() | after_headers.keys():
             before_entries = before_headers.get(symbol)
             after_entries = after_headers.get(symbol)
-            if _header_entries_equal(before_entries, after_entries):
+            if False if before_entries is None or after_entries is None or len(before_entries) != len(after_entries) else all((before.matches(after) for before, after in zip(before_entries, after_entries, strict=True))):
                 continue
-            if (
-                before_entries is not None
-                and after_entries is not None
-            ) or _exists_in_unchanged(symbol):
+            if before_entries is not None and after_entries is not None or _exists_in_unchanged(symbol):
                 changed.add(symbol)
         return frozenset(changed)
 
@@ -840,9 +825,8 @@ class ChangedCallBindingProof:
         if resolved is not None:
             declaration = resolved.resolved_target.declaration
             leaf_name = declaration.identity.symbol.rsplit('.', 1)[-1]
-            if declaration.binding_kind.implicit_parameter_count == 1 and leaf_name in non_escaping_method_names:
-                if resolved.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).is_exact:
-                    return (declaration,)
+            if declaration.binding_kind.implicit_parameter_count == 1 and leaf_name in non_escaping_method_names and resolved.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).is_exact:
+                return (declaration,)
         if non_escaping_method_names:
             call_node = self._call_node_for_resolution(module, resolution, call_nodes_cache)
             if call_node is not None:
@@ -1081,11 +1065,7 @@ class ChangedCallBindingProof:
         for resolution in self.after.iter_function_call_resolutions(file_paths=reachable_files):
             context, call = (resolution.context, resolution.call)
             module = modules[context.file_path]
-            if self._is_pre_declaration_module_call(module.module_name, context.owner_symbol, call.line, same_module_earliest_line):
-                continue
-            if self._is_provably_unrelated_builtin_call(module, call.line, changed_leaf_names, bound_names_cache, call_nodes_cache):
-                continue
-            if self._is_provably_unrelated_non_escaping_method_call(module, resolution, non_escaping_method_names, call_nodes_cache):
+            if self._is_pre_declaration_module_call(module.module_name, context.owner_symbol, call.line, same_module_earliest_line) or self._is_provably_unrelated_builtin_call(module, call.line, changed_leaf_names, bound_names_cache, call_nodes_cache) or self._is_provably_unrelated_non_escaping_method_call(module, resolution, non_escaping_method_names, call_nodes_cache):
                 continue
             if (nested_summary := nested_summaries.get(context.file_path)) is not None and self._is_unreachable_nested_call(module, context.owner_symbol, call.line, nested_summary, call_nodes_cache):
                 continue

@@ -463,67 +463,28 @@ def outermost(root: ast.AST, renames: dict[int, str]) -> Iterator[ast.AST]:
         pending.extend(ast.iter_child_nodes(node))
 
 
-def parameter_sources(
-    arguments: ast.arguments,
-    first: str | None,
-    annotation_text: Callable[[ast.expr], str],
-    default_text: Callable[[ast.expr], str],
-) -> list[str]:
+def parameter_sources(arguments: ast.arguments, first: str | None, annotation_text: Callable[[ast.expr], str], default_text: Callable[[ast.expr], str]) -> list[str]:
     """Each parameter as Black renders it, the first renamed to ``first``.
 
     ``annotation_text`` renders an annotation, ``default_text`` a default value:
     a default is a value, never a type to rewrite.
     """
-
     positional = [*arguments.posonlyargs, *arguments.args]
-    defaults: list[ast.expr | None] = [None] * (
-        len(positional) - len(arguments.defaults)
-    )
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(arguments.defaults))
     defaults.extend(arguments.defaults)
     sources: list[str] = []
     for index, (argument, default) in enumerate(zip(positional, defaults)):
-        name = first if index == 0 and first is not None else argument.arg
-        sources.append(
-            argument_source(
-                name, argument.annotation, default, annotation_text, default_text
-            )
-        )
+        sources.append(argument_source(first if index == 0 and first is not None else argument.arg, argument.annotation, default, annotation_text, default_text))
         if index + 1 == len(arguments.posonlyargs):
-            sources.append("/")
+            sources.append('/')
     if arguments.vararg is not None:
-        sources.append(
-            "*"
-            + argument_source(
-                arguments.vararg.arg,
-                arguments.vararg.annotation,
-                None,
-                annotation_text,
-                default_text,
-            )
-        )
+        sources.append('*' + argument_source(arguments.vararg.arg, arguments.vararg.annotation, None, annotation_text, default_text))
     elif arguments.kwonlyargs:
-        sources.append("*")
+        sources.append('*')
     for argument, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults):
-        sources.append(
-            argument_source(
-                argument.arg,
-                argument.annotation,
-                kw_default,
-                annotation_text,
-                default_text,
-            )
-        )
+        sources.append(argument_source(argument.arg, argument.annotation, kw_default, annotation_text, default_text))
     if arguments.kwarg is not None:
-        sources.append(
-            "**"
-            + argument_source(
-                arguments.kwarg.arg,
-                arguments.kwarg.annotation,
-                None,
-                annotation_text,
-                default_text,
-            )
-        )
+        sources.append('**' + argument_source(arguments.kwarg.arg, arguments.kwarg.annotation, None, annotation_text, default_text))
     return sources
 
 
@@ -554,68 +515,19 @@ def signature(name: str, parameters: list[str], returns: str | None, indent: str
     return [line] if len(indent) + len(line) <= line_length else [f'def {name}(', *(f'    {parameter},' for parameter in parameters), f'){suffix}:']
 
 
-def authored_header(
-    module: ParsedModule,
-    function: ast.FunctionDef,
-    first: str | None,
-    annotation_text: Callable[[ast.expr], str],
-) -> list[str]:
+def authored_header(module: ParsedModule, function: ast.FunctionDef, first: str | None, annotation_text: Callable[[ast.expr], str]) -> list[str]:
     """``function``'s own ``def`` header lines, as its author laid them out, with
     the receiver renamed to ``first`` and each annotation rendered by
     ``annotation_text``."""
-
     geometry = SourceTextGeometry(module.source)
     start = geometry.required_node_offsets(function)[0]
     arguments = function.args
-    receiver = (
-        None
-        if first is None
-        else next(iter([*arguments.posonlyargs, *arguments.args]), None)
-    )
-    renamed = (
-        []
-        if receiver is None or receiver.arg == first
-        else [
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=geometry.required_node_offsets(receiver)[0],
-                end_offset=geometry.required_node_offsets(receiver)[0]
-                + len(receiver.arg),
-                replacement_source=first,
-            )
-        ]
-    )
-    annotations = [
-        annotation
-        for annotation in (
-            *(
-                argument.annotation
-                for argument in (
-                    *arguments.posonlyargs,
-                    *arguments.args,
-                    arguments.vararg,
-                    *arguments.kwonlyargs,
-                    arguments.kwarg,
-                )
-                if argument is not None
-            ),
-            function.returns,
-        )
-        if annotation is not None
-    ]
-    retyped = [
-        SourceTextSpanReplacement.from_offsets(
-            start_offset=geometry.required_node_offsets(annotation)[0],
-            end_offset=geometry.required_node_offsets(annotation)[1],
-            replacement_source=annotation_text(annotation),
-        )
-        for annotation in annotations
-        if annotation_text(annotation) != segment(module, annotation)
-    ]
-    text = geometry.source_with_replacements_in_span(
-        start, header_end(module.source, start), [*renamed, *retyped]
-    )
-    head, *rest = text.split("\n")
-    indent = " " * function.col_offset
+    receiver = None if first is None else next(iter([*arguments.posonlyargs, *arguments.args]), None)
+    renamed = [] if receiver is None or receiver.arg == first else [SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(receiver)[0], end_offset=geometry.required_node_offsets(receiver)[0] + len(receiver.arg), replacement_source=first)]
+    annotations = [annotation for annotation in (*(argument.annotation for argument in (*arguments.posonlyargs, *arguments.args, arguments.vararg, *arguments.kwonlyargs, arguments.kwarg) if argument is not None), function.returns) if annotation is not None]
+    retyped = [SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(annotation)[0], end_offset=geometry.required_node_offsets(annotation)[1], replacement_source=annotation_text(annotation)) for annotation in annotations if annotation_text(annotation) != segment(module, annotation)]
+    head, *rest = geometry.source_with_replacements_in_span(start, header_end(module.source, start), [*renamed, *retyped]).split('\n')
+    indent = ' ' * function.col_offset
     return [head, *(line.removeprefix(indent) for line in rest)]
 
 
@@ -1172,24 +1084,21 @@ class CasesFamily(Cases):
         if function.name in model.folded or function.name in model.forwarded.values():
             return None
         if len(references) > 1 or len(decorators) != len(references):
-            spelled = tuple((reference.qualified_name for reference in references))
-            raise handback(module, function, f'enum method decorated {spelled}')
+            raise handback(module, function, f'enum method decorated {tuple((reference.qualified_name for reference in references))}')
         static = decorators == (STATIC_METHOD_DECORATOR,)
         receiver = None if static else function.args.args[0].arg
         first = None if static else 'cls'
-        header_decorator = ['@staticmethod'] if static else ['@classmethod']
         parameters = parameter_sources(function.args, first, lambda node: member_type(model.enum.name, segment(module, node)), lambda node: segment(module, node))
         returns = next((member_type(model.enum.name, segment(module, declared_annotation)) for declared_annotation in declared_annotations(function)), None)
         authored = authored_header(module, function, first, lambda node: member_type(model.enum.name, segment(module, node)))
-        header = [*header_decorator, *(authored if all((len(f'    {line}') <= model.declared.line_length for line in authored)) else signature(function.name, parameters, returns, '    ', model.declared.line_length))]
+        header = [*(['@staticmethod'] if static else ['@classmethod']), *(authored if all((len(f'    {line}') <= model.declared.line_length for line in authored)) else signature(function.name, parameters, returns, '    ', model.declared.line_length))]
         statements = body_without_docstring(function.body)
         documentation = docstring(function.body)
         renames = self.method_renames(model, function, receiver, decorators == (CLASS_METHOD_DECORATOR,))
         applications = [node for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (receiver is not None) and is_name(node.func.value, [receiver]) and (model.attribute_name(node.func.attr) in model.inlined)]
         bodies: dict[str, list[str]] = {}
         for member in model.enum.members:
-            folding = Folding(module, rewrite, (lambda node, member=member: self.member_literal(model, member, receiver, node)) if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,) else lambda node: UNKNOWN, renames | {id(call): applied(model.inlined[model.attribute_name(call.func.attr)][member.name], [ast.unparse(rebuilt(argument, renames)) for argument in call.args]) for call in applications if isinstance(call.func, ast.Attribute)}, self.boolean_names(function))
-            bodies[member.name], _ends = folding.block(statements)
+            bodies[member.name], _ends = Folding(module, rewrite, (lambda node, member=member: self.member_literal(model, member, receiver, node)) if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,) else lambda node: UNKNOWN, renames | {id(call): applied(model.inlined[model.attribute_name(call.func.attr)][member.name], [ast.unparse(rebuilt(argument, renames)) for argument in call.args]) for call in applications if isinstance(call.func, ast.Attribute)}, self.boolean_names(function)).block(statements)
         return MethodBodies(function.name, header, bodies, None if applications else Folding(module, rewrite, lambda node: UNKNOWN, renames, self.boolean_names(function)).block(statements)[0], [] if documentation is None else rewrite.statements_source(module, [documentation]).rstrip('\n').split('\n'))
 
     def method_renames(
@@ -1299,79 +1208,35 @@ class CasesFamily(Cases):
                     method_sites: list[Site] = []
                     if held and (not class_bindings(module, owner).decorated_by(function, (STATIC_METHOD_DECORATOR,))) and function.args.args:
                         method_sites = list(self.function_sites(module, owner, function, function.args.args[0].arg, held, fields, decided, model, names.enum))
-                    covered = frozenset((id(node) for site in method_sites for statement in site.statements for node in ast.walk(statement)))
-                    self.refuse_member_comparisons(module, function, model, names, covered)
+                    self.refuse_member_comparisons(module, function, model, names, frozenset((id(node) for site in method_sites for statement in site.statements for node in ast.walk(statement))))
                     found.extend(method_sites)
         for site in found:
             site.ask(answer)
         return found
 
-    def refuse_member_comparisons(
-        self,
-        module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        model: CaseModel,
-        names: ModuleNames,
-        covered: frozenset[int] = frozenset(),
-    ) -> None:
+    def refuse_member_comparisons(self, module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, model: CaseModel, names: ModuleNames, covered: frozenset[int]=frozenset()) -> None:
         for node in ast.walk(function):
             if isinstance(node, ast.If | ast.While | ast.IfExp | ast.match_case):
-                tests = (
-                    [node.guard] if isinstance(node, ast.match_case) else [node.test]
-                )
-                for test in tests:
+                for test in [node.guard] if isinstance(node, ast.match_case) else [node.test]:
                     for part in ast.walk(test) if test is not None else ():
                         if id(part) in covered:
                             continue
-                        if (
-                            isinstance(part, ast.Attribute)
-                            and is_name(part.value, names.enum)
-                            and part.attr in model.class_names
-                        ):
-                            raise handback(
-                                module,
-                                part,
-                                f"member {part.attr} compared outside the family",
-                            )
+                        if isinstance(part, ast.Attribute) and is_name(part.value, names.enum) and (part.attr in model.class_names):
+                            raise handback(module, part, f'member {part.attr} compared outside the family')
 
-    def function_sites(
-        self,
-        module: ParsedModule,
-        owner: ast.ClassDef,
-        function: ast.FunctionDef,
-        receiver: str,
-        held: set[str],
-        fields: dict[str, ast.AnnAssign],
-        decided: frozenset[str],
-        model: CaseModel,
-        enum_names: frozenset[str],
-    ) -> Iterator[Site]:
+    def function_sites(self, module: ParsedModule, owner: ast.ClassDef, function: ast.FunctionDef, receiver: str, held: set[str], fields: dict[str, ast.AnnAssign], decided: frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> Iterator[Site]:
         body = body_without_docstring(function.body)
 
         def reads(statement: ast.stmt) -> str | None:
             for node in ast.walk(statement):
-                tests = (
-                    [node.test]
-                    if isinstance(node, ast.If | ast.While | ast.IfExp)
-                    else []
-                )
-                for test in tests:
+                for test in [node.test] if isinstance(node, ast.If | ast.While | ast.IfExp) else []:
                     for part in ast.walk(test):
-                        if (
-                            isinstance(part, ast.Attribute)
-                            and part.attr in decided
-                            and isinstance(part.value, ast.Attribute)
-                            and part.value.attr in held
-                            and is_name(part.value.value, [receiver])
-                        ):
+                        if isinstance(part, ast.Attribute) and part.attr in decided and isinstance(part.value, ast.Attribute) and (part.value.attr in held) and is_name(part.value.value, [receiver]):
                             return part.value.attr
-                        compared = _match_held_member_compare(
-                            part, receiver, held, model, enum_names
-                        )
+                        compared = _match_held_member_compare(part, receiver, held, model, enum_names)
                         if compared is not None:
                             return compared[0]
             return None
-
         index = 0
         while index < len(body):
             held_field = reads(body[index])
@@ -1379,47 +1244,15 @@ class CasesFamily(Cases):
                 index += 1
                 continue
             if not isinstance(body[index], ast.If):
-                raise handback(
-                    module,
-                    body[index],
-                    "member data decided inside a compound statement",
-                )
+                raise handback(module, body[index], 'member data decided inside a compound statement')
             end = index + 1
-            while (
-                end < len(body)
-                and isinstance(body[end], ast.If)
-                and reads(body[end]) == held_field
-            ):
+            while end < len(body) and isinstance(body[end], ast.If) and (reads(body[end]) == held_field):
                 end += 1
-            # A returning run moves whole with the rest of the function, which
-            # only runs when the run did not return: together they are one
-            # decision. A guard keeps the rest on its class as the tail method.
-            # Otherwise each if decides its own fact and becomes its own method,
-            # so no override repeats a sibling's answer to another decision.
-            returning = any(
-                isinstance(node, ast.Return)
-                for statement in body[index:end]
-                for node in ast.walk(statement)
-            )
-            if returning and not Site.guards(body, index, end):
+            returning = any((isinstance(node, ast.Return) for statement in body[index:end] for node in ast.walk(statement)))
+            if returning and (not Site.guards(body, index, end)):
                 end = len(body)
-            for start, stop in (
-                [(index, end)]
-                if returning
-                else [(position, position + 1) for position in range(index, end)]
-            ):
-                yield Site.decoded(
-                    module,
-                    owner,
-                    function,
-                    receiver,
-                    held_field,
-                    fields,
-                    body,
-                    start,
-                    stop,
-                    enum_names=enum_names,
-                )
+            for start, stop in [(index, end)] if returning else [(position, position + 1) for position in range(index, end)]:
+                yield Site.decoded(module, owner, function, receiver, held_field, fields, body, start, stop, enum_names=enum_names)
             index = end
 
     # -- the family source ---------------------------------------------------------
@@ -1897,42 +1730,26 @@ class FunctionScope(Scope):
             *function.args.kwonlyargs,
         ]
 
-    def name_type(
-        self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int
-    ) -> DeclaredType:
+    def name_type(self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int) -> DeclaredType:
         function = self.function
-        arguments = self.arguments_of(function)
-        for argument in arguments:
+        for argument in self.arguments_of(function):
             if argument.arg == node.id:
                 for annotation in declared_annotations(argument):
                     return Typed(module, annotation)
                 return UNKNOWN_TYPE
-        bindings = [
-            binding
-            for binding in scope_walk(function)
-            if node.id
-            in stored_names(
-                [binding.target]
-                if isinstance(binding, ast.For | ast.comprehension | ast.AnnAssign)
-                else binding.targets if isinstance(binding, ast.Assign) else []
-            )
-        ]
+        bindings = [binding for binding in scope_walk(function) if node.id in stored_names([binding.target] if isinstance(binding, ast.For | ast.comprehension | ast.AnnAssign) else binding.targets if isinstance(binding, ast.Assign) else [])]
         if len(bindings) != 1:
             return UNKNOWN_TYPE
-        (binding,) = bindings
+        binding, = bindings
         if isinstance(binding, ast.AnnAssign):
             return Typed(module, binding.annotation)
         if isinstance(binding, ast.Assign):
             if len(binding.targets) != 1:
                 return UNKNOWN_TYPE
-            target, value = binding.targets[0], binding.value
+            target, value = (binding.targets[0], binding.value)
             if isinstance(target, ast.Name):
                 return types.of(module, value, self, depth + 1)
-            if (
-                isinstance(target, ast.Tuple)
-                and isinstance(value, ast.Tuple)
-                and len(target.elts) == len(value.elts)
-            ):
+            if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) and (len(target.elts) == len(value.elts)):
                 for element, source in zip(target.elts, value.elts):
                     if is_name(element, [node.id]):
                         return types.of(module, source, self, depth + 1)
@@ -2488,17 +2305,12 @@ class Site:
         )
 
     def install(self, family: CasesFamily, model: CaseModel, rewrite: Rewrite, answer: Answers, handled: set[int]) -> MethodBodies:
-        collector = _field_attribute_renames_collector(self._field_read_roots(), self, model)
-        plan = self._plan_install(family, model, rewrite, answer, collector)
+        plan = self._plan_install(family, model, rewrite, answer, _field_attribute_renames_collector(self._field_read_roots(), self, model))
         resolve: Callable[[str], str] = lambda annotation: self.resolvable(model, annotation)
         returns = resolve(plan.raw_return_type)
         header = ['@classmethod', *signature(self.method, ['cls', *plan.build_header_params(resolve, returns)], returns, '    ', model.declared.line_length)]
-        bodies: dict[str, list[str]] = {}
-        for member in model.enum.members:
-            folding = Folding(self.module, rewrite, self.literal(model, member), plan.fold_renames, plan.fold_booleans)
-            bodies[member.name] = plan.fold_member(folding)
-        call = self.family_call(plan.call_returns, plan.call_arguments, plan.call_col_offset)
-        plan.replace_span(call)
+        bodies: dict[str, list[str]] = {member.name: plan.fold_member(Folding(self.module, rewrite, self.literal(model, member), plan.fold_renames, plan.fold_booleans)) for member in model.enum.members}
+        plan.replace_span(self.family_call(plan.call_returns, plan.call_arguments, plan.call_col_offset))
         handled.update((id(node) for statement in plan.handled_statements for node in ast.walk(statement)))
         return MethodBodies(self.method, header, bodies, plan.generic)
 
@@ -2551,8 +2363,7 @@ class Block(Site):
         renames: dict[int, str] = dict(field_attr_renames)
         parameters: dict[str, str] = {}
         arguments: dict[str, str] = {}
-        prefix = self.body[:self.start]
-        bound_before = stored_names(prefix) | {argument.arg for argument in (*self.function.args.args[1:], *self.function.args.kwonlyargs)}
+        bound_before = stored_names(self.body[:self.start]) | {argument.arg for argument in (*self.function.args.args[1:], *self.function.args.kwonlyargs)}
         boolean_names = family.boolean_names(self.function)
         local_annotations = {argument.arg: argument.annotation for argument in (*self.function.args.args[1:], *self.function.args.kwonlyargs)}
         parents = AstParentIndex.of(ast.Module(body=list(statements), type_ignores=[])).parent_by_node
@@ -2596,9 +2407,7 @@ class Block(Site):
 
         def replace_block(call: str) -> None:
             geometry = rewrite.geometry(module)
-            start = geometry.line_offsets[statements[0].lineno - 1]
-            end = geometry.required_node_offsets(statements[-1])[1]
-            rewrite.span(module, start, end, textwrap.indent(call, ' ' * statements[0].col_offset).rstrip('\n'))
+            rewrite.span(module, geometry.line_offsets[statements[0].lineno - 1], geometry.required_node_offsets(statements[-1])[1], textwrap.indent(call, ' ' * statements[0].col_offset).rstrip('\n'))
         return _InstalledSitePlan(raw_return_type=ast.unparse(self.function.returns) if returns and self.function.returns is not None else 'None', build_header_params=lambda resolve, _returns: [f'{name}: {resolve(annotation)}' for name, annotation in parameters.items()], fold_renames=renames, fold_booleans=booleans, fold_member=lambda folding: folding.block(statements)[0], generic=generic, call_returns=returns, call_arguments=list(arguments.values()), call_col_offset=statements[0].col_offset, replace_span=replace_block, handled_statements=statements)
 
 
@@ -2651,7 +2460,5 @@ class Guard(Site):
 
         def replace_guard(call: str) -> None:
             geometry = rewrite.geometry(module)
-            start = geometry.line_offsets[guard.lineno - 1]
-            end = geometry.required_node_offsets(self.function)[1]
-            rewrite.span(module, start, end, textwrap.indent(call, ' ' * guard.col_offset) + '\n' + tail.rstrip('\n'))
+            rewrite.span(module, geometry.line_offsets[guard.lineno - 1], geometry.required_node_offsets(self.function)[1], textwrap.indent(call, ' ' * guard.col_offset) + '\n' + tail.rstrip('\n'))
         return _InstalledSitePlan(raw_return_type='None' if self.function.returns is None else ast.unparse(self.function.returns), build_header_params=lambda _resolve, returns: [f'{self.callback}: {callable_name}[[], {returns}]'], fold_renames={}, fold_booleans=frozenset(), fold_member=fold_guard, generic=generic, call_returns=True, call_arguments=[f'{self.receiver}.{self.tail}'], call_col_offset=guard.col_offset, replace_span=replace_guard, handled_statements=self.body[self.start:])

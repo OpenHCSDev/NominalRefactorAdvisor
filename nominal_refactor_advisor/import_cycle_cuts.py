@@ -151,8 +151,7 @@ class CycleCutEdge(ImportEdgeRecord):
             tag = f'module import{cut_note}'
         else:
             count = len(self.members)
-            noun = 'symbol' if count == 1 else 'symbols'
-            tag = f'{count} {noun}{cut_note}'
+            tag = f"{count} {('symbol' if count == 1 else 'symbols')}{cut_note}"
         if not self.members:
             return f'`{self.source}:{self.lineno} -> {self.target}` [{tag}]'
         preview = ', '.join((f'`{name}`' for name in self.members[:3]))
@@ -198,8 +197,7 @@ def _is_standalone_marker_class(node: ast.ClassDef) -> bool:
         chain = ExpressionReference.decoded(base).attribute_chain
         if not chain or chain[-1] not in _MARKER_BASE_NAMES or (len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS):
             return False
-    has_doc = ast.get_docstring(node, clean=False) is not None
-    remaining = node.body[1:] if has_doc else node.body
+    remaining = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
     return all((_MARKER_BODY_STMT_PROBE.visit(stmt) for stmt in remaining))
 
 
@@ -315,14 +313,9 @@ def collect_module_type_aliases(module: ast.Module) -> tuple[str, ...]:
     return collect_module_lightweight_declarations(module).type_aliases
 
 
-def collect_top_level_import_edges(
-    module: ast.Module,
-    resolve_import_from: Callable[[str | None, int], str | None],
-) -> tuple[TopLevelImportEdge, ...]:
+def collect_top_level_import_edges(module: ast.Module, resolve_import_from: Callable[[str | None, int], str | None]) -> tuple[TopLevelImportEdge, ...]:
     """Collect direct top-level import statements with resolved target modules."""
-
-    _collector_edges = _top_level_import_edge_collector(module.body, resolve_import_from)
-    return tuple(_collector_edges)
+    return tuple(_top_level_import_edge_collector(module.body, resolve_import_from))
 
 
 def _summarize_edge(statements: tuple[TopLevelImportEdge, ...], dst_aliases: frozenset[str], dst_markers: frozenset[str]) -> tuple[int, tuple[str, ...], bool, bool, bool, bool]:
@@ -357,28 +350,6 @@ def _bfs_distances(
     return distances
 
 
-def _reachable_without_edge(
-    starts: Iterable[str],
-    adj: Mapping[str, frozenset[str]],
-    allowed: frozenset[str],
-    blocked_source: str,
-    blocked_target: str,
-) -> set[str]:
-    visited: set[str] = set()
-    queue: deque[str] = deque()
-    for start in starts:
-        if start in allowed and start not in visited:
-            visited.add(start)
-            queue.append(start)
-    while queue:
-        cur = queue.popleft()
-        for nxt in adj.get(cur, ()):
-            if cur == blocked_source and nxt == blocked_target:
-                continue
-            if nxt in allowed and nxt not in visited:
-                visited.add(nxt)
-                queue.append(nxt)
-    return visited
 
 
 def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[CycleCutEdge, ...]:
@@ -387,8 +358,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
     targets = frozenset(target_modules)
     if not sources or not targets:
         return ()
-    all_nodes = frozenset(adj)
-    fwd = frozenset(_bfs_distances(sources, adj, all_nodes))
+    fwd = frozenset(_bfs_distances(sources, adj, frozenset(adj)))
     if not fwd & targets:
         return ()
     rev_adj: dict[str, list[str]] = {}
@@ -396,16 +366,14 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
         for v in adj.get(u, ()):
             if v in fwd:
                 rev_adj.setdefault(v, []).append(u)
-    bwd = frozenset(_bfs_distances(targets, rev_adj, fwd))
-    between = fwd & bwd
+    between = fwd & frozenset(_bfs_distances(targets, rev_adj, fwd))
     if not between:
         return ()
     dist_from_src = _bfs_distances(sources, adj, between)
     dist_to_dst = _bfs_distances(targets, rev_adj, between)
     between_list = sorted(between)
     idx_of = {mod: idx for idx, mod in enumerate(between_list)}
-    n_between = len(between_list)
-    adj_mask = [0] * n_between
+    adj_mask = [0] * len(between_list)
     for u_idx, u in enumerate(between_list):
         mask = 0
         for v in adj.get(u, ()):
@@ -484,31 +452,19 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
             cuts_all = disconnected == n_targets
             path_len = dist_from_src[u] + 1 + dist_to_dst[v] if u in dist_from_src and v in dist_to_dst else _BARE_OR_STAR_PENALTY
             edge = CycleCutEdge(source=u, target=v, lineno=first_line, members=members, is_alias_only=is_alias_only, is_marker_only=is_marker_only, is_lightweight_only=is_lightweight_only, is_direct_edge=path_len == 1, cuts_all_paths=cuts_all, disconnected_count=disconnected, is_bare_or_star=is_bare_or_star)
-            rank_key = (0 if is_lightweight_only else 1, 0 if cuts_all else 1, -disconnected, path_len, _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members), u, first_line, v)
-            ranked.append((rank_key, edge))
+            ranked.append(((0 if is_lightweight_only else 1, 0 if cuts_all else 1, -disconnected, path_len, _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members), u, first_line, v), edge))
     ranked.sort(key=lambda item: item[0])
     return tuple((edge for _, edge in ranked[:limit]))
 
 
-def rank_scc_cut_edges(
-    *,
-    scc_modules: Iterable[str],
-    adj: Mapping[str, frozenset[str]],
-    edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]],
-    type_aliases_by_module: Mapping[str, frozenset[str]],
-    marker_classes_by_module: Mapping[str, frozenset[str]] = _EMPTY_NAME_MAP,
-    limit: int = 5,
-) -> tuple[CycleCutEdge, ...]:
+def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=5) -> tuple[CycleCutEdge, ...]:
     """Rank direct edges inside a cycle SCC, placing lightweight edges first."""
-
     between = frozenset(scc_modules)
     if len(between) < 2:
         return ()
-
     between_list = sorted(between)
     idx_of = {mod: idx for idx, mod in enumerate(between_list)}
-    n_between = len(between_list)
-    adj_mask = [0] * n_between
+    adj_mask = [0] * len(between_list)
     for u_idx, u in enumerate(between_list):
         mask = 0
         for v in adj.get(u, ()):
@@ -516,7 +472,6 @@ def rank_scc_cut_edges(
             if v_idx is not None:
                 mask |= 1 << v_idx
         adj_mask[u_idx] = mask
-
     ranked: list[tuple[tuple[int, int, int, str, int, str], CycleCutEdge]] = []
     for u_idx, u in enumerate(between_list):
         u_mask = adj_mask[u_idx]
@@ -532,22 +487,11 @@ def rank_scc_cut_edges(
             statements = edge_imports.get((u, v), ())
             if not statements:
                 continue
-            (
-                first_line,
-                members,
-                is_bare_or_star,
-                is_alias_only,
-                is_marker_only,
-                is_lightweight_only,
-            ) = _summarize_edge(
-                statements,
-                type_aliases_by_module.get(v, frozenset()),
-                marker_classes_by_module.get(v, frozenset()),
-            )
+            first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_lightweight_only = _summarize_edge(statements, type_aliases_by_module.get(v, frozenset()), marker_classes_by_module.get(v, frozenset()))
             visited = u_bit
             frontier = u_bit
             v_bit = 1 << v_idx
-            while frontier and not (visited & v_bit):
+            while frontier and (not visited & v_bit):
                 next_frontier = 0
                 rem = frontier
                 while rem:
@@ -560,43 +504,15 @@ def rank_scc_cut_edges(
                     next_frontier |= nbrs & ~visited
                 visited |= next_frontier
                 frontier = next_frontier
-            splits_scc = not (visited & v_bit)
-            edge = CycleCutEdge(
-                source=u,
-                target=v,
-                lineno=first_line,
-                members=members,
-                is_alias_only=is_alias_only,
-                is_marker_only=is_marker_only,
-                is_lightweight_only=is_lightweight_only,
-                cuts_all_paths=splits_scc,
-                disconnected_count=1 if splits_scc else 0,
-                is_bare_or_star=is_bare_or_star,
-            )
-            rank_key = (
-                0 if is_lightweight_only else 1,
-                0 if splits_scc else 1,
-                _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
-                u,
-                first_line,
-                v,
-            )
-            ranked.append((rank_key, edge))
-
+            splits_scc = not visited & v_bit
+            edge = CycleCutEdge(source=u, target=v, lineno=first_line, members=members, is_alias_only=is_alias_only, is_marker_only=is_marker_only, is_lightweight_only=is_lightweight_only, cuts_all_paths=splits_scc, disconnected_count=1 if splits_scc else 0, is_bare_or_star=is_bare_or_star)
+            ranked.append(((0 if is_lightweight_only else 1, 0 if splits_scc else 1, _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members), u, first_line, v), edge))
     ranked.sort(key=lambda item: item[0])
-    return tuple(edge for _, edge in ranked[:limit])
+    return tuple((edge for _, edge in ranked[:limit]))
 
 
-def rank_cycle_ring_cut_edges(
-    *,
-    cycle: tuple[str, ...],
-    edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]],
-    type_aliases_by_module: Mapping[str, frozenset[str]],
-    marker_classes_by_module: Mapping[str, frozenset[str]] = _EMPTY_NAME_MAP,
-    limit: int = 3,
-) -> tuple[CycleCutEdge, ...]:
+def rank_cycle_ring_cut_edges(*, cycle: tuple[str, ...], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[CycleCutEdge, ...]:
     """Rank direct edges along a concrete cycle ring `m0 -> m1 -> ... -> m0`."""
-
     if len(cycle) < 3:
         return ()
     seen_pairs: set[tuple[str, str]] = set()
@@ -610,40 +526,11 @@ def rank_cycle_ring_cut_edges(
         statements = edge_imports.get(pair, ())
         if not statements:
             continue
-        (
-            first_line,
-            members,
-            is_bare_or_star,
-            is_alias_only,
-            is_marker_only,
-            is_lightweight_only,
-        ) = _summarize_edge(
-            statements,
-            type_aliases_by_module.get(v, frozenset()),
-            marker_classes_by_module.get(v, frozenset()),
-        )
-        edge = CycleCutEdge(
-            source=u,
-            target=v,
-            lineno=first_line,
-            members=members,
-            is_alias_only=is_alias_only,
-            is_marker_only=is_marker_only,
-            is_lightweight_only=is_lightweight_only,
-            cuts_all_paths=True,
-            disconnected_count=1,
-            is_bare_or_star=is_bare_or_star,
-        )
-        rank_key = (
-            0 if is_lightweight_only else 1,
-            _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
-            u,
-            first_line,
-            v,
-        )
-        ranked.append((rank_key, edge))
+        first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_lightweight_only = _summarize_edge(statements, type_aliases_by_module.get(v, frozenset()), marker_classes_by_module.get(v, frozenset()))
+        edge = CycleCutEdge(source=u, target=v, lineno=first_line, members=members, is_alias_only=is_alias_only, is_marker_only=is_marker_only, is_lightweight_only=is_lightweight_only, cuts_all_paths=True, disconnected_count=1, is_bare_or_star=is_bare_or_star)
+        ranked.append(((0 if is_lightweight_only else 1, _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members), u, first_line, v), edge))
     ranked.sort(key=lambda item: item[0])
-    return tuple(edge for _, edge in ranked[:limit])
+    return tuple((edge for _, edge in ranked[:limit]))
 
 
 __all__ = (

@@ -118,9 +118,7 @@ def _extract_set_literal_node(scope_nodes: Iterable[ast.AST], site_line: int) ->
                         seen_ids.add(id(expr))
                         matches.append((expr, fn_name, keys))
     for node in scope_nodes:
-        if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)):
-            continue
-        if node.lineno != site_line:
+        if not isinstance(node, (ast.Compare, ast.BinOp, ast.Call, ast.GeneratorExp)) or node.lineno != site_line:
             continue
         if isinstance(node, ast.Compare):
             _inspect_candidate(node.left)
@@ -166,22 +164,13 @@ def matching_dataclass_authorities(
     return tuple(sorted(matches, key=lambda c: c.symbol))
 
 
-def matching_declared_family_authorities(
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-    key_set: frozenset[str],
-) -> tuple[CompactIndexedClass, ...]:
+def matching_declared_family_authorities(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, key_set: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
     matches: list[CompactIndexedClass] = []
     for indexed in class_index.classes_by_symbol.values():
-        if "." in indexed.qualname:
-            continue
-        if not _has_declared_family_ancestor(class_index, indexed):
+        if '.' in indexed.qualname or not _has_declared_family_ancestor(class_index, indexed):
             continue
         descendants = concrete_descendants_of(class_index, indexed)
-        if len(descendants) != len(key_set):
-            continue
-        # Closed-load soundness: all concrete subclasses declared in base's module.
-        if any(desc.file_path != indexed.file_path for desc in descendants):
+        if len(descendants) != len(key_set) or any((desc.file_path != indexed.file_path for desc in descendants)):
             continue
         affix = _declared_family_affix(snapshot, class_index, indexed)
         names: set[str] = set()
@@ -206,8 +195,7 @@ def import_edit_for_symbol(snapshot: CodemodSourceSnapshot, consumer_file_path: 
         return ()
     if snapshot.module_import_graph.import_would_create_cycle(importing_file_path=consumer_file_path, imported_file_path=owner.file_path):
         raise NeedsInput(f'importing `{owner.simple_name}` from `{owner.module_name}` into `{consumer_file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
-    consumer_module = snapshot.module_nodes_by_file_path[consumer_file_path]
-    for stmt in consumer_module.body:
+    for stmt in snapshot.module_nodes_by_file_path[consumer_file_path].body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == owner.module_name:
             for alias in stmt.names:
                 if alias.name == owner.simple_name and alias.asname is None:
@@ -215,24 +203,13 @@ def import_edit_for_symbol(snapshot: CodemodSourceSnapshot, consumer_file_path: 
     return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=consumer_file_path, imported_file_path=owner.file_path, imported_name=owner.simple_name, bound_name=owner.simple_name), rationale=rationale),)
 
 
-def import_dataclasses_edit(
-    snapshot: CodemodSourceSnapshot,
-    consumer_file_path: str,
-    rationale: str,
-) -> tuple[NominalSourceEdit, ...]:
-    consumer_module = snapshot.module_nodes_by_file_path[consumer_file_path]
-    for stmt in consumer_module.body:
+def import_dataclasses_edit(snapshot: CodemodSourceSnapshot, consumer_file_path: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
+    for stmt in snapshot.module_nodes_by_file_path[consumer_file_path].body:
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
-                if alias.name == "dataclasses" and alias.asname is None:
+                if alias.name == 'dataclasses' and alias.asname is None:
                     return ()
-    return (
-        ModuleImportMutation.from_source(
-            file_path=consumer_file_path,
-            import_source="import dataclasses",
-            rationale=rationale,
-        ),
-    )
+    return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source='import dataclasses', rationale=rationale),)
 
 
 FilePathImportEditsFields = declare_record('FilePathImportEditsFields', [('file_path', 'str'), ('owner', 'CompactIndexedClass'), ('replacement_expr', 'str'), ('import_edits', 'tuple[NominalSourceEdit, ...]')], kw_only=True)
@@ -252,8 +229,7 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
             raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_file_path, site_line, site_line)
         enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
-        scope_nodes: Iterable[ast.AST] = walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node)
-        extracted = _extract_set_literal_node(scope_nodes, site_line)
+        extracted = _extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_line)
         if extracted is None:
             raise NeedsInput(f'no unique literal set of 2+ string keys found at {site_file_path}:{site_line}', NeededInput.SOURCE_CHANGE)
         literal_node, container_kind, key_set = extracted
@@ -263,9 +239,8 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
         owner_indexed = class_index.class_for(owner_symbol) if owner_symbol is not None else None
         if owner_indexed is None or '.' in owner_indexed.qualname:
             raise NeedsInput(f'authority `{resolved_owner.qualname}` is not a top-level scanned class', NeededInput.SOURCE_CHANGE)
-        if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if owner_indexed.simple_name in {node.id for node in walk_function_body_nodes(enclosing_node.body) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}:
-                raise NeedsInput(f'name `{owner_indexed.simple_name}` is shadowed locally in `{enclosing_node.name}`', NeededInput.SOURCE_CHANGE)
+        if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and owner_indexed.simple_name in {node.id for node in walk_function_body_nodes(enclosing_node.body) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}:
+            raise NeedsInput(f'name `{owner_indexed.simple_name}` is shadowed locally in `{enclosing_node.name}`', NeededInput.SOURCE_CHANGE)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
         if owner_indexed in matching_declared_family_authorities(snapshot, class_index, key_set):
             authority_kind = 'declared_family'

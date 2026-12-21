@@ -148,8 +148,7 @@ class _TypeKeyedBehaviorMethodDescent:
             return (body, None)
         if not BuiltinCallName.ISINSTANCE.is_unshadowed(ModuleNominalBindingAuthority(self.source_module).snapshot_before(self.projection_method.lineno).resolves_unshadowed_builtin):
             raise ValueError(f'projected method {self.projection_method.name!r} uses a shadowed isinstance guard')
-        resolver = ModuleClassReferenceResolver(self.source_module, self.class_family_index)
-        if resolver.symbol_for_reference(guarded_type) != self.target_class.symbol:
+        if ModuleClassReferenceResolver(self.source_module, self.class_family_index).symbol_for_reference(guarded_type) != self.target_class.symbol:
             raise ValueError(f'projected method {self.projection_method.name!r} guards a type different from its registry key')
         if guard.orelse or len(guard.body) != 1 or (not isinstance(guard.body[0], ast.Return)):
             raise ValueError(f'projected method {self.projection_method.name!r} has a non-removable type guard')
@@ -175,8 +174,7 @@ class _TypeKeyedBehaviorMethodDescent:
     def _rewritten_method_source(self, transformed_method: ast.FunctionDef, *, subject_name: str, removed_guard: ast.If | None) -> str:
         source = self.source_module.source
         geometry = SourceTextGeometry(source)
-        method_span = SourceNodeSpan(self.projection_method, Include)
-        method_start, method_end = geometry.node_span_offsets(method_span)
+        method_start, method_end = geometry.node_span_offsets(SourceNodeSpan(self.projection_method, Include))
         parameter_span = geometry.function_parameter_span(self.projection_method)
         if parameter_span.contains_comment(source):
             raise ValueError(f'projected method {self.projection_method.name!r} has parameter comments')
@@ -326,51 +324,17 @@ class _TypeKeyedBehaviorSourceDerivation:
         )
 
     @classmethod
-    def required(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        projection_root_symbol: str,
-        *,
-        operation: TypedMirror,
-    ) -> _TypeKeyedBehaviorSourceDerivation:
-        projections = CompactModuleClassProjectionFamily.collect_modules(
-            snapshot.parsed_modules
-        )
-        class_index = build_compact_class_family_index(projections)
-        component = TypeKeyedBehaviorProjectionComponentBuilder.from_projections(
-            projections,
-            class_index,
-        ).component_for_projection_root(projection_root_symbol)
+    def required(cls, snapshot: CodemodSourceSnapshot, projection_root_symbol: str, *, operation: TypedMirror) -> _TypeKeyedBehaviorSourceDerivation:
+        projections = CompactModuleClassProjectionFamily.collect_modules(snapshot.parsed_modules)
+        component = TypeKeyedBehaviorProjectionComponentBuilder.from_projections(projections, build_compact_class_family_index(projections)).component_for_projection_root(projection_root_symbol)
         if component is None:
-            raise ValueError(
-                "type-keyed behavior projection is no longer source-proven"
-            )
-        projection_root = snapshot.required_class_family_index.class_for(
-            component.projection_root.symbol
-        )
+            raise ValueError('type-keyed behavior projection is no longer source-proven')
+        projection_root = snapshot.required_class_family_index.class_for(component.projection_root.symbol)
         if projection_root is None:
-            raise ValueError("projection root has no current class declaration")
-        cls._require_declared_target_contract(
-            snapshot,
-            projection_root,
-            component,
-        )
-        lookup_method = cls._required_mro_lookup_method(
-            projection_root,
-            component,
-        )
-        return cls(
-            snapshot=snapshot,
-            component=component,
-            projection_root=projection_root,
-            lookup_method=lookup_method,
-            facades=cls._facades(
-                projection_root.node,
-                lookup_method_name=lookup_method.name,
-                behavior_method_names=frozenset(component.behavior_method_names),
-            ),
-            operation=operation,
-        )
+            raise ValueError('projection root has no current class declaration')
+        cls._require_declared_target_contract(snapshot, projection_root, component)
+        lookup_method = cls._required_mro_lookup_method(projection_root, component)
+        return cls(snapshot=snapshot, component=component, projection_root=projection_root, lookup_method=lookup_method, facades=cls._facades(projection_root.node, lookup_method_name=lookup_method.name, behavior_method_names=frozenset(component.behavior_method_names)), operation=operation)
 
     @staticmethod
     def _require_declared_target_contract(snapshot: CodemodSourceSnapshot, projection_root: IndexedClass, component: TypeKeyedBehaviorProjectionComponent) -> None:
@@ -498,39 +462,13 @@ class _TypeKeyedBehaviorSourceDerivation:
 
     def source_edits(self) -> tuple[NominalSourceEdit, ...]:
         self.require_native_uses()
-        replacements_by_path: dict[str, list[SourceTextSpanReplacement]] = defaultdict(
-            list
-        )
+        replacements_by_path: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         deleted_spans_by_path = self._deleted_family_spans(replacements_by_path)
         self._method_insertions(replacements_by_path)
-        consumer_spans_by_path = self._consumer_replacements(
-            replacements_by_path,
-            deleted_spans_by_path=deleted_spans_by_path,
-        )
-        allowed_spans_by_path = {
-            file_path: (
-                *deleted_spans_by_path.get(file_path, ()),
-                *consumer_spans_by_path.get(file_path, ()),
-            )
-            for file_path in set(deleted_spans_by_path) | set(consumer_spans_by_path)
-        }
-        self._require_closed_family_references(allowed_spans_by_path)
-        self._unused_import_replacements(
-            replacements_by_path,
-            deleted_spans_by_path=deleted_spans_by_path,
-        )
-        return tuple(
-            edit
-            for file_path, replacements in sorted(replacements_by_path.items())
-            for edit in SourceTextGeometry(
-                self.snapshot.sources_by_file_path[file_path]
-            ).physical_edits(
-                file_path=file_path,
-                replacements=replacements,
-                rationale=self.rationale
-                or "Descend type-keyed behavior to its nominal type authority.",
-            )
-        )
+        consumer_spans_by_path = self._consumer_replacements(replacements_by_path, deleted_spans_by_path=deleted_spans_by_path)
+        self._require_closed_family_references({file_path: (*deleted_spans_by_path.get(file_path, ()), *consumer_spans_by_path.get(file_path, ())) for file_path in set(deleted_spans_by_path) | set(consumer_spans_by_path)})
+        self._unused_import_replacements(replacements_by_path, deleted_spans_by_path=deleted_spans_by_path)
+        return tuple((edit for file_path, replacements in sorted(replacements_by_path.items()) for edit in SourceTextGeometry(self.snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=replacements, rationale=self.rationale or 'Descend type-keyed behavior to its nominal type authority.')))
 
     def _family_classes(self) -> tuple[IndexedClass, ...]:
         family_index = self.snapshot.required_class_family_index
@@ -595,8 +533,7 @@ class _TypeKeyedBehaviorSourceDerivation:
             if projection_class is None or target_class is None:
                 raise ValueError('type-keyed behavior binding lost a class declaration')
             methods_by_name = {statement.name: statement for statement in projection_class.node.body if isinstance(statement, ast.FunctionDef)}
-            target_method_names = frozenset((statement.name for statement in FunctionDefinition.within(target_class.node.body)))
-            collisions = sorted_tuple(target_method_names.intersection(self.component.behavior_method_names))
+            collisions = sorted_tuple(frozenset((statement.name for statement in FunctionDefinition.within(target_class.node.body))).intersection(self.component.behavior_method_names))
             if collisions:
                 raise ValueError(f'target {target_class.simple_name!r} already owns methods {collisions!r}')
             member_sources = tuple((_TypeKeyedBehaviorMethodDescent(projection_method=methods_by_name[method_name], target_class=target_class, source_module=parsed_modules[projection_class.file_path], target_module=parsed_modules[target_class.file_path], class_family_index=family_index, projection_class=projection_class).transformed_source() for method_name in self.component.behavior_method_names if method_name in methods_by_name))
@@ -738,81 +675,27 @@ class _TypeKeyedBehaviorSourceDerivation:
                             f"{module.file_path}:{node.lineno}"
                         )
 
-    def _unused_import_replacements(
-        self,
-        replacements_by_path: dict[str, list[SourceTextSpanReplacement]],
-        *,
-        deleted_spans_by_path: dict[str, tuple[SourceTextSpan, ...]],
-    ) -> None:
-        family_symbols = frozenset(
-            indexed_class.symbol for indexed_class in self._family_classes()
-        )
-        compact_projections = CompactModuleClassProjectionFamily.collect_modules(
-            self.snapshot.parsed_modules
-        )
-        compact_projection_by_path = {
-            projection.file_path: projection for projection in compact_projections
-        }
+    def _unused_import_replacements(self, replacements_by_path: dict[str, list[SourceTextSpanReplacement]], *, deleted_spans_by_path: dict[str, tuple[SourceTextSpan, ...]]) -> None:
+        family_symbols = frozenset((indexed_class.symbol for indexed_class in self._family_classes()))
+        compact_projections = CompactModuleClassProjectionFamily.collect_modules(self.snapshot.parsed_modules)
+        compact_projection_by_path = {projection.file_path: projection for projection in compact_projections}
         for module in self.snapshot.parsed_modules:
             geometry = SourceTextGeometry(module.source)
-            deleted_names = frozenset(
-                node.id
-                for node in ast.walk(module.module)
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-                if self._offsets_within_any(
-                    geometry.required_node_offsets(node),
-                    deleted_spans_by_path.get(module.file_path, ()),
-                )
-            )
-            imported_family_names = frozenset(
-                local_name
-                for local_name, target_symbol in compact_projection_by_path[
-                    module.file_path
-                ].import_aliases
-                if target_symbol in family_symbols
-            )
-            candidate_names = deleted_names | imported_family_names
+            candidate_names = frozenset((node.id for node in ast.walk(module.module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) if self._offsets_within_any(geometry.required_node_offsets(node), deleted_spans_by_path.get(module.file_path, ())))) | frozenset((local_name for local_name, target_symbol in compact_projection_by_path[module.file_path].import_aliases if target_symbol in family_symbols))
             if not candidate_names:
                 continue
             primary_replacements = tuple(replacements_by_path.get(module.file_path, ()))
-            intermediate_source = geometry.source_with_replacements_in_span(
-                0,
-                geometry.end_offset,
-                primary_replacements,
-            )
-            intermediate_module = ast.parse(
-                intermediate_source, filename=module.file_path
-            )
-            remaining_loaded_names = frozenset(
-                node.id
-                for node in ast.walk(intermediate_module)
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-            )
-            removable_names = candidate_names - remaining_loaded_names
+            intermediate_module = ast.parse(geometry.source_with_replacements_in_span(0, geometry.end_offset, primary_replacements), filename=module.file_path)
+            removable_names = candidate_names - frozenset((node.id for node in ast.walk(intermediate_module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
             for statement in module.module.body:
                 if not isinstance(statement, ast.ImportFrom):
                     continue
-                remaining_aliases = tuple(
-                    alias
-                    for alias in statement.names
-                    if ImportBoundNameProjection(statement).alias_bound_name(alias) not in removable_names
-                )
+                remaining_aliases = tuple((alias for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) not in removable_names))
                 if len(remaining_aliases) == len(statement.names):
                     continue
                 offsets = geometry.node_span_offsets(SourceNodeSpan(statement))
-                module_name = ImportFromModuleName.from_node(statement).source
-                replacement_source = ImportFromSource(
-                    module_name,
-                    remaining_aliases,
-                    ImportLayout.of(statement, module.file_path),
-                ).source
-                replacements_by_path[module.file_path].append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=offsets[0],
-                        end_offset=offsets[1],
-                        replacement_source=replacement_source,
-                    )
-                )
+                replacement_source = ImportFromSource(ImportFromModuleName.from_node(statement).source, remaining_aliases, ImportLayout.of(statement, module.file_path)).source
+                replacements_by_path[module.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=offsets[0], end_offset=offsets[1], replacement_source=replacement_source))
 
 
 @dataclass(frozen=True, kw_only=True)

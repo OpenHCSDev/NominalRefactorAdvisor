@@ -33,13 +33,11 @@ class ExactDataclassDecorator:
         if len(decorators) != 1:
             raise ValueError('Field authority factoring requires one dataclass decorator')
         decorator = decorators[0]
-        target = decorator.func if isinstance(decorator, ast.Call) else decorator
-        parts = ExpressionReference.decoded(target).attribute_chain
+        parts = ExpressionReference.decoded(decorator.func if isinstance(decorator, ast.Call) else decorator).attribute_chain
         if parts is None:
             raise ValueError('Dataclass decorator has no nominal reference')
         binding = binding_snapshot.binding_for(parts[0])
-        qualified_name = None if binding is None else '.'.join((binding.qualified_name, *parts[1:]))
-        if DataclassRuntimeDeclaration.dataclass_decorator_for_name(qualified_name) is None:
+        if DataclassRuntimeDeclaration.dataclass_decorator_for_name(None if binding is None else '.'.join((binding.qualified_name, *parts[1:]))) is None:
             raise ValueError('Dataclass decorator is not the standard declaration')
         frozen = False
         if isinstance(decorator, ast.Call):

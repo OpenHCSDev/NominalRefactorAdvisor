@@ -150,19 +150,12 @@ class _StdlibAstModuleContext:
                 return True
         return False
 
-    def initial_scope(
-        self, function: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> tuple[frozenset[str], frozenset[str]]:
+    def initial_scope(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], frozenset[str]]:
         if not self.imports_ast:
-            return frozenset(), frozenset()
+            return (frozenset(), frozenset())
         ast_vars: set[str] = set()
         ast_seqs: set[str] = set()
-        all_args = (
-            *function.args.posonlyargs,
-            *function.args.args,
-            *function.args.kwonlyargs,
-        )
-        for arg in all_args:
+        for arg in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs):
             match arg:
                 case ast.arg(annotation=None):
                     continue
@@ -175,7 +168,7 @@ class _StdlibAstModuleContext:
             positional = (*function.args.posonlyargs, *function.args.args)
             if len(positional) >= 2:
                 ast_vars.add(positional[1].arg)
-        return frozenset(ast_vars), frozenset(ast_seqs)
+        return (frozenset(ast_vars), frozenset(ast_seqs))
 
     def expr_is_ast_node(self, expr: ast.expr, ast_vars: frozenset[str]) -> bool:
         match expr:
@@ -269,8 +262,6 @@ def _behaviour(body: list[ast.stmt]) -> str:
     return FALLS_THROUGH if not body else ast.dump(ast.Module(body=body, type_ignores=[]), annotate_fields=False)
 
 
-def _refuses(body: list[ast.stmt]) -> bool:
-    return len(body) == 1 and isinstance(body[0], ast.Raise)
 
 
 def _key(subject: ast.expr) -> str:
@@ -333,15 +324,11 @@ StringKeySite = declare_record('StringKeySite', [('file_path', 'str'), ('lineno'
 StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])
 
 
-def _iter_module_functions(
-    stmts: list[ast.stmt],
-) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+def _iter_module_functions(stmts: list[ast.stmt]) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
     """Yield every FunctionDef/AsyncFunctionDef in `stmts` without walking expressions."""
-
     stack: list[list[ast.stmt]] = [stmts]
     while stack:
-        block = stack.pop()
-        for stmt in block:
+        for stmt in stack.pop():
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 yield stmt
                 stack.append(stmt.body)
@@ -477,7 +464,7 @@ class StringKeySiteFamily(
     def _site(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.stmt, subject: ast.expr, arms: list[tuple[str, list[ast.stmt]]], default: list[ast.stmt] | None, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
         if not arms or not _key(subject) or ast_ctx.is_ast_attribute_subject(subject, ast_vars):
             return None
-        default_branch = FALLS_THROUGH if default is None else REFUSES if _refuses(default) else _behaviour(default)
+        default_branch = FALLS_THROUGH if default is None else REFUSES if len(default) == 1 and isinstance(default[0], ast.Raise) else _behaviour(default)
         return StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=default_branch, boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
 
     @classmethod
@@ -607,13 +594,7 @@ class StringFamily:
     @cached_property
     def edges(self) -> frozenset[tuple[str, str]]:
         """Literal pairs some site sends to different branches: they cannot share a member."""
-
-        found = set()
-        for index, first in enumerate(self.literals):
-            for second in self.literals[index + 1 :]:
-                if any(site.branch(first) != site.branch(second) for site in self.sites):
-                    found.add((first, second))
-        return frozenset(found)
+        return frozenset(((first, second) for index, first in enumerate(self.literals) for second in self.literals[index + 1:] if any((site.branch(first) != site.branch(second) for site in self.sites))))
 
     @cached_property
     def members(self) -> tuple[tuple[str, ...], ...]:

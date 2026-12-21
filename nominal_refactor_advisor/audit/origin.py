@@ -14,13 +14,7 @@ from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
-class ChangeKind(Family, ABC, root=True, affix="Change"):
-    """Why a module was written, judged by the branch that introduced it."""
-
-    @classmethod
-    def record_attribution(cls, measured: Measured, origin: ModuleOrigin, owner: Attribution, foundation: ModuleOrigin | None) -> None:
-        """Record attribution and timing for attributed change kinds."""
-        pass
+ChangeKind = declare_member('ChangeKind', (Family, ABC), _kwds={'root': True, 'affix': 'Change'}, record_attribution=classmethod(lambda cls, measured, origin, owner, foundation: None))
 
 
 class Attributed(ChangeKind, abstract=True):

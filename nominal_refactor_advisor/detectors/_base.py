@@ -234,30 +234,7 @@ class FindingSpecFactory(Generic[FindingSpecT]):
         )
 
 
-@dataclass(frozen=True)
-class CertifiedLevelFindingSpecFactory:
-    certification: CertificationLevel
-
-    def __call__(
-        self,
-        pattern_id: PatternId,
-        title: str,
-        why: str,
-        capability_gap: str,
-        relation_context: str,
-        capability_tags: tuple[CapabilityTag, ...] = (),
-        observation_tags: tuple[ObservationTag, ...] = (),
-    ) -> FindingSpec:
-        return FindingSpec(
-            pattern_id=pattern_id,
-            title=title,
-            why=why,
-            capability_gap=capability_gap,
-            relation_context=relation_context,
-            capability_tags=capability_tags,
-            observation_tags=observation_tags,
-            certification=self.certification,
-        )
+CertifiedLevelFindingSpecFactory = declare_record('CertifiedLevelFindingSpecFactory', [('certification', 'CertificationLevel')], namespace={'__call__': lambda self, pattern_id, title, why, capability_gap, relation_context, capability_tags=(), observation_tags=(): FindingSpec(pattern_id=pattern_id, title=title, why=why, capability_gap=capability_gap, relation_context=relation_context, capability_tags=capability_tags, observation_tags=observation_tags, certification=self.certification)})
 
 
 finding_spec_template = FindingSpecFactory(FindingSpec, "finding_spec_template")
@@ -781,13 +758,8 @@ class PerModuleIssueDetector(IssueDetector):
         DetectorCacheGranularity.PER_MODULE
     )
 
-    def _collect_findings(
-        self, modules: ParsedModuleSet, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        findings: list[RefactorFinding] = []
-        for module in modules:
-            findings.extend(self._findings_for_module(module, config))
-        return findings
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        return [_item for module in modules for _item in self._findings_for_module(module, config)]
 
     @abstractmethod
     def _findings_for_module(
@@ -837,13 +809,8 @@ class ContextualModuleIssueDetector(IssueDetector):
         DetectorCacheGranularity.CONTEXTUAL_MODULE
     )
 
-    def _collect_findings(
-        self, modules: ParsedModuleSet, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        findings: list[RefactorFinding] = []
-        for module in modules:
-            findings.extend(self.findings_for_module_context(module, modules, config))
-        return findings
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        return [_item for module in modules for _item in self.findings_for_module_context(module, modules, config)]
 
     @classmethod
     @abstractmethod
@@ -1409,68 +1376,24 @@ class CompactModuleProjectionDetectorMixin(
             config,
         )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         """Derive focused-scope detection once from `focused_context_modules_by_family`."""
-
         if not type(self).narrows_focused_context:
             return super().detect_focused_report_scope(modules, config, includes_path)
-        target_modules = tuple(m for m in modules.modules if includes_path(m.path))
+        target_modules = tuple((m for m in modules.modules if includes_path(m.path)))
         if not target_modules:
             return []
         families = type(self).compact_projection_families()
-        target_module_names = frozenset(m.module_name for m in target_modules)
-        target_file_paths = frozenset(m.file_path for m in target_modules)
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules,
-            CompactModuleClassProjectionFamily,
-        )
-        class_projections = cast(
-            tuple[CompactModuleClassProjection, ...],
-            tuple(
-                proj
-                for m in modules.modules
-                for proj in collect_family_items(m, CompactModuleClassProjectionFamily)
-            ),
-        )
-        class_index = CompactClassFamilyIndex.from_projection_groups(
-            {CompactModuleClassProjectionFamily: class_projections}
-        )
-        non_class_families = tuple(
-            family for family in families if family is not CompactModuleClassProjectionFamily
-        )
+        target_module_names = frozenset((m.module_name for m in target_modules))
+        target_file_paths = frozenset((m.file_path for m in target_modules))
+        CollectedFamilyCacheContext.preload_family_batches(modules.modules, CompactModuleClassProjectionFamily)
+        class_projections = cast(tuple[CompactModuleClassProjection, ...], tuple((proj for m in modules.modules for proj in collect_family_items(m, CompactModuleClassProjectionFamily))))
+        class_index = CompactClassFamilyIndex.from_projection_groups({CompactModuleClassProjectionFamily: class_projections})
+        non_class_families = tuple((family for family in families if family is not CompactModuleClassProjectionFamily))
         for family in non_class_families:
             CollectedFamilyCacheContext.preload_family_batches(target_modules, family)
-        target_items_by_family: dict[type[CollectedFamily], tuple[object, ...]] = {
-            CompactModuleClassProjectionFamily: tuple(
-                proj
-                for proj in class_projections
-                if proj.module_name in target_module_names
-            ),
-            **{
-                family: tuple(
-                    item
-                    for m in target_modules
-                    for item in collect_family_items(m, family)
-                )
-                for family in non_class_families
-            },
-        }
-        scope_context = FocusedCompactScopeContext(
-            class_index=class_index,
-            class_projections=class_projections,
-            target_module_names=target_module_names,
-            target_file_paths=target_file_paths,
-            sources_by_mod={m.module_name: m.source for m in modules.modules},
-            file_path_by_mod={m.module_name: m.file_path for m in modules.modules},
-            target_items_by_family=target_items_by_family,
-            config=config,
-            roots=tuple(dict.fromkeys(m.path.parent for m in target_modules)),
-        )
+        target_items_by_family: dict[type[CollectedFamily], tuple[object, ...]] = {CompactModuleClassProjectionFamily: tuple((proj for proj in class_projections if proj.module_name in target_module_names)), **{family: tuple((item for m in target_modules for item in collect_family_items(m, family))) for family in non_class_families}}
+        scope_context = FocusedCompactScopeContext(class_index=class_index, class_projections=class_projections, target_module_names=target_module_names, target_file_paths=target_file_paths, sources_by_mod={m.module_name: m.source for m in modules.modules}, file_path_by_mod={m.module_name: m.file_path for m in modules.modules}, target_items_by_family=target_items_by_family, config=config, roots=tuple(dict.fromkeys((m.path.parent for m in target_modules))))
         narrowing = type(self).focused_context_modules_by_family(scope_context)
         if narrowing is not None and len(narrowing) == 0:
             return []
@@ -1484,31 +1407,11 @@ class CompactModuleProjectionDetectorMixin(
                 needed_modules = modules.modules
             else:
                 needed_names = req_mods | target_module_names
-                needed_modules = tuple(
-                    m for m in modules.modules if m.module_name in needed_names
-                )
+                needed_modules = tuple((m for m in modules.modules if m.module_name in needed_names))
             CollectedFamilyCacheContext.preload_family_batches(needed_modules, family)
-            grouped[family] = tuple(
-                item
-                for m in needed_modules
-                for item in collect_family_items(m, family)
-            )
-        shared_contexts: dict[Hashable, object] = {
-            CompactProjectionGroupContextCacheKey(
-                CompactClassFamilyIndex.from_projection_groups
-            ): class_index
-        }
-        findings = self.detect_with_prepared_projections(
-            modules,
-            grouped,
-            shared_contexts,
-            config,
-        )
-        return [
-            finding
-            for finding in findings
-            if any(loc.file_path in target_file_paths for loc in finding.evidence)
-        ]
+            grouped[family] = tuple((item for m in needed_modules for item in collect_family_items(m, family)))
+        findings = self.detect_with_prepared_projections(modules, grouped, {CompactProjectionGroupContextCacheKey(CompactClassFamilyIndex.from_projection_groups): class_index}, config)
+        return [finding for finding in findings if any((loc.file_path in target_file_paths for loc in finding.evidence))]
 
     @abstractmethod
     def _findings_from_compact_projections(
@@ -1603,8 +1506,7 @@ class CompactMultiModuleProjectionDetectorMixin(
             return
         key = CompactProjectionGroupContextCacheKey(builder)
         if key not in shared_contexts:
-            grouped = {family: projections_by_family[family] for family in families}
-            shared_contexts[key] = builder(grouped)
+            shared_contexts[key] = builder({family: projections_by_family[family] for family in families})
 
     def detect_with_prepared_projections(
         self,
@@ -2906,20 +2808,8 @@ class FiberCollectedShapeIssueDetector(
     observation_kind: ObservationKind
     execution_level: StructuralExecutionLevel = StructuralExecutionLevel.FUNCTION_BODY
 
-    def _collect_shapes(
-        self, modules: ParsedModuleSet, config: DetectorConfig
-    ) -> list[ShapeT]:
-        shapes = tuple(
-            (
-                shape
-                for module in modules
-                for shape in self._module_shapes(module)
-                if self._include_shape(shape, config)
-            )
-        )
-        groups = SUPPORT_PROJECTION_AUTHORITY.fiber_grouped_shapes(
-            shapes, self.observation_kind, self.execution_level
-        )
+    def _collect_shapes(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[ShapeT]:
+        groups = SUPPORT_PROJECTION_AUTHORITY.fiber_grouped_shapes(tuple((shape for module in modules for shape in self._module_shapes(module) if self._include_shape(shape, config))), self.observation_kind, self.execution_level)
         return [shape for group in groups for shape in group]
 
     @abstractmethod
@@ -2962,11 +2852,7 @@ CollectedItemT = TypeVar("CollectedItemT")
 def _enum_member_names_by_class(module: ParsedModule) -> dict[str, tuple[str, ...]]:
     enum_members: dict[str, tuple[str, ...]] = {}
     for node in module.module.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        if not PYTHON_ENUM_BASE_AUTHORITY.matches_any(
-            CLASS_NODE_AUTHORITY.declared_base_names(node)
-        ):
+        if not isinstance(node, ast.ClassDef) or not PYTHON_ENUM_BASE_AUTHORITY.matches_any(CLASS_NODE_AUTHORITY.declared_base_names(node)):
             continue
         bindings: list[tuple[str, bool]] = []
         for statement in node.body:
@@ -2987,8 +2873,6 @@ def _enum_member_names_by_class(module: ParsedModule) -> dict[str, tuple[str, ..
     return enum_members
 
 
-def _dict_expr_from_table_value(value: ast.AST | None) -> ast.Dict | None:
-    return value if isinstance(value, ast.Dict) else value.args[0] if isinstance(value, ast.Call) and ExpressionReference.decoded(value.func).terminal_name in {'MappingProxyType', 'dict'} and (len(value.args) == 1) and isinstance(value.args[0], ast.Dict) else None
 
 
 def _enum_projection_table_value_summary(value: ast.AST) -> str | None:
@@ -3002,9 +2886,7 @@ def _enum_projection_table_value_summary(value: ast.AST) -> str | None:
     return f'.{value.attr}' if isinstance(value, ast.Attribute) else value.id if isinstance(value, ast.Name) else None
 
 
-def _enum_projection_tables(
-    module: ParsedModule,
-) -> tuple[EnumProjectionTableCandidate, ...]:
+def _enum_projection_tables(module: ParsedModule) -> tuple[EnumProjectionTableCandidate, ...]:
     enum_members = _enum_member_names_by_class(module)
     tables: list[EnumProjectionTableCandidate] = []
     for statement in statements_without_docstring(module.module.body):
@@ -3015,14 +2897,12 @@ def _enum_projection_tables(
             if isinstance(target, ast.Name):
                 target_name = target.id
                 value = statement.value
-        elif isinstance(statement, ast.AnnAssign) and isinstance(
-            statement.target, ast.Name
-        ):
+        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
             target_name = statement.target.id
             value = statement.value
         if target_name is None:
             continue
-        dict_value = _dict_expr_from_table_value(value)
+        dict_value = value if isinstance(value, ast.Dict) else value.args[0] if isinstance(value, ast.Call) and ExpressionReference.decoded(value.func).terminal_name in {'MappingProxyType', 'dict'} and (len(value.args) == 1) and isinstance(value.args[0], ast.Dict) else None
         if dict_value is None or len(dict_value.keys) < 2:
             continue
         key_pairs: list[tuple[str, str]] = []
@@ -3045,88 +2925,44 @@ def _enum_projection_tables(
             enum_name = next(iter(enum_names))
             if enum_name not in enum_members:
                 continue
-            case_names = tuple(member_name for _, member_name in key_pairs)
+            case_names = tuple((member_name for _, member_name in key_pairs))
             if len(set(case_names)) < 2:
                 continue
-            tables.append(
-                EnumProjectionTableCandidate(
-                    file_path=module.file_path,
-                    table_name=target_name,
-                    line=statement.lineno,
-                    enum_name=enum_name,
-                    case_names=case_names,
-                    value_summaries=tuple(value_summaries),
-                )
-            )
-    return sorted_tuple(
-        tables, key=lambda item: (item.file_path, item.line, item.table_name)
-    )
+            tables.append(EnumProjectionTableCandidate(file_path=module.file_path, table_name=target_name, line=statement.lineno, enum_name=enum_name, case_names=case_names, value_summaries=tuple(value_summaries)))
+    return sorted_tuple(tables, key=lambda item: (item.file_path, item.line, item.table_name))
 
 
-def _subscript_axis_expr_for_table(node: ast.AST, table_name: str) -> str | None:
-    return None if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name) or node.value.id != table_name else ast.unparse(node.slice)
 
 
-def _residual_enum_branch_cases(
-    function: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    enum_name: str,
-    dispatch_axis_expression: str,
-) -> tuple[str, ...]:
+def _residual_enum_branch_cases(function: ast.FunctionDef | ast.AsyncFunctionDef, *, enum_name: str, dispatch_axis_expression: str) -> tuple[str, ...]:
     case_names: set[str] = set()
     for node in _walk_nodes(function):
         if not isinstance(node, ast.Compare):
             continue
-        left_expr = ast.unparse(node.left)
-        comparators = tuple(ast.unparse(comparator) for comparator in node.comparators)
-        operands = (left_expr, *comparators)
+        operands = (ast.unparse(node.left), *tuple((ast.unparse(comparator) for comparator in node.comparators)))
         if dispatch_axis_expression not in operands:
             continue
         for operand in operands:
-            if operand.startswith(f"{enum_name}."):
-                case_names.add(operand.split(".", 1)[1])
+            if operand.startswith(f'{enum_name}.'):
+                case_names.add(operand.split('.', 1)[1])
     return sorted_tuple(case_names)
 
 
-def _residual_closed_axis_indirection_candidates_for_function(
-    module: ParsedModule,
-    qualname: str,
-    function: NamedFunctionNode,
-    table_by_name: dict[str, EnumProjectionTableCandidate],
-) -> Iterable[ResidualClosedAxisIndirectionCandidate]:
+def _residual_closed_axis_indirection_candidates_for_function(module: ParsedModule, qualname: str, function: NamedFunctionNode, table_by_name: dict[str, EnumProjectionTableCandidate]) -> Iterable[ResidualClosedAxisIndirectionCandidate]:
     axis_expressions_by_table: dict[str, set[str]] = defaultdict(set)
     for node in _walk_nodes(function):
         for table_name in table_by_name:
-            dispatch_axis_expression = _subscript_axis_expr_for_table(node, table_name)
+            dispatch_axis_expression = None if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name) or node.value.id != table_name else ast.unparse(node.slice)
             if dispatch_axis_expression is not None:
                 axis_expressions_by_table[table_name].add(dispatch_axis_expression)
     for table_name, axis_expressions in axis_expressions_by_table.items():
         table = table_by_name[table_name]
         for dispatch_axis_expression in sorted(axis_expressions):
-            residual_cases = _residual_enum_branch_cases(
-                function,
-                enum_name=table.enum_name,
-                dispatch_axis_expression=dispatch_axis_expression,
-            )
-            shared_cases = tuple(
-                case_name
-                for case_name in table.case_names
-                if case_name in set(residual_cases)
-            )
+            residual_cases = _residual_enum_branch_cases(function, enum_name=table.enum_name, dispatch_axis_expression=dispatch_axis_expression)
+            shared_cases = tuple((case_name for case_name in table.case_names if case_name in set(residual_cases)))
             if not shared_cases:
                 continue
-            yield ResidualClosedAxisIndirectionCandidate(
-                file_path=module.file_path,
-                qualname=qualname,
-                line=function.lineno,
-                table_name=table.table_name,
-                table_line=table.line,
-                enum_name=table.enum_name,
-                dispatch_axis_expression=dispatch_axis_expression,
-                table_case_names=table.case_names,
-                residual_case_names=shared_cases,
-                table_value_summaries=table.value_summaries,
-            )
+            yield ResidualClosedAxisIndirectionCandidate(file_path=module.file_path, qualname=qualname, line=function.lineno, table_name=table.table_name, table_line=table.line, enum_name=table.enum_name, dispatch_axis_expression=dispatch_axis_expression, table_case_names=table.case_names, residual_case_names=shared_cases, table_value_summaries=table.value_summaries)
 
 
 def _residual_closed_axis_indirection_candidates(module: ParsedModule) -> tuple[ResidualClosedAxisIndirectionCandidate, ...]:
@@ -3208,49 +3044,18 @@ class CandidateCollectionAuthority:
         nodes = module.syntax_index.instances_of(node_type)
         return tuple((candidate for node in nodes for candidate in projector(module, node, *projector_args, **projector_kwargs)))
 
-    def witness_carrier_class_candidates(
-        self, module: ParsedModule
-    ) -> tuple[WitnessCarrierClassCandidate, ...]:
+    def witness_carrier_class_candidates(self, module: ParsedModule) -> tuple[WitnessCarrierClassCandidate, ...]:
         candidates: list[WitnessCarrierClassCandidate] = []
         for node in module.module.body:
-            if not isinstance(node, ast.ClassDef):
+            if not isinstance(node, ast.ClassDef) or not _is_frozen_dataclass(node) or CLASS_NODE_AUTHORITY.is_abstract(node):
                 continue
-            if not _is_frozen_dataclass(node):
+            field_names = SYNTAX_PROJECTION_AUTHORITY.class_annassign_target_names(node)
+            normalized_role_fields = SUPPORT_PROJECTION_AUTHORITY.normalized_semantic_role_fields(field_names)
+            normalized_roles = tuple((role_name for role_name, _ in normalized_role_fields))
+            family_tokens = tuple((token.lower() for token in re.findall('[A-Z]+(?=[A-Z][a-z0-9]|$)|[A-Z]?[a-z0-9]+', node.name) if token.lower() not in _GENERIC_FAMILY_CLASS_TOKENS))[-1:]
+            if not family_tokens or len(normalized_roles) < 3 or SemanticFieldRole.required_carrier_coordinates() - set(normalized_roles) or (not SemanticFieldRole.carrier_naming_roles() & set(normalized_roles)):
                 continue
-            if CLASS_NODE_AUTHORITY.is_abstract(node):
-                continue
-            field_names = _annassign_field_names(node)
-            normalized_role_fields = (
-                SUPPORT_PROJECTION_AUTHORITY.normalized_semantic_role_fields(
-                    field_names
-                )
-            )
-            normalized_roles = tuple(
-                role_name for role_name, _ in normalized_role_fields
-            )
-            family_tokens = _carrier_family_tokens(node.name)
-            if not family_tokens:
-                continue
-            if len(normalized_roles) < 3:
-                continue
-            if SemanticFieldRole.required_carrier_coordinates() - set(normalized_roles):
-                continue
-            if not SemanticFieldRole.carrier_naming_roles() & set(normalized_roles):
-                continue
-            candidates.append(
-                WitnessCarrierClassCandidate(
-                    file_path=module.file_path,
-                    line=node.lineno,
-                    subject_name=node.name,
-                    name_family=field_names,
-                    base_names=SUPPORT_PROJECTION_AUTHORITY.shared_record_base_names(
-                        node
-                    ),
-                    family_tokens=family_tokens,
-                    normalized_roles=normalized_roles,
-                    normalized_role_fields=normalized_role_fields,
-                )
-            )
+            candidates.append(WitnessCarrierClassCandidate(file_path=module.file_path, line=node.lineno, subject_name=node.name, name_family=field_names, base_names=SUPPORT_PROJECTION_AUTHORITY.shared_record_base_names(node), family_tokens=family_tokens, normalized_roles=normalized_roles, normalized_role_fields=normalized_role_fields))
         return tuple(candidates)
 
 
@@ -3468,8 +3273,6 @@ def _is_upper_snake_identifier(name: str) -> bool:
 _AstValueT = TypeVar("_AstValueT", bound=ast.AST)
 
 
-def _module_level_named_calls(module: ParsedModule) -> dict[str, tuple[int, ast.Call]]:
-    return SUPPORT_PROJECTION_AUTHORITY.module_level_named_instances(module, ast.Call)
 
 
 def _call_uses_iteration_variable(node: ast.AST, iteration_variable_name: str) -> bool:
@@ -3484,25 +3287,13 @@ def _call_uses_iteration_variable(node: ast.AST, iteration_variable_name: str) -
 def _comprehension_builder_names(module: ParsedModule, family_name: str) -> tuple[str, ...]:
     builder_names: set[str] = set()
     for subnode in module.syntax_index.breadth_first_nodes:
-        if not isinstance(subnode, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            continue
-        if len(subnode.generators) != 1:
+        if not isinstance(subnode, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) or len(subnode.generators) != 1:
             continue
         generator = subnode.generators[0]
-        if generator.ifs or not isinstance(generator.iter, ast.Name):
-            continue
-        if generator.iter.id != family_name or not isinstance(generator.target, ast.Name):
+        if generator.ifs or not isinstance(generator.iter, ast.Name) or generator.iter.id != family_name or (not isinstance(generator.target, ast.Name)):
             continue
         iteration_variable_name = generator.target.id
-        candidate_calls: list[ast.Call] = []
-        candidate_nodes = (subnode.key, subnode.value) if isinstance(subnode, ast.DictComp) else (subnode.elt,)
-        for candidate_node in candidate_nodes:
-            if candidate_node is None:
-                continue
-            for nested in _walk_nodes(candidate_node):
-                if isinstance(nested, ast.Call) and _call_uses_iteration_variable(nested, iteration_variable_name):
-                    candidate_calls.append(nested)
-        for call in candidate_calls:
+        for call in [nested for candidate_node in ((subnode.key, subnode.value) if isinstance(subnode, ast.DictComp) else (subnode.elt,)) if not candidate_node is None for nested in _walk_nodes(candidate_node) if isinstance(nested, ast.Call) and _call_uses_iteration_variable(nested, iteration_variable_name)]:
             call_name = ExpressionReference.decoded(call.func).terminal_name
             if call_name is not None:
                 builder_names.add(call_name)
@@ -3664,14 +3455,10 @@ def _selection_dict_value_field(returned: ast.DictComp, target_name: str) -> str
 
 
 def _selection_lookup_shape(function: ast.FunctionDef | ast.AsyncFunctionDef) -> _SelectionLookupShape | None:
-    try_node = _single_try_statement(function)
+    try_node = single_ast(statements_without_docstring(function.body), ast.Try)
     return None if try_node is None or not _selection_lookup_returns_subscript(try_node) else None if not _selection_lookup_raises_key_error(try_node) else _SelectionLookupShape(function_name=function.name, line=function.lineno)
 
 
-def _single_try_statement(
-    function: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> ast.Try | None:
-    return single_ast(statements_without_docstring(function.body), ast.Try)
 
 
 def _selection_lookup_returns_subscript(try_node: ast.Try) -> bool:
@@ -3694,74 +3481,32 @@ def _selection_lookup_raises_key_error(try_node: ast.Try) -> bool:
     )
 
 
-def _module_keyed_selection_helper_candidates(
-    module: ParsedModule,
-) -> tuple[ModuleKeyedSelectionHelperCandidate, ...]:
-    helper_shapes = tuple(
-        (
-            helper
-            for _, function in module.syntax_index.named_functions
-            if "." not in _
-            and (helper := _selection_helper_shape(function)) is not None
-        )
-    )
-    lookup_shapes = tuple(
-        (
-            lookup
-            for _, function in module.syntax_index.named_functions
-            if "." not in _
-            and (lookup := _selection_lookup_shape(function)) is not None
-        )
-    )
+def _module_keyed_selection_helper_candidates(module: ParsedModule) -> tuple[ModuleKeyedSelectionHelperCandidate, ...]:
+    helper_shapes = tuple((helper for _, function in module.syntax_index.named_functions if '.' not in _ and (helper := _selection_helper_shape(function)) is not None))
+    lookup_shapes = tuple((lookup for _, function in module.syntax_index.named_functions if '.' not in _ and (lookup := _selection_lookup_shape(function)) is not None))
     if not helper_shapes or not lookup_shapes:
         return ()
     named_sequences = SUPPORT_PROJECTION_AUTHORITY.module_level_named_sequences(module)
-    named_calls = _module_level_named_calls(module)
+    named_calls = SUPPORT_PROJECTION_AUTHORITY.module_level_named_instances(module, ast.Call)
     candidates: list[ModuleKeyedSelectionHelperCandidate] = []
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef) or not _is_dataclass_class(node):
             continue
         field_names = _dataclass_field_names(node)
-        if len(field_names) != 2 or field_names[0] != "key":
+        if len(field_names) != 2 or field_names[0] != 'key':
             continue
         selected_field_name = field_names[1]
-        matching_helpers = tuple(
-            (
-                helper
-                for helper in helper_shapes
-                if helper.selected_field_name == selected_field_name
-            )
-        )
+        matching_helpers = tuple((helper for helper in helper_shapes if helper.selected_field_name == selected_field_name))
         if not matching_helpers:
             continue
         rule_table_names: list[str] = []
         indexed_table_names: list[str] = []
-        evidence: list[SourceLocation] = [
-            SourceLocation(module.file_path, node.lineno, node.name)
-        ]
+        evidence: list[SourceLocation] = [SourceLocation(module.file_path, node.lineno, node.name)]
         for family_name, (line, elements) in sorted(named_sequences.items()):
-            if len(elements) < 2:
+            if len(elements) < 2 or not all((isinstance(element, ast.Call) and ExpressionReference.decoded(element.func).terminal_name == node.name for element in elements)):
                 continue
-            if not all(
-                (
-                    isinstance(element, ast.Call)
-                    and ExpressionReference.decoded(
-                        element.func
-                    ).terminal_name == node.name
-                    for element in elements
-                )
-            ):
-                continue
-            keyword_maps = [
-                dict(CallKeywords.of(element.keywords).by_name)
-                for element in cast(tuple[ast.Call, ...], elements)
-            ]
-            if not all(
-                (
-                    "key" in keyword_map and selected_field_name in keyword_map
-                    for keyword_map in keyword_maps
-                )
-            ):
+            keyword_maps = [dict(CallKeywords.of(element.keywords).by_name) for element in cast(tuple[ast.Call, ...], elements)]
+            if not all(('key' in keyword_map and selected_field_name in keyword_map for keyword_map in keyword_maps)):
                 continue
             rule_table_names.append(family_name)
             evidence.append(SourceLocation(module.file_path, line, family_name))
@@ -3769,10 +3514,7 @@ def _module_keyed_selection_helper_candidates(
             continue
         helper_names = {helper.function_name for helper in matching_helpers}
         for call_name, (line, call) in sorted(named_calls.items()):
-            if (
-                ExpressionReference.decoded(call.func).terminal_name not in helper_names
-                or not call.args
-            ):
+            if ExpressionReference.decoded(call.func).terminal_name not in helper_names or not call.args:
                 continue
             argument = call.args[0]
             if isinstance(argument, ast.Name) and argument.id in rule_table_names:
@@ -3780,22 +3522,8 @@ def _module_keyed_selection_helper_candidates(
                 evidence.append(SourceLocation(module.file_path, line, call_name))
         if len(indexed_table_names) < 2:
             continue
-        candidates.append(
-            ModuleKeyedSelectionHelperCandidate(
-                file_path=module.file_path,
-                line=node.lineno,
-                rule_class_name=node.name,
-                selected_field_name=selected_field_name,
-                helper_function_name=matching_helpers[0].function_name,
-                lookup_function_name=lookup_shapes[0].function_name,
-                rule_table_names=tuple(rule_table_names),
-                index_table_names=tuple(indexed_table_names),
-                evidence_locations=tuple(evidence[:6]),
-            )
-        )
-    return sorted_tuple(
-        candidates, key=lambda item: (item.file_path, item.line, item.rule_class_name)
-    )
+        candidates.append(ModuleKeyedSelectionHelperCandidate(file_path=module.file_path, line=node.lineno, rule_class_name=node.name, selected_field_name=selected_field_name, helper_function_name=matching_helpers[0].function_name, lookup_function_name=lookup_shapes[0].function_name, rule_table_names=tuple(rule_table_names), index_table_names=tuple(indexed_table_names), evidence_locations=tuple(evidence[:6])))
+    return sorted_tuple(candidates, key=lambda item: (item.file_path, item.line, item.rule_class_name))
 
 
 _FileAxisCaseSpec = declare_record('_FileAxisCaseSpec', [('file_path', 'str'), ('key_type_name', 'str')], _bases=(_LineCaseSpec,))
@@ -3929,16 +3657,11 @@ def _parallel_keyed_table_and_family_candidates_from_specs(family_specs: Sequenc
     candidates: list[ParallelKeyedTableAndFamilyCandidate] = []
     seen: set[tuple[str, str, str]] = set()
     for table_spec in table_specs:
-        local_family_specs = family_specs_by_file.get(table_spec.file_path, ())
-        for family_spec in local_family_specs:
+        for family_spec in family_specs_by_file.get(table_spec.file_path, ()):
             if table_spec.key_type_name != family_spec.key_type_name:
                 continue
             shared_case_names = sorted_tuple(set(table_spec.case_names) & set(family_spec.case_names))
-            if len(shared_case_names) < 2:
-                continue
-            if DISPATCH_ALGEBRA_AUTHORITY.case_overlap_ratio(table_spec.case_names, family_spec.case_names) < 0.8:
-                continue
-            if table_spec.name_overlap_with(family_spec.family_name) < 0.5:
+            if len(shared_case_names) < 2 or DISPATCH_ALGEBRA_AUTHORITY.case_overlap_ratio(table_spec.case_names, family_spec.case_names) < 0.8 or table_spec.name_overlap_with(family_spec.family_name) < 0.5:
                 continue
             key = (table_spec.file_path, table_spec.table_name, family_spec.family_name)
             if key in seen:
@@ -3948,123 +3671,45 @@ def _parallel_keyed_table_and_family_candidates_from_specs(family_specs: Sequenc
     return sorted_tuple(candidates, key=lambda item: (item.file_path, item.key_type_name, item.table_name, item.family_name))
 
 
-def _parallel_keyed_axis_family_candidates_from_specs(
-    specs: Sequence[_KeyedFamilyAxisSpec],
-) -> tuple[ParallelKeyedAxisFamilyCandidate, ...]:
+def _parallel_keyed_axis_family_candidates_from_specs(specs: Sequence[_KeyedFamilyAxisSpec]) -> tuple[ParallelKeyedAxisFamilyCandidate, ...]:
     candidates: list[ParallelKeyedAxisFamilyCandidate] = []
     seen: set[tuple[str, str, str]] = set()
     for index, left_spec in enumerate(specs):
-        for right_spec in specs[index + 1 :]:
-            if left_spec.file_path == right_spec.file_path:
+        for right_spec in specs[index + 1:]:
+            if left_spec.file_path == right_spec.file_path or left_spec.key_type_name != right_spec.key_type_name or left_spec.registry_key_attr_name != right_spec.registry_key_attr_name:
                 continue
-            if left_spec.key_type_name != right_spec.key_type_name:
-                continue
-            if left_spec.registry_key_attr_name != right_spec.registry_key_attr_name:
-                continue
-            shared_case_names = sorted_tuple(
-                set(left_spec.case_names) & set(right_spec.case_names)
-            )
+            shared_case_names = sorted_tuple(set(left_spec.case_names) & set(right_spec.case_names))
             if len(shared_case_names) < 2:
                 continue
             family_label_match = left_spec.shares_family_label_with(right_spec)
-            case_overlap_score = DISPATCH_ALGEBRA_AUTHORITY.case_overlap_ratio(
-                left_spec.case_names, right_spec.case_names
-            )
-            name_overlap_ratio = _parallel_keyed_family_name_overlap(
-                left_spec.family_name, right_spec.family_name
-            )
-            if not family_label_match and (
-                case_overlap_score < 0.8 or name_overlap_ratio < 0.6
-            ):
+            case_overlap_score = DISPATCH_ALGEBRA_AUTHORITY.case_overlap_ratio(left_spec.case_names, right_spec.case_names)
+            name_overlap_ratio = _parallel_keyed_family_name_overlap(left_spec.family_name, right_spec.family_name)
+            if not family_label_match and (case_overlap_score < 0.8 or name_overlap_ratio < 0.6):
                 continue
-            key = sorted_tuple((left_spec.family_name, right_spec.family_name)) + (
-                left_spec.key_type_name,
-            )
+            key = sorted_tuple((left_spec.family_name, right_spec.family_name)) + (left_spec.key_type_name,)
             if key in seen:
                 continue
             seen.add(key)
-            candidates.append(
-                ParallelKeyedAxisFamilyCandidate(
-                    key_type_name=left_spec.key_type_name,
-                    left=KeyedAxisFamilySite(
-                        file_path=left_spec.file_path,
-                        line=left_spec.line,
-                        family_name=left_spec.family_name,
-                        family_label=left_spec.family_label,
-                    ),
-                    right=KeyedAxisFamilySite(
-                        file_path=right_spec.file_path,
-                        line=right_spec.line,
-                        family_name=right_spec.family_name,
-                        family_label=right_spec.family_label,
-                    ),
-                    shared_case_names=shared_case_names,
-                    case_overlap_ratio=case_overlap_score,
-                    name_overlap_ratio=name_overlap_ratio,
-                )
-            )
-    return sorted_tuple(
-        candidates,
-        key=lambda item: (
-            item.key_type_name,
-            item.left.file_path,
-            item.left.family_name,
-            item.right.file_path,
-            item.right.family_name,
-        ),
-    )
+            candidates.append(ParallelKeyedAxisFamilyCandidate(key_type_name=left_spec.key_type_name, left=KeyedAxisFamilySite(file_path=left_spec.file_path, line=left_spec.line, family_name=left_spec.family_name, family_label=left_spec.family_label), right=KeyedAxisFamilySite(file_path=right_spec.file_path, line=right_spec.line, family_name=right_spec.family_name, family_label=right_spec.family_label), shared_case_names=shared_case_names, case_overlap_ratio=case_overlap_score, name_overlap_ratio=name_overlap_ratio))
+    return sorted_tuple(candidates, key=lambda item: (item.key_type_name, item.left.file_path, item.left.family_name, item.right.file_path, item.right.family_name))
 
 
-def _cross_module_axis_shadow_family_candidates_from_specs(
-    authoritative_specs: Sequence[_KeyedFamilyAxisSpec],
-    shadow_specs: Sequence[_ManualSelectorAxisSpec],
-) -> tuple[CrossModuleAxisShadowFamilyCandidate, ...]:
+def _cross_module_axis_shadow_family_candidates_from_specs(authoritative_specs: Sequence[_KeyedFamilyAxisSpec], shadow_specs: Sequence[_ManualSelectorAxisSpec]) -> tuple[CrossModuleAxisShadowFamilyCandidate, ...]:
     candidates: list[CrossModuleAxisShadowFamilyCandidate] = []
     seen: set[tuple[str, str, str]] = set()
     for authoritative_spec in authoritative_specs:
         for shadow_spec in shadow_specs:
-            if authoritative_spec.file_path == shadow_spec.file_path:
+            if authoritative_spec.file_path == shadow_spec.file_path or authoritative_spec.key_type_name != shadow_spec.key_type_name:
                 continue
-            if authoritative_spec.key_type_name != shadow_spec.key_type_name:
-                continue
-            shared_case_names = sorted_tuple(
-                set(authoritative_spec.case_names) & set(shadow_spec.case_names)
-            )
+            shared_case_names = sorted_tuple(set(authoritative_spec.case_names) & set(shadow_spec.case_names))
             if len(shared_case_names) < 2:
                 continue
-            key = (
-                authoritative_spec.family_name,
-                shadow_spec.family_name,
-                authoritative_spec.key_type_name,
-            )
+            key = (authoritative_spec.family_name, shadow_spec.family_name, authoritative_spec.key_type_name)
             if key in seen:
                 continue
             seen.add(key)
-            candidates.append(
-                CrossModuleAxisShadowFamilyCandidate(
-                    key_type_name=authoritative_spec.key_type_name,
-                    authoritative=AxisFamilySite(
-                        file_path=authoritative_spec.file_path,
-                        line=authoritative_spec.line,
-                        family_name=authoritative_spec.family_name,
-                    ),
-                    shadow=AxisFamilySite(
-                        file_path=shadow_spec.file_path,
-                        line=shadow_spec.line,
-                        family_name=shadow_spec.family_name,
-                    ),
-                    selector_method_name=shadow_spec.selector_method_name,
-                    shared_case_names=shared_case_names,
-                )
-            )
-    return sorted_tuple(
-        candidates,
-        key=lambda item: (
-            item.key_type_name,
-            item.authoritative.file_path,
-            item.shadow.file_path,
-        ),
-    )
+            candidates.append(CrossModuleAxisShadowFamilyCandidate(key_type_name=authoritative_spec.key_type_name, authoritative=AxisFamilySite(file_path=authoritative_spec.file_path, line=authoritative_spec.line, family_name=authoritative_spec.family_name), shadow=AxisFamilySite(file_path=shadow_spec.file_path, line=shadow_spec.line, family_name=shadow_spec.family_name), selector_method_name=shadow_spec.selector_method_name, shared_case_names=shared_case_names))
+    return sorted_tuple(candidates, key=lambda item: (item.key_type_name, item.authoritative.file_path, item.shadow.file_path))
 
 
 ResidualClosedAxisBranchingIdentity = declare_record('ResidualClosedAxisBranchingIdentity', [('file_path', 'str'), ('qualname', 'str'), ('key_type_name', 'str')])
@@ -4491,71 +4136,28 @@ def _manual_record_registration_constructor(body: list[ast.stmt], key_expr: str)
     return None if assignment_call is None or ExpressionReference.decoded(assignment_call.func).terminal_name != 'cls' else (tuple(CallKeywords.of(assignment_call.keywords).names), tuple((keyword.name for keyword in CallKeywords.of(assignment_call.keywords).named if ast.unparse(keyword.value) == key_expr)))
 
 
-def _manual_keyed_record_table_group_candidates(
-    module: ParsedModule, config: DetectorConfig
-) -> tuple[ManualKeyedRecordTableGroupCandidate, ...]:
+def _manual_keyed_record_table_group_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[ManualKeyedRecordTableGroupCandidate, ...]:
     classes: list[ManualKeyedRecordTableClassCandidate] = []
-    for node in (
-        class_node
-        for class_node in module.module.body
-        if isinstance(class_node, ast.ClassDef)
-    ):
-        if not _is_dataclass_class(node):
+    for node in (class_node for class_node in module.module.body if isinstance(class_node, ast.ClassDef)):
+        if not _is_dataclass_class(node) or not SUPPORT_PROJECTION_AUTHORITY.is_empty_dict_expr(CLASS_NODE_AUTHORITY.direct_assignments(node).get('_registry')):
             continue
-        if not SUPPORT_PROJECTION_AUTHORITY.is_empty_dict_expr(
-            CLASS_NODE_AUTHORITY.direct_assignments(node).get("_registry")
-        ):
-            continue
-        register_method = CLASS_NODE_AUTHORITY.method_named(node, "register")
+        register_method = CLASS_NODE_AUTHORITY.method_named(node, 'register')
         if register_method is None:
             continue
         registration_shape = _manual_record_registration_shape(register_method)
         if registration_shape is None:
             continue
-        lookup_methods = [
-            (method, shape)
-            for method in CLASS_NODE_AUTHORITY.methods(node)
-            if _is_classmethod(method)
-            and method.name.startswith("for_")
-            and (shape := RegistryLookupShape.from_method(method)) is not None
-        ]
+        lookup_methods = [(method, shape) for method in CLASS_NODE_AUTHORITY.methods(node) if _is_classmethod(method) and method.name.startswith('for_') and ((shape := RegistryLookupShape.from_method(method)) is not None)]
         if len(lookup_methods) != 1:
             continue
         lookup_method, lookup_shape = lookup_methods[0]
-        classes.append(
-            ManualKeyedRecordTableClassCandidate(
-                file_path=module.file_path,
-                line=node.lineno,
-                class_name=node.name,
-                register_method_name="register",
-                lookup_method_name=lookup_method.name,
-                lookup_style=lookup_shape.style,
-                key_field_name=registration_shape.key_field_name,
-                key_expr=registration_shape.key_expr,
-                constructor_field_names=registration_shape.constructor_field_names,
-            )
-        )
+        classes.append(ManualKeyedRecordTableClassCandidate(file_path=module.file_path, line=node.lineno, class_name=node.name, register_method_name='register', lookup_method_name=lookup_method.name, lookup_style=lookup_shape.style, key_field_name=registration_shape.key_field_name, key_expr=registration_shape.key_expr, constructor_field_names=registration_shape.constructor_field_names))
     if len(classes) < config.min_registration_sites:
         return ()
-    grouped: dict[tuple[str, str], list[ManualKeyedRecordTableClassCandidate]] = (
-        defaultdict(list)
-    )
+    grouped: dict[tuple[str, str], list[ManualKeyedRecordTableClassCandidate]] = defaultdict(list)
     for candidate in classes:
-        grouped[candidate.register_method_name, candidate.lookup_style].append(
-            candidate
-        )
-    return tuple(
-        (
-            ManualKeyedRecordTableGroupCandidate(
-                file_path=module.file_path,
-                classes=sorted_tuple(
-                    items, key=lambda item: (item.line, item.class_name)
-                ),
-            )
-            for _, items in sorted(grouped.items())
-            if len(items) >= config.min_registration_sites
-        )
-    )
+        grouped[candidate.register_method_name, candidate.lookup_style].append(candidate)
+    return tuple((ManualKeyedRecordTableGroupCandidate(file_path=module.file_path, classes=sorted_tuple(items, key=lambda item: (item.line, item.class_name))) for _, items in sorted(grouped.items()) if len(items) >= config.min_registration_sites))
 
 
 def _keyed_record_infrastructure_candidates(
@@ -4996,29 +4598,14 @@ def _self_cast_alias_names(
     return (sorted_tuple(aliases), sorted_tuple(cast_type_names))
 
 
-def _implicit_self_contract_mixin_candidates(
-    modules: ParsedModuleSet,
-    config: DetectorConfig,
-) -> tuple[ImplicitSelfContractMixinCandidate, ...]:
+def _implicit_self_contract_mixin_candidates(modules: ParsedModuleSet, config: DetectorConfig) -> tuple[ImplicitSelfContractMixinCandidate, ...]:
     class_index = modules.fact(ClassFamilyIndex)
     min_consumer_count = config.min_family_consumers
     candidates: list[ImplicitSelfContractMixinCandidate] = []
-    for indexed_class in sorted(
-        class_index.classes_by_symbol.values(), key=lambda item: item.symbol
-    ):
-        if not indexed_class.simple_name.endswith("Mixin"):
+    for indexed_class in sorted(class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
+        if not indexed_class.simple_name.endswith('Mixin') or CLASS_NODE_AUTHORITY.is_abstract(indexed_class.node):
             continue
-        if CLASS_NODE_AUTHORITY.is_abstract(indexed_class.node):
-            continue
-        consumer_classes = tuple(
-            (
-                descendant
-                for descendant in CLASS_INDEX_PROJECTION.descendant_classes(
-                    class_index, indexed_class.symbol
-                )
-                if not CLASS_NODE_AUTHORITY.is_abstract(descendant.node)
-            )
-        )
+        consumer_classes = tuple((descendant for descendant in CLASS_INDEX_PROJECTION.descendant_classes(class_index, indexed_class.symbol) if not CLASS_NODE_AUTHORITY.is_abstract(descendant.node)))
         if len(consumer_classes) < min_consumer_count:
             continue
         method_names: list[str] = []
@@ -5034,40 +4621,15 @@ def _implicit_self_contract_mixin_candidates(
             method_names.append(method.name)
             method_lines.append(method.lineno)
             cast_type_names.update(method_cast_type_names)
-            accessed_attr_names.update(
-                SYNTAX_PROJECTION_AUTHORITY.attribute_names_for_roots(
-                    method, root_names=set(alias_names)
-                )
-            )
+            accessed_attr_names.update(SYNTAX_PROJECTION_AUTHORITY.attribute_names_for_roots(method, root_names=set(alias_names)))
         if not method_names:
             continue
-        candidates.append(
-            ImplicitSelfContractMixinCandidate(
-                file_path=indexed_class.file_path,
-                line=indexed_class.line,
-                mixin_name=CLASS_INDEX_PROJECTION.display_name(
-                    indexed_class, class_index
-                ),
-                method_names=tuple(method_names),
-                method_lines=tuple(method_lines),
-                cast_type_names=sorted_tuple(cast_type_names),
-                consumer_class_names=CLASS_INDEX_PROJECTION.display_names(
-                    consumer_classes, class_index
-                ),
-                consumer_lines=tuple(
-                    (consumer_class.line for consumer_class in consumer_classes)
-                ),
-                accessed_attribute_names=sorted_tuple(accessed_attr_names),
-            )
-        )
+        candidates.append(ImplicitSelfContractMixinCandidate(file_path=indexed_class.file_path, line=indexed_class.line, mixin_name=CLASS_INDEX_PROJECTION.display_name(indexed_class, class_index), method_names=tuple(method_names), method_lines=tuple(method_lines), cast_type_names=sorted_tuple(cast_type_names), consumer_class_names=CLASS_INDEX_PROJECTION.display_names(consumer_classes, class_index), consumer_lines=tuple((consumer_class.line for consumer_class in consumer_classes)), accessed_attribute_names=sorted_tuple(accessed_attr_names)))
     return tuple(candidates)
 
 
 def _self_attr_name(target: ast.AST) -> str | None:
-    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-        if target.value.id == "self":
-            return target.attr
-    return None
+    return target.attr if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') else None
 
 
 def _assigned_self_attrs(
@@ -5110,58 +4672,28 @@ def _string_dispatch_cases_from_body(body: list[ast.stmt], dispatch_axis_express
 _TAG_PARAM_NAMES = frozenset({"kind", "mode", _TYPE_NAME_LITERAL, "tag", "backend"})
 
 
-def _manual_fiber_tag_candidates(
-    module: ParsedModule,
-) -> tuple[ManualFiberTagCandidate, ...]:
+def _manual_fiber_tag_candidates(module: ParsedModule) -> tuple[ManualFiberTagCandidate, ...]:
     candidates: list[ManualFiberTagCandidate] = []
     for node in module.module.body:
         if not isinstance(node, ast.ClassDef):
             continue
-        methods = {
-            item.name: item
-            for item in FunctionDefinition.within(node.body)
-        }
-        init_method = methods.get("__init__")
+        methods = {item.name: item for item in FunctionDefinition.within(node.body)}
+        init_method = methods.get('__init__')
         if init_method is None:
             continue
-        assigned_from_param = SYNTAX_PROJECTION_AUTHORITY.assigned_self_attr_from_param(
-            init_method
-        )
-        tag_names = tuple(
-            (
-                attr_name
-                for attr_name, param_name in assigned_from_param.items()
-                if param_name in _TAG_PARAM_NAMES
-            )
-        )
+        assigned_from_param = SYNTAX_PROJECTION_AUTHORITY.assigned_self_attr_from_param(init_method)
+        tag_names = tuple((attr_name for attr_name, param_name in assigned_from_param.items() if param_name in _TAG_PARAM_NAMES))
         if not tag_names:
             continue
         assigned_field_names = _assigned_self_attrs(init_method)
         for method_name, method in methods.items():
-            if method_name == "__init__":
-                continue
-            if not method.body:
+            if method_name == '__init__' or not method.body:
                 continue
             for tag_name in tag_names:
-                case_names = _string_dispatch_cases_from_body(
-                    method.body, f"self.{tag_name}"
-                )
-                if len(case_names) < 2:
+                case_names = _string_dispatch_cases_from_body(method.body, f'self.{tag_name}')
+                if len(case_names) < 2 or len(assigned_field_names) <= len(case_names) + 1:
                     continue
-                if len(assigned_field_names) <= len(case_names) + 1:
-                    continue
-                candidates.append(
-                    ManualFiberTagCandidate(
-                        file_path=module.file_path,
-                        line=method.lineno,
-                        subject_name=node.name,
-                        name_family=case_names,
-                        init_line=init_method.lineno,
-                        method_name=method_name,
-                        tag_name=tag_name,
-                        assigned_field_names=assigned_field_names,
-                    )
-                )
+                candidates.append(ManualFiberTagCandidate(file_path=module.file_path, line=method.lineno, subject_name=node.name, name_family=case_names, init_line=init_method.lineno, method_name=method_name, tag_name=tag_name, assigned_field_names=assigned_field_names))
     return tuple(candidates)
 
 
@@ -5187,51 +4719,18 @@ def _shared_abstract_nominal_authority(classes: tuple[ast.ClassDef, ...], *, cla
     return False if not lineage_sets or any((not lineage for lineage in lineage_sets)) else bool(set.intersection(*lineage_sets))
 
 
-def _structural_confusability_candidates_for_function(
-    module: ParsedModule,
-    qualname: str,
-    function: NamedFunctionNode,
-    class_nodes: Sequence[ast.ClassDef],
-    class_lookup: dict[str, ast.ClassDef],
-) -> Iterable[StructuralConfusabilityCandidate]:
-    annotated_parameter_names = SUPPORT_PROJECTION_AUTHORITY.annotated_parameter_names(
-        function
-    )
+def _structural_confusability_candidates_for_function(module: ParsedModule, qualname: str, function: NamedFunctionNode, class_nodes: Sequence[ast.ClassDef], class_lookup: dict[str, ast.ClassDef]) -> Iterable[StructuralConfusabilityCandidate]:
+    annotated_parameter_names = SUPPORT_PROJECTION_AUTHORITY.annotated_parameter_names(function)
     for parameter_name in SUPPORT_PROJECTION_AUTHORITY.parameter_names(function):
         if parameter_name in annotated_parameter_names:
             continue
-        observed_method_names = sorted_tuple(
-            {
-                subnode.func.attr
-                for subnode in _walk_nodes(function)
-                if isinstance(subnode, ast.Call)
-                and isinstance(subnode.func, ast.Attribute)
-                and isinstance(subnode.func.value, ast.Name)
-                and (subnode.func.value.id == parameter_name)
-            }
-        )
+        observed_method_names = sorted_tuple({subnode.func.attr for subnode in _walk_nodes(function) if isinstance(subnode, ast.Call) and isinstance(subnode.func, ast.Attribute) and isinstance(subnode.func.value, ast.Name) and (subnode.func.value.id == parameter_name)})
         if len(observed_method_names) < 2:
             continue
-        confusable_classes = tuple(
-            node
-            for node in class_nodes
-            if set(observed_method_names)
-            <= SYNTAX_PROJECTION_AUTHORITY.method_names(node)
-        )
-        if len(confusable_classes) < 2:
+        confusable_classes = tuple((node for node in class_nodes if set(observed_method_names) <= SYNTAX_PROJECTION_AUTHORITY.method_names(node)))
+        if len(confusable_classes) < 2 or _shared_abstract_nominal_authority(confusable_classes, class_lookup=class_lookup):
             continue
-        if _shared_abstract_nominal_authority(
-            confusable_classes, class_lookup=class_lookup
-        ):
-            continue
-        yield StructuralConfusabilityCandidate(
-            file_path=module.file_path,
-            line=function.lineno,
-            subject_name=qualname,
-            name_family=tuple((node.name for node in confusable_classes)),
-            parameter_name=parameter_name,
-            observed_method_names=observed_method_names,
-        )
+        yield StructuralConfusabilityCandidate(file_path=module.file_path, line=function.lineno, subject_name=qualname, name_family=tuple((node.name for node in confusable_classes)), parameter_name=parameter_name, observed_method_names=observed_method_names)
 
 
 def _structural_confusability_candidates(module: ParsedModule) -> tuple[StructuralConfusabilityCandidate, ...]:
@@ -5255,8 +4754,6 @@ def _is_frozen_dataclass(node: ast.ClassDef) -> bool:
     return False
 
 
-def _annassign_field_names(node: ast.ClassDef) -> tuple[str, ...]:
-    return SYNTAX_PROJECTION_AUTHORITY.class_annassign_target_names(node)
 
 
 _GENERIC_FAMILY_CLASS_TOKENS = frozenset(
@@ -5275,13 +4772,9 @@ _GENERIC_FAMILY_CLASS_TOKENS = frozenset(
 )
 
 
-def _carrier_family_tokens(class_name: str) -> tuple[str, ...]:
-    return tuple((token.lower() for token in re.findall('[A-Z]+(?=[A-Z][a-z0-9]|$)|[A-Z]?[a-z0-9]+', class_name) if token.lower() not in _GENERIC_FAMILY_CLASS_TOKENS))[-1:]
 
 
-def _witness_carrier_family_candidates(
-    module: ParsedModule,
-) -> tuple[WitnessCarrierFamilyCandidate, ...]:
+def _witness_carrier_family_candidates(module: ParsedModule) -> tuple[WitnessCarrierFamilyCandidate, ...]:
     classes = witness_carrier_class_candidates(module)
     if len(classes) < 2:
         return ()
@@ -5294,63 +4787,24 @@ def _witness_carrier_family_candidates(
     for token, items in sorted(grouped.items()):
         if len(items) < 3:
             continue
-        ordered_items = sorted_tuple(
-            items, key=lambda item: (item.line, item.class_name)
-        )
-        class_names = tuple(item.class_name for item in ordered_items)
+        ordered_items = sorted_tuple(items, key=lambda item: (item.line, item.class_name))
+        class_names = tuple((item.class_name for item in ordered_items))
         if class_names in seen_class_names:
             continue
-        shared_role_names = cast(
-            tuple[str, ...],
-            sorted_tuple(
-                set.intersection(
-                    *(set(candidate.normalized_roles) for candidate in ordered_items)
-                )
-            ),
-        )
-        if len(shared_role_names) < 3:
+        shared_role_names = cast(tuple[str, ...], sorted_tuple(set.intersection(*(set(candidate.normalized_roles) for candidate in ordered_items))))
+        if len(shared_role_names) < 3 or set.intersection(*(set(candidate.base_names) for candidate in ordered_items)):
             continue
-        if set.intersection(
-            *(set(candidate.base_names) for candidate in ordered_items)
-        ):
-            continue
-        role_field_names = tuple(
-            (
-                (role, aliased_field_names)
-                for role in SemanticFieldRole.mixin_roles()
-                for aliased_field_names in (
-                    SUPPORT_PROJECTION_AUTHORITY.aliased_field_names_for_role(
-                        role,
-                        ordered_items,
-                    ),
-                )
-                if aliased_field_names
-            )
-        )
+        role_field_names = tuple(((role, aliased_field_names) for role in SemanticFieldRole.mixin_roles() for aliased_field_names in (SUPPORT_PROJECTION_AUTHORITY.aliased_field_names_for_role(role, ordered_items),) if aliased_field_names))
         if not role_field_names:
             continue
         seen_class_names.add(class_names)
-        findings.append(
-            WitnessCarrierFamilyCandidate(
-                file_path=module.file_path,
-                class_names=class_names,
-                line_numbers=tuple((candidate.line for candidate in ordered_items)),
-                shared_role_names=shared_role_names,
-                role_field_names=role_field_names,
-            )
-        )
+        findings.append(WitnessCarrierFamilyCandidate(file_path=module.file_path, class_names=class_names, line_numbers=tuple((candidate.line for candidate in ordered_items)), shared_role_names=shared_role_names, role_field_names=role_field_names))
     return tuple(findings)
 
 
 _CLASS_NAME_TOKEN_PATTERN = r"[A-Z]+(?=[A-Z][a-z0-9]|$)|[A-Z]?[a-z0-9]+"
 
 
-def _string_constant_expression(expression: str) -> str | None:
-    try:
-        node = ast.parse(expression, mode=_EVAL_PARSE_MODE).body
-    except SyntaxError:
-        return None
-    return _constant_string(node)
 
 
 def _normalized_registry_key_from_class_name(class_name: str, *, stripped_suffix: str | None=None) -> str:
@@ -5359,14 +4813,12 @@ def _normalized_registry_key_from_class_name(class_name: str, *, stripped_suffix
     return '_'.join(tokens) if tokens else source_name.lower()
 
 
-def _raw_class_name_tokens(name: str) -> tuple[str, ...]:
-    return tuple(re.findall(_CLASS_NAME_TOKEN_PATTERN, name.lstrip("_")))
 
 
 def _shared_registry_key_suffix(class_names: Sequence[str]) -> str | None:
     if len(class_names) < 2:
         return None
-    raw_token_lists = tuple((_raw_class_name_tokens(name) for name in class_names))
+    raw_token_lists = tuple((tuple(re.findall(_CLASS_NAME_TOKEN_PATTERN, name.lstrip('_'))) for name in class_names))
     lower_token_lists = tuple((tuple((token.lower() for token in token_list)) for token_list in raw_token_lists))
     if not all((token_list for token_list in lower_token_lists)):
         return None
@@ -5383,8 +4835,6 @@ def _carrier_identity(carrier: object) -> tuple[str, int, str]:
     return carrier.structural_observation.structural_identity
 
 
-def _carrier_lookup(items: tuple[object, ...]) -> dict[tuple[str, int, str], object]:
-    return {_carrier_identity(item): item for item in items}
 
 
 class SupportProjectionAuthority:
@@ -5575,24 +5025,10 @@ class SupportProjectionAuthority:
             key=_carrier_identity,
         )
 
-    def fiber_grouped_shapes(
-        self,
-        shapes: tuple[object, ...],
-        observation_kind: ObservationKind,
-        execution_level: StructuralExecutionLevel,
-    ) -> list[tuple[object, ...]]:
-        lookup = _carrier_lookup(shapes)
+    def fiber_grouped_shapes(self, shapes: tuple[object, ...], observation_kind: ObservationKind, execution_level: StructuralExecutionLevel) -> list[tuple[object, ...]]:
+        lookup = {_carrier_identity(item): item for item in shapes}
         groups: list[tuple[object, ...]] = []
-        graph = ObservationGraph(
-            tuple(
-                (
-                    shape.structural_observation
-                    for shape in shapes
-                    if isinstance(shape, StructuralObservationCarrier)
-                )
-            )
-        )
-        for fiber in graph.fibers_for(observation_kind, execution_level):
+        for fiber in ObservationGraph(tuple((shape.structural_observation for shape in shapes if isinstance(shape, StructuralObservationCarrier)))).fibers_for(observation_kind, execution_level):
             grouped_items = self.materialize_observations(fiber.observations, lookup)
             if len(grouped_items) < 2:
                 continue

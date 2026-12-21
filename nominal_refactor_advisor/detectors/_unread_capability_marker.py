@@ -327,8 +327,7 @@ class UnreadCapabilityMarkerDetector(
             interesting: set[str] = {site.group for site in target_sites}
             frontier = list(interesting)
             while frontier:
-                cur = frontier.pop()
-                for base_name in top_bases.get(cur, ()):
+                for base_name in top_bases.get(frontier.pop(), ()):
                     if base_name not in ClassNameUses.NEUTRAL_BASES and base_name not in interesting:
                         interesting.add(base_name)
                         frontier.append(base_name)
@@ -355,8 +354,7 @@ class UnreadCapabilityMarkerDetector(
         for module in candidate_modules:
             for projection in collect_family_items(module, MemberlessClassSiteFamily):
                 read_names.update(projection.facts.read)
-        context = ClassNameUses(declarations=declarations, bases_by_class=bases_by_class, inheritors=inheritors, read=frozenset(read_names))
-        return self._normalize_findings(self.findings_from_sites(surviving, context), config)
+        return self._normalize_findings(self.findings_from_sites(surviving, ClassNameUses(declarations=declarations, bases_by_class=bases_by_class, inheritors=inheritors, read=frozenset(read_names))), config)
 
     def joined(self, modules: Sequence[ScanModule[RestatingSite, ModuleNameUses]]) -> ClassNameUses:
         headers = tuple(header for module in modules for header in module.facts.headers)

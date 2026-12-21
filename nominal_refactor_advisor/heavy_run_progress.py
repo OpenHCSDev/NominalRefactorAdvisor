@@ -197,12 +197,11 @@ class ResidentSlotHolder:
     reclaiming: bool = False
 
     def format_inline(self) -> str:
-        parts = [f"pid {self.worker_pid}"]
+        parts = [f'pid {self.worker_pid}']
         if self.repository:
-            repo_name = Path(self.repository).name or self.repository
-            parts.append(repo_name)
+            parts.append(Path(self.repository).name or self.repository)
         if self.reclaiming:
-            parts.append("reclaiming")
+            parts.append('reclaiming')
         return f"{self.execution_id[:8]} ({', '.join(parts)})"
 
     def summary(self) -> dict[str, object]:

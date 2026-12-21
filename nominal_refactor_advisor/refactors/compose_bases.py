@@ -295,10 +295,9 @@ class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor
         prev_cls_param = self._classmethod_cls_param
         prev_fn = self._current_fn
         prev_recursive = self._recursive_subclasses_fn
-        self._classmethod_cls_param = ""
-        if self._class_stack and self._is_classmethod_def(node):
-            if node.args.args:
-                self._classmethod_cls_param = node.args.args[0].arg
+        self._classmethod_cls_param = ''
+        if self._class_stack and self._is_classmethod_def(node) and node.args.args:
+            self._classmethod_cls_param = node.args.args[0].arg
         self._current_fn = node
         self._recursive_subclasses_fn = None
         try:
@@ -779,43 +778,19 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
     ) -> tuple[NominalSourceEdit, ...]:
         return ()
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         anchor = OverlapClass.require(snapshot, self.target)
         source = snapshot.sources_by_file_path[anchor.file_path]
-        bound = frozenset(
-            snapshot.parsed_module_for_source_path(anchor.file_path).fact(GlobalTypeVariableSources).bindings
-        )
+        bound = frozenset(snapshot.parsed_module_for_source_path(anchor.file_path).fact(GlobalTypeVariableSources).bindings)
         MixinCreation.require_pickable(self.composite_name, self.docstring, bound, anchor.file_path)
-        listed = ListedBases.of(snapshot, anchor)
-        spelled = self.base_spellings(snapshot, listed, source)
+        spelled = self.base_spellings(snapshot, ListedBases.of(snapshot, anchor), source)
         first_line = anchor.header_line
         indentation = anchor.header_indentation(source)
         verdicts = snapshot.class_overlap_verdicts
-        lineage = frozenset(symbol for base in self.bases for symbol in verdicts.linearized(base))
+        lineage = frozenset((symbol for base in self.bases for symbol in verdicts.linearized(base)))
         creation_keywords = _composite_creation_keywords(snapshot, self.bases, lineage)
-        metaclass_items = (self.metaclass_keyword,) if self.metaclass_keyword else ()
-        header_items = (
-            *spelled,
-            *metaclass_items,
-            *(f"{keyword}=None" for keyword in creation_keywords),
-        )
-        return (
-            *self.parameter_import_edits(snapshot, anchor),
-            SourceInsertion(
-                file_path=anchor.file_path,
-                insertion_line=first_line,
-                inserted_lines=(
-                    f"{indentation}class {self.composite_name}({', '.join(header_items)}):\n",
-                    f'{indentation}    """{self.docstring}"""\n',
-                    "\n\n",
-                ),
-                rationale=self.rationale_text(
-                    f"Declare `{self.composite_name}` composing {', '.join(spelled)}."
-                ),
-            ),
-        )
+        header_items = (*spelled, *((self.metaclass_keyword,) if self.metaclass_keyword else ()), *(f'{keyword}=None' for keyword in creation_keywords))
+        return (*self.parameter_import_edits(snapshot, anchor), SourceInsertion(file_path=anchor.file_path, insertion_line=first_line, inserted_lines=(f"{indentation}class {self.composite_name}({', '.join(header_items)}):\n", f'{indentation}    """{self.docstring}"""\n', '\n\n'), rationale=self.rationale_text(f"Declare `{self.composite_name}` composing {', '.join(spelled)}.")))
 
 
 DeclareGenericCompositeOperation = declare_record('DeclareGenericCompositeOperation', _bases=(DeclareCompositeOperation,), kw_only=True, namespace={'base_spellings': lambda self, snapshot, listed, source: CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).base_spellings(listed, source), 'parameter_import_edits': lambda self, snapshot, anchor: CompositeGenericLayout.of(snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)})
@@ -836,55 +811,31 @@ class CompositeSlot:
     """The class's new written bases, as its header spells them."""
 
     @classmethod
-    def proved(
-        cls, snapshot: CodemodSourceSnapshot, owner: OverlapClass, bundle: frozenset[str], composite: OverlapClass
-    ) -> Self:
+    def proved(cls, snapshot: CodemodSourceSnapshot, owner: OverlapClass, bundle: frozenset[str], composite: OverlapClass) -> Self:
         listed = ListedBases.of(snapshot, owner)
         listed.bundle_order(bundle)
         NeedsInput.refuse_all(_direct_base_introspection_refusals(snapshot, bundle))
-        composite_listed = ListedBases.of(snapshot, composite)
-        composite_reference = cls._reference(snapshot, listed, composite_listed, bundle)
+        composite_reference = cls._reference(snapshot, listed, ListedBases.of(snapshot, composite), bundle)
         verdicts = snapshot.class_overlap_verdicts
         family = (owner.symbol, *sorted(snapshot.required_class_family_index.descendant_symbols(owner.symbol)))
         kept = listed.kept(bundle)
         refusals: list[str] = []
         for slot in listed.slots(bundle):
-            symbols = tuple(listed.symbols[index] for index in kept)
+            symbols = tuple((listed.symbols[index] for index in kept))
             rebased = (*symbols[:slot], composite.symbol, *symbols[slot:], *listed.implicit)
             overrides = {owner.symbol: rebased}
             try:
-                changed = tuple(
-                    (symbol, before, after)
-                    for symbol in family
-                    for before, after in (
-                        (
-                            verdicts.linearized(symbol),
-                            tuple(
-                                each
-                                for each in verdicts.linearized_with(symbol, overrides)
-                                if each != composite.symbol
-                            ),
-                        ),
-                    )
-                    if before != after
-                )
+                changed = tuple(((symbol, before, after) for symbol in family for before, after in ((verdicts.linearized(symbol), tuple((each for each in verdicts.linearized_with(symbol, overrides) if each != composite.symbol))),) if before != after))
             except NeedsInput as refused:
-                refusals.append(f"slot {slot}: {refused}")
+                refusals.append(f'slot {slot}: {refused}')
                 continue
             reason = None if not changed else cls.mro_change_reason(snapshot, changed)
             if reason is None:
                 owner_source = snapshot.sources_by_file_path[owner.file_path]
-                spelled = tuple(
-                    ClassHeaderSpanSourceAuthority.item_source_in(owner_source, listed.nodes[index])
-                    for index in kept
-                )
+                spelled = tuple((ClassHeaderSpanSourceAuthority.item_source_in(owner_source, listed.nodes[index]) for index in kept))
                 return cls(listed, bundle, composite.symbol, (*spelled[:slot], composite_reference, *spelled[slot:]))
-            refusals.append(f"slot {slot}: {reason}")
-        raise NeedsInput(
-            f"No slot for `{composite.name}` in `{owner.qualname}`'s bases keeps its MRO lookups: "
-            + "; ".join(refusals),
-            NeededInput.PROOF,
-        )
+            refusals.append(f'slot {slot}: {reason}')
+        raise NeedsInput(f"No slot for `{composite.name}` in `{owner.qualname}`'s bases keeps its MRO lookups: " + '; '.join(refusals), NeededInput.PROOF)
 
     @classmethod
     def _reference(
@@ -1098,10 +1049,8 @@ class CompositeSlot:
                     if cls_sym in swapped or pos_before[cls_sym] < max_swapped_pos:
                         return f"`{symbol}`'s MRO {list(before)} would become {list(after)}"
                     continue
-            if class_index.class_for(symbol) is not None:
-                if OverlapClass.for_symbol(snapshot, symbol).facts.dataclass_declaration is not None:
-                    if tuple((c for c in before if class_index.class_for(c) is not None and OverlapClass.for_symbol(snapshot, c).facts.own_dataclass_field_names)) != tuple((c for c in after if class_index.class_for(c) is not None and OverlapClass.for_symbol(snapshot, c).facts.own_dataclass_field_names)):
-                        return f"`{symbol}`'s dataclass base field order would change"
+            if class_index.class_for(symbol) is not None and OverlapClass.for_symbol(snapshot, symbol).facts.dataclass_declaration is not None and (tuple((c for c in before if class_index.class_for(c) is not None and OverlapClass.for_symbol(snapshot, c).facts.own_dataclass_field_names)) != tuple((c for c in after if class_index.class_for(c) is not None and OverlapClass.for_symbol(snapshot, c).facts.own_dataclass_field_names))):
+                return f"`{symbol}`'s dataclass base field order would change"
             for cls_sym in before:
                 if class_index.class_for(cls_sym) is None:
                     continue
@@ -1161,8 +1110,7 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
         owner_meta = _explicit_metaclass_identity(owner)
         composite_meta = _explicit_metaclass_identity(composite)
         if owner_meta and owner_meta == composite_meta:
-            dropped_meta = tuple((kw.value for kw in owner.node.keywords if kw.arg == 'metaclass'))
-            replaced = (*replaced, *dropped_meta)
+            replaced = (*replaced, *tuple((kw.value for kw in owner.node.keywords if kw.arg == 'metaclass')))
             kept_keywords = tuple((item for kw, item in zip(owner.node.keywords, header.keyword_items) if kw.arg != 'metaclass'))
             header_lines = header.with_items(slot.items, kept_keywords)
         else:
@@ -1296,8 +1244,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         skipped: list[tuple[str, str]] = []
         for source in self.sources:
             try:
-                overlap = OverlapClass.require(snapshot, source)
-                listed = ListedBases.of(snapshot, overlap)
+                listed = ListedBases.of(snapshot, OverlapClass.require(snapshot, source))
                 order = listed.bundle_order(bundle_set)
                 local_refs = listed.bundle_local_type_param_refs(bundle_set)
                 if local_refs:
@@ -1315,8 +1262,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         seed_bundle.require_inert_creation(snapshot, composite_name=self.composite_name)
         seed_placement = seed_op.placement(snapshot)
         composite = SourceRewriteTarget.for_symbol(seed_placement.destination_path, self.composite_name)
-        post_decl_steps = seed_placement.steps(seed_op.declaration(snapshot), ())
-        post_decl_state = in_order_states(snapshot, post_decl_steps, f'compose-{self.composite_name}-probe')[-1]
+        post_decl_state = in_order_states(snapshot, seed_placement.steps(seed_op.declaration(snapshot), ()), f'compose-{self.composite_name}-probe')[-1]
         clean: list[SourceRewriteTarget] = []
         for source in best_group:
             rebase_op = RebaseOntoCompositeOperation(target=source, composite=composite, bases=seed_bundle.order)
@@ -1645,19 +1591,16 @@ def _is_fresh_local_container(expr: ast.expr) -> bool:
             return False
 
 
-def _same_package_imported_modules(
-    snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, *, max_depth: int = 2
-) -> tuple[ParsedModule, ...]:
-    top_pkg = owner_module.module_name.split(".", 1)[0]
+def _same_package_imported_modules(snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, *, max_depth: int=2) -> tuple[ParsedModule, ...]:
+    top_pkg = owner_module.module_name.split('.', 1)[0]
     seen: set[str] = {owner_module.module_name}
     found: list[ParsedModule] = []
     frontier: list[ParsedModule] = [owner_module]
     for _depth in range(max_depth):
         next_frontier: list[ParsedModule] = []
         for current in frontier:
-            owner_parts = current.module_name.split(".")
-            is_pkg_init = current.file_path.endswith("/__init__.py")
-            base_pkg_parts = owner_parts if is_pkg_init else owner_parts[:-1]
+            owner_parts = current.module_name.split('.')
+            base_pkg_parts = owner_parts if current.file_path.endswith('/__init__.py') else owner_parts[:-1]
             for stmt in current.module.body:
                 if not isinstance(stmt, ast.ImportFrom):
                     continue
@@ -1669,21 +1612,13 @@ def _same_package_imported_modules(
                     up = stmt.level - 1
                     if up > len(base_pkg_parts):
                         continue
-                    prefix = base_pkg_parts[: len(base_pkg_parts) - up] if up else base_pkg_parts
-                    target_mod = ".".join((*prefix, stmt.module)) if stmt.module else ".".join(prefix)
-                if not target_mod or target_mod in seen:
-                    continue
-                if target_mod.split(".", 1)[0] != top_pkg:
+                    prefix = base_pkg_parts[:len(base_pkg_parts) - up] if up else base_pkg_parts
+                    target_mod = '.'.join((*prefix, stmt.module)) if stmt.module else '.'.join(prefix)
+                if not target_mod or target_mod in seen or target_mod.split('.', 1)[0] != top_pkg:
                     continue
                 seen.add(target_mod)
-                source_file = snapshot.module_import_graph.unique_source_file_for_module_name(
-                    target_mod
-                )
-                parsed = (
-                    snapshot.parsed_module_for_source_path(source_file.file_path)
-                    if source_file is not None
-                    else InstalledModule.parsed(target_mod)
-                )
+                source_file = snapshot.module_import_graph.unique_source_file_for_module_name(target_mod)
+                parsed = snapshot.parsed_module_for_source_path(source_file.file_path) if source_file is not None else InstalledModule.parsed(target_mod)
                 if parsed is not None:
                     found.append(parsed)
                     next_frontier.append(parsed)

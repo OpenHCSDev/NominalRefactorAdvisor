@@ -121,9 +121,7 @@ def _string_constant_name_probe(node: ast.AST):
     _result = ''
     unparsed = ast.unparse(node)
     if unparsed[:1] in _QUOTE_PREFIXES:
-        raw = ast.literal_eval(unparsed)
-        cleaned = raw.strip().split('[', 1)[0]
-        _result = cleaned.rsplit('.', 1)[-1]
+        _result = ast.literal_eval(unparsed).strip().split('[', 1)[0].rsplit('.', 1)[-1]
     return _result
 
 
@@ -311,8 +309,6 @@ def _collect_annotation_type_names(expr: ast.expr) -> tuple[str, ...]:
     return tuple(dict.fromkeys(collector.names))
 
 
-def _is_dataclass_classdef(node: ast.ClassDef) -> bool:
-    return any(_decorator_name(dec) == "dataclass" for dec in node.decorator_list)
 
 
 def _class_base_names(node: ast.ClassDef) -> tuple[str, ...]:
@@ -320,11 +316,7 @@ def _class_base_names(node: ast.ClassDef) -> tuple[str, ...]:
 
 
 def _is_total_false_typeddict(node: ast.ClassDef) -> bool:
-    for kw in node.keywords:
-        if kw.arg in _TOTAL_KEYWORD_NAMES:
-            if _constant_false_probe(kw.value):
-                return True
-    return False
+    return any((kw.arg in _TOTAL_KEYWORD_NAMES and _constant_false_probe(kw.value) for kw in node.keywords))
 
 
 def _has_excluded_free_func_decorator(
@@ -333,8 +325,6 @@ def _has_excluded_free_func_decorator(
     return any(_decorator_name(dec) in _EXCLUDED_FREE_FUNC_DECORATORS for dec in node.decorator_list)
 
 
-def _annotation_contains_mutable_container(annotation: ast.expr) -> bool:
-    return any(name in _MUTABLE_CONTAINER_TYPES for name in _collect_annotation_type_names(annotation))
 
 
 class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
@@ -361,9 +351,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
 
     def inspect_top_level_class(self, node: ast.ClassDef) -> None:
         bases = _class_base_names(node)
-        is_dc = _is_dataclass_classdef(node)
-        is_td = "TypedDict" in bases
-        is_nt = "NamedTuple" in bases
+        is_dc = any((_decorator_name(dec) == 'dataclass' for dec in node.decorator_list))
+        is_td = 'TypedDict' in bases
+        is_nt = 'NamedTuple' in bases
         if not (is_dc or is_td or is_nt):
             return
         body_fields = _class_body_field_collector(node.body)
@@ -371,55 +361,28 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
             for field_name, field_line, ann in body_fields:
                 refs = _collect_annotation_type_names(ann)
                 if refs:
-                    self.field_type_refs.append(
-                        DataclassFieldTypeRef(
-                            class_name=node.name,
-                            field_name=field_name,
-                            line=field_line,
-                            referenced_names=refs,
-                        )
-                    )
+                    self.field_type_refs.append(DataclassFieldTypeRef(class_name=node.name, field_name=field_name, line=field_line, referenced_names=refs))
         field_count = len(body_fields)
         if field_count == 0:
             return
         if is_td:
-            self.dict_records.append(
-                StructuralDictRecord(
-                    class_name=node.name,
-                    line=node.lineno,
-                    field_count=field_count,
-                    is_total_false=_is_total_false_typeddict(node),
-                )
-            )
+            self.dict_records.append(StructuralDictRecord(class_name=node.name, line=node.lineno, field_count=field_count, is_total_false=_is_total_false_typeddict(node)))
         elif is_nt:
-            has_mutable = any(
-                _annotation_contains_mutable_container(ann) for _, _, ann in body_fields
-            )
-            self.tuple_records.append(
-                StructuralTupleRecord(
-                    class_name=node.name,
-                    line=node.lineno,
-                    field_count=field_count,
-                    has_mutable_field=has_mutable,
-                )
-            )
+            has_mutable = any((any((name in _MUTABLE_CONTAINER_TYPES for name in _collect_annotation_type_names(ann))) for _, _, ann in body_fields))
+            self.tuple_records.append(StructuralTupleRecord(class_name=node.name, line=node.lineno, field_count=field_count, has_mutable_field=has_mutable))
 
-    def inspect_top_level_function(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
+    def inspect_top_level_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             if _decorator_name(dec) in _NUMBA_DECORATOR_NAMES:
                 self.uses_numba = True
-        if node.name.startswith("test_") or _has_excluded_free_func_decorator(node):
+        if node.name.startswith('test_') or _has_excluded_free_func_decorator(node):
             return
         positional = (*node.args.posonlyargs, *node.args.args)
         if not positional:
             return
         first = positional[0]
         first_ann = first.annotation
-        if not first_ann:
-            return
-        if _excluded_receiver_annotation_probe(first_ann):
+        if not first_ann or _excluded_receiver_annotation_probe(first_ann):
             return
         ann_name = _leaf_name(first_ann)
         if ann_name not in self._same_module_nominal_classes:
@@ -430,13 +393,7 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
             if load_probe.found:
                 break
         if load_probe.found:
-            self.receiver_free_funcs.append(
-                ReceiverFreeFuncItem(
-                    receiver_class=ann_name,
-                    func_name=node.name,
-                    line=node.lineno,
-                )
-            )
+            self.receiver_free_funcs.append(ReceiverFreeFuncItem(receiver_class=ann_name, func_name=node.name, line=node.lineno))
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -618,9 +575,7 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
             if not indexed.dataclass_declaration.fields:
                 continue
             intercepted = sorted(ancestors & _CODEC_INTERCEPTED_CONTAINER_BASES)
-            if not intercepted:
-                continue
-            if ancestors & _WIRE_REPRESENTATION_BASES:
+            if not intercepted or ancestors & _WIRE_REPRESENTATION_BASES:
                 continue
             methods = frozenset(indexed.method_names)
             if 'to_wire' in methods and 'from_wire' in methods:
@@ -641,8 +596,7 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
         reached_witness: dict[str, SourceLocation] = dict(codec_root_witness)
         queue: deque[str] = deque(codec_root_witness)
         while queue:
-            owner_name = queue.popleft()
-            for child_name, edge_loc in field_edges.get(owner_name, ()):
+            for child_name, edge_loc in field_edges.get(queue.popleft(), ()):
                 if child_name not in reached_witness:
                     reached_witness[child_name] = edge_loc
                     queue.append(child_name)
@@ -655,8 +609,7 @@ class MappingDataclassCodecLandmineDetector(_NonNominalAndCodecDetector):
                 if in_scope_paths and (indexed.file_path not in in_scope_paths and witness.file_path not in in_scope_paths):
                     continue
                 primary = SourceLocation(indexed.file_path, indexed.line, indexed.qualname)
-                evidence = (primary,) if witness == primary else (primary, witness)
-                matches.append((f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` without `WireValue`/`FieldRepresentation` while participating in `FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches `{container_base}`'s container decoder ahead of dataclass decoding and silently decodes it back as a plain container); split the container view from the serialized record or inherit `WireValue`.", evidence))
+                matches.append((f"`{indexed.qualname}` is a `@dataclass` inheriting `{container_base}` without `WireValue`/`FieldRepresentation` while participating in `FieldCodec` serialization via `{witness.symbol}` (`FieldCodec` matches `{container_base}`'s container decoder ahead of dataclass decoding and silently decodes it back as a plain container); split the container view from the serialized record or inherit `WireValue`.", (primary,) if witness == primary else (primary, witness)))
         return matches
 
 
@@ -684,14 +637,10 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
             all_kwargs_unpacked.update(proj.kwargs_unpacked_types)
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
-            if proj.is_test_module:
-                continue
-            if in_scope_paths and proj.file_path not in in_scope_paths:
+            if proj.is_test_module or (in_scope_paths and proj.file_path not in in_scope_paths):
                 continue
             for td in proj.dict_records:
-                if td.class_name in all_kwargs_unpacked:
-                    continue
-                if td.is_total_false and td.field_count < 2:
+                if td.class_name in all_kwargs_unpacked or (td.is_total_false and td.field_count < 2):
                     continue
                 summary = f'`{proj.module_name}.{td.class_name}` declares a `{td.field_count}`-field `TypedDict` not used for `Unpack`/`**kwargs` typing; `TypedDict` is purely structural (`dict` at runtime) and cannot join nominal MRO hierarchies (Paper1 Thm 3.2). Promote to `@dataclass(frozen=True, slots=True)`.'
                 matches.append((summary, (SourceLocation(proj.file_path, td.line, f'{proj.module_name}.{td.class_name}'),)))
@@ -728,9 +677,7 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
-            if proj.is_test_module:
-                continue
-            if in_scope_paths and proj.file_path not in in_scope_paths:
+            if proj.is_test_module or (in_scope_paths and proj.file_path not in in_scope_paths):
                 continue
             by_receiver: dict[str, list[ReceiverFreeFuncItem]] = defaultdict(list)
             for item in proj.receiver_free_funcs:
@@ -740,9 +687,7 @@ class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
                     continue
                 sample = ', '.join((f'`{f.func_name}`' for f in funcs[:5]))
                 extra = f' (+{len(funcs) - 5} more)' if len(funcs) > 5 else ''
-                summary = f"`{proj.module_name}` defines {len(funcs)} top-level functions taking same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving them onto `{receiver_cls}` is guaranteed acyclic and brings them into `{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6)."
-                evidence = tuple((SourceLocation(proj.file_path, f.line, f'{proj.module_name}.{f.func_name}') for f in funcs[:6]))
-                matches.append((summary, evidence))
+                matches.append((f"`{proj.module_name}` defines {len(funcs)} top-level functions taking same-module `{receiver_cls}` as parameter 1 ({sample}{extra}); moving them onto `{receiver_cls}` is guaranteed acyclic and brings them into `{receiver_cls}`'s MRO for inheritance/override factoring (Paper1 Thm 4.6).", tuple((SourceLocation(proj.file_path, f.line, f'{proj.module_name}.{f.func_name}') for f in funcs[:6]))))
         return matches
 
 

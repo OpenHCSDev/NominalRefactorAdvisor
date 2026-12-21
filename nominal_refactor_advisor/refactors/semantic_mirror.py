@@ -309,8 +309,7 @@ class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
         if import_boundary is not None and import_boundary.import_would_create_cycle(context):
             reason = 'the semantic authority import would create a module cycle: the module structure needs to change first'
             return RejectedRecipeEvaluation(reason=reason, evaluation_declaration_type=type(self), needs=(NeededInput.SOURCE_CHANGE,), obstacles=(FindingRecipeProofObstacle(executable_declaration_type=SemanticMirrorImportBoundary, reason=reason),))
-        resolved_builders = builders if builders is not None else MappingSemanticMirrorRecipeBuilder.builders_from_context(finding, context)
-        proof_obstacles = MappingSemanticMirrorRecipeBuilder.proof_obstacles(resolved_builders)
+        proof_obstacles = MappingSemanticMirrorRecipeBuilder.proof_obstacles(builders if builders is not None else MappingSemanticMirrorRecipeBuilder.builders_from_context(finding, context))
         return RejectedRecipeEvaluation(reason='a mapping recipe builder needs a proof of an executable exact derivation; none of the inferred builders has one', evaluation_declaration_type=type(self), obstacles=proof_obstacles, needs=(NeededInput.PROOF,)) if proof_obstacles else RejectedRecipeEvaluation(reason=f'the mapping read `{finding.metrics.plan_mapping_name}` reads raw mapping keys for `{finding.metrics.plan_source_name}`: decode the mapping into that nominal authority at the boundary before reading its fields', evaluation_declaration_type=type(self), needs=(NeededInput.SOURCE_CHANGE,)) if finding.relation_context.startswith(f'{PresentationProjectionKind.MAPPING_READ.value} ') else RejectedRecipeEvaluation(reason=f'the semantic mapping mirror needs a mapping recipe that derives `{finding.metrics.plan_mapping_name}` from `{finding.metrics.plan_source_name}`; none is written yet', evaluation_declaration_type=type(self), needs=(NeededInput.OPERATION,))
 
     @staticmethod

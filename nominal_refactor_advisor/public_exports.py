@@ -1,7 +1,7 @@
 """A module's public export contract: its __all__ declaration or Python's implicit underscore convention."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -107,8 +107,6 @@ def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> li
     return references
 
 
-def _module_scope_name_references(module: ast.Module, name: str) -> tuple[ast.Name, ...]:
-    return tuple(_module_scope_name_reference_collector_fn(module, name))
 
 
 @dataclass(frozen=True)
@@ -131,11 +129,7 @@ class PublicExportNameReference:
         return literal_source.replace(self.name, new_name, 1)
 
 
-class _ShallowNodeVisitor(ast.NodeVisitor):
-    """AST visitor that dispatches only on the directly visited node."""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+_ShallowNodeVisitor = declare_member('_ShallowNodeVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: None)
 
 
 def _single_name_id_reader(expr: ast.expr) -> str | None:
@@ -511,7 +505,7 @@ class ModulePublicExportSourceAuthority:
         if len(declarations) != 1:
             return None
         declaration = declarations[0]
-        if _module_scope_name_references(module, PYTHON_PUBLIC_EXPORT_ASSIGNMENT) != (declaration.target,):
+        if tuple(_module_scope_name_reference_collector_fn(module, PYTHON_PUBLIC_EXPORT_ASSIGNMENT)) != (declaration.target,):
             return None
         resolved_call = _resolve_public_names_from_objects_call(module, declaration.value)
         if resolved_call is None:
@@ -540,8 +534,7 @@ def _lazy_export_entry_removal_offsets(source: str, key_start: int, val_end: int
     line_start = source.rfind('\n', 0, key_start) + 1
     if not source[line_start:key_start].strip():
         nl = source.find('\n', val_end)
-        tail = source[val_end:] if nl == -1 else source[val_end:nl]
-        stripped_tail = tail.lstrip()
+        stripped_tail = (source[val_end:] if nl == -1 else source[val_end:nl]).lstrip()
         after_comma = stripped_tail[1:] if stripped_tail.startswith(',') else stripped_tail
         if not after_comma.strip() or after_comma.lstrip().startswith('#'):
             return (line_start, len(source) if nl == -1 else nl + 1)
@@ -600,9 +593,8 @@ class LazyExportTableInsertDestinationRewrite(LazyExportTableRewrite):
         val_start, val_end = node_offsets(self.source_entry.value_node)
         src_multiline = '\n' in source[val_start:val_end]
         double_quotes = key_start < len(source) and source[key_start] == '"'
-        render_key = json.dumps if double_quotes else repr
         line_indent, key_on_own_line = _line_indent_at(source, key_start)
-        dest_key_src = render_key(destination_module_name)
+        dest_key_src = (json.dumps if double_quotes else repr)(destination_module_name)
         dest_val_src = format_export_string_sequence(self.relocated_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)
         return ((key_start, val_end, f'{dest_key_src}: {dest_val_src}'),) if not self.remaining_source_names else ((val_start, val_end, f"{format_export_string_sequence(self.remaining_source_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)}{(f',\n{line_indent}' if key_on_own_line else ', ')}{dest_key_src}: {dest_val_src}"),)
 
@@ -626,11 +618,8 @@ class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
             source_replacement = (rm_start, rm_end, '')
         dest_val_start, dest_val_end = node_offsets(self.destination_entry.value_node)
         dest_slice = source[dest_val_start:dest_val_end]
-        dest_multiline = '\n' in dest_slice
         dest_indent, _ = _line_indent_at(source, dest_val_start)
-        dest_double_quotes = '"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes
-        merged_names = tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names)))
-        return (source_replacement, (dest_val_start, dest_val_end, format_export_string_sequence(merged_names, is_tuple=self.destination_entry.is_tuple, multiline=dest_multiline, indent=dest_indent, double_quotes=dest_double_quotes)))
+        return (source_replacement, (dest_val_start, dest_val_end, format_export_string_sequence(tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names))), is_tuple=self.destination_entry.is_tuple, multiline='\n' in dest_slice, indent=dest_indent, double_quotes='"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes)))
 
 
 def _lazy_exports_callee_probe(node: ast.expr) -> bool:

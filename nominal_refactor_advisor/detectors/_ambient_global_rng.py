@@ -47,8 +47,6 @@ def _takes_cli_namespace(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return True if fn.name.startswith('test_') or fn.name in _ENTRYPOINT_FUNCTION_NAMES else _takes_cli_namespace(fn)
 
 
 def _context_target_probe(node: ast.AST):
@@ -101,24 +99,16 @@ class AmbientGlobalRngSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "seed" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'seed' not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
-            if _is_exempt_entrypoint(definition.node):
+            if True if definition.node.name.startswith('test_') or definition.node.name in _ENTRYPOINT_FUNCTION_NAMES else _takes_cli_namespace(definition.node):
                 continue
             collector = _AmbientGlobalSeedCollector()
             for stmt in definition.node.body:
                 collector.visit(stmt)
             for call_node, target in collector.calls:
-                yield cls.site(
-                    parsed_module,
-                    call_node,
-                    definition.qualname,
-                    target,
-                    (target,),
-                )
+                yield cls.site(parsed_module, call_node, definition.qualname, target, (target,))
 
 
 class AmbientGlobalRngMutationDetector(SingleFamilyRestatedFactDetector):

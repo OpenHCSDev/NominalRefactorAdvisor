@@ -103,38 +103,15 @@ class ScopeBranchFindingRecipeSynthesizer(
     operation_type: ClassVar[type[ScopeBranchOperation]]
     recipe_reason: ClassVar[str]
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "deleting a false distinction requires source context and a primary witness",
-                (NeededInput.PROOF,),
-            )
-        selector = (
-            SourceIndexTargetSelector(
-                node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(evidence.file_path,)
-            )
-            if evidence.symbol == "<module>"
-            else SourceIndexTargetSelector.for_function_or_method(
-                evidence.file_path, evidence.symbol
-            )
-        )
-        target_ids = selector.target_ids(context)
+            return self.rejected_evaluation('deleting a false distinction requires source context and a primary witness', (NeededInput.PROOF,))
+        target_ids = (SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.MODULE,), file_paths=(evidence.file_path,)) if evidence.symbol == '<module>' else SourceIndexTargetSelector.for_function_or_method(evidence.file_path, evidence.symbol)).target_ids(context)
         if len(target_ids) != 1:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` is not one function, method or module",
-                (NeededInput.PROOF,),
-            )
-        operation = self.operation_type(
-            target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line
-        )
-        return self.prove_operation_for_finding(
-            finding, context, operation, self.recipe_reason, recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
-        )
+            return self.rejected_evaluation(f'`{evidence.symbol}` is not one function, method or module', (NeededInput.PROOF,))
+        operation = self.operation_type(target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line)
+        return self.prove_operation_for_finding(finding, context, operation, self.recipe_reason, recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 
 

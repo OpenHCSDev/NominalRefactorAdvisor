@@ -344,44 +344,29 @@ def _sole_loop_kernel_pairs(
     return pairs
 
 
-def _non_trivial_mro_ancestors(
-    index: RepositoryQueryIndex,
-    cls_fqn: str,
-) -> frozenset[str]:
-    return frozenset(
-        anc for anc in index.c3_mro(cls_fqn)[1:] if anc in index.classes_by_fqn
-    )
 
 
-def _extract_scope_motifs(
-    index: RepositoryQueryIndex,
-    subtrees: Sequence[str],
-    *,
-    min_ops: int,
-) -> list[_ScopeMotifProfile]:
+def _extract_scope_motifs(index: RepositoryQueryIndex, subtrees: Sequence[str], *, min_ops: int) -> list[_ScopeMotifProfile]:
     """Collect normalized call-op + ordered-bigram fingerprints for all scopes in `subtrees`."""
-
     calls_by_scope: dict[str, list[CallSiteTuple]] = defaultdict(list)
     scope_rel_file: dict[str, str] = {}
     call_sites_by_path = index.call_sites_by_path
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and not matches_subtrees(rel_file, subtrees):
+        if subtrees and (not matches_subtrees(rel_file, subtrees)):
             continue
         for site in call_sites_by_path.get(mod.source_path, ()):
             scope = site[3]
             calls_by_scope[scope].append(site)
             if scope not in scope_rel_file:
                 scope_rel_file[scope] = rel_file
-
     scope_decl_line: dict[str, int] = {}
     for mod in index.modules:
         for sym in mod.symbols:
             scope_decl_line[sym.fqn] = sym.start_line
         for cls_rec in mod.classes:
             for member in cls_rec.members:
-                scope_decl_line[f"{cls_rec.fqn}.{member[0]}"] = member[2]
-
+                scope_decl_line[f'{cls_rec.fqn}.{member[0]}'] = member[2]
     line_key = itemgetter(2)
     profiles: list[_ScopeMotifProfile] = []
     for scope_fqn, items in sorted(calls_by_scope.items()):
@@ -402,26 +387,10 @@ def _extract_scope_motifs(
         op_set = frozenset(ordered_ops)
         if len(op_set) < min_ops:
             continue
-        bigrams = frozenset(
-            (ordered_ops[idx], ordered_ops[idx + 1])
-            for idx in range(len(ordered_ops) - 1)
-        )
+        bigrams = frozenset(((ordered_ops[idx], ordered_ops[idx + 1]) for idx in range(len(ordered_ops) - 1)))
         enclosing_cls = index.enclosing_class(scope_fqn)
-        method_name = scope_fqn.rsplit(".", 1)[-1]
-        decl_line = scope_decl_line.get(scope_fqn, items[0][2])
-        profiles.append(
-            _ScopeMotifProfile(
-                scope_fqn=scope_fqn,
-                rel_file=rel_file,
-                line=decl_line,
-                enclosing_cls=enclosing_cls,
-                method_name=method_name,
-                op_set=op_set,
-                bigrams=bigrams,
-                loop_ops=frozenset(loop_ops),
-                ordered_ops=tuple(ordered_ops),
-            )
-        )
+        method_name = scope_fqn.rsplit('.', 1)[-1]
+        profiles.append(_ScopeMotifProfile(scope_fqn=scope_fqn, rel_file=rel_file, line=scope_decl_line.get(scope_fqn, items[0][2]), enclosing_cls=enclosing_cls, method_name=method_name, op_set=op_set, bigrams=bigrams, loop_ops=frozenset(loop_ops), ordered_ops=tuple(ordered_ops)))
     return profiles
 
 
@@ -438,9 +407,7 @@ def parallel_methods_input_digest(index: RepositoryQueryIndex, subtrees: Sequenc
             eligible: list[tuple[str, str, str]] = []
             for member in cls_rec.members:
                 m_name, _m_kind, _m_line, m_sig, is_abs, is_call = member
-                if is_abs or not is_call:
-                    continue
-                if not is_non_dunder_method(m_name):
+                if is_abs or not is_call or (not is_non_dunder_method(m_name)):
                     continue
                 params = _parse_signature_param_names(m_sig)
                 if not params:
@@ -452,9 +419,7 @@ def parallel_methods_input_digest(index: RepositoryQueryIndex, subtrees: Sequenc
     candidate_methods: set[str] = set()
     candidate_scopes: set[str] = set()
     for (m_name, _params), entries in groups.items():
-        if len(entries) < min_classes:
-            continue
-        if len({cls_rec.owner_module for cls_rec, _ in entries}) < 2:
+        if len(entries) < min_classes or len({cls_rec.owner_module for cls_rec, _ in entries}) < 2:
             continue
         candidate_methods.add(m_name)
         for cls_rec, _ in entries:
@@ -469,10 +434,7 @@ def parallel_methods_input_digest(index: RepositoryQueryIndex, subtrees: Sequenc
                     if op and op not in _PLUMBING_CALL_OPS:
                         scope_ops[scope].add(op)
     use_accesses = index.accesses_by_name(UseAccess) if candidate_methods else {}
-    method_consumers: list[tuple[str, tuple[tuple[str, str, str], ...]]] = []
-    for m_name in sorted(candidate_methods):
-        consumers = sorted(((index.relpath(src_path), caller_scope, owner_hint) for src_path, _lineno, caller_scope, _mode, owner_hint, _loop_depth, _recv_type in use_accesses.get(m_name, ()) if not subtrees or matches_subtrees(index.relpath(src_path), subtrees)))
-        method_consumers.append((m_name, tuple(consumers)))
+    method_consumers: list[tuple[str, tuple[tuple[str, str, str], ...]]] = [(m_name, tuple(sorted(((index.relpath(src_path), caller_scope, owner_hint) for src_path, _lineno, caller_scope, _mode, owner_hint, _loop_depth, _recv_type in use_accesses.get(m_name, ()) if not subtrees or matches_subtrees(index.relpath(src_path), subtrees))))) for m_name in sorted(candidate_methods)]
     return hashlib.blake2s(pickle.dumps((index.class_hierarchy_digest(), tuple(sorted(class_entries, key=lambda item: str(item[0]))), tuple(((scope, tuple(sorted(scope_ops.get(scope, ())))) for scope in sorted(candidate_scopes))), tuple(method_consumers)), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
 
 
@@ -493,11 +455,7 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
         for cls_rec in mod.classes:
             for member in cls_rec.members:
                 m_name, _m_kind, _m_line, m_sig, is_abs, is_call = member
-                if is_abs or not is_call:
-                    continue
-                if not is_non_dunder_method(m_name):
-                    continue
-                if target_leaf and m_name != target_leaf:
+                if is_abs or not is_call or (not is_non_dunder_method(m_name)) or (target_leaf and m_name != target_leaf):
                     continue
                 params = _parse_signature_param_names(m_sig)
                 if not params and (not target_leaf):
@@ -536,9 +494,7 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
         def _has_sibling_declaring_ancestor(cls_rec: QueryClassRecord) -> bool:
             return False if not sibling_declarers else any((anc in sibling_declarers or ('.' in anc and (anc.split('.', 1)[0], anc.rsplit('.', 1)[-1]) in sibling_pkg_declarers) for anc in index.c3_mro(cls_rec.fqn)[1:]))
         root_entries = [entry for entry in root_entries if index.resolve_external_mro_member(entry[0], m_name) is None and (not _has_sibling_declaring_ancestor(entry[0]))]
-        if len(root_entries) < effective_min:
-            continue
-        if not target_leaf and len({cls_rec.owner_module for cls_rec, _m, _f in root_entries}) < 2:
+        if len(root_entries) < effective_min or (not target_leaf and len({cls_rec.owner_module for cls_rec, _m, _f in root_entries}) < 2):
             continue
         non_literal_entries = []
         for cls_rec, member_tup, rel_f in root_entries:
@@ -563,9 +519,7 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
         root_fqns = {cls_rec.fqn for cls_rec, _m, _f in root_entries}
         consumer_counts: Counter[str] = Counter()
         for src_path, _lineno, caller_scope, mode, owner_hint, _loop_depth, _recv_type in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)):
-                continue
-            if index.enclosing_class(caller_scope) in root_fqns and owner_hint in {'self', 'cls'}:
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (index.enclosing_class(caller_scope) in root_fqns and owner_hint in {'self', 'cls'}):
                 continue
             consumer_counts[caller_scope] += 1
         empty_ops: set[str] = set()
@@ -581,26 +535,18 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
                     if union_len:
                         sims.append(len(sample[idx_a] & sample[idx_b]) / union_len)
             avg_sim = sum(sims) / len(sims) if sims else 0.0
-        if not target_leaf and (not consumer_counts):
-            if avg_sim < 0.35:
-                continue
+        if not target_leaf and (not consumer_counts) and (avg_sim < 0.35):
+            continue
         top_consumers = tuple((f'{scope} ({count})' for scope, count in consumer_counts.most_common(4)))
         member_locs = tuple(((cls_rec.fqn, f'{rel_file}:{member[2]}') for cls_rec, member, rel_file in root_entries))
-        sample_targets = tuple((f'{index.module_source_path(cls_rec.owner_module)}:{cls_rec.local_qualname}' for cls_rec, _m, rel_file in root_entries[:4]))
-        codemod_hint = AdoptMixinArguments.example_command(targets=sample_targets, drop_methods=m_name, root=str(index.root))
+        codemod_hint = AdoptMixinArguments.example_command(targets=tuple((f'{index.module_source_path(cls_rec.owner_module)}:{cls_rec.local_qualname}' for cls_rec, _m, rel_file in root_entries[:4])), drop_methods=m_name, root=str(index.root))
         clusters.append(_ParallelMethodCluster(location=member_locs[0][1], method=m_name, params=params, member_count=len(root_entries), module_count=len(distinct_modules), members=member_locs, shared_consumers=top_consumers, avg_body_similarity=round(avg_sim, 2), codemod_hint=codemod_hint))
     clusters.sort(key=lambda row: (-int(row.avg_body_similarity >= 0.35), -round(row.avg_body_similarity * max(row.member_count - 1, 1), 2), -int(bool(row.shared_consumers)), -row.avg_body_similarity, -row.module_count, -row.member_count, row.method))
     return clusters
 
 
-def _disambiguate_cluster_convergence(
-    index: RepositoryQueryIndex,
-    members: Sequence[_ScopeMotifProfile],
-    callers_by_scope: Mapping[str, set[str]],
-) -> tuple[type[_ConvergenceRelation], str]:
+def _disambiguate_cluster_convergence(index: RepositoryQueryIndex, members: Sequence[_ScopeMotifProfile], callers_by_scope: Mapping[str, set[str]]) -> tuple[type[_ConvergenceRelation], str]:
     """Phase 2: separate convergent parallel paths from Paper 1 Thm 4.8 distinct identities."""
-
-    # 1. Shared caller scope or shared non-trivial caller-class MRO base across distinct members.
     caller_bases_per_member: list[set[str]] = []
     caller_scopes_per_member: list[set[str]] = []
     for member in members:
@@ -611,105 +557,78 @@ def _disambiguate_cluster_convergence(
             c_cls = index.enclosing_class(c_scope)
             if c_cls:
                 bases.add(c_cls)
-                bases.update(_non_trivial_mro_ancestors(index, c_cls))
+                bases.update(frozenset((anc for anc in index.c3_mro(c_cls)[1:] if anc in index.classes_by_fqn)))
         caller_bases_per_member.append(bases)
-
     shared_caller_scope_counts: Counter[str] = Counter()
     for c_set in caller_scopes_per_member:
         for c_scope in c_set:
             shared_caller_scope_counts[c_scope] += 1
     common_callers = [s for s, n in shared_caller_scope_counts.items() if n >= 2]
     if common_callers:
-        sample = ", ".join(s.rsplit(".", 1)[-1] for s in sorted(common_callers)[:3])
-        return _ConvergentCallersRelation, f"shared callers: {sample}"
-
+        sample = ', '.join((s.rsplit('.', 1)[-1] for s in sorted(common_callers)[:3]))
+        return (_ConvergentCallersRelation, f'shared callers: {sample}')
     shared_base_counts: Counter[str] = Counter()
     for b_set in caller_bases_per_member:
         for base_fqn in b_set:
             shared_base_counts[base_fqn] += 1
     common_bases = [b for b, n in shared_base_counts.items() if n >= 2]
     if common_bases:
-        sample = ", ".join(b.rsplit(".", 1)[-1] for b in sorted(common_bases)[:3])
-        return _ConvergentCallersRelation, f"shared caller MRO base: {sample}"
-
-    # 2. Same enclosing class or same module.
+        sample = ', '.join((b.rsplit('.', 1)[-1] for b in sorted(common_bases)[:3]))
+        return (_ConvergentCallersRelation, f'shared caller MRO base: {sample}')
     distinct_files = {member.rel_file for member in members}
     if len(distinct_files) == 1:
-        return _SameOwnerRelation, f"same module: {next(iter(distinct_files))}"
-
-    # 3. Sibling subpackages under a common parent directory (e.g. stages/stage0b & stages/looped).
+        return (_SameOwnerRelation, f'same module: {next(iter(distinct_files))}')
     parent_dirs = [Path(member.rel_file).parent for member in members]
     distinct_parents = {p.as_posix() for p in parent_dirs}
     if len(distinct_parents) == 1:
-        return _SiblingSubpackagesRelation, f"package: {next(iter(distinct_parents))}"
+        return (_SiblingSubpackagesRelation, f'package: {next(iter(distinct_parents))}')
     children_by_gp: dict[str, set[str]] = defaultdict(set)
     for p in parent_dirs:
         gp = p.parent.as_posix()
-        if gp and gp != ".":
+        if gp and gp != '.':
             children_by_gp[gp].add(p.name)
-    sibling_gps = sorted(
-        ((gp, sorted(kids)) for gp, kids in children_by_gp.items() if len(kids) >= 2),
-        key=lambda item: (-len(item[1]), item[0]),
-    )
+    sibling_gps = sorted(((gp, sorted(kids)) for gp, kids in children_by_gp.items() if len(kids) >= 2), key=lambda item: (-len(item[1]), item[0]))
     if sibling_gps:
         gp, kids = sibling_gps[0]
-        return _SiblingSubpackagesRelation, f"{gp}/{{{', '.join(kids[:5])}}}"
-
-    return _DisjointRelation, "disjoint caller graphs & packages (verify distinct identity)"
+        return (_SiblingSubpackagesRelation, f"{gp}/{{{', '.join(kids[:5])}}}")
+    return (_DisjointRelation, 'disjoint caller graphs & packages (verify distinct identity)')
 
 
 def _are_mro_related_overrides(index: RepositoryQueryIndex, prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile) -> bool:
     return False if not prof_a.enclosing_cls or not prof_b.enclosing_cls or prof_a.method_name != prof_b.method_name else True if prof_a.enclosing_cls == prof_b.enclosing_cls or prof_b.enclosing_cls in index.c3_mro(prof_a.enclosing_cls) else prof_a.enclosing_cls in index.c3_mro(prof_b.enclosing_cls)
 
 
-def _score_motif_pair(
-    prof_a: _ScopeMotifProfile,
-    prof_b: _ScopeMotifProfile,
-    *,
-    idf_sq: Mapping[str, float],
-    norm_a: float,
-    norm_b: float,
-    min_ops: int,
-    distinctive_norm_sq: float,
-) -> tuple[float, int]:
+def _score_motif_pair(prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile, *, idf_sq: Mapping[str, float], norm_a: float, norm_b: float, min_ops: int, distinctive_norm_sq: float) -> tuple[float, int]:
     """Compute blended IDF-cosine + ordered-bigram + gated-containment motif similarity.
 
     Containment credits only a contained side whose IDF mass reaches `distinctive_norm_sq`
     (the corpus median): a helper built from generic tensor ops is "contained" in every large
     orchestrator, which turned orchestrators into hubs that split genuine twins apart.
     """
-
     shared = prof_a.op_set & prof_b.op_set
     shared_count = len(shared)
     if shared_count < min_ops:
-        return 0.0, shared_count
-    dot = sum(idf_sq[op] for op in shared)
+        return (0.0, shared_count)
+    dot = sum((idf_sq[op] for op in shared))
     denom = norm_a * norm_b
-    idf_cos = dot / denom if denom > 0.0 else 0.0
-
     len_bg_a = len(prof_a.bigrams)
     len_bg_b = len(prof_b.bigrams)
     if len_bg_a or len_bg_b:
         shared_bg = len(prof_a.bigrams & prof_b.bigrams)
-        bg_dice = (2.0 * shared_bg) / (len_bg_a + len_bg_b)
+        bg_dice = 2.0 * shared_bg / (len_bg_a + len_bg_b)
     else:
         shared_bg = 0
         bg_dice = 0.0
-    sym_score = 0.72 * idf_cos + 0.28 * bg_dice
-
+    sym_score = 0.72 * (dot / denom if denom > 0.0 else 0.0) + 0.28 * bg_dice
     contain_score = 0.0
     min_set_len = min(len(prof_a.op_set), len(prof_b.op_set))
     smaller_norm_sq = min(norm_a * norm_a, norm_b * norm_b)
     if smaller_norm_sq < distinctive_norm_sq:
-        return sym_score, shared_count
-    if shared_count >= max(min_ops, 4) and shared_bg >= 2:
-        if min_set_len > 0:
-            idf_contain = dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0
-            min_bg_len = min(len_bg_a, len_bg_b)
-            bg_contain = shared_bg / min_bg_len if min_bg_len > 0 else 0.0
-            contain_score = 0.85 * (0.72 * idf_contain + 0.28 * bg_contain)
-
-    return max(sym_score, contain_score), shared_count
+        return (sym_score, shared_count)
+    if shared_count >= max(min_ops, 4) and shared_bg >= 2 and (min_set_len > 0):
+        min_bg_len = min(len_bg_a, len_bg_b)
+        contain_score = 0.85 * (0.72 * (dot / smaller_norm_sq if smaller_norm_sq > 0.0 else 0.0) + 0.28 * (shared_bg / min_bg_len if min_bg_len > 0 else 0.0))
+    return (max(sym_score, contain_score), shared_count)
 
 
 def _candidate_joins_seed_cluster(
@@ -736,8 +655,7 @@ def _summarize_cluster_holes(member_profs: Sequence[_ScopeMotifProfile], shared_
     for prof in member_profs[:5]:
         extras = sorted(prof.op_set - shared_set)
         if extras:
-            short = prof.scope_fqn.rsplit('.', 1)[-1]
-            holes.append(f"{short}: +{', +'.join(extras[:4])}")
+            holes.append(f"{prof.scope_fqn.rsplit('.', 1)[-1]}: +{', +'.join(extras[:4])}")
     return ('identical op-set (parameter/literal-only variation)',) if not holes else tuple(holes)
 
 
@@ -834,9 +752,7 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
                 assigned.add(cand)
         if len(members_idx) >= min_cluster:
             raw_clusters.append((edge_score, members_idx))
-    clustered_scopes = frozenset((profiles[idx].scope_fqn for _score, m_indices in raw_clusters for idx in m_indices))
-    callers_by_scope = StaticCallers.callers_for_scopes(index, clustered_scopes, (DirectCallEdge, TypedReceiverEdge, SuperCallEdge))
-    region_locator_cache: dict[str, tuple[str, _CallableLocator]] = locator_cache if locator_cache is not None else {}
+    callers_by_scope = StaticCallers.callers_for_scopes(index, frozenset((profiles[idx].scope_fqn for _score, m_indices in raw_clusters for idx in m_indices)), (DirectCallEdge, TypedReceiverEdge, SuperCallEdge))
     pending_rows: list[tuple[str, str, str, bool, float, int, tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[tuple[str, str, tuple[str, ...]], ...], str, tuple[str, ...]]] = []
     for seed_score, member_indices in raw_clusters:
         member_profs = [profiles[idx] for idx in member_indices]
@@ -869,7 +785,7 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
         differing_holes = _summarize_cluster_holes(member_profs, shared_ops)
         pending_rows.append((f'{lead.rel_file}:{lead.line}', relation_cls.label, relation_detail, relation_cls.included_under(convergent_only=True), round(seed_score, 2), len(member_profs), shared_ops, shared_loop_ops, sole_loop_kernels, tuple(member_rows), codemod_hint, differing_holes))
     resolved_cache_dir = cache_dir if cache_dir is not None else advisor_cache_layout.analysis_cache_dir()
-    region_matches = match_cluster_statement_regions_cached(index, [[scope_fqn for scope_fqn, _loc, _callers in item[9]] for item in pending_rows], locator_cache=region_locator_cache, cache_dir=resolved_cache_dir)
+    region_matches = match_cluster_statement_regions_cached(index, [[scope_fqn for scope_fqn, _loc, _callers in item[9]] for item in pending_rows], locator_cache=locator_cache if locator_cache is not None else {}, cache_dir=resolved_cache_dir)
     rows: list[_MotifClusterRow] = [_MotifClusterRow(location=location, relation=relation, relation_detail=relation_detail, is_convergent=is_convergent, score=score, member_count=member_count, shared_ops=shared_ops, shared_loop_ops=shared_loop_ops, sole_loop_kernels=sole_loop_kernels, members=members, codemod_hint=codemod_hint, differing_holes=differing_holes, region_match=region_match) for (location, relation, relation_detail, is_convergent, score, member_count, shared_ops, shared_loop_ops, sole_loop_kernels, members, codemod_hint, differing_holes), region_match in zip(pending_rows, region_matches, strict=True)]
     rel_rank = {cls.label: cls.rank for cls in _ConvergenceRelation.__registry__.values()}
     rows.sort(key=lambda row: (1 if row.is_local_only and row.estimated_removable_loc < 25 else 0, -row.blast_radius_score, rel_rank.get(row.relation, 9), -row.member_count, -row.score, -len(row.shared_ops), row.location))
@@ -1009,9 +925,7 @@ class ParallelPathsQueryVerb(
         for row in method_clusters:
             if limit.full(len(steps)):
                 break
-            if row.avg_body_similarity < 0.95 or row.member_count < 2:
-                continue
-            if row.method in _UNHOISTABLE_DUNDER_METHODS:
+            if row.avg_body_similarity < 0.95 or row.member_count < 2 or row.method in _UNHOISTABLE_DUNDER_METHODS:
                 continue
             member_fqns = tuple((fqn for fqn, _loc in row.members if (rec := index.classes_by_fqn.get(fqn)) is not None and '.' not in rec.local_qualname))
             if len(member_fqns) < 2:
@@ -1028,9 +942,7 @@ class ParallelPathsQueryVerb(
                 break
             if pure_owner is not None:
                 owner_rec = index.classes_by_fqn[pure_owner]
-                owner_sel = f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}'
-                adopters = tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in member_fqns if f != pure_owner))
-                adopt_step: tuple[str, ...] = ('adopt-mixin', '--base', owner_sel, '--targets', *adopters, '--drop-member', row.method)
+                adopt_step: tuple[str, ...] = ('adopt-mixin', '--base', f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}', '--targets', *tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in member_fqns if f != pure_owner)), '--drop-member', row.method)
                 if adopt_step not in seen:
                     seen.add(adopt_step)
                     steps.append(('adopt-mixin', adopt_step))
@@ -1054,11 +966,7 @@ class ParallelPathsQueryVerb(
         return steps
 
     @classmethod
-    def execute(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         target_filter, _root = cls._split_target_and_root(args)
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         min_ops = max(int(args.min_ops), 2)
@@ -1067,275 +975,109 @@ class ParallelPathsQueryVerb(
         cross_repo_only = bool(args.cross_repo_only)
         limit = args.limit
         repo_map = IndexRepoMap.from_index(index)
-
-        method_clusters, motif_clusters, state_clusters = cls._findings(
-            index, args, target_filter, subtrees
-        )
-        value_restatements = find_value_type_restatements(
-            index, subtrees, target_filter=target_filter
-        )
-        dto_overlaps = find_dto_overlap_clusters(
-            index, subtrees, target_filter=target_filter
-        )
-        converter_chains = find_converter_chains(
-            index, subtrees, target_filter=target_filter
-        )
+        method_clusters, motif_clusters, state_clusters = cls._findings(index, args, target_filter, subtrees)
+        value_restatements = find_value_type_restatements(index, subtrees, target_filter=target_filter)
+        dto_overlaps = find_dto_overlap_clusters(index, subtrees, target_filter=target_filter)
+        converter_chains = find_converter_chains(index, subtrees, target_filter=target_filter)
         if cross_repo_only:
-            method_clusters = [
-                row
-                for row in method_clusters
-                if repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
-            ]
-            motif_clusters = [
-                row
-                for row in motif_clusters
-                if repo_map.spans_multiple_repos(loc for _scope, loc, _callers in row.members)
-            ]
-            state_clusters = [
-                (row, groups)
-                for row, groups in state_clusters
-                if repo_map.spans_multiple_repos(g.location for g in groups)
-            ]
-            value_restatements = [
-                row
-                for row in value_restatements
-                if repo_map.spans_multiple_repos(
-                    (row.location, *(item.partition("(")[2].rstrip(")") for item in row.restated_by))
-                )
-            ]
-            dto_overlaps = [
-                row
-                for row in dto_overlaps
-                if repo_map.classes_span_multiple_repos(row.classes)
-            ]
-            converter_chains = [
-                row
-                for row in converter_chains
-                if repo_map.classes_span_multiple_repos((row.source_type, row.target_type))
-            ]
+            method_clusters = [row for row in method_clusters if repo_map.spans_multiple_repos((loc for _cls, loc in row.members))]
+            motif_clusters = [row for row in motif_clusters if repo_map.spans_multiple_repos((loc for _scope, loc, _callers in row.members))]
+            state_clusters = [(row, groups) for row, groups in state_clusters if repo_map.spans_multiple_repos((g.location for g in groups))]
+            value_restatements = [row for row in value_restatements if repo_map.spans_multiple_repos((row.location, *(item.partition('(')[2].rstrip(')') for item in row.restated_by)))]
+            dto_overlaps = [row for row in dto_overlaps if repo_map.classes_span_multiple_repos(row.classes)]
+            converter_chains = [row for row in converter_chains if repo_map.classes_span_multiple_repos((row.source_type, row.target_type))]
         if bool(args.emit_plan):
-            emitted = cls.emit_chain_steps(
-                index, method_clusters, dto_overlaps, converter_chains, limit=limit
-            )
+            emitted = cls.emit_chain_steps(index, method_clusters, dto_overlaps, converter_chains, limit=limit)
             steps_list = [list(step) for _verb, step in emitted]
-            payload = {
-                "root": str(index.root),
-                "in_subtrees": list(subtrees),
-                "step_count": len(steps_list),
-                "steps": steps_list,
-                "chain_command": (
-                    f"nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -"
-                ),
-            }
+            payload = {'root': str(index.root), 'in_subtrees': list(subtrees), 'step_count': len(steps_list), 'steps': steps_list, 'chain_command': f'nra codemod chain --root {index.root} --skip-unproved --fixpoint --plan -'}
             return QueryResult.from_lines([json.dumps(payload, indent=2)], payload)
         new_keys: frozenset[str] = frozenset()
         if args.diff_base:
             with index.at_revision(args.diff_base) as base_index:
-                base_a, base_b, base_c = cls._findings(
-                    base_index, args, target_filter, subtrees
-                )
-            base_keys = frozenset(
-                key
-                for row in (*base_a, *base_b)
-                for key in row.member_keys()
-            ) | frozenset(group.key for _row, groups in base_c for group in groups)
-            head_keys = frozenset(
-                key for row in (*method_clusters, *motif_clusters) for key in row.member_keys()
-            ) | frozenset(group.key for _row, groups in state_clusters for group in groups)
-            new_keys = head_keys - base_keys
+                base_a, base_b, base_c = cls._findings(base_index, args, target_filter, subtrees)
+            base_keys = frozenset((key for row in (*base_a, *base_b) for key in row.member_keys())) | frozenset((group.key for _row, groups in base_c for group in groups))
+            new_keys = (frozenset((key for row in (*method_clusters, *motif_clusters) for key in row.member_keys())) | frozenset((group.key for _row, groups in state_clusters for group in groups))) - base_keys
             method_clusters = [row for row in method_clusters if row.member_keys() & new_keys]
             motif_clusters = [row for row in motif_clusters if row.member_keys() & new_keys]
-            state_clusters = [
-                (row, groups)
-                for row, groups in state_clusters
-                if any(group.key in new_keys for group in groups)
-            ]
-
-        scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
-        target_note = f" filter={target_filter!r}" if target_filter else ""
+            state_clusters = [(row, groups) for row, groups in state_clusters if any((group.key in new_keys for group in groups))]
+        scope_note = f" in {', '.join(subtrees)}" if subtrees else ''
+        target_note = f' filter={target_filter!r}' if target_filter else ''
         if cross_repo_only:
-            target_note += " cross_repo_only=True"
+            target_note += ' cross_repo_only=True'
         if args.diff_base:
-            target_note += (
-                f" since={args.diff_base} (only clusters that gained a member; + marks new members)"
-            )
-        convergent_count = sum(1 for row in motif_clusters if row.is_convergent)
-        lines = [
-            f"PARALLEL-PATHS root={index.root}{scope_note}{target_note}",
-            (
-                f"  summary: unrooted_method_contracts={len(method_clusters)} | "
-                f"motif_clusters={len(motif_clusters)} (convergent={convergent_count}) | "
-                f"state_shapes={len(state_clusters)} | dto_overlaps={len(dto_overlaps)} | "
-                f"converter_chains={len(converter_chains)} | "
-                f"min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}"
-            ),
-        ]
-
+            target_note += f' since={args.diff_base} (only clusters that gained a member; + marks new members)'
+        convergent_count = sum((1 for row in motif_clusters if row.is_convergent))
+        lines = [f'PARALLEL-PATHS root={index.root}{scope_note}{target_note}', f'  summary: unrooted_method_contracts={len(method_clusters)} | motif_clusters={len(motif_clusters)} (convergent={convergent_count}) | state_shapes={len(state_clusters)} | dto_overlaps={len(dto_overlaps)} | converter_chains={len(converter_chains)} | min_ops={min_ops} min_sim={min_similarity:.2f} edges={edge_scope.scope_name}']
         cross_track: list[tuple[int, int, int, int, str, str, int, int]] = []
         for row in method_clusters:
             eliminated = max(row.member_count - 1, 1)
             est_loc = max(row.estimated_removable_loc, eliminated * 4)
             score = max(row.module_count, 1) * est_loc
-            is_cross = repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
-            tag = "[CROSS-REPO] " if is_cross else ""
+            is_cross = repo_map.spans_multiple_repos((loc for _cls, loc in row.members))
+            tag = '[CROSS-REPO] ' if is_cross else ''
             ev_tier = 0 if row.avg_body_similarity >= 0.75 else 1
-            cross_track.append(
-                (
-                    0 if is_cross else 1,
-                    ev_tier,
-                    1 if row.module_count <= 1 else 0,
-                    -score,
-                    "TRACK A",
-                    f"{tag}{row.method}({', '.join(row.params)})",
-                    row.module_count,
-                    est_loc,
-                )
-            )
+            cross_track.append((0 if is_cross else 1, ev_tier, 1 if row.module_count <= 1 else 0, -score, 'TRACK A', f"{tag}{row.method}({', '.join(row.params)})", row.module_count, est_loc))
         for state_row, groups in state_clusters:
-            file_count = len({g.location.split(":", 1)[0] for g in groups})
+            file_count = len({g.location.split(':', 1)[0] for g in groups})
             eliminated = max(state_row.owner_count - 1, 1)
             word_count = len(state_row.shared_words)
             est_loc = eliminated * max(word_count, 1)
             ev_tier = 2 if word_count <= 1 else 1
             score = max(file_count, 1) * est_loc * (1 if word_count <= 1 else 2)
-            is_cross = repo_map.spans_multiple_repos(g.location for g in groups)
-            tag = "[CROSS-REPO] " if is_cross else ""
-            cross_track.append(
-                (
-                    0 if is_cross else 1,
-                    ev_tier,
-                    1 if (file_count <= 1 and state_row.owner_count <= 1) else 0,
-                    -score,
-                    "TRACK C",
-                    f"{tag}state role `{state_row.token}` ({state_row.owner_count} owners)",
-                    file_count,
-                    est_loc,
-                )
-            )
+            is_cross = repo_map.spans_multiple_repos((g.location for g in groups))
+            tag = '[CROSS-REPO] ' if is_cross else ''
+            cross_track.append((0 if is_cross else 1, ev_tier, 1 if file_count <= 1 and state_row.owner_count <= 1 else 0, -score, 'TRACK C', f'{tag}state role `{state_row.token}` ({state_row.owner_count} owners)', file_count, est_loc))
         for dto_row in dto_overlaps:
             is_cross = repo_map.classes_span_multiple_repos(dto_row.classes)
-            tag = "[CROSS-REPO] " if is_cross else ""
+            tag = '[CROSS-REPO] ' if is_cross else ''
             dto_score = max(len(dto_row.classes), 1) * max(dto_row.estimated_removable_loc, 1) * 2
-            cross_track.append(
-                (
-                    0 if is_cross else 1,
-                    1,
-                    0,
-                    -dto_score,
-                    "TRACK C",
-                    f"{tag}DTO overlap {', '.join(c.rsplit('.', 1)[-1] for c in dto_row.classes[:3])}",
-                    len(dto_row.classes),
-                    dto_row.estimated_removable_loc,
-                )
-            )
+            cross_track.append((0 if is_cross else 1, 1, 0, -dto_score, 'TRACK C', f"{tag}DTO overlap {', '.join((c.rsplit('.', 1)[-1] for c in dto_row.classes[:3]))}", len(dto_row.classes), dto_row.estimated_removable_loc))
         for conv_row in converter_chains:
             if not conv_row.executable:
                 continue
-            conv_score = max(conv_row.estimated_removable_loc, 1) * 4
-            cross_track.append(
-                (
-                    1,
-                    0,
-                    0,
-                    -conv_score,
-                    "TRACK C",
-                    f"[preview proved] converter {conv_row.local_qualname} at {conv_row.location}",
-                    1,
-                    conv_row.estimated_removable_loc,
-                )
-            )
+            cross_track.append((1, 0, 0, -(max(conv_row.estimated_removable_loc, 1) * 4), 'TRACK C', f'[preview proved] converter {conv_row.local_qualname} at {conv_row.location}', 1, conv_row.estimated_removable_loc))
         for mrow in motif_clusters:
-            is_cross = repo_map.spans_multiple_repos(loc for _scope, loc, _callers in mrow.members)
-            tag = "[CROSS-REPO] " if is_cross else ""
-            ev_tier = 0 if (mrow.region_match and mrow.region_match.shared_loc >= 12) else 1
-            local_pen = 1 if (mrow.is_local_only and mrow.estimated_removable_loc < 25) else 0
-            cross_track.append(
-                (
-                    0 if is_cross else 1,
-                    ev_tier,
-                    local_pen,
-                    -mrow.blast_radius_score,
-                    "TRACK B",
-                    f"{tag}{mrow.relation} motif at {mrow.location} ({mrow.member_count} members)",
-                    mrow.file_count,
-                    mrow.estimated_removable_loc,
-                )
-            )
+            is_cross = repo_map.spans_multiple_repos((loc for _scope, loc, _callers in mrow.members))
+            tag = '[CROSS-REPO] ' if is_cross else ''
+            ev_tier = 0 if mrow.region_match and mrow.region_match.shared_loc >= 12 else 1
+            cross_track.append((0 if is_cross else 1, ev_tier, 1 if mrow.is_local_only and mrow.estimated_removable_loc < 25 else 0, -mrow.blast_radius_score, 'TRACK B', f'{tag}{mrow.relation} motif at {mrow.location} ({mrow.member_count} members)', mrow.file_count, mrow.estimated_removable_loc))
         cross_track.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4], item[5]))
         if cross_track:
-            lines.append("")
-            lines.append("[CROSS-TRACK PRIORITY] RANKED BY EVIDENCE & BLAST RADIUS x REMOVABLE LOC:")
+            lines.append('')
+            lines.append('[CROSS-TRACK PRIORITY] RANKED BY EVIDENCE & BLAST RADIUS x REMOVABLE LOC:')
             for _cross_flag, _ev_tier, local_flag, neg_score, track, label, files_n, est_loc in cross_track[:5]:
-                scope_tag = "local-only" if local_flag else f"{files_n} file(s)"
-                lines.append(
-                    f"  [{track}] {label}  ({scope_tag}, ~{est_loc} removable LOC, score={-neg_score})"
-                )
-
-        lines.append("")
-        lines.append(
-            f"[TRACK A] UNROOTED PARALLEL METHOD CONTRACTS ({len(method_clusters)}):"
-        )
-        shown_a = limit.take(method_clusters)
-        for row in shown_a:
+                lines.append(f"  [{track}] {label}  ({('local-only' if local_flag else f'{files_n} file(s)')}, ~{est_loc} removable LOC, score={-neg_score})")
+        lines.append('')
+        lines.append(f'[TRACK A] UNROOTED PARALLEL METHOD CONTRACTS ({len(method_clusters)}):')
+        for row in limit.take(method_clusters):
             sig = f"{row.method}({', '.join(row.params)})"
-            consumers_note = (
-                f" | consumers: {', '.join(row.shared_consumers)}"
-                if row.shared_consumers
-                else ""
-            )
-            cross_tag = (
-                "[CROSS-REPO] "
-                if repo_map.spans_multiple_repos(loc for _cls, loc in row.members)
-                else ""
-            )
-            lines.append(
-                f"  {cross_tag}{sig}  [{row.member_count} disjoint classes across {row.module_count} modules, "
-                f"body_sim={row.avg_body_similarity:.2f}, ~-{row.estimated_removable_loc} prod LOC]{consumers_note}"
-            )
+            consumers_note = f" | consumers: {', '.join(row.shared_consumers)}" if row.shared_consumers else ''
+            cross_tag = '[CROSS-REPO] ' if repo_map.spans_multiple_repos((loc for _cls, loc in row.members)) else ''
+            lines.append(f'  {cross_tag}{sig}  [{row.member_count} disjoint classes across {row.module_count} modules, body_sim={row.avg_body_similarity:.2f}, ~-{row.estimated_removable_loc} prod LOC]{consumers_note}')
             for cls_fqn, loc in row.members[:6]:
-                mark = "+" if f"{cls_fqn}.{row.method}" in new_keys else "-"
-                lines.append(f"    {mark} {cls_fqn} ({loc})")
+                mark = '+' if f'{cls_fqn}.{row.method}' in new_keys else '-'
+                lines.append(f'    {mark} {cls_fqn} ({loc})')
             if len(row.members) > 6:
-                lines.append(f"    ... +{len(row.members) - 6} more classes")
-            lines.append(f"    Next: {row.codemod_hint}")
-        lines.extend(limit.more(len(method_clusters), "  "))
-
-        lines.append("")
-        lines.append(
-            f"[TRACK B] STRUCTURAL MOTIF CLUSTERS + CALL-GRAPH DISAMBIGUATION ({len(motif_clusters)}):"
-        )
+                lines.append(f'    ... +{len(row.members) - 6} more classes')
+            lines.append(f'    Next: {row.codemod_hint}')
+        lines.extend(limit.more(len(method_clusters), '  '))
+        lines.append('')
+        lines.append(f'[TRACK B] STRUCTURAL MOTIF CLUSTERS + CALL-GRAPH DISAMBIGUATION ({len(motif_clusters)}):')
         shown_b = limit.take(motif_clusters)
         reach = SinkReach(_InterproceduralCallResolver(index), _AllSinkCategory, _DOWNSTREAM_DEPTH)
         downstream = {position: mrow.downstream_note(reach) for position, mrow in enumerate(shown_b)}
         for position, mrow in enumerate(shown_b):
-            loop_tag = (
-                f" [in-loop: {', '.join(mrow.shared_loop_ops[:5])}]"
-                if mrow.shared_loop_ops
-                else ""
-            )
-            cross_tag = (
-                "[CROSS-REPO] "
-                if repo_map.spans_multiple_repos(loc for _scope, loc, _callers in mrow.members)
-                else ""
-            )
-            lines.append(
-                f"  {cross_tag}[{mrow.relation}] ({mrow.relation_detail})  "
-                f"members={mrow.member_count}  score={mrow.score:.2f}  "
-                f"~-{mrow.estimated_removable_loc} prod LOC{loop_tag}"
-            )
+            loop_tag = f" [in-loop: {', '.join(mrow.shared_loop_ops[:5])}]" if mrow.shared_loop_ops else ''
+            cross_tag = '[CROSS-REPO] ' if repo_map.spans_multiple_repos((loc for _scope, loc, _callers in mrow.members)) else ''
+            lines.append(f'  {cross_tag}[{mrow.relation}] ({mrow.relation_detail})  members={mrow.member_count}  score={mrow.score:.2f}  ~-{mrow.estimated_removable_loc} prod LOC{loop_tag}')
             lines.append(f"    shared ops: {', '.join(mrow.shared_ops)}")
             if mrow.differing_holes:
                 lines.append(f"    holes (anti-unify): {'; '.join(mrow.differing_holes[:4])}")
             if mrow.sole_loop_kernels:
-                lines.append(
-                    f"    sole in-loop callers of: {', '.join(mrow.sole_loop_kernels[:5])}"
-                )
+                lines.append(f"    sole in-loop callers of: {', '.join(mrow.sole_loop_kernels[:5])}")
             if mrow.region_match:
                 rm = mrow.region_match
-                lines.append(
-                    f"    region match: {', '.join(rm.member_spans)} "
-                    f"({rm.matched_statements} repeated stmts, ~{rm.shared_loc} shared LOC, owner={rm.common_owner})"
-                )
+                lines.append(f"    region match: {', '.join(rm.member_spans)} ({rm.matched_statements} repeated stmts, ~{rm.shared_loc} shared LOC, owner={rm.common_owner})")
                 if rm.live_ins:
                     lines.append(f"    live-ins: {', '.join(rm.live_ins)}")
                 if rm.live_outs:
@@ -1343,92 +1085,30 @@ class ParallelPathsQueryVerb(
                 if rm.divergent_branches:
                     lines.append(f"    divergent hooks: {'; '.join(rm.divergent_branches[:4])}")
             for scope_fqn, loc, callers in mrow.members:
-                caller_str = f"  <- {', '.join(callers)}" if callers else ""
-                mark = "+" if scope_fqn in new_keys else "-"
-                lines.append(f"    {mark} {scope_fqn} ({loc}){caller_str}")
-            lines.append(f"    {downstream[position]}")
-            lines.append(f"    Next: {mrow.codemod_hint}")
-        lines.extend(limit.more(len(motif_clusters), "  "))
-
-        lines.append("")
-        lines.append(
-            f"[TRACK C] ONE STATE ROLE DECLARED BY SEVERAL OWNERS ({len(state_clusters)}):"
-        )
-        shown_c = limit.take(state_clusters)
-        for state_row, groups in shown_c:
+                caller_str = f"  <- {', '.join(callers)}" if callers else ''
+                mark = '+' if scope_fqn in new_keys else '-'
+                lines.append(f'    {mark} {scope_fqn} ({loc}){caller_str}')
+            lines.append(f'    {downstream[position]}')
+            lines.append(f'    Next: {mrow.codemod_hint}')
+        lines.extend(limit.more(len(motif_clusters), '  '))
+        lines.append('')
+        lines.append(f'[TRACK C] ONE STATE ROLE DECLARED BY SEVERAL OWNERS ({len(state_clusters)}):')
+        for state_row, groups in limit.take(state_clusters):
             lines.extend(state_row.slot_lines(groups, new_keys))
-        lines.extend(limit.more(len(state_clusters), "  "))
-
-        lines.append("")
-        lines.append(
-            f"[TRACK C] LOOSE FIELDS RESTATING A DECLARED VALUE TYPE ({len(value_restatements)}):"
-        )
-        shown_v = limit.take(value_restatements)
-        for value_row in shown_v:
+        lines.extend(limit.more(len(state_clusters), '  '))
+        lines.append('')
+        lines.append(f'[TRACK C] LOOSE FIELDS RESTATING A DECLARED VALUE TYPE ({len(value_restatements)}):')
+        for value_row in limit.take(value_restatements):
             lines.extend(value_row.lines())
-
-        lines.append("")
-        lines.append(
-            f"[TRACK C] OVERLAPPING DATACLASS / TYPEDDICT DTOS ({len(dto_overlaps)}):"
-        )
+        lines.append('')
+        lines.append(f'[TRACK C] OVERLAPPING DATACLASS / TYPEDDICT DTOS ({len(dto_overlaps)}):')
         for dto_row in limit.take(dto_overlaps):
             lines.extend(dto_row.lines())
-
-        lines.append("")
-        lines.append(
-            f"[TRACK C] FIELD-COPYING CONVERTER CHAINS ({len(converter_chains)}):"
-        )
+        lines.append('')
+        lines.append(f'[TRACK C] FIELD-COPYING CONVERTER CHAINS ({len(converter_chains)}):')
         for conv_row in limit.take(converter_chains):
             lines.extend(conv_row.lines())
-
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "in_subtrees": list(subtrees),
-                "target_filter": target_filter,
-                "cross_repo_only": cross_repo_only,
-                "diff_base": args.diff_base,
-                "new_members": sorted(new_keys),
-                "min_ops": min_ops,
-                "min_similarity": min_similarity,
-                "edge_scope": edge_scope.scope_name,
-                "unrooted_method_contracts": [
-                    {**r.to_payload(), "estimated_removable_loc": r.estimated_removable_loc}
-                    for r in method_clusters
-                ],
-                "motif_clusters": [
-                    {
-                        **row.to_payload(),
-                        "estimated_removable_loc": row.estimated_removable_loc,
-                        "downstream": downstream.get(position, ""),
-                        "region_match": row.region_match.to_payload() if row.region_match else None,
-                    }
-                    for position, row in enumerate(motif_clusters)
-                ],
-                "state_shape_clusters": [row.to_payload() for row, _groups in state_clusters],
-                "value_type_restatements": [row.to_payload() for row in value_restatements],
-                "dto_overlap_clusters": [row.to_payload() for row in dto_overlaps],
-                "converter_chains": [
-                    {
-                        **row.to_payload(),
-                        "target_in_scope": (
-                            True
-                            if not subtrees
-                            else (
-                                (t_rec := index.classes_by_fqn.get(row.target_type)) is not None
-                                and matches_subtrees(
-                                    index.relpath(index.module_source_path(t_rec.owner_module)),
-                                    subtrees,
-                                )
-                            )
-                        ),
-                    }
-                    for row in converter_chains
-                ],
-            },
-            exit_code=int(bool(new_keys) and bool(args.diff_base)),
-        )
+        return QueryResult.from_lines(lines, {'root': str(index.root), 'in_subtrees': list(subtrees), 'target_filter': target_filter, 'cross_repo_only': cross_repo_only, 'diff_base': args.diff_base, 'new_members': sorted(new_keys), 'min_ops': min_ops, 'min_similarity': min_similarity, 'edge_scope': edge_scope.scope_name, 'unrooted_method_contracts': [{**r.to_payload(), 'estimated_removable_loc': r.estimated_removable_loc} for r in method_clusters], 'motif_clusters': [{**row.to_payload(), 'estimated_removable_loc': row.estimated_removable_loc, 'downstream': downstream.get(position, ''), 'region_match': row.region_match.to_payload() if row.region_match else None} for position, row in enumerate(motif_clusters)], 'state_shape_clusters': [row.to_payload() for row, _groups in state_clusters], 'value_type_restatements': [row.to_payload() for row in value_restatements], 'dto_overlap_clusters': [row.to_payload() for row in dto_overlaps], 'converter_chains': [{**row.to_payload(), 'target_in_scope': True if not subtrees else (t_rec := index.classes_by_fqn.get(row.target_type)) is not None and matches_subtrees(index.relpath(index.module_source_path(t_rec.owner_module)), subtrees)} for row in converter_chains]}, exit_code=int(bool(new_keys) and bool(args.diff_base)))
 
 
 # ---------------------------------------------------------------------------

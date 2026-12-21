@@ -56,16 +56,8 @@ def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
     return (val.root_name, path[0]) if len(path) == 1 else ((val.root_name, path[0]) if path[1] in _ENUM_VALUE_ATTR_NAMES else (f'{val.root_name}.{path[0]}', path[1])) if len(path) == 2 else (f'{val.root_name}.{path[0]}', path[1]) if len(path) == 3 and path[2] in _ENUM_VALUE_ATTR_NAMES else None
 
 
-def _has_stored_dataclass_fields(cls: CompactIndexedClass) -> bool:
-    return bool(cls.own_dataclass_field_names)
 
 
-def _is_registry_or_framework_root(cls: CompactIndexedClass) -> bool:
-    return (
-        cls.is_registration_authority
-        or cls.declares_autoregister_meta
-        or "__init_subclass__" in cls.method_names
-    )
 
 
 def _covers_enum_members(leaf_count: int, total_enum_members: int) -> bool:
@@ -102,9 +94,7 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
         if not leaves or len(leaves) < 2:
             continue
         base_ancestors = class_index.ancestor_symbols(base_sym)
-        if not base_cls.is_registration_authority and any((anc in prod_classes and _is_registry_or_framework_root(prod_classes[anc]) and (len(concrete_leaves_by_base.get(anc, ())) > len(leaves)) for anc in base_ancestors)):
-            continue
-        if any((_has_stored_dataclass_fields(leaf) for leaf in leaves)):
+        if not base_cls.is_registration_authority and any((anc in prod_classes and (prod_classes[anc].is_registration_authority or prod_classes[anc].declares_autoregister_meta or '__init_subclass__' in prod_classes[anc].method_names) and (len(concrete_leaves_by_base.get(anc, ())) > len(leaves)) for anc in base_ancestors)) or any((bool(leaf.own_dataclass_field_names) for leaf in leaves)):
             continue
         attr_bindings: dict[tuple[str, str], list[ShadowEnumLeafBinding]] = {}
         for leaf in leaves:
@@ -136,9 +126,7 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
         intermediates = tuple(sorted((desc_sym for desc_sym in descendants[base_sym] if desc_sym not in leaf_sym_set)))
         is_stateless = all(('__init__' not in leaf.method_names and (not leaf.init_attribute_annotations) for leaf in leaves)) and '__init__' not in base_cls.method_names
         for (attr_name, enum_sym), bindings in attr_bindings.items():
-            if len(bindings) != len(leaves):
-                continue
-            if len({binding.enum_member_name for binding in bindings}) != len(leaves):
+            if len(bindings) != len(leaves) or len({binding.enum_member_name for binding in bindings}) != len(leaves):
                 continue
             enum_cls, emembers = enums_by_symbol[enum_sym]
             if not _covers_enum_members(len(leaves), len(emembers)):

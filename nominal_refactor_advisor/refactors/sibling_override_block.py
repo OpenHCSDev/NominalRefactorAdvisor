@@ -161,10 +161,7 @@ def _ordered_method_params(func: FunctionNode) -> tuple[str, ...]:
 _ExtractedBlockCandidate = declare_record('_ExtractedBlockCandidate', [('s1', 'ast.stmt'), ('s2', 'ast.stmt'), ('output_var', 'str'), ('input_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')])
 
 
-def _chained_blocks_in_method(
-    func: FunctionNode,
-    mod_globals: frozenset[str],
-) -> tuple[_ExtractedBlockCandidate, ...]:
+def _chained_blocks_in_method(func: FunctionNode, mod_globals: frozenset[str]) -> tuple[_ExtractedBlockCandidate, ...]:
     if isinstance(func, ast.AsyncFunctionDef):
         return ()
     body = _strip_docstring(func.body)
@@ -173,7 +170,7 @@ def _chained_blocks_in_method(
         return ()
     candidates: list[tuple[int, str, str, ast.stmt, ast.stmt, ast.expr, ast.expr]] = []
     for idx in range(body_len - 2):
-        s1, s2 = body[idx], body[idx + 1]
+        s1, s2 = (body[idx], body[idx + 1])
         v1 = _single_assigned_var(s1)
         if v1 is None:
             continue
@@ -189,43 +186,26 @@ def _chained_blocks_in_method(
         return ()
     ordered_params = _ordered_method_params(func)
     param_set = frozenset(ordered_params)
-    min_trailing = candidates[0][0] + 2
     suffix_loads: dict[int, set[str]] = {}
     running_loads: set[str] = set()
-    for pos in range(body_len - 1, min_trailing - 1, -1):
+    for pos in range(body_len - 1, candidates[0][0] + 2 - 1, -1):
         running_loads = running_loads | _load_names(body[pos])
         suffix_loads[pos] = running_loads
     found: list[_ExtractedBlockCandidate] = []
     for idx, v1, v2, s1, s2, rhs1, rhs2 in candidates:
         rest_loads = suffix_loads[idx + 2]
-        if v1 in rest_loads or v2 not in rest_loads:
-            continue
-        if not _expr_has_nontrivial_computation(rhs2):
-            continue
-        if _stmt_has_disallowed_control_or_super(s1) or _stmt_has_disallowed_control_or_super(s2):
+        if v1 in rest_loads or v2 not in rest_loads or (not _expr_has_nontrivial_computation(rhs2)) or _stmt_has_disallowed_control_or_super(s1) or _stmt_has_disallowed_control_or_super(s2):
             continue
         loads2 = _load_names(rhs2)
         if v1 not in loads2:
             continue
-        free_inputs = (_load_names(rhs1) | (loads2 - {v1})) - _BUILTIN_NAMES - mod_globals
+        free_inputs = (_load_names(rhs1) | loads2 - {v1}) - _BUILTIN_NAMES - mod_globals
         if not free_inputs <= param_set:
             continue
-        dump_pair = (
-            ast.dump(s1, include_attributes=False),
-            ast.dump(s2, include_attributes=False),
-        )
+        dump_pair = (ast.dump(s1, include_attributes=False), ast.dump(s2, include_attributes=False))
         if len(dump_pair[0]) + len(dump_pair[1]) < _MIN_BLOCK_DUMP_LEN:
             continue
-        used_params = tuple(p for p in ordered_params if p in free_inputs)
-        found.append(
-            _ExtractedBlockCandidate(
-                s1=s1,
-                s2=s2,
-                output_var=v2,
-                input_params=used_params,
-                key_dump=dump_pair,
-            )
-        )
+        found.append(_ExtractedBlockCandidate(s1=s1, s2=s2, output_var=v2, input_params=tuple((p for p in ordered_params if p in free_inputs)), key_dump=dump_pair))
     return tuple(found)
 
 
@@ -263,15 +243,10 @@ def _collect_classes_and_methods(
     return methods_by_symbol, globals_by_file
 
 
-def find_sibling_override_blocks(
-    modules: Sequence[ParsedModule],
-) -> tuple[SiblingOverrideBlockSite, ...]:
+def find_sibling_override_blocks(modules: Sequence[ParsedModule]) -> tuple[SiblingOverrideBlockSite, ...]:
     """Find repeated chained 2-statement blocks across >=2 independent sibling overrides."""
-
     class_index = CompactClassFamilyIndex.from_modules(modules)
     methods_by_symbol, globals_by_file = _collect_classes_and_methods(modules, class_index)
-
-    # Group concrete overrides by (nearest_declaring_ancestor_symbol, method_name).
     groups: dict[tuple[str, str], list[tuple[CompactIndexedClass, FunctionNode]]] = defaultdict(list)
     for sym, methods in sorted(methods_by_symbol.items()):
         indexed = class_index.class_for(sym)
@@ -279,13 +254,12 @@ def find_sibling_override_blocks(
             continue
         ancestors = class_index.ancestor_symbols(sym)
         for method_name, func in sorted(methods.items()):
-            if method_name.startswith("__"):
+            if method_name.startswith('__'):
                 continue
             for anc_sym in ancestors:
                 if method_name in methods_by_symbol.get(anc_sym, {}):
-                    groups[(anc_sym, method_name)].append((indexed, func))
+                    groups[anc_sym, method_name].append((indexed, func))
                     break
-
     sites: list[SiblingOverrideBlockSite] = []
     for (anc_sym, method_name), members in sorted(groups.items()):
         if len(members) < 2:
@@ -295,55 +269,23 @@ def find_sibling_override_blocks(
             continue
         anc_method = methods_by_symbol.get(anc_sym, {}).get(method_name)
         anc_line = anc_method.lineno if anc_method is not None else anc_class.line
-
-        by_dump: dict[
-            tuple[str, str],
-            list[tuple[CompactIndexedClass, _ExtractedBlockCandidate]],
-        ] = defaultdict(list)
+        by_dump: dict[tuple[str, str], list[tuple[CompactIndexedClass, _ExtractedBlockCandidate]]] = defaultdict(list)
         for indexed, func in members:
-            mod_globals = globals_by_file.get(indexed.file_path, frozenset())
-            for block in _chained_blocks_in_method(func, mod_globals):
+            for block in _chained_blocks_in_method(func, globals_by_file.get(indexed.file_path, frozenset())):
                 by_dump[block.key_dump].append((indexed, block))
-
         for _dump, occs in sorted(by_dump.items()):
-            occ_symbols = frozenset(idx.symbol for idx, _ in occs)
-            independent = [
-                (idx, blk)
-                for idx, blk in occs
-                if occ_symbols.isdisjoint(class_index.ancestor_symbols(idx.symbol))
-            ]
-            # Keep at most one occurrence per class (earliest line).
+            occ_symbols = frozenset((idx.symbol for idx, _ in occs))
+            independent = [(idx, blk) for idx, blk in occs if occ_symbols.isdisjoint(class_index.ancestor_symbols(idx.symbol))]
             per_class: dict[str, tuple[CompactIndexedClass, _ExtractedBlockCandidate]] = {}
             for idx, blk in sorted(independent, key=lambda item: (item[0].file_path, item[1].s1.lineno)):
                 if idx.symbol not in per_class:
                     per_class[idx.symbol] = (idx, blk)
             if len(per_class) < 2:
                 continue
-            ordered_entries = sorted(
-                per_class.values(),
-                key=lambda item: (item[0].file_path, item[1].s1.lineno),
-            )
+            ordered_entries = sorted(per_class.values(), key=lambda item: (item[0].file_path, item[1].s1.lineno))
             first_blk = ordered_entries[0][1]
-            occ_specs = tuple(
-                SiblingBlockOccurrenceSpec(
-                    file_path=idx.file_path,
-                    class_qualname=idx.qualname,
-                    method_name=method_name,
-                    first_stmt_line=blk.s1.lineno,
-                )
-                for idx, blk in ordered_entries
-            )
-            sites.append(
-                SiblingOverrideBlockSite(
-                    ancestor_file_path=anc_class.file_path,
-                    ancestor_qualname=anc_class.qualname,
-                    ancestor_line=anc_line,
-                    method_name=method_name,
-                    output_var=first_blk.output_var,
-                    input_params=first_blk.input_params,
-                    occurrences=occ_specs,
-                )
-            )
+            occ_specs = tuple((SiblingBlockOccurrenceSpec(file_path=idx.file_path, class_qualname=idx.qualname, method_name=method_name, first_stmt_line=blk.s1.lineno) for idx, blk in ordered_entries))
+            sites.append(SiblingOverrideBlockSite(ancestor_file_path=anc_class.file_path, ancestor_qualname=anc_class.qualname, ancestor_line=anc_line, method_name=method_name, output_var=first_blk.output_var, input_params=first_blk.input_params, occurrences=occ_specs))
     sites.sort(key=lambda s: (s.occurrences[0].file_path, s.occurrences[0].first_stmt_line, s.output_var))
     return tuple(sites)
 
@@ -375,43 +317,22 @@ def _camel_case(snake: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in parts) or "SharedBlock"
 
 
-def _pick_helper_name(output_var: str, taken: frozenset[str]) -> str:
-    return require_fresh_declaration_name(f"_{output_var.lstrip('_')}" if output_var.lstrip('_') else '_shared_value', taken, kind='helper method', alternatives=(f"_derive_{output_var.lstrip('_')}",))
 
 
-def _pick_mixin_name(output_var: str, method_name: str, taken: frozenset[str]) -> str:
-    return require_fresh_declaration_name(f'_{_camel_case(output_var)}CapabilityMixin', taken, kind='mixin class', alternatives=(f'_{_camel_case(output_var)}{_camel_case(method_name)}Mixin',))
 
 
-def _prepend_base_edit(
-    geometry: SourceTextGeometry,
-    class_node: ast.ClassDef,
-    mixin_name: str,
-) -> SourceTextSpanReplacement:
+def _prepend_base_edit(geometry: SourceTextGeometry, class_node: ast.ClassDef, mixin_name: str) -> SourceTextSpanReplacement:
     """Prepend `mixin_name` to `class_node`'s base list cleanly (C3-safe for a zero-base mixin)."""
-
     if class_node.bases:
         first_base_start, _ = geometry.required_node_offsets(class_node.bases[0])
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=first_base_start,
-            end_offset=first_base_start,
-            replacement_source=f"{mixin_name}, ",
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=first_base_start, end_offset=first_base_start, replacement_source=f'{mixin_name}, ')
     header_start = geometry.line_anchor_offset(class_node.lineno)
     body_start = geometry.line_anchor_offset(class_node.body[0].lineno)
-    header_slice = geometry.source[header_start:body_start]
-    colon_idx = header_slice.rfind(":")
+    colon_idx = geometry.source[header_start:body_start].rfind(':')
     if colon_idx < 0:
-        raise NeedsInput(
-            f"cannot locate class header colon for `{class_node.name}`",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'cannot locate class header colon for `{class_node.name}`', NeededInput.PROOF)
     insert_at = header_start + colon_idx
-    return SourceTextSpanReplacement.from_offsets(
-        start_offset=insert_at,
-        end_offset=insert_at,
-        replacement_source=f"({mixin_name})",
-    )
+    return SourceTextSpanReplacement.from_offsets(start_offset=insert_at, end_offset=insert_at, replacement_source=f'({mixin_name})')
 
 
 def _render_helper_method_lines(*, binding: MethodBindingKind, helper_name: str, receiver_name: str, non_receiver_params: tuple[str, ...], s1_source: str, s2_source: str, output_var: str, indent: str) -> str:
@@ -420,8 +341,7 @@ def _render_helper_method_lines(*, binding: MethodBindingKind, helper_name: str,
     lines.append(f"{indent}def {helper_name}({', '.join(sig_params)}):")
     body_indent = f'{indent}    '
     for stmt_src in (s1_source, s2_source):
-        dedented = textwrap.dedent(stmt_src).strip('\n')
-        for raw_line in dedented.splitlines():
+        for raw_line in textwrap.dedent(stmt_src).strip('\n').splitlines():
             lines.append(f'{body_indent}{raw_line}' if raw_line else '')
     lines.append(f'{body_indent}return {output_var}')
     return '\n'.join(lines) + '\n'
@@ -466,8 +386,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
         for sib, func, blk in resolved_siblings[1:]:
             if blk.key_dump != first_blk.key_dump or type(_method_binding_kind(func)) is not type(binding):
                 raise NeedsInput(f'sibling blocks in `{first_sib.qualname}` and `{sib.qualname}` do not share identical syntax and binding', NeededInput.PROOF)
-        first_params = _ordered_method_params(first_func)
-        receiver_name = binding.receiver_from_params(first_params)
+        receiver_name = binding.receiver_from_params(_ordered_method_params(first_func))
         non_receiver_params = tuple((p for p in first_blk.input_params if p != receiver_name))
         class_index = snapshot.required_class_family_index
         anc_sym = class_index.symbol_for(file_path=ancestor.file_path, qualname=ancestor.qualname)
@@ -478,7 +397,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
         taken_member_names: set[str] = set(_class_defined_names(ancestor.node))
         for sib, _, _ in resolved_siblings:
             taken_member_names.update(_class_defined_names(sib.node))
-        helper_name = _pick_helper_name(first_blk.output_var, frozenset(taken_member_names))
+        helper_name = require_fresh_declaration_name(f"_{first_blk.output_var.lstrip('_')}" if first_blk.output_var.lstrip('_') else '_shared_value', frozenset(taken_member_names), kind='helper method', alternatives=(f"_derive_{first_blk.output_var.lstrip('_')}",))
         s1_start = geometry.line_anchor_offset(first_blk.s1.lineno)
         s1_end_line = first_blk.s1.end_lineno or first_blk.s1.lineno
         s1_end = geometry.line_anchor_offset(s1_end_line + 1) if s1_end_line < len(geometry.lines) else len(geometry.source)
@@ -496,25 +415,18 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             method_src = '\n' + _render_helper_method_lines(binding=binding, helper_name=helper_name, receiver_name=receiver_name or 'self', non_receiver_params=non_receiver_params, s1_source=s1_source, s2_source=s2_source, output_var=first_blk.output_var, indent=anc_body_indent)
             insertions.append(SourceInsertion(file_path=file_path, insertion_line=(ancestor.node.end_lineno or ancestor.node.lineno) + 1, inserted_lines=SourceTargetEditor.source_lines(method_src), declared_member_names=(helper_name,), rationale=rationale))
         else:
-            mixin_name = _pick_mixin_name(first_blk.output_var, first_func.name, mod_globals)
+            mixin_name = require_fresh_declaration_name(f'_{_camel_case(first_blk.output_var)}CapabilityMixin', mod_globals, kind='mixin class', alternatives=(f'_{_camel_case(first_blk.output_var)}{_camel_case(first_func.name)}Mixin',))
             owner_name = mixin_name
             method_src = _render_helper_method_lines(binding=binding, helper_name=helper_name, receiver_name=receiver_name or 'self', non_receiver_params=non_receiver_params, s1_source=s1_source, s2_source=s2_source, output_var=first_blk.output_var, indent='    ')
-            mixin_src = f'class {mixin_name}:\n{method_src}\n\n'
-            earliest_sib_line = min((statement_start_line(sib.node) for sib, _, _ in resolved_siblings))
-            insertions.append(SourceInsertion(file_path=file_path, insertion_line=earliest_sib_line, inserted_lines=SourceTargetEditor.source_lines(mixin_src), declared_member_names=(mixin_name,), rationale=rationale))
+            insertions.append(SourceInsertion(file_path=file_path, insertion_line=min((statement_start_line(sib.node) for sib, _, _ in resolved_siblings)), inserted_lines=SourceTargetEditor.source_lines(f'class {mixin_name}:\n{method_src}\n\n'), declared_member_names=(mixin_name,), rationale=rationale))
             for sib, _, _ in resolved_siblings:
                 replacements.append(_prepend_base_edit(geometry, sib.node, mixin_name))
         call_args = ', '.join(non_receiver_params)
         for sib, func, blk in resolved_siblings:
-            sib_params = _ordered_method_params(func)
-            sib_receiver = binding.receiver_from_params(sib_params)
-            prefix = binding.call_prefix(sib_receiver, owner_name)
-            blk_start_line = blk.s1.lineno
+            prefix = binding.call_prefix(binding.receiver_from_params(_ordered_method_params(func)), owner_name)
             blk_end_line = blk.s2.end_lineno or blk.s2.lineno
-            blk_start_off = geometry.line_anchor_offset(blk_start_line)
-            blk_end_off = geometry.line_anchor_offset(blk_end_line + 1) if blk_end_line < len(geometry.lines) else len(geometry.source)
-            indent = geometry.line_indent(blk_start_off)
-            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=blk_start_off, end_offset=blk_end_off, replacement_source=f'{indent}{blk.output_var} = {prefix}.{helper_name}({call_args})\n'))
+            blk_start_off = geometry.line_anchor_offset(blk.s1.lineno)
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=blk_start_off, end_offset=geometry.line_anchor_offset(blk_end_line + 1) if blk_end_line < len(geometry.lines) else len(geometry.source), replacement_source=f'{geometry.line_indent(blk_start_off)}{blk.output_var} = {prefix}.{helper_name}({call_args})\n'))
         return (geometry.nominal_edit(file_path=file_path, replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale), *insertions)
 
 

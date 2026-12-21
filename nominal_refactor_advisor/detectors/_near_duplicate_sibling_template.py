@@ -204,23 +204,18 @@ class _UnparseLineBoundCounter(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 def _normalize_body_lines(stmts: Sequence[ast.stmt]) -> tuple[str, ...]:
     """Extract normalized non-docstring statement lines for near-duplicate sibling matching."""
-    effective_stmts = (
-        stmts[1:] if stmts and _is_docstring_stmt(stmts[0]) else stmts
-    )
-    if not _UnparseLineBoundCounter.can_reach_min_lines(
-        effective_stmts, _MIN_SIBLING_BODY_LINES
-    ):
+    effective_stmts = stmts[1:] if stmts and _is_docstring_stmt(stmts[0]) else stmts
+    if not _UnparseLineBoundCounter.can_reach_min_lines(effective_stmts, _MIN_SIBLING_BODY_LINES):
         return ()
     lines: list[str] = []
     for stmt in effective_stmts:
-        rendered = ast.unparse(stmt)
-        for raw_line in rendered.splitlines():
-            cleaned = _WHITESPACE_RE.sub(" ", raw_line).strip()
+        for raw_line in ast.unparse(stmt).splitlines():
+            cleaned = _WHITESPACE_RE.sub(' ', raw_line).strip()
             if len(cleaned) < 10:
                 continue
-            norm = _SELF_ATTR_RE.sub("self._ATTR", cleaned)
-            norm = _SELECTOR_ID_RE.sub("#ID", norm)
-            norm = _UNIT_DIM_RE.sub("N", norm)
+            norm = _SELF_ATTR_RE.sub('self._ATTR', cleaned)
+            norm = _SELECTOR_ID_RE.sub('#ID', norm)
+            norm = _UNIT_DIM_RE.sub('N', norm)
             lines.append(norm)
     return tuple(dict.fromkeys(lines))
 
@@ -374,9 +369,7 @@ def _match_template_duplicates(all_blocks: Sequence[TemplateBlockRecord], in_sco
                     candidate_hits[other_idx] += 1
         best_peers: list[tuple[int, float, int, tuple[str, ...]]] = []
         for other_idx, raw_shared in candidate_hits.items():
-            if raw_shared < _MIN_SHARED_CLAUSES:
-                continue
-            if all_blocks[other_idx].location.symbol == block.location.symbol:
+            if raw_shared < _MIN_SHARED_CLAUSES or all_blocks[other_idx].location.symbol == block.location.symbol:
                 continue
             shared = block_sets[idx] & block_sets[other_idx]
             shared_count = len(shared)
@@ -411,9 +404,7 @@ def _match_sibling_body_duplicates(class_index: CompactClassFamilyIndex, all_met
     matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
     seen_method_keys: set[tuple[str, str]] = set(already_flagged)
     for (base_sym, method_name), recs in sorted(by_base_and_name.items(), key=lambda item: (len(item[1]), item[0])):
-        if len(recs) < 2 or len(recs) > _MAX_SIBLING_PAIR_SCAN:
-            continue
-        if in_scope_paths and (not any((rec.location.file_path in in_scope_paths for rec in recs))):
+        if len(recs) < 2 or len(recs) > _MAX_SIBLING_PAIR_SCAN or (in_scope_paths and (not any((rec.location.file_path in in_scope_paths for rec in recs)))):
             continue
         base_cls = class_index.classes_by_symbol.get(base_sym)
         base_label = base_cls.simple_name if base_cls else base_sym.rsplit('.', 1)[-1]
@@ -435,9 +426,7 @@ def _match_sibling_body_duplicates(class_index: CompactClassFamilyIndex, all_met
                 if other_idx == idx or other_owner == rec_owner:
                     continue
                 other_len = line_lens[other_idx]
-                if other_len == 0:
-                    continue
-                if (rec_len if rec_len < other_len else other_len) < _MIN_SIBLING_BODY_JACCARD * (other_len if rec_len < other_len else rec_len):
+                if other_len == 0 or (rec_len if rec_len < other_len else other_len) < _MIN_SIBLING_BODY_JACCARD * (other_len if rec_len < other_len else rec_len):
                     continue
                 union_len = len(line_sets[idx] | line_sets[other_idx])
                 if union_len == 0:
@@ -449,8 +438,7 @@ def _match_sibling_body_duplicates(class_index: CompactClassFamilyIndex, all_met
                 continue
             peer_scores.sort(key=lambda item: (-item[0], item[1].location.symbol))
             best_jaccard, best_peer = peer_scores[0]
-            summary = f'`{rec.location.symbol}` duplicates sibling method `{best_peer.location.symbol}` under `{base_label}` ({best_jaccard:.0%} normalized body overlap across {len(rec.normalized_lines)} line(s)): hoist `{method_name}` onto `{base_label}` and parameterize only the per-subclass difference.'
-            matches.append((summary, (rec.location, best_peer.location)))
+            matches.append((f'`{rec.location.symbol}` duplicates sibling method `{best_peer.location.symbol}` under `{base_label}` ({best_jaccard:.0%} normalized body overlap across {len(rec.normalized_lines)} line(s)): hoist `{method_name}` onto `{base_label}` and parameterize only the per-subclass difference.', (rec.location, best_peer.location)))
             seen_method_keys.add(mkey)
     return matches
 
@@ -554,8 +542,7 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
         peer_modules = tuple((module for module in modules.modules if module.file_path in needed_peer_paths))
         if peer_modules:
             CollectedFamilyCacheContext.preload_family_batches(peer_modules, NearDuplicateTemplateModuleFamily)
-            peer_projections = tuple((projection for module in peer_modules for projection in collect_family_items(module, NearDuplicateTemplateModuleFamily)))
-            all_projections = (*in_scope_projections, *peer_projections)
+            all_projections = (*in_scope_projections, *tuple((projection for module in peer_modules for projection in collect_family_items(module, NearDuplicateTemplateModuleFamily))))
         else:
             all_projections = in_scope_projections
         return self._build_all(class_index, all_projections, in_scope_paths)

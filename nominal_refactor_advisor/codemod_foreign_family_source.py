@@ -1,6 +1,7 @@
 """Source edits that route foreign-class filters through one declared family."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -51,17 +52,7 @@ class ImportedClassReference:
             raise NeedsInput(f'Foreign family `{self.import_path}` is not declared in this repository', NeededInput.SOURCE_CHANGE)
 
 
-@dataclass(frozen=True)
-class ForeignFamilyReference(ImportedClassReference):
-    """A declared family named by its qualified import path."""
-
-    @cached_property
-    def family(self) -> type[ForeignFamily]:
-        return getattr(import_module(self.module_name), self.class_name)
-
-    @property
-    def member_names(self) -> frozenset[str]:
-        return self.family.member_names()
+ForeignFamilyReference = declare_record('ForeignFamilyReference', _bases=(ImportedClassReference,), namespace={'family': cached_property(lambda self: getattr(import_module(self.module_name), self.class_name)), 'member_names': property(lambda self: self.family.member_names())})
 
 
 @dataclass(frozen=True)
@@ -400,8 +391,7 @@ class ForeignFamilyFilterModuleFamily(
         resolver = TypeArgumentResolver(parsed_module)
         matched_sites: list[tuple[ast.Call, str]] = []
         for call, type_argument, ancestors in candidates:
-            tested = resolver.qualified_names(type_argument, resolver.scope_at(ancestors))
-            family = families_by_members.get(frozenset(tested or ()))
+            family = families_by_members.get(frozenset(resolver.qualified_names(type_argument, resolver.scope_at(ancestors)) or ()))
             if family is not None:
                 matched_sites.append((call, family.import_path()))
         if not matched_sites:

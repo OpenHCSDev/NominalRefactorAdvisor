@@ -242,28 +242,17 @@ def subclass_keywords_require_given(snapshot: CodemodSourceSnapshot, _wrapper_se
     failures: list[str] = []
     for served in _wrapper_served:
         symbol = served.source_class.required_symbol(snapshot)
-        given = frozenset(keyword.arg for keyword in served.request.header.keywords)
+        given = frozenset((keyword.arg for keyword in served.request.header.keywords))
         for member in (symbol, *index.ancestor_symbols(symbol)):
             declaration = index.classes_by_symbol.get(member)
             if declaration is None:
                 continue
-            node = _class_node(snapshot, declaration.file_path, declaration.qualname)
-            for statement in node.body:
-                if isinstance(statement, ast.FunctionDef) and statement.name == "__init_subclass__":
-                    required = sorted(
-                        argument.arg
-                        for argument, default in zip(
-                            statement.args.kwonlyargs, statement.args.kw_defaults, strict=True,
-                        )
-                        if default is None and argument.arg not in given
-                    )
-                    failures.extend(
-                        f"{served.request.served_name!r} must pass {name!r}, which "
-                        f"{declaration.qualname}.__init_subclass__ requires"
-                        for name in required
-                    )
+            for statement in _class_node(snapshot, declaration.file_path, declaration.qualname).body:
+                if isinstance(statement, ast.FunctionDef) and statement.name == '__init_subclass__':
+                    required = sorted((argument.arg for argument, default in zip(statement.args.kwonlyargs, statement.args.kw_defaults, strict=True) if default is None and argument.arg not in given))
+                    failures.extend((f'{served.request.served_name!r} must pass {name!r}, which {declaration.qualname}.__init_subclass__ requires' for name in required))
     if failures:
-        raise ValueError("Served headers are missing class keywords: " + "; ".join(failures))
+        raise ValueError('Served headers are missing class keywords: ' + '; '.join(failures))
 
 
 def served_member_scope_require_safe(source_class: ResolvedClassTarget, moved: frozenset[str], members: tuple[ClassMemberPromotionStatement, ...], context: ClassMemberMoveProofContext) -> None:
@@ -352,31 +341,17 @@ class FamilyMemberReads:
             for member in (*ancestors, symbol, *index.descendant_symbols(symbol)):
                 declaration = index.classes_by_symbol.get(member)
                 if declaration is None:
-                    continue  # declared outside the repository: no source to read or edit
+                    continue
                 node = _class_node(self.snapshot, declaration.file_path, declaration.qualname)
-                where = f"{declaration.file_path}:{{line}} {declaration.qualname}"
+                where = f'{declaration.file_path}:{{line}} {declaration.qualname}'
                 for statement in node.body:
                     if statement in moving:
                         continue
-                    if (
-                        member in ancestors
-                        and isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and statement.name in served.moved
-                        and any(map(_names_abstractmethod, statement.decorator_list))
-                    ):
-                        failures.append(
-                            f"{where.format(line=statement.lineno)} declares {statement.name!r} abstract"
-                        )
-                    failures.extend(
-                        f"{where.format(line=read.lineno)} reads {read.attr!r}"
-                        for read in ast.walk(statement)
-                        if isinstance(read, ast.Attribute) and read.attr in leaving
-                        and _is_own_receiver(read.value)
-                    )
+                    if member in ancestors and isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and (statement.name in served.moved) and any(map(_names_abstractmethod, statement.decorator_list)):
+                        failures.append(f'{where.format(line=statement.lineno)} declares {statement.name!r} abstract')
+                    failures.extend((f'{where.format(line=read.lineno)} reads {read.attr!r}' for read in ast.walk(statement) if isinstance(read, ast.Attribute) and read.attr in leaving and (isinstance(read.value, ast.Name) and read.value.id in {'self', 'cls'} or (isinstance(read.value, ast.Call) and isinstance(read.value.func, ast.Name) and (read.value.func.id == 'super')))))
         if failures:
-            raise ValueError(
-                "Members cannot leave the declaration: " + "; ".join(sorted(set(failures)))
-            )
+            raise ValueError('Members cannot leave the declaration: ' + '; '.join(sorted(set(failures))))
 
     @cached_property
     def remaining_inheritance(self) -> DirectedGraph[str]:
@@ -441,12 +416,6 @@ def _names_abstractmethod(decorator: ast.expr) -> bool:
     )
 
 
-def _is_own_receiver(value: ast.expr) -> bool:
-    """self.x, cls.x and super().x: lookups that run on whatever instance the method has."""
-
-    return (isinstance(value, ast.Name) and value.id in {"self", "cls"}) or (
-        isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "super"
-    )
 
 
 @dataclass(frozen=True, kw_only=True)

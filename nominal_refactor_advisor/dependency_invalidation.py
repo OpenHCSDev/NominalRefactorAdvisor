@@ -54,8 +54,6 @@ from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
-def _digest_text(text: str) -> str:
-    return hashlib.blake2s(text.encode(), digest_size=12).hexdigest()
 
 
 def _digest_json(payload: object, *, hex_chars: int=16) -> str:
@@ -95,18 +93,6 @@ class _ImportTimeCodeReducer(ast.NodeTransformer):
         return ast.AsyncFunctionDef(name=node.name, args=node.args, body=[doc_stmt] if doc_stmt is not None else [ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
 
 
-def _signature_skeleton(node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
-    """Signature, decorators, defaults, and return annotation of a callable without its body."""
-
-    return type(node)(
-        name=node.name,
-        args=node.args,
-        body=[ast.Pass()],
-        decorator_list=node.decorator_list,
-        returns=node.returns,
-        type_comment=node.type_comment,
-        type_params=node.type_params,
-    )
 
 
 _ModuleDeltaAccumulator = declare_record('_ModuleDeltaAccumulator', [('classes', 'set[str]', field(default_factory=set)), ('members', 'set[str]', field(default_factory=set)), ('top_level', 'set[str]', field(default_factory=set)), ('interface_names', 'set[str]', field(default_factory=set)), ('changed_unannotated', 'set[str]', field(default_factory=set)), ('has_side_effect', 'bool', False), ('has_non_function_change', 'bool', False)], frozen=False)
@@ -316,7 +302,7 @@ class ModuleDeclarationUnits:
             collector.visit(stmt)
         reduced = _ImportTimeCodeReducer().visit(tree)
         collector.add_text(WholeModuleUnit.key(''), ast.dump(reduced, annotate_fields=False))
-        return cls(module_name=module_name, units={key: _digest_text('\n'.join(texts)) for key, texts in sorted(collector.texts.items())}, bases={qualified: tuple(bases) for qualified, bases in sorted(collector.bases.items())}, imported=tuple(sorted(collector.imported)), module_imports=dict(sorted(collector.module_imports.items())), name_imports=dict(sorted(collector.name_imports.items())), loads={key: tuple(sorted(names)) for key, names in sorted(collector.loads.items()) if names}, unannotated_functions=frozenset(collector.unannotated_functions))
+        return cls(module_name=module_name, units={key: hashlib.blake2s('\n'.join(texts).encode(), digest_size=12).hexdigest() for key, texts in sorted(collector.texts.items())}, bases={qualified: tuple(bases) for qualified, bases in sorted(collector.bases.items())}, imported=tuple(sorted(collector.imported)), module_imports=dict(sorted(collector.module_imports.items())), name_imports=dict(sorted(collector.name_imports.items())), loads={key: tuple(sorted(names)) for key, names in sorted(collector.loads.items()) if names}, unannotated_functions=frozenset(collector.unannotated_functions))
 
     @classmethod
     def from_parsed_module(cls, module: ParsedModule) -> ModuleDeclarationUnits:
@@ -409,15 +395,13 @@ class _ModuleUnitCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def generic_visit(self, node: ast.AST) -> None:
         self.add_text(SideEffectUnit.key(""), ast.dump(node, annotate_fields=False))
 
-    def _record_function(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef, owner: str
-    ) -> None:
-        qualified = f"{owner}{node.name}"
+    def _record_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, owner: str) -> None:
+        qualified = f'{owner}{node.name}'
         whole = ast.dump(node, annotate_fields=False)
         self.add_text(FunctionUnit.key(qualified), whole)
         if not node.returns:
             self.unannotated_functions.add(qualified)
-        signature = _signature_skeleton(node)
+        signature = type(node)(name=node.name, args=node.args, body=[ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
         if owner:
             self.bind_node(MemberUnit.key(qualified), signature)
         else:
@@ -605,9 +589,7 @@ class RepositoryUnitDelta:
         for name in sorted(candidates):
             base_mod = base_by_name.get(name)
             head_mod = head_by_name.get(name)
-            base_units = ModuleDeclarationUnits.empty(name) if base_mod is None else ModuleDeclarationUnits.from_parsed_module(base_mod)
-            head_units = ModuleDeclarationUnits.empty(name) if head_mod is None else ModuleDeclarationUnits.from_parsed_module(head_mod)
-            deltas[name] = ModuleUnitDelta.between(name, base_units, head_units)
+            deltas[name] = ModuleUnitDelta.between(name, ModuleDeclarationUnits.empty(name) if base_mod is None else ModuleDeclarationUnits.from_parsed_module(base_mod), ModuleDeclarationUnits.empty(name) if head_mod is None else ModuleDeclarationUnits.from_parsed_module(head_mod))
         return cls(changed_modules=candidates, added_modules=added, removed_modules=removed, module_deltas=deltas, compiler_interface_changed=None if compiler_interface_changed is None else frozenset(compiler_interface_changed))
 
     @property
@@ -833,31 +815,19 @@ class SourceDependencyGraph:
         ancestors = self.class_hierarchy_graph.closure_from(seed_classes)
         descendants = self.reverse_class_hierarchy_graph.closure_from(seed_classes)
         direct_parents = {parent for cls_fqn in seed_classes for parent in self.class_hierarchy_graph.neighbors.get(cls_fqn, ())}
-        siblings = {child for parent in direct_parents for child in self.reverse_class_hierarchy_graph.neighbors.get(parent, ())}
-        all_classes = ancestors | descendants | siblings
+        all_classes = ancestors | descendants | {child for parent in direct_parents for child in self.reverse_class_hierarchy_graph.neighbors.get(parent, ())}
         return frozenset((self.module_by_class_fqn[fqn] for fqn in all_classes if fqn in self.module_by_class_fqn))
 
-    def symbol_referencing_modules(
-        self,
-        changed_modules: frozenset[str],
-        *,
-        symbol_names: frozenset[str],
-        member_names: frozenset[str],
-    ) -> frozenset[str]:
+    def symbol_referencing_modules(self, changed_modules: frozenset[str], *, symbol_names: frozenset[str], member_names: frozenset[str]) -> frozenset[str]:
         """Modules referencing any changed top-level symbol or class member."""
-
         index = self.query_index
-        if index is None or (not symbol_names and not member_names):
+        if index is None or (not symbol_names and (not member_names)):
             return frozenset()
         referencers: set[str] = set()
         path_to_module = {mod.source_path: mod.import_name for mod in index.modules}
         for symbol in symbol_names:
             for mod_name in changed_modules:
-                fqn = f"{mod_name}.{symbol}"
-                for ref_path, _line, _scope, _kind, _expr in index.references_to(
-                    fqn,
-                    short_name=symbol,
-                ):
+                for ref_path, _line, _scope, _kind, _expr in index.references_to(f'{mod_name}.{symbol}', short_name=symbol):
                     owner = path_to_module.get(ref_path)
                     if owner is not None:
                         referencers.add(owner)
@@ -903,9 +873,6 @@ class SourceDependencyGraph:
         return DependencyInvalidationPlan(changed_modules=changed, direct_importers=frozenset(direct_importers), transitive_importers=frozenset(transitive), family_modules=frozenset(family), symbol_referencers=frozenset(referencers), interface_changed_modules=interface_changed, interface_affected_modules=frozenset(changed | interface_importers | family | referencers))
 
 
-def _module_family_content_signature(module: ParsedModule, family: type[CollectedFamily[object]]) -> str | None:
-    """Fast per-module content signature for `family` from memory or disk cache, else None."""
-    return module.family_batch(family).content_signature if module.has_family_batch(family) else module.collected_family_cache.load_content_signature(family)
 
 
 def single_family_projection_digest(
@@ -1449,8 +1416,6 @@ def _code_loaded_names(code: types.CodeType) -> frozenset[str]:
     return frozenset({str(instr.argval) for instr in dis.get_instructions(code) if instr.opname in _LOAD_OPNAMES and instr.argval is not None})
 
 
-def _code_has_unbounded_reflection(code: types.CodeType) -> bool:
-    return bool(_code_loaded_names(code) & _REFLECTION_NAMES)
 
 
 class ExecutionWindow:
@@ -1633,13 +1598,10 @@ class ExecutedCodeTracker:
             self._code_names_cache[code] = loaded_names
         is_dynamic = self._code_reflection_cache.get(code)
         if is_dynamic is None:
-            is_dynamic = (
-                code not in self._GLOBAL_BOUNDED_CODES
-                and _code_has_unbounded_reflection(code)
-            )
+            is_dynamic = code not in self._GLOBAL_BOUNDED_CODES and bool(_code_loaded_names(code) & _REFLECTION_NAMES)
             self._code_reflection_cache[code] = is_dynamic
         unit = CodeUnit(rel, code.co_qualname)
-        is_module_body = code.co_name == "<module>"
+        is_module_body = code.co_name == '<module>'
         memberships = self._GLOBAL_MEMBERSHIP_CODES.get(code, ())
         with self._lock:
             for window in self._windows:
@@ -1650,7 +1612,7 @@ class ExecutedCodeTracker:
                 else:
                     window.units.add(unit)
                 if is_dynamic:
-                    window.dynamic.add(f"{rel}:{code.co_qualname}")
+                    window.dynamic.add(f'{rel}:{code.co_qualname}')
                 for fam in memberships:
                     window.families.add(fam)
         return sys.monitoring.DISABLE
@@ -1716,20 +1678,16 @@ class BuildReads(_ObservedReadSurface):
         )
 
     @staticmethod
-    def _close_names(
-        modules: Mapping[str, ModuleDeclarationUnits],
-        names: frozenset[str],
-    ) -> frozenset[str]:
+    def _close_names(modules: Mapping[str, ModuleDeclarationUnits], names: frozenset[str]) -> frozenset[str]:
         loads_by_name: dict[str, set[str]] = {}
         for mod in modules.values():
             for key, loaded in mod.loads.items():
-                target = DeclarationUnit.qualified(key).rsplit(".", 1)[-1]
+                target = DeclarationUnit.qualified(key).rsplit('.', 1)[-1]
                 loads_by_name.setdefault(target, set()).update(loaded)
         closed = set(names)
         pending = list(names)
         while pending:
-            name = pending.pop()
-            for target in loads_by_name.get(name, ()):
+            for target in loads_by_name.get(pending.pop(), ()):
                 if target not in closed:
                     closed.add(target)
                     pending.append(target)
@@ -1830,8 +1788,7 @@ class CodeManifest:
         imported = frozenset((*executed.imported, *(prior.imported if prior else ())))
         families = frozenset((*executed.families, *(prior.families if prior else ())))
         modules = _load_closure_units(repo_root, loaded)
-        used = frozenset((*(FunctionUnit.key(unit.name) for unit in executed.units), *(ClassHeaderUnit.key(qualname) for qualname in executed.classes), *(FamilyUnit.key(qualname) for qualname in families), *(prior.used_keys() if prior else ())))
-        reads = BuildReads.of(repo_root, modules, names=names, used=used, imported=imported, families=families, dynamic=bool(dynamic))
+        reads = BuildReads.of(repo_root, modules, names=names, used=frozenset((*(FunctionUnit.key(unit.name) for unit in executed.units), *(ClassHeaderUnit.key(qualname) for qualname in executed.classes), *(FamilyUnit.key(qualname) for qualname in families), *(prior.used_keys() if prior else ()))), imported=imported, families=families, dynamic=bool(dynamic))
         return cls(units={path: dict(sorted(reads.selected_units(path, mod).items())) for path, mod in sorted(modules.items())}, names=tuple(sorted(names)), loaded=tuple(sorted(modules)), dynamic=tuple(sorted(dynamic)), imported=tuple(sorted(imported)), families=tuple(sorted(families)))
 
     def used_keys(self) -> Iterator[str]:

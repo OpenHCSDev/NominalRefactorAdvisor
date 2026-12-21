@@ -66,18 +66,13 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         other_receiver_counts: Counter[str] = Counter()
         all_receiver_counts: Counter[str] = Counter()
         for src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type in index.field_accesses_by_name.get(field_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)):
-                continue
-            if in_loop_only and loop_depth <= 0:
-                continue
-            if typed_only and (not receiver_type):
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (in_loop_only and loop_depth <= 0) or (typed_only and (not receiver_type)):
                 continue
             recv_short = receiver_type.rsplit('.', 1)[-1] if receiver_type else '<untyped>'
             all_receiver_counts[recv_short] += 1
             if receiver_filter is not None:
                 _label, target_fqns, target_shorts = receiver_filter
-                bucket = index.classify_receiver(receiver_type, target_fqns, target_shorts)
-                bucket.record_field_site(src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, loop_depth=loop_depth, receiver_type=receiver_type, recv_short=recv_short, by_mode=by_mode, untyped_sites=untyped_sites, other_receiver_counts=other_receiver_counts)
+                index.classify_receiver(receiver_type, target_fqns, target_shorts).record_field_site(src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, loop_depth=loop_depth, receiver_type=receiver_type, recv_short=recv_short, by_mode=by_mode, untyped_sites=untyped_sites, other_receiver_counts=other_receiver_counts)
                 continue
             by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type))
         categories = tuple(((label, sorted(by_mode.get(label, ()), key=lambda s: (s[0], s[1]))) for label in AccessMode.__registry__))
@@ -103,16 +98,14 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             if not sites:
                 continue
             lines.append(f'  [{label}] ({len(sites)}):')
-            shown = limit.take(sites)
-            for s_path, s_line, s_scope, s_owner, s_loop, s_recv in shown:
+            for s_path, s_line, s_scope, s_owner, s_loop, s_recv in limit.take(sites):
                 loop_tag = f' [loop={s_loop}]' if s_loop > 0 else ''
                 recv_tag = f" : {s_recv.rsplit('.', 1)[-1]}" if s_recv else ''
                 lines.append(f'    {index.relpath(s_path)}:{s_line}  in {s_scope}  ({s_owner}.{field_name}{recv_tag}){loop_tag}')
             lines.extend(limit.more(len(sites), '    '))
         if receiver_filter is not None and untyped_sites:
             lines.append(f'  [untyped / name-only] ({len(untyped_sites)}):')
-            shown_u = limit.take(untyped_sites)
-            for u_path, u_line, u_scope, u_mode, u_owner, u_loop in shown_u:
+            for u_path, u_line, u_scope, u_mode, u_owner, u_loop in limit.take(untyped_sites):
                 loop_tag = f' [loop={u_loop}]' if u_loop > 0 else ''
                 lines.append(f'    {index.relpath(u_path)}:{u_line}  in {u_scope}  ({u_owner}.{field_name}) [{u_mode}]{loop_tag}')
             lines.extend(limit.more(len(untyped_sites), '    '))

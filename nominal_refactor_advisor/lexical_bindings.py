@@ -200,13 +200,8 @@ class FunctionDefaultVisitor(ast.NodeVisitor):
 class FunctionAnnotationVisitor(FunctionDefaultVisitor):
     """Shared annotation inventory; iteration alone asserts no evaluation order."""
 
-    def visit_function_annotations(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        roots = FunctionArgumentSource.annotation_roots(
-            FunctionArgumentSource.from_arguments(node.args), node
-        )
-        self.visit_unordered_annotations(roots)
+    def visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.visit_unordered_annotations(FunctionArgumentSource.annotation_roots(FunctionArgumentSource.from_arguments(node.args), node))
 
     def visit_annotation(self, expression: ast.expr) -> None:
         self.visit(expression)

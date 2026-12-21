@@ -114,12 +114,8 @@ def _admitted_checkout_text(
 _NON_SIMPLE_REL_RE = re.compile(r"//|\\|\.\.|/\./|^\./|/\.$")
 
 
-def _is_canonical_simple_relative(text: str) -> bool:
-    return False if text[0] == '/' or text[-1] == '/' else _NON_SIMPLE_REL_RE.search(text) is None
 
 
-def _is_clean_absolute_posix(raw: str) -> bool:
-    return False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..'))
 
 
 @ScanCache.cached
@@ -197,7 +193,7 @@ def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
 def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
     raw = os.fspath(path)
     if os.path.isabs(raw):
-        if _is_clean_absolute_posix(raw):
+        if False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..')):
             return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
         lexical_path = lexical_absolute_path(raw)
         return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
@@ -273,16 +269,14 @@ def _parse_logical_path(logical_path: str) -> tuple[int, str]:
 
 def _validate_relative_text(relative_text: str) -> None:
     if not relative_text:
-        raise CacheCheckoutPathError("empty checkout-relative path")
-    if _is_canonical_simple_relative(relative_text):
+        raise CacheCheckoutPathError('empty checkout-relative path')
+    if False if relative_text[0] == '/' or relative_text[-1] == '/' else _NON_SIMPLE_REL_RE.search(relative_text) is None:
         return
     relative_path = PurePosixPath(relative_text)
-    if relative_path.is_absolute() or ".." in relative_path.parts:
-        raise CacheCheckoutPathError(f"unsafe checkout-relative path {relative_text!r}")
+    if relative_path.is_absolute() or '..' in relative_path.parts:
+        raise CacheCheckoutPathError(f'unsafe checkout-relative path {relative_text!r}')
     if relative_text != relative_path.as_posix():
-        raise CacheCheckoutPathError(
-            f"non-canonical checkout-relative path {relative_text!r}"
-        )
+        raise CacheCheckoutPathError(f'non-canonical checkout-relative path {relative_text!r}')
 
 
 def lexical_absolute_path(path: Path | str) -> Path:
@@ -460,24 +454,16 @@ def _cached_dataclass_field_names(cls: type) -> tuple[str, ...]:
     return tuple(f.name for f in dataclass_fields(cls))
 
 
-def _restore_file_path_dataclass(
-    cls: type,
-    file_path_index: int,
-    file_path: str,
-    values: tuple[object, ...],
-) -> object:
-    if file_path.startswith("checkout:"):
+def _restore_file_path_dataclass(cls: type, file_path_index: int, file_path: str, values: tuple[object, ...]) -> object:
+    if file_path.startswith('checkout:'):
         relocation = _ACTIVE_RELOCATED_PATH_LOAD.get()
         if relocation is None:
-            raise pickle.UnpicklingError(
-                "CheckoutRelocation is required to restore a relocated file_path"
-            )
+            raise pickle.UnpicklingError('CheckoutRelocation is required to restore a relocated file_path')
         restored_fp: object = relocation.restore_text(file_path)
     else:
         restored_fp = file_path
     instance: object = object.__new__(cls)
-    field_names = _cached_dataclass_field_names(cls)
-    for idx, (name, value) in enumerate(zip(field_names, values, strict=True)):
+    for idx, (name, value) in enumerate(zip(_cached_dataclass_field_names(cls), values, strict=True)):
         object.__setattr__(instance, name, restored_fp if idx == file_path_index else value)
     return instance
 

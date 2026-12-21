@@ -41,8 +41,6 @@ UNORDERED_TABLE_BUILTINS: frozenset[str] = UNORDERED_COLLECTION_FACTORIES | froz
 TABLE = "__dataclass_fields__"
 
 
-def _membership_op_probe(node: ast.AST) -> bool:
-    return is_ast(node, (ast.In, ast.NotIn))
 
 
 def _unordered_builtin_name_probe(node: ast.AST, allowed: frozenset[str]):
@@ -78,12 +76,8 @@ class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
         self.order_independent = False
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        if (
-            len(node.ops) == 1
-            and len(node.comparators) == 1
-            and node.comparators[0] is self.target
-        ):
-            self.order_independent = _membership_op_probe(node.ops[0])
+        if len(node.ops) == 1 and len(node.comparators) == 1 and (node.comparators[0] is self.target):
+            self.order_independent = is_ast(node.ops[0], (ast.In, ast.NotIn))
 
     def visit_Call(self, node: ast.Call) -> None:
         self.order_independent = _unordered_factory_call_probe(node, self.target, UNORDERED_TABLE_BUILTINS)

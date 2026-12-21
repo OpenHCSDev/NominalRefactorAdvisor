@@ -99,9 +99,7 @@ class _ModuleDynamicNameSurfaceIndex(ParsedModuleFact):
         excerpts: list[str] = []
         total_matches = 0
         for token in tokenize.generate_tokens(io.StringIO(self.source).readline):
-            if token.type != tokenize.COMMENT:
-                continue
-            if target_name not in token.string or not name_pattern.search(token.string):
+            if token.type != tokenize.COMMENT or target_name not in token.string or (not name_pattern.search(token.string)):
                 continue
             start_line, _ = token.start
             if first_line is None:
@@ -109,9 +107,8 @@ class _ModuleDynamicNameSurfaceIndex(ParsedModuleFact):
             total_matches += 1
             if len(excerpts) < limit:
                 excerpts.append(f'L{start_line}: {_trimmed_surface_excerpt(token.string)!r}')
-        location = f'{file_path}:{first_line}' if first_line is not None else file_path
         extra = f' (+{total_matches - len(excerpts)} more)' if total_matches > len(excerpts) else ''
-        return f"""{location}: declaration authority {target_name!r} has a comment name surface{(f" ({', '.join(excerpts)}{extra})" if excerpts else '')}. Update or remove the comment mention and re-run."""
+        return f"""{(f'{file_path}:{first_line}' if first_line is not None else file_path)}: declaration authority {target_name!r} has a comment name surface{(f" ({', '.join(excerpts)}{extra})" if excerpts else '')}. Update or remove the comment mention and re-run."""
 
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> _ModuleDynamicNameSurfaceIndex:
@@ -501,119 +498,27 @@ class DeclarationAuthorityModuleRenameProof:
             consumer_paths.add(self.module.file_path)
 
     @classmethod
-    def require(
-        cls,
-        module: ParsedModule,
-        new_name: str,
-        binding_closure: DeclarationAuthorityRenameBindingClosure,
-    ) -> Self:
+    def require(cls, module: ParsedModule, new_name: str, binding_closure: DeclarationAuthorityRenameBindingClosure) -> Self:
         target = binding_closure.target
         imports = binding_closure.imports_for(module)
-        cls._require_supported_import_surfaces(
-            module,
-            target,
-            imports,
-            binding_closure,
-        )
-        cls._require_import_binding_collisions_absent(
-            module,
-            target,
-            new_name,
-            imports,
-        )
-        lexical_dependencies = ModuleLexicalDependencyProjection.from_module(
-            module.module
-        )
-        public_export_source = ModulePublicExportSourceAuthority.from_module(
-            module.module
-        )
+        cls._require_supported_import_surfaces(module, target, imports, binding_closure)
+        cls._require_import_binding_collisions_absent(module, target, new_name, imports)
+        lexical_dependencies = ModuleLexicalDependencyProjection.from_module(module.module)
+        public_export_source = ModulePublicExportSourceAuthority.from_module(module.module)
         target_name = target.declaration.name
         target_file_path = target.source_module.file_path
-        named_public_exports = (
-            ()
-            if public_export_source is None
-            else public_export_source.name_references(target_name)
-        )
-        renames_local_binding = module.file_path == target_file_path or any(
-            reference.changes_local_binding for reference in imports
-        )
-        public_exports = named_public_exports if renames_local_binding else ()
-        stable_public_exports = (
-            ()
-            if renames_local_binding
-            or target_name
-            not in module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name
-            else named_public_exports
-        )
-        binding_authority = ModuleNominalBindingAuthority(
-            module,
-            declared_assignment_authority_names=(
-                target.declaration.assigned_binding_names
-                if module.file_path == target_file_path
-                else frozenset()
-            ),
-        )
-        reference_proof = DeclarationAuthorityModuleReferenceProof(
-            target=target,
-            binding_closure=binding_closure,
-            binding_authority=binding_authority,
-            lexical_dependencies=lexical_dependencies,
-            annotation_mode=ModuleAnnotationEvaluationMode.from_module(module.module),
-        )
+        named_public_exports = () if public_export_source is None else public_export_source.name_references(target_name)
+        renames_local_binding = module.file_path == target_file_path or any((reference.changes_local_binding for reference in imports))
+        stable_public_exports = () if renames_local_binding or target_name not in module.fact(SourceTopLevelDeclarationIndex).binding_statements_by_name else named_public_exports
+        reference_proof = DeclarationAuthorityModuleReferenceProof(target=target, binding_closure=binding_closure, binding_authority=ModuleNominalBindingAuthority(module, declared_assignment_authority_names=target.declaration.assigned_binding_names if module.file_path == target_file_path else frozenset()), lexical_dependencies=lexical_dependencies, annotation_mode=ModuleAnnotationEvaluationMode.from_module(module.module))
         reference_proof.require_complete_eager_annotations()
-        direct_references = tuple(
-            surface.reference
-            for surface in lexical_dependencies.external_surfaces_named(target_name)
-            if reference_proof.proves_direct_reference(surface)
-        )
-        external_surfaces_by_reference_id = {
-            id(surface.reference): surface
-            for surface in lexical_dependencies.direct_name_surfaces
-        }
-        qualified_candidates = tuple(
-            (node, root_surface)
-            for node in ast.walk(module.module)
-            if isinstance(node, ast.Attribute)
-            if node.attr == target_name
-            if (root_reference := nominal_reference_root(node)) is not None
-            if (
-                root_surface := external_surfaces_by_reference_id.get(
-                    id(root_reference)
-                )
-            )
-            is not None
-        )
-        annotation_references = tuple(
-            surface
-            for surface in lexical_dependencies.stringized_annotations
-            if reference_proof.proves_stringized_annotation(surface)
-        )
-        function_imported_references = cls._function_imported_references(
-            module, target_name, binding_closure, frozenset(id(node) for node, _ in qualified_candidates)
-        )
-        cls._require_no_affected_star_imports(
-            module,
-            target,
-            new_name,
-            binding_closure,
-        )
-        return cls(
-            module=module,
-            declaration=(
-                target.declaration if module.file_path == target_file_path else None
-            ),
-            imports=imports,
-            public_exports=public_exports,
-            stable_public_exports=stable_public_exports,
-            direct_references=direct_references,
-            qualified_references=tuple(
-                node
-                for node, root_surface in qualified_candidates
-                if reference_proof.proves_qualified_reference(node, root_surface)
-            )
-            + function_imported_references,
-            annotation_references=annotation_references,
-        )
+        direct_references = tuple((surface.reference for surface in lexical_dependencies.external_surfaces_named(target_name) if reference_proof.proves_direct_reference(surface)))
+        external_surfaces_by_reference_id = {id(surface.reference): surface for surface in lexical_dependencies.direct_name_surfaces}
+        qualified_candidates = tuple(((node, root_surface) for node in ast.walk(module.module) if isinstance(node, ast.Attribute) if node.attr == target_name if (root_reference := nominal_reference_root(node)) is not None if (root_surface := external_surfaces_by_reference_id.get(id(root_reference))) is not None))
+        annotation_references = tuple((surface for surface in lexical_dependencies.stringized_annotations if reference_proof.proves_stringized_annotation(surface)))
+        function_imported_references = cls._function_imported_references(module, target_name, binding_closure, frozenset((id(node) for node, _ in qualified_candidates)))
+        cls._require_no_affected_star_imports(module, target, new_name, binding_closure)
+        return cls(module=module, declaration=target.declaration if module.file_path == target_file_path else None, imports=imports, public_exports=named_public_exports if renames_local_binding else (), stable_public_exports=stable_public_exports, direct_references=direct_references, qualified_references=tuple((node for node, root_surface in qualified_candidates if reference_proof.proves_qualified_reference(node, root_surface))) + function_imported_references, annotation_references=annotation_references)
 
     @staticmethod
     def _function_imported_references(

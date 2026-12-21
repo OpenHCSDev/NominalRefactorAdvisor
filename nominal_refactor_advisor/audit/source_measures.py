@@ -52,15 +52,8 @@ class StringFieldMetadata(PerFileOccurrenceMeasure):
 
     @staticmethod
     def occurrences(node: ast.AST) -> int:
-        descriptor: types.MemberDescriptorType = inspect.getattr_static(
-            dataclasses.Field, "metadata"
-        )
-        metadata = descriptor.__name__
-        return sum(
-            typing.cast(int, MetadataKeys().visit(keyword.value))
-            for keyword in typing.cast(ast.Call, node).keywords
-            if keyword.arg == metadata
-        )
+        metadata = inspect.getattr_static(dataclasses.Field, 'metadata').__name__
+        return sum((typing.cast(int, MetadataKeys().visit(keyword.value)) for keyword in typing.cast(ast.Call, node).keywords if keyword.arg == metadata))
 
 
 class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
@@ -184,15 +177,7 @@ class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
                 match node.body:
                     case [ast.Expr(value=ast.Constant(value=str(), lineno=first, end_lineno=int() as last)), *_]:
                         docstrings.update(range(first, last + 1))
-        found: set[int] = set()
-        for token in source.tokens:
-            if token.type == tokenize.COMMENT or (
-                token.type == tokenize.STRING and token.start[0] in docstrings
-            ):
-                for line, text in enumerate(token.string.splitlines(), token.start[0]):
-                    if any(word in text.casefold() for word in cls.words):
-                        found.add(line)
-        return frozenset(found)
+        return frozenset((line for token in source.tokens if token.type == tokenize.COMMENT or (token.type == tokenize.STRING and token.start[0] in docstrings) for line, text in enumerate(token.string.splitlines(), token.start[0]) if any((word in text.casefold() for word in cls.words))))
 
     @classmethod
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
@@ -352,11 +337,8 @@ class RawRecordShapes(PerFileMeasure):
     @classmethod
     def count(cls, repo: Project, source: bytes, filename: str) -> int:
         text = source.decode()
-        module = ParsedModule(path=Path(filename), module_name=filename,
-                              module=cls.tree(source, filename), source=text)
-        package = Package(repo, "", filename, (module,), ())
-        return sum(1 for facts in package.functions[filename]
-                   for _finding in RawShape.from_facts(facts, package))
+        package = Package(repo, '', filename, (ParsedModule(path=Path(filename), module_name=filename, module=cls.tree(source, filename), source=text),), ())
+        return sum((1 for facts in package.functions[filename] for _finding in RawShape.from_facts(facts, package)))
 
 
 class FunctionLocalImport(PerFileMeasure, LocatedSource):

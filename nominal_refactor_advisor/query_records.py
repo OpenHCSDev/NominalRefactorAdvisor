@@ -296,10 +296,7 @@ def extract_cli_scripts(text: str) -> tuple[str, ...]:
 
 def has_cli_runner_token(text: str) -> bool:
     """Whether `text` contains a common CLI runner binary name as a standalone token."""
-    for raw_tok in text.replace('&&', ' ').replace(';', ' ').split():
-        if raw_tok.strip('\'"').rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS:
-            return True
-    return False
+    return any((raw_tok.strip('\'"').rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS for raw_tok in text.replace('&&', ' ').replace(';', ' ').split()))
 
 
 def _is_receiver_param_name(name: str) -> bool:

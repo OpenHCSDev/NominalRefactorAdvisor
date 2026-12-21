@@ -60,53 +60,27 @@ class AliasFunctionOperation(RepositorySourceReprovedOperation):
 
     implementation: SourceRewriteTarget
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
-        implementation_id = self.implementation.required_target_id(
-            snapshot.source_index
-        )
+        implementation_id = self.implementation.required_target_id(snapshot.source_index)
         implementation = snapshot.source_index.target_by_id[implementation_id]
         implementation_node = snapshot.ast_target_nodes_by_id[implementation_id]
-        authority = FunctionAliasSourceAuthority(
-            node=node,
-            source=snapshot.sources_by_file_path[target.file_path],
-        )
+        authority = FunctionAliasSourceAuthority(node=node, source=snapshot.sources_by_file_path[target.file_path])
         if not isinstance(implementation_node, ast.FunctionDef | ast.AsyncFunctionDef):
-            raise ValueError("Alias implementation must be a function declaration")
-        if (target.file_path, target.qualname.rpartition(".")[0]) != (
-            implementation.file_path,
-            implementation.qualname.rpartition(".")[0],
-        ):
-            raise ValueError("Function alias declarations must share a lexical scope")
-        target_symbol = snapshot.source_index.symbol_for_target(target)
-        scope_symbol = target_symbol.rpartition(".")[0]
+            raise ValueError('Alias implementation must be a function declaration')
+        if (target.file_path, target.qualname.rpartition('.')[0]) != (implementation.file_path, implementation.qualname.rpartition('.')[0]):
+            raise ValueError('Function alias declarations must share a lexical scope')
+        scope_symbol = snapshot.source_index.symbol_for_target(target).rpartition('.')[0]
         repository = snapshot.product_flow_repository
         context = repository.flow_contexts_by_owner_symbol.get(scope_symbol)
         if context is None:
-            raise ValueError("Function alias has no unique enclosing flow authority")
-        target_mutations = tuple(
-            mutation
-            for mutation in context.flow.mutations_by_root_name.get(node.name, ())
-            if mutation.line == node.lineno and mutation.kind.is_definition_binding
-        )
+            raise ValueError('Function alias has no unique enclosing flow authority')
+        target_mutations = tuple((mutation for mutation in context.flow.mutations_by_root_name.get(node.name, ()) if mutation.line == node.lineno and mutation.kind.is_definition_binding))
         if len(target_mutations) != 1:
-            raise ValueError("Function alias target has no unique definition binding")
-        if not repository.resolve_function_target(
-            context,
-            BareCallTargetReference(implementation_node.name),
-            target_mutations[0].position,
-        ).declares_symbol(snapshot.source_index.symbol_for_target(implementation)):
-            raise ValueError(
-                "Alias implementation is not the selected preceding definition"
-            )
-        return authority.geometry.physical_edits(
-            file_path=target.file_path,
-            replacements=(authority.replacement(implementation_node.name),),
-            rationale=self.rationale
-            or f"Alias {target.qualname!r} to {implementation.qualname!r}.",
-        )
+            raise ValueError('Function alias target has no unique definition binding')
+        if not repository.resolve_function_target(context, BareCallTargetReference(implementation_node.name), target_mutations[0].position).declares_symbol(snapshot.source_index.symbol_for_target(implementation)):
+            raise ValueError('Alias implementation is not the selected preceding definition')
+        return authority.geometry.physical_edits(file_path=target.file_path, replacements=(authority.replacement(implementation_node.name),), rationale=self.rationale or f'Alias {target.qualname!r} to {implementation.qualname!r}.')
 
 
 ReplaceFunctionDecoratorsOperation = declare_record('ReplaceFunctionDecoratorsOperation', _bases=(DeclarationDecoratorsPayload, FunctionMutationOperationABC), kw_only=True, namespace={'source_authority': FunctionDecoratorsSourceAuthority})
@@ -438,66 +412,30 @@ class _Forwarder(ABC):
         return reason
 
 
-def _is_single_classmethod_decorator(
-    decorators: Sequence[ast.expr],
-) -> bool:
-    return (
-        len(decorators) == 1
-        and isinstance(decorators[0], ast.Name)
-        and decorators[0].id == "classmethod"
-    )
 
 
-def _forwards_to_classmethod(
-    snapshot: CodemodSourceSnapshot,
-    source_class: ResolvedClassTarget,
-    call: ast.Call,
-    cls_param: str,
-) -> bool:
+def _forwards_to_classmethod(snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget, call: ast.Call, cls_param: str) -> bool:
     """Return True when `call` is `cls.<target>(...)` and `<target>` is a `@classmethod`
     on `source_class` or any scanned ancestor in its MRO."""
-
-    if not (
-        isinstance(call.func, ast.Attribute)
-        and isinstance(call.func.value, ast.Name)
-        and call.func.value.id == cls_param
-    ):
+    if not (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param)):
         return False
     target_attr = call.func.attr
     compact_index = snapshot.compact_class_index
-    module_name = snapshot.module_import_graph.module_name_for_file_path(
-        source_class.file_path
-    )
+    module_name = snapshot.module_import_graph.module_name_for_file_path(source_class.file_path)
     if not module_name:
         return False
-    class_symbol = f"{module_name}.{source_class.qualname}"
-    lineage = (class_symbol, *compact_index.ancestor_symbols(class_symbol))
-    for sym in lineage:
+    class_symbol = f'{module_name}.{source_class.qualname}'
+    for sym in (class_symbol, *compact_index.ancestor_symbols(class_symbol)):
         indexed = compact_index.class_for(sym)
         if indexed is None:
             continue
         parsed = snapshot.parsed_module_for_source_path(indexed.file_path)
-        class_node = next(
-            (
-                node
-                for node in ast.walk(parsed.module)
-                if isinstance(node, ast.ClassDef)
-                and node.name == indexed.simple_name
-                and node.lineno == indexed.line
-            ),
-            None,
-        )
+        class_node = next((node for node in ast.walk(parsed.module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (node.lineno == indexed.line)), None)
         if class_node is None:
             continue
         for stmt in class_node.body:
-            if (
-                isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and stmt.name == target_attr
-            ):
-                return any(
-                    isinstance(dec, ast.Name) and dec.id == "classmethod"
-                    for dec in stmt.decorator_list
-                )
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == target_attr:
+                return any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in stmt.decorator_list))
     return False
 
 
@@ -726,8 +664,6 @@ class _ForwarderSuspensionProbe(ast.NodeVisitor):
         raise NeedsInput("Forwarded call suspends an argument", NeededInput.PROOF)
 
 
-def _forwarder_name_reads(root: ast.AST) -> list[str]:
-    return [node.id for node in iter_ast_nodes(root, ast.Name) if isinstance(node.ctx, ast.Load)]
 
 
 class _ForwarderAstHelper(ast.NodeTransformer):
@@ -766,7 +702,7 @@ class _ForwarderAstHelper(ast.NodeTransformer):
 
     @classmethod
     def read_names(cls, call: ast.Call) -> tuple[str, ...]:
-        return tuple(_forwarder_name_reads(call))
+        return tuple([node.id for node in iter_ast_nodes(call, ast.Name) if isinstance(node.ctx, ast.Load)])
 
     @classmethod
     def free_names(cls, call: ast.Call, parameter_names: Sequence[str]) -> frozenset[str]:
@@ -909,7 +845,7 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     @classmethod
     def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str, *, snapshot: CodemodSourceSnapshot | None=None, source_class: ResolvedClassTarget | None=None) -> _ForwarderBody:
         arguments = method.args
-        is_classmethod = _is_single_classmethod_decorator(method.decorator_list)
+        is_classmethod = len(method.decorator_list) == 1 and isinstance(method.decorator_list[0], ast.Name) and (method.decorator_list[0].id == 'classmethod')
         if method.decorator_list and (not is_classmethod) or arguments.vararg or arguments.kwarg or arguments.posonlyargs or (not arguments.args):
             raise NeedsInput(f'{qualname!r} is not a plain one-call forwarder', NeededInput.OPERATION)
         value, returns_value, imports = _ForwarderBodyProbe().extract_body(method, qualname)
@@ -1361,23 +1297,11 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, method))
         return tuple(edits)
 
-    def _enrich_override_refusal(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        answered: AnsweredMethod,
-        reason: str,
-    ) -> str:
+    def _enrich_override_refusal(self, snapshot: CodemodSourceSnapshot, answered: AnsweredMethod, reason: str) -> str:
         """When inlining stops at an override boundary, flag shared parameter groups
-        threaded through overrides back to a state or policy owner."""
-
+            threaded through overrides back to a state or policy owner."""
         compact = snapshot.compact_class_index
-        family_symbols = tuple(
-            dict.fromkeys((
-                *compact.ancestor_symbols(answered.symbol),
-                answered.symbol,
-                *compact.descendant_symbols(answered.symbol),
-            ))
-        )
+        family_symbols = tuple(dict.fromkeys((*compact.ancestor_symbols(answered.symbol), answered.symbol, *compact.descendant_symbols(answered.symbol))))
         if len(family_symbols) < 2:
             return reason
         family_params: list[tuple[str, tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = []
@@ -1385,34 +1309,24 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             decl = compact.classes_by_symbol.get(sym)
             if decl is None or decl.file_path not in snapshot.sources_by_file_path:
                 continue
-            parsed = snapshot.parsed_module_for_source_path(decl.file_path)
-            class_node = _NamedClassFinder.find(parsed.module, decl.qualname)
+            class_node = _NamedClassFinder.find(snapshot.parsed_module_for_source_path(decl.file_path).module, decl.qualname)
             if class_node is None:
                 continue
-            method_node = next(
-                (
-                    fn
-                    for raw_stmt in class_node.body
-                    if (fn := as_function_node(raw_stmt)) is not None and fn.name == answered.name
-                ),
-                None,
-            )
+            method_node = next((fn for raw_stmt in class_node.body if (fn := as_function_node(raw_stmt)) is not None and fn.name == answered.name), None)
             if method_node is None:
                 continue
-            params = tuple(a.arg for a in method_node.args.args[1:]) + tuple(
-                a.arg for a in method_node.args.kwonlyargs
-            )
+            params = tuple((a.arg for a in method_node.args.args[1:])) + tuple((a.arg for a in method_node.args.kwonlyargs))
             family_params.append((decl.qualname, params, _forwarded_call_collector(method_node, frozenset(params))))
         if len(family_params) < 2:
             return reason
         common = set.intersection(*(set(params) for _, params, _ in family_params))
-        shared_ordered = tuple(p for p in family_params[0][1] if p in common)
+        shared_ordered = tuple((p for p in family_params[0][1] if p in common))
         if len(shared_ordered) < 2:
             return reason
         callee_groups: dict[tuple[str, ...], list[str]] = {}
         for _cls_name, _params, calls in family_params:
             for callee, forwarded in calls:
-                subset = tuple(p for p in shared_ordered if p in forwarded)
+                subset = tuple((p for p in shared_ordered if p in forwarded))
                 if len(subset) >= 2:
                     callees = callee_groups.setdefault(subset, [])
                     if callee not in callees:
@@ -1420,33 +1334,19 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
         if not callee_groups:
             return reason
         best_group = max(callee_groups, key=lambda grp: (len(grp), len(callee_groups[grp])))
-        callees_str = ", ".join(callee_groups[best_group])
-        classes_str = ", ".join(cls_name for cls_name, _, _ in family_params)
-        return (
-            f"{reason}; override-threaded parameter group ({', '.join(best_group)}) "
-            f"across [{classes_str}] forwards back to {callees_str} — bind that state "
-            f"on the owner or thread one parameter object instead of passing it through overrides"
-        )
+        callees_str = ', '.join(callee_groups[best_group])
+        classes_str = ', '.join((cls_name for cls_name, _, _ in family_params))
+        return f"{reason}; override-threaded parameter group ({', '.join(best_group)}) across [{classes_str}] forwards back to {callees_str} — bind that state on the owner or thread one parameter object instead of passing it through overrides"
 
-    def _inline_standalone_function(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        source_path: str,
-        fn_name: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def _inline_standalone_function(self, snapshot: CodemodSourceSnapshot, source_path: str, fn_name: str) -> tuple[NominalSourceEdit, ...]:
         decl_module = snapshot.parsed_module_for_source_path(source_path)
         fn = _ForwarderAstHelper.find_function(decl_module.module, fn_name)
         if fn is None:
-            raise NeedsInput(
-                f"{fn_name!r} is not declared at top level in {source_path!r}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'{fn_name!r} is not declared at top level in {source_path!r}', NeededInput.PROOF)
         forwarder = _StandaloneForwarderBody.of(fn, fn_name)
-        decl_geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
-        fn_start_offset, fn_end_offset = decl_geometry.required_node_offsets(fn)
-        target_symbol = f"{decl_module.module_name}.{fn_name}"
-
-        replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(fn, "")]}
+        fn_start_offset, fn_end_offset = SourceTextGeometry(snapshot.sources_by_file_path[source_path]).required_node_offsets(fn)
+        target_symbol = f'{decl_module.module_name}.{fn_name}'
+        replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(fn, '')]}
         imported_func_files: set[str] = set()
         for parsed in snapshot.parsed_modules:
             if parsed.file_path != source_path:
@@ -1454,92 +1354,34 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
                 imp_visitor.visit(parsed.module)
                 if imp_visitor.found:
                     imported_func_files.add(parsed.file_path)
-            authority = ModuleNominalBindingAuthority(parsed)
-            ref_visitor = _SymbolReferenceVisitor(authority, target_symbol)
+            ref_visitor = _SymbolReferenceVisitor(ModuleNominalBindingAuthority(parsed), target_symbol)
             ref_visitor.visit(parsed.module)
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
             parents = parsed.fact(ModuleNodeIndex).parents
             for ref_node in (*ref_visitor.name_refs, *ref_visitor.attr_refs):
                 ref_start, _ = geometry.required_node_offsets(ref_node)
                 if parsed.file_path == source_path and fn_start_offset <= ref_start < fn_end_offset:
-                    raise NeedsInput(
-                        f"{parsed.file_path}:{ref_node.lineno} recursively references `{fn_name}` inside its own body",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                    raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} recursively references `{fn_name}` inside its own body', NeededInput.SOURCE_CHANGE)
                 parent = parents.get(ref_node)
-                matched_calls = (
-                    DirectCallProbe.matched_calls(parent, ref_node)
-                    if parent is not None
-                    else []
-                )
+                matched_calls = DirectCallProbe.matched_calls(parent, ref_node) if parent is not None else []
                 if not matched_calls:
-                    raise NeedsInput(
-                        f"{parsed.file_path}:{ref_node.lineno} references `{fn_name}` outside a direct call",
-                        NeededInput.PROOF,
-                    )
+                    raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} references `{fn_name}` outside a direct call', NeededInput.PROOF)
                 call_node = matched_calls[0]
                 _ForwarderBodyProbe.require_awaited_call(fn, call_node, parents, parsed.file_path)
                 if not forwarder.returns and forwarder.value_used(call_node, parents):
-                    raise NeedsInput(
-                        f"{parsed.file_path}:{call_node.lineno} uses the value of {fn_name!r}, which returns None",
-                        NeededInput.PROOF,
-                    )
-                replacements.setdefault(parsed.file_path, []).append(
-                    (
-                        call_node,
-                        forwarder.inline_call(
-                            call_node,
-                            parsed.file_path,
-                            pure_local_names=_EnclosingPureLocals.at_call(call_node, parents),
-                        ),
-                    )
-                )
-
+                    raise NeedsInput(f'{parsed.file_path}:{call_node.lineno} uses the value of {fn_name!r}, which returns None', NeededInput.PROOF)
+                replacements.setdefault(parsed.file_path, []).append((call_node, forwarder.inline_call(call_node, parsed.file_path, pure_local_names=_EnclosingPureLocals.at_call(call_node, parents))))
         edits: list[NominalSourceEdit] = []
-        rationale = self.rationale or f"Inline the forwarder {fn_name!r}."
+        rationale = self.rationale or f'Inline the forwarder {fn_name!r}.'
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            edits.append(
-                geometry.nominal_edit(
-                    file_path=file_path,
-                    replacements=tuple(
-                        SourceTextSpanReplacement.from_offsets(
-                            start_offset=start,
-                            end_offset=end,
-                            replacement_source=replacement,
-                        )
-                        for node, replacement in file_replacements
-                        for start, end in (
-                            method_deletion_offsets(geometry, node)
-                            if node is fn
-                            else geometry.required_node_offsets(node),
-                        )
-                    ),
-                    rationale=rationale,
-                )
-            )
-            if any(node is not fn for node, _replacement in file_replacements):
+            edits.append(geometry.nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement) for node, replacement in file_replacements for start, end in (method_deletion_offsets(geometry, node) if node is fn else geometry.required_node_offsets(node),))), rationale=rationale))
+            if any((node is not fn for node, _replacement in file_replacements)):
                 edits.extend(_forwarded_names_imports_into(snapshot, source_path, forwarder, file_path))
         for ext_path in sorted(imported_func_files):
-            edits.append(
-                ModuleImportMutation.remove_names(
-                    file_path=ext_path,
-                    module_name=decl_module.module_name,
-                    names=(fn_name,),
-                    rationale=rationale,
-                )
-            )
-        source_has_inlined_callers = any(
-            node is not fn for node, _replacement in replacements.get(source_path, ())
-        )
-        edits.extend(
-            imports_only_read_by(
-                snapshot.module_nodes_by_file_path[source_path],
-                source_path,
-                fn,
-                keep_names=forwarder.free_names if source_has_inlined_callers else frozenset(),
-            )
-        )
+            edits.append(ModuleImportMutation.remove_names(file_path=ext_path, module_name=decl_module.module_name, names=(fn_name,), rationale=rationale))
+        source_has_inlined_callers = any((node is not fn for node, _replacement in replacements.get(source_path, ())))
+        edits.extend(imports_only_read_by(snapshot.module_nodes_by_file_path[source_path], source_path, fn, keep_names=forwarder.free_names if source_has_inlined_callers else frozenset()))
         return tuple(edits)
 
 
@@ -1580,8 +1422,7 @@ def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
 
 def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody) -> tuple[ModuleSymbolTable, ...]:
     source = snapshot.sources_by_file_path[source_path]
-    module = snapshot.module_nodes_by_file_path[source_path]
-    return (ModuleSymbolTable(file_path=source_path, source=source, module=ast.Module(body=list(forwarder.imports), type_ignores=[])), ModuleSymbolTable(file_path=source_path, source=source, module=module))
+    return (ModuleSymbolTable(file_path=source_path, source=source, module=ast.Module(body=list(forwarder.imports), type_ignores=[])), ModuleSymbolTable(file_path=source_path, source=source, module=snapshot.module_nodes_by_file_path[source_path]))
 
 
 def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody, file_path: str) -> tuple[ModuleImportMutation, ...]:
@@ -1642,27 +1483,10 @@ def method_deletion_offsets(geometry: SourceTextGeometry, method: ast.FunctionDe
     return (start, sum((len(line) for line in lines[:end_line])))
 
 
-def imports_only_read_by(
-    module: ast.Module,
-    source_path: str,
-    node: ast.AST,
-    *,
-    keep_names: frozenset[str] = frozenset(),
-) -> Iterator[ModuleImportMutation]:
+def imports_only_read_by(module: ast.Module, source_path: str, node: ast.AST, *, keep_names: frozenset[str]=frozenset()) -> Iterator[ModuleImportMutation]:
     """Removals of the module's import bindings that only this node reads: they leave with it."""
-
-    used_by_node = {name.id for name in ast.walk(node) if isinstance(name, ast.Name)}
-    used_elsewhere = {
-        name.id
-        for name in ast.walk(module)
-        if isinstance(name, ast.Name) and not _within(name, node)
-    }
-    for scope, names in ModuleImportScope.bound_in(module, used_by_node - used_elsewhere - keep_names):
-        yield ModuleImportMutation.remove_bound_names(
-            file_path=source_path,
-            names=names,
-            scope=scope,
-        )
+    for scope, names in ModuleImportScope.bound_in(module, {name.id for name in ast.walk(node) if isinstance(name, ast.Name)} - {name.id for name in ast.walk(module) if isinstance(name, ast.Name) and (not _within(name, node))} - keep_names):
+        yield ModuleImportMutation.remove_bound_names(file_path=source_path, names=names, scope=scope)
 
 
 def _within(node: ast.AST, container: ast.AST) -> bool:

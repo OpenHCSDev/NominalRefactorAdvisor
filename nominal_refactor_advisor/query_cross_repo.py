@@ -28,8 +28,6 @@ def _call_line_collector(root: ast.AST) -> dict[int, list[ast.Call]]:
     return _result
 
 
-def _collect_calls_by_line(tree: ast.Module) -> dict[int, list[ast.Call]]:
-    return _call_line_collector(tree)
 
 
 @dataclass(frozen=True)
@@ -231,32 +229,23 @@ def _sibling_uses_untyped_receiver_rows(sibling: RepositoryQueryIndex, targets: 
 def _sibling_uses_keyword_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
     """`Declaration(member=...)` constructions: the call index keeps no keywords, so only
         the sibling lines that construct the declaration are parsed to read them."""
-
-    member_targets = tuple(target for target in targets if target.member)
+    member_targets = tuple((target for target in targets if target.member))
     if not member_targets:
         return
     calls_by_file: dict[str, dict[int, list[ast.Call]]] = {}
     for src_path, refs in sibling.references_by_path.items():
         for ref_target, line, scope, role, _expr in refs:
-            if role != "call":
+            if role != 'call':
                 continue
             for target in member_targets:
                 if not target.names_declaration(ref_target):
                     continue
                 if src_path not in calls_by_file:
-                    calls_by_file[src_path] = _collect_calls_by_line(
-                        ast.parse(Path(src_path).read_text(encoding="utf-8"))
-                    )
+                    calls_by_file[src_path] = _call_line_collector(ast.parse(Path(src_path).read_text(encoding='utf-8')))
                 for call_node in calls_by_file[src_path].get(line, ()):
                     for keyword in call_node.keywords:
                         if keyword.arg == target.member:
-                            yield _sibling_uses_row(sibling, 
-                                location=f"{sibling.relpath(src_path)}:{line}",
-                                target=target,
-                                kind="keyword argument",
-                                scope=scope,
-                                expr=f"{ast.unparse(call_node.func)}({keyword.arg}=...)",
-                            )
+                            yield _sibling_uses_row(sibling, location=f'{sibling.relpath(src_path)}:{line}', target=target, kind='keyword argument', scope=scope, expr=f'{ast.unparse(call_node.func)}({keyword.arg}=...)')
 
 
 def with_sibling_uses(

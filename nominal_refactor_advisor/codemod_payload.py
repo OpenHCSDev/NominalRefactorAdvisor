@@ -289,11 +289,7 @@ class DiscriminatedPayloadRecord(CodemodPayloadRecord):
     @classmethod
     def from_json_value(cls, value: JsonValue) -> Self:
         payload = cls.payload_fields(value)
-        discriminator = RequiredStringPayloadValueCodec().read(
-            payload,
-            cls.discriminator_field_name,
-        )
-        record_type = cls.record_type_for_discriminator(discriminator)
+        record_type = cls.record_type_for_discriminator(RequiredStringPayloadValueCodec().read(payload, cls.discriminator_field_name))
         record_type.require_supported_payload_fields(payload)
         return record_type.from_payload_fields(payload)
 
@@ -318,14 +314,7 @@ class DefaultedStringPayloadValueCodec(_MissingDefaultStringPayloadValueCodec[st
     """Use a declared default when a non-empty string field is absent."""
 
 
-@dataclass(frozen=True)
-class _AllowEmptyDefaultStringPayloadValueCodec(
-    _MissingDefaultStringPayloadValueCodec[StringPayloadValueT]
-):
-    """Accept empty strings and supply a declared default when the field is absent."""
-
-    def validate_present_value(self, value: str, field_name: str | None) -> None:
-        pass
+_AllowEmptyDefaultStringPayloadValueCodec = declare_record('_AllowEmptyDefaultStringPayloadValueCodec', _bases=(_MissingDefaultStringPayloadValueCodec[StringPayloadValueT],), namespace={'validate_present_value': lambda self, value, field_name: None})
 
 
 EmptyDefaultStringPayloadValueCodec = declare_record('EmptyDefaultStringPayloadValueCodec', [('missing_value', 'str', '')], _bases=(_AllowEmptyDefaultStringPayloadValueCodec[str],))

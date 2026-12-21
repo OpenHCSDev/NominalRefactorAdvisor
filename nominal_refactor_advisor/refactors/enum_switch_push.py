@@ -209,8 +209,6 @@ _ASSIGN_SWITCH_MODE = _AssignSwitchMode()
 _DICT_TABLE_SWITCH_MODE = _DictTableSwitchMode()
 
 
-def _snake_case(name: str) -> str:
-    return _CAMEL_TO_SNAKE_RE.sub("_", name).lower()
 
 
 def _unparse_trimmed(node: ast.AST) -> str:
@@ -510,12 +508,6 @@ def _arg_names(args: ast.arguments) -> set[str]:
     return names
 
 
-def _arg_annotations(args: ast.arguments) -> dict[str, str]:
-    return {
-        arg.arg: _unparse_trimmed(arg.annotation)
-        for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
-        if arg.annotation is not None
-    }
 
 
 class _EnclosingScopeFinder:
@@ -550,7 +542,6 @@ class _EnclosingScopeFinder:
     def _scan_body(self, body: list[ast.stmt]) -> bool:
         for idx, stmt in enumerate(body):
             s_start = statement_start_line(stmt)
-            s_end = stmt.end_lineno or stmt.lineno
             if stmt.lineno == self._target_line or s_start == self._target_line:
                 self.body_list = body
                 self.stmt_index = idx
@@ -558,14 +549,14 @@ class _EnclosingScopeFinder:
                     fn, is_async = self._fn_stack[-1]
                     self.enclosing_fn = fn
                     self.is_async_fn = is_async
-                    self.fn_param_anns = _arg_annotations(fn.args)
-                    self.fn_local_names = _collect_function_local_names(fn)
+                    self.fn_param_anns = {arg.arg: _unparse_trimmed(arg.annotation) for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs) if arg.annotation is not None}
+                    self.fn_local_names = _arg_names(fn.args) | _collect_bound_names_in_stmts(fn.body)
                     if fn.returns is not None:
                         self.fn_return_ann = _unparse_trimmed(fn.returns)
                 if self._class_stack:
                     self.enclosing_class = self._class_stack[-1]
                 return True
-            if s_start <= self._target_line <= s_end and self._descend(stmt):
+            if s_start <= self._target_line <= (stmt.end_lineno or stmt.lineno) and self._descend(stmt):
                 return True
         return False
 
@@ -621,8 +612,6 @@ def _collect_bound_names_in_stmts(stmts: Iterable[ast.stmt]) -> set[str]:
     return names
 
 
-def _collect_function_local_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    return _arg_names(fn.args) | _collect_bound_names_in_stmts(fn.body)
 
 
 def _collect_enum_members(class_node: ast.ClassDef) -> tuple[str, ...]:
@@ -676,9 +665,7 @@ class _EnumSwitchSpec:
     fn_param_anns: Mapping[str, str] = None  # type: ignore[assignment]
 
     def all_body_nodes(self) -> tuple[ast.AST, ...]:
-        nodes: list[ast.AST] = []
-        for arm in self.arms:
-            nodes.extend(arm.expr_nodes())
+        nodes: list[ast.AST] = [_item for arm in self.arms for _item in arm.expr_nodes()]
         if self.default_expr is not None:
             nodes.append(self.default_expr)
         if self.default_raise is not None:
@@ -785,11 +772,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
                 _visit(_node.args[0])
                 _record_lookup(_node, subj)
             case ast.Name():
-                if _node.id != _table_name:
-                    return
-                if id(_node) in _handled_name_ids:
-                    return
-                if _decl_line <= _node.lineno <= _decl_end_line:
+                if _node.id != _table_name or id(_node) in _handled_name_ids or _decl_line <= _node.lineno <= _decl_end_line:
                     return
                 unrewritten_refs.append(_node.lineno)
             case _:
@@ -937,102 +920,36 @@ def _extract_inline_expr_switch(
     return None
 
 
-def _extract_switch_spec(
-    consumer_parsed: ParsedModule,
-    tree: ast.Module,
-    switch_line: int,
-    enum_local_name: str,
-    valid_members: frozenset[str],
-) -> _EnumSwitchSpec:
+def _extract_switch_spec(consumer_parsed: ParsedModule, tree: ast.Module, switch_line: int, enum_local_name: str, valid_members: frozenset[str]) -> _EnumSwitchSpec:
     """Locate and normalize the switch statement / dict facade at `switch_line`."""
     finder = _EnclosingScopeFinder(switch_line)
     located = finder.locate_body(tree)
     if located is None:
-        raise NeedsInput(
-            f"No statement found at {consumer_parsed.file_path}:{switch_line}.",
-            NeededInput.OWNER_PICK,
-        )
+        raise NeedsInput(f'No statement found at {consumer_parsed.file_path}:{switch_line}.', NeededInput.OWNER_PICK)
     body, idx = located
     stmt = body[idx]
-    src_lines = consumer_parsed.source.splitlines()
-    indent = _line_indent(src_lines, statement_start_line(stmt))
-
+    indent = _line_indent(consumer_parsed.source.splitlines(), statement_start_line(stmt))
     cls = _inspect_stmt(stmt)
-
-    # Case 1: Module-level enum-keyed constant dict declaration.
     dict_node = cls.dict_table_node()
-    if dict_node is not None and not finder.is_in_function():
+    if dict_node is not None and (not finder.is_in_function()):
         arms = _extract_dict_arms(dict_node, enum_local_name, valid_members)
         if arms is None:
-            raise NeedsInput(
-                f"Dict `{cls.dict_assign_name}` at line {switch_line} is not a pure `{enum_local_name}`-keyed literal map.",
-                NeededInput.SOURCE_CHANGE,
-            )
-        return _build_switch_spec(
-            mode=_DICT_TABLE_SWITCH_MODE,
-            subject_expr="",
-            arms=arms,
-            default_expr=None,
-            default_raise=None,
-            start_line=statement_start_line(stmt),
-            end_line=stmt.end_lineno or stmt.lineno,
-            indent=indent,
-            finder=finder,
-            is_whole_fn_body=False,
-            dict_name=cls.dict_assign_name,
-            dict_value_ann=cls.dict_value_ann,
-            return_ann_override=cls.dict_value_ann,
-        )
-
-    # Case 2: Inline `return` or `assign` expression (`IfExp`, inline dict lookup, or bool test).
+            raise NeedsInput(f'Dict `{cls.dict_assign_name}` at line {switch_line} is not a pure `{enum_local_name}`-keyed literal map.', NeededInput.SOURCE_CHANGE)
+        return _build_switch_spec(mode=_DICT_TABLE_SWITCH_MODE, subject_expr='', arms=arms, default_expr=None, default_raise=None, start_line=statement_start_line(stmt), end_line=stmt.end_lineno or stmt.lineno, indent=indent, finder=finder, is_whole_fn_body=False, dict_name=cls.dict_assign_name, dict_value_ann=cls.dict_value_ann, return_ann_override=cls.dict_value_ann)
     val_pair = cls.inline_value_mode()
     if val_pair is not None:
         mode, expr = val_pair
         is_whole = finder.spans_whole_enclosing_fn(body, idx, idx)
-        spec = _extract_inline_expr_switch(
-            stmt=stmt,
-            mode=mode,
-            expr=expr,
-            assign_target=cls.assign_target,
-            enum_local_name=enum_local_name,
-            valid_members=valid_members,
-            indent=indent,
-            finder=finder,
-            is_whole=is_whole,
-        )
+        spec = _extract_inline_expr_switch(stmt=stmt, mode=mode, expr=expr, assign_target=cls.assign_target, enum_local_name=enum_local_name, valid_members=valid_members, indent=indent, finder=finder, is_whole=is_whole)
         if spec is not None:
             return spec
-
-    # Case 3: `match <subj>: case E.M: ...`
     match_node = cls.extract_match()
     if match_node is not None:
-        return _extract_match_switch(
-            match_node=match_node,
-            enum_local_name=enum_local_name,
-            valid_members=valid_members,
-            indent=indent,
-            finder=finder,
-            body=body,
-            idx=idx,
-        )
-
-    # Case 4: `if`/`elif`/`else` chain OR consecutive early-return `if` chain.
+        return _extract_match_switch(match_node=match_node, enum_local_name=enum_local_name, valid_members=valid_members, indent=indent, finder=finder, body=body, idx=idx)
     if_node = cls.extract_if()
     if if_node is not None:
-        return _extract_if_switch(
-            first_if=if_node,
-            body=body,
-            start_idx=idx,
-            enum_local_name=enum_local_name,
-            valid_members=valid_members,
-            indent=indent,
-            finder=finder,
-        )
-
-    raise NeedsInput(
-        f"Statement at {consumer_parsed.file_path}:{switch_line} is not a supported `{enum_local_name}` switch or dict facade.",
-        NeededInput.SOURCE_CHANGE,
-    )
+        return _extract_if_switch(first_if=if_node, body=body, start_idx=idx, enum_local_name=enum_local_name, valid_members=valid_members, indent=indent, finder=finder)
+    raise NeedsInput(f'Statement at {consumer_parsed.file_path}:{switch_line} is not a supported `{enum_local_name}` switch or dict facade.', NeededInput.SOURCE_CHANGE)
 
 
 def _extract_match_switch(*, match_node: ast.Match, enum_local_name: str, valid_members: frozenset[str], indent: str, finder: _EnclosingScopeFinder, body: list[ast.stmt], idx: int) -> _EnumSwitchSpec:
@@ -1168,51 +1085,33 @@ def _extract_if_switch(*, first_if: ast.If, body: list[ast.stmt], start_idx: int
     return _build_switch_spec(mode=mode, subject_expr=subject, arms=tuple(arms), default_expr=default_expr, default_raise=default_raise, start_line=statement_start_line(first_if), end_line=end_stmt.end_lineno or end_stmt.lineno, indent=indent, finder=finder, is_whole_fn_body=finder.spans_whole_enclosing_fn(body, start_idx, end_idx), assign_target=assign_target)
 
 
-def _derive_method_name(
-    spec: _EnumSwitchSpec,
-    enum_cls: OverlapClass,
-    existing_members: frozenset[str],
-    requested_name: str,
-) -> str:
+def _derive_method_name(spec: _EnumSwitchSpec, enum_cls: OverlapClass, existing_members: frozenset[str], requested_name: str) -> str:
     """Validate or deterministically derive a collision-free method/property name on `enum_cls`."""
     if requested_name:
         if not _IDENTIFIER_RE.match(requested_name):
-            raise NeedsInput(
-                f"Invalid method name `{requested_name}`.", NeededInput.OWNER_PICK
-            )
+            raise NeedsInput(f'Invalid method name `{requested_name}`.', NeededInput.OWNER_PICK)
         if requested_name in existing_members:
-            raise NeedsInput(
-                f"`{enum_cls.qualname}` already declares `{requested_name}`.",
-                NeededInput.OWNER_PICK,
-            )
+            raise NeedsInput(f'`{enum_cls.qualname}` already declares `{requested_name}`.', NeededInput.OWNER_PICK)
         return requested_name
-
-    enum_snake = _snake_case(enum_cls.facts.simple_name)
+    enum_snake = _CAMEL_TO_SNAKE_RE.sub('_', enum_cls.facts.simple_name).lower()
     raw = spec.mode.raw_method_stem(spec)
-
-    if raw.startswith(f"{enum_snake}_") and len(raw) > len(enum_snake) + 1:
-        raw = raw[len(enum_snake) + 1 :]
-    elif raw.endswith(f"_{enum_snake}") and len(raw) > len(enum_snake) + 1:
-        raw = raw[: -(len(enum_snake) + 1)]
-
-    if "_for_" in raw:
-        prefix = raw.split("_for_", 1)[0]
+    if raw.startswith(f'{enum_snake}_') and len(raw) > len(enum_snake) + 1:
+        raw = raw[len(enum_snake) + 1:]
+    elif raw.endswith(f'_{enum_snake}') and len(raw) > len(enum_snake) + 1:
+        raw = raw[:-(len(enum_snake) + 1)]
+    if '_for_' in raw:
+        prefix = raw.split('_for_', 1)[0]
         if prefix and _IDENTIFIER_RE.match(prefix):
             raw = prefix
-
     if not raw or not _IDENTIFIER_RE.match(raw):
-        raw = "resolved_value"
-
+        raw = 'resolved_value'
     if raw not in existing_members:
         return raw
     for idx in range(2, 20):
-        cand = f"{raw}_{idx}"
+        cand = f'{raw}_{idx}'
         if cand not in existing_members:
             return cand
-    raise NeedsInput(
-        f"Cannot derive a non-colliding method name on `{enum_cls.qualname}`.",
-        NeededInput.OWNER_PICK,
-    )
+    raise NeedsInput(f'Cannot derive a non-colliding method name on `{enum_cls.qualname}`.', NeededInput.OWNER_PICK)
 
 
 class _ImportOriginProbe(ast.NodeVisitor):
@@ -1244,11 +1143,6 @@ class _ImportOriginProbe(ast.NodeVisitor):
                 return
 
 
-def _imported_module_for_binding(
-    import_nodes: Sequence[ast.Import | ast.ImportFrom],
-    name: str,
-) -> str:
-    return _ImportOriginProbe(name).find(import_nodes)
 
 
 def _imported_module_depends_on(snapshot: CodemodSourceSnapshot, source_mod: str, target_mod: str) -> bool:
@@ -1273,40 +1167,22 @@ def _imported_module_depends_on(snapshot: CodemodSourceSnapshot, source_mod: str
     return False
 
 
-def _resolve_arm_dependencies(
-    *,
-    snapshot: CodemodSourceSnapshot,
-    spec: _EnumSwitchSpec,
-    enum_cls: OverlapClass,
-    enum_bindings: _TopLevelBindingsCollector,
-    consumer_parsed: ParsedModule,
-    consumer_bindings: _TopLevelBindingsCollector,
-    enum_local_name: str,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _resolve_arm_dependencies(*, snapshot: CodemodSourceSnapshot, spec: _EnumSwitchSpec, enum_cls: OverlapClass, enum_bindings: _TopLevelBindingsCollector, consumer_parsed: ParsedModule, consumer_bindings: _TopLevelBindingsCollector, enum_local_name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Classify every free name in arm expressions into `(captured_params, needed_import_lines)`."""
     loaded_names, stored_names, forbidden_reason = _scan_arm_safety_and_deps(spec.all_body_nodes())
-
     if forbidden_reason:
-        raise NeedsInput(
-            f"Cannot push enum switch at line {spec.start_line}: {forbidden_reason}.",
-            NeededInput.PROOF,
-        )
-
+        raise NeedsInput(f'Cannot push enum switch at line {spec.start_line}: {forbidden_reason}.', NeededInput.PROOF)
     captured_params: list[str] = []
     needed_imports: list[str] = []
     needed_import_seen: set[str] = set()
     same_file = consumer_parsed.file_path == enum_cls.file_path
     ignored_names = _BUILTIN_NAMES | {enum_local_name, enum_cls.facts.simple_name}
-
     for name in loaded_names:
         if name in ignored_names:
             continue
         if name in spec.fn_local_names:
             if name in stored_names:
-                raise NeedsInput(
-                    f"Switch arm mutates enclosing local `{name}`; cannot push cleanly.",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'Switch arm mutates enclosing local `{name}`; cannot push cleanly.', NeededInput.PROOF)
             if name not in captured_params:
                 captured_params.append(name)
             continue
@@ -1314,21 +1190,14 @@ def _resolve_arm_dependencies(
             continue
         import_stmt = consumer_bindings.import_stmt_by_name.get(name)
         if import_stmt is not None:
-            orig_mod = _imported_module_for_binding(consumer_bindings.import_nodes, name)
+            orig_mod = _ImportOriginProbe(name).find(consumer_bindings.import_nodes)
             if orig_mod and _imported_module_depends_on(snapshot, orig_mod, enum_cls.facts.module_name):
-                raise NeedsInput(
-                    f"Pushing switch onto `{enum_cls.qualname}` would introduce an import cycle via `{orig_mod}`.",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'Pushing switch onto `{enum_cls.qualname}` would introduce an import cycle via `{orig_mod}`.', NeededInput.PROOF)
             if import_stmt not in needed_import_seen:
                 needed_import_seen.add(import_stmt)
                 needed_imports.append(import_stmt)
             continue
-        raise NeedsInput(
-            f"Switch arm references consumer-module symbol `{name}` not available in `{enum_cls.facts.module_name}`.",
-            NeededInput.PROOF,
-        )
-
+        raise NeedsInput(f'Switch arm references consumer-module symbol `{name}` not available in `{enum_cls.facts.module_name}`.', NeededInput.PROOF)
     return (tuple(captured_params), tuple(needed_imports))
 
 
@@ -1401,77 +1270,50 @@ def _captured_param_rename_map(captured_params: Sequence[str]) -> dict[str, str]
     return rename_map
 
 
-def _render_enum_method_lines(
-    *,
-    enum_cls: OverlapClass,
-    spec: _EnumSwitchSpec,
-    method_name: str,
-    captured_params: Sequence[str],
-    class_indent: str,
-    same_file: bool,
-    enum_bindings: _TopLevelBindingsCollector,
-) -> tuple[str, ...]:
+def _render_enum_method_lines(*, enum_cls: OverlapClass, spec: _EnumSwitchSpec, method_name: str, captured_params: Sequence[str], class_indent: str, same_file: bool, enum_bindings: _TopLevelBindingsCollector) -> tuple[str, ...]:
     """Render the new `@property` or method lines to append to `class E(Enum):`."""
     enum_name = enum_cls.facts.simple_name
-    m_ind = f"{class_indent}{_INDENT}"
-    b_ind = f"{m_ind}{_INDENT}"
-    ret_ann = (
-        spec.return_ann
-        if _annotation_is_bound_in_enum_module(
-            spec.return_ann, same_file=same_file, enum_bindings=enum_bindings
-        )
-        else ""
-    )
-    ret_suffix = f" -> {ret_ann}" if ret_ann else ""
+    m_ind = f'{class_indent}{_INDENT}'
+    b_ind = f'{m_ind}{_INDENT}'
+    ret_ann = spec.return_ann if _annotation_is_bound_in_enum_module(spec.return_ann, same_file=same_file, enum_bindings=enum_bindings) else ''
+    ret_suffix = f' -> {ret_ann}' if ret_ann else ''
     rename_map = _captured_param_rename_map(captured_params)
-
-    lines: list[str] = [""]
+    lines: list[str] = ['']
     if not captured_params:
-        lines.append(f"{m_ind}@property")
-        lines.append(f"{m_ind}def {method_name}(self){ret_suffix}:")
+        lines.append(f'{m_ind}@property')
+        lines.append(f'{m_ind}def {method_name}(self){ret_suffix}:')
     else:
-        param_parts = ["self"]
+        param_parts = ['self']
         for p in captured_params:
             p_name = rename_map.get(p, p)
-            raw_ann = spec.fn_param_anns.get(p, "")
-            ann = (
-                raw_ann
-                if _annotation_is_bound_in_enum_module(
-                    raw_ann, same_file=same_file, enum_bindings=enum_bindings
-                )
-                else ""
-            )
-            param_parts.append(f"{p_name}: {ann}" if ann else p_name)
+            raw_ann = spec.fn_param_anns.get(p, '')
+            ann = raw_ann if _annotation_is_bound_in_enum_module(raw_ann, same_file=same_file, enum_bindings=enum_bindings) else ''
+            param_parts.append(f'{p_name}: {ann}' if ann else p_name)
         lines.append(f"{m_ind}def {method_name}({', '.join(param_parts)}){ret_suffix}:")
-
     bool_cond = spec.single_bool_predicate_condition(enum_name)
     if bool_cond is not None:
-        lines.append(f"{b_ind}return {bool_cond}")
-        return tuple(f"{line}\n" for line in lines)
-
+        lines.append(f'{b_ind}return {bool_cond}')
+        return tuple((f'{line}\n' for line in lines))
     for idx, arm in enumerate(spec.arms):
-        kw = "if" if idx == 0 else "elif"
         cond = _render_enum_condition(enum_name, arm.members, arm.negated)
-        lines.append(f"{b_ind}{kw} {cond}:")
+        lines.append(f"{b_ind}{('if' if idx == 0 else 'elif')} {cond}:")
         arm_raise = arm.raise_node
         arm_val = arm.value_expr
         if arm_raise is not None:
-            lines.append(f"{b_ind}{_INDENT}{_rename_stmt_identifiers(arm_raise, rename_map)}")
+            lines.append(f'{b_ind}{_INDENT}{_rename_stmt_identifiers(arm_raise, rename_map)}')
         elif arm_val is not None:
             v_expr = _rename_expr_identifiers(arm_val, rename_map)
-            lines.append(f"{b_ind}{_INDENT}return {_unparse_trimmed(v_expr)}")
-
+            lines.append(f'{b_ind}{_INDENT}return {_unparse_trimmed(v_expr)}')
     default_raise = spec.default_raise
     default_expr = spec.default_expr
     if default_raise is not None:
-        lines.append(f"{b_ind}{_rename_stmt_identifiers(default_raise, rename_map)}")
+        lines.append(f'{b_ind}{_rename_stmt_identifiers(default_raise, rename_map)}')
     elif default_expr is not None:
         d_expr = _rename_expr_identifiers(default_expr, rename_map)
-        lines.append(f"{b_ind}return {_unparse_trimmed(d_expr)}")
+        lines.append(f'{b_ind}return {_unparse_trimmed(d_expr)}')
     else:
-        lines.append(f"{b_ind}raise KeyError(self)")
-
-    return tuple(f"{line}\n" for line in lines)
+        lines.append(f'{b_ind}raise KeyError(self)')
+    return tuple((f'{line}\n' for line in lines))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1482,159 +1324,50 @@ class PushEnumSwitchToOwnerOperation(RepositorySourceReprovedOperation):
     switch_line: int
     method_name: str = ""
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         enum_cls = OverlapClass.require(snapshot, self.target)
         if not _is_enum_class(snapshot, enum_cls):
-            raise NeedsInput(
-                f"`{enum_cls.qualname}` is not an `Enum` class.",
-                NeededInput.OWNER_PICK,
-            )
-
+            raise NeedsInput(f'`{enum_cls.qualname}` is not an `Enum` class.', NeededInput.OWNER_PICK)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         enum_parsed = parsed_by_path[enum_cls.file_path]
         consumer_parsed = parsed_by_path.get(self.consumer_file_path)
         if consumer_parsed is None:
-            raise NeedsInput(
-                f"Consumer file `{self.consumer_file_path}` is not in the active snapshot.",
-                NeededInput.OWNER_PICK,
-            )
-
+            raise NeedsInput(f'Consumer file `{self.consumer_file_path}` is not in the active snapshot.', NeededInput.OWNER_PICK)
         enum_tree = _CollapseAstProbe().as_module(enum_parsed.module)
         consumer_tree = _CollapseAstProbe().as_module(consumer_parsed.module)
         if enum_tree is None or consumer_tree is None:
-            raise NeedsInput("Could not parse module AST.", NeededInput.PROOF)
-
-        enum_bindings = _bindings_for_parsed_module(
-            enum_parsed, enum_parsed.module_name, enum_cls.file_path
-        )
+            raise NeedsInput('Could not parse module AST.', NeededInput.PROOF)
+        enum_bindings = _bindings_for_parsed_module(enum_parsed, enum_parsed.module_name, enum_cls.file_path)
         enum_bindings.collect_module(enum_tree)
-        consumer_bindings = _bindings_for_parsed_module(
-            consumer_parsed, consumer_parsed.module_name, consumer_parsed.file_path
-        )
+        consumer_bindings = _bindings_for_parsed_module(consumer_parsed, consumer_parsed.module_name, consumer_parsed.file_path)
         consumer_bindings.collect_module(consumer_tree)
-
         enum_local_name = _enum_local_name_in_module(enum_cls, consumer_parsed, consumer_bindings)
         if enum_local_name is None:
-            raise NeedsInput(
-                f"`{enum_cls.qualname}` is not directly bound in `{consumer_parsed.file_path}`.",
-                NeededInput.PROOF,
-            )
-
+            raise NeedsInput(f'`{enum_cls.qualname}` is not directly bound in `{consumer_parsed.file_path}`.', NeededInput.PROOF)
         valid_members = frozenset(_collect_enum_members(enum_cls.node))
         if len(valid_members) < 2:
-            raise NeedsInput(
-                f"`{enum_cls.qualname}` declares fewer than 2 enum members.",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-        spec = _extract_switch_spec(
-            consumer_parsed=consumer_parsed,
-            tree=consumer_tree,
-            switch_line=self.switch_line,
-            enum_local_name=enum_local_name,
-            valid_members=valid_members,
-        )
-
+            raise NeedsInput(f'`{enum_cls.qualname}` declares fewer than 2 enum members.', NeededInput.SOURCE_CHANGE)
+        spec = _extract_switch_spec(consumer_parsed=consumer_parsed, tree=consumer_tree, switch_line=self.switch_line, enum_local_name=enum_local_name, valid_members=valid_members)
         enum_end = enum_cls.node.end_lineno or enum_cls.node.lineno
-        if (
-            consumer_parsed.file_path == enum_cls.file_path
-            and enum_cls.node.lineno <= spec.start_line <= enum_end
-        ):
-            raise NeedsInput(
-                f"Switch at line {spec.start_line} is already inside `{enum_cls.qualname}`.",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-        existing_members = frozenset(_declared_member_names(enum_cls.node)) | valid_members
-        method_name = _derive_method_name(spec, enum_cls, existing_members, self.method_name)
-
-        captured_params, needed_imports = _resolve_arm_dependencies(
-            snapshot=snapshot,
-            spec=spec,
-            enum_cls=enum_cls,
-            enum_bindings=enum_bindings,
-            consumer_parsed=consumer_parsed,
-            consumer_bindings=consumer_bindings,
-            enum_local_name=enum_local_name,
-        )
-
-        rationale = self.rationale_text(
-            f"Pushes external `{enum_cls.facts.simple_name}` switch at "
-            f"{consumer_parsed.file_path}:{spec.start_line} onto "
-            f"`{enum_cls.qualname}.{method_name}` (IMPL-2)."
-        )
-
+        if consumer_parsed.file_path == enum_cls.file_path and enum_cls.node.lineno <= spec.start_line <= enum_end:
+            raise NeedsInput(f'Switch at line {spec.start_line} is already inside `{enum_cls.qualname}`.', NeededInput.SOURCE_CHANGE)
+        method_name = _derive_method_name(spec, enum_cls, frozenset(_declared_member_names(enum_cls.node)) | valid_members, self.method_name)
+        captured_params, needed_imports = _resolve_arm_dependencies(snapshot=snapshot, spec=spec, enum_cls=enum_cls, enum_bindings=enum_bindings, consumer_parsed=consumer_parsed, consumer_bindings=consumer_bindings, enum_local_name=enum_local_name)
+        rationale = self.rationale_text(f'Pushes external `{enum_cls.facts.simple_name}` switch at {consumer_parsed.file_path}:{spec.start_line} onto `{enum_cls.qualname}.{method_name}` (IMPL-2).')
         edits: list[NominalSourceEdit] = []
-
-        # 1. Insert the new `@property` / method at the end of `class E(Enum):`.
         enum_src_lines = enum_parsed.source.splitlines()
         _e_start, e_end = _class_line_bounds(enum_cls.node)
-        class_indent = _line_indent(enum_src_lines, enum_cls.node.lineno)
-        method_lines = _render_enum_method_lines(
-            enum_cls=enum_cls,
-            spec=spec,
-            method_name=method_name,
-            captured_params=captured_params,
-            class_indent=class_indent,
-            same_file=(consumer_parsed.file_path == enum_cls.file_path),
-            enum_bindings=enum_bindings,
-        )
-        edits.append(
-            SourceInsertion(
-                file_path=enum_cls.file_path,
-                insertion_line=e_end + 1,
-                inserted_lines=method_lines,
-                layer=SourceInsertionLayer.CLASS_MEMBER,
-                declared_member_names=(method_name,),
-                rationale=rationale,
-            )
-        )
-
-        # 2. Add any safe cross-module imports needed by the pushed method into `enum_cls.file_path`.
+        method_lines = _render_enum_method_lines(enum_cls=enum_cls, spec=spec, method_name=method_name, captured_params=captured_params, class_indent=_line_indent(enum_src_lines, enum_cls.node.lineno), same_file=consumer_parsed.file_path == enum_cls.file_path, enum_bindings=enum_bindings)
+        edits.append(SourceInsertion(file_path=enum_cls.file_path, insertion_line=e_end + 1, inserted_lines=method_lines, layer=SourceInsertionLayer.CLASS_MEMBER, declared_member_names=(method_name,), rationale=rationale))
         if needed_imports:
-            edits.append(
-                _append_import_lines_edit(
-                    enum_cls.file_path,
-                    enum_parsed.source,
-                    enum_tree,
-                    enum_bindings.import_nodes,
-                    needed_imports,
-                    frozenset(),
-                    rationale,
-                )
-            )
-
-        # 3. Rewrite the consumer site (statement switch OR module-level dict lookup facade).
-        edits.extend(
-            spec.mode.build_consumer_edits(
-                snapshot=snapshot,
-                consumer_parsed=consumer_parsed,
-                consumer_tree=consumer_tree,
-                spec=spec,
-                valid_members=valid_members,
-                method_name=method_name,
-                captured_params=captured_params,
-                rationale=rationale,
-            )
-        )
+            edits.append(_append_import_lines_edit(enum_cls.file_path, enum_parsed.source, enum_tree, enum_bindings.import_nodes, needed_imports, frozenset(), rationale))
+        edits.extend(spec.mode.build_consumer_edits(snapshot=snapshot, consumer_parsed=consumer_parsed, consumer_tree=consumer_tree, spec=spec, valid_members=valid_members, method_name=method_name, captured_params=captured_params, rationale=rationale))
         return tuple(edits)
 
 
-def _build_dict_table_consumer_edits(
-    *,
-    snapshot: CodemodSourceSnapshot,
-    consumer_parsed: ParsedModule,
-    consumer_tree: ast.Module,
-    spec: _EnumSwitchSpec,
-    valid_members: frozenset[str],
-    method_name: str,
-    rationale: str,
-) -> list[NominalSourceEdit]:
+def _build_dict_table_consumer_edits(*, snapshot: CodemodSourceSnapshot, consumer_parsed: ParsedModule, consumer_tree: ast.Module, spec: _EnumSwitchSpec, valid_members: frozenset[str], method_name: str, rationale: str) -> list[NominalSourceEdit]:
     edits: list[NominalSourceEdit] = []
-    covered = frozenset(m for arm in spec.arms for m in arm.members)
-    exhaustive = valid_members.issubset(covered)
+    exhaustive = valid_members.issubset(frozenset((m for arm in spec.arms for m in arm.members)))
     total_rewrites = 0
     any_unrewritten = False
     for parsed in snapshot.parsed_modules:
@@ -1647,14 +1380,7 @@ def _build_dict_table_consumer_edits(
         if not is_owner_mod:
             b = _bindings_for_parsed_module(parsed, parsed.module_name, parsed.file_path)
             b.collect_module(mod_tree)
-            active_tbl = _active_targets_in_module(
-                parsed=parsed,
-                bindings=b,
-                specs_by_name={spec.dict_name: spec.dict_name},
-                dropped_by_module={
-                    consumer_parsed.module_name: frozenset({spec.dict_name})
-                },
-            )
+            active_tbl = _active_targets_in_module(parsed=parsed, bindings=b, specs_by_name={spec.dict_name: spec.dict_name}, dropped_by_module={consumer_parsed.module_name: frozenset({spec.dict_name})})
             if not active_tbl:
                 continue
             local_table_name = next(iter(active_tbl))
@@ -1665,43 +1391,20 @@ def _build_dict_table_consumer_edits(
             any_unrewritten = True
         if _rewriter_replacements:
             total_rewrites += len(_rewriter_replacements)
-            edits.extend(
-                _coalesce_line_span_edits(
-                    parsed.file_path,
-                    parsed.source,
-                    _rewriter_replacements,
-                    frozenset(),
-                    rationale,
-                )
-            )
+            edits.extend(_coalesce_line_span_edits(parsed.file_path, parsed.source, _rewriter_replacements, frozenset(), rationale))
     if total_rewrites == 0:
-        raise NeedsInput(
-            f"No direct `{spec.dict_name}[x]` lookup callers found to rewrite.",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'No direct `{spec.dict_name}[x]` lookup callers found to rewrite.', NeededInput.PROOF)
     exported_names = _AllExportFinder.in_module(consumer_tree).all_names
     if not any_unrewritten and spec.dict_name not in exported_names:
-        edits.append(
-            SourceSpanEdit.from_replacement_lines(
-                file_path=consumer_parsed.file_path,
-                start_line=spec.start_line,
-                end_line=spec.end_line,
-                replacement_lines=(),
-                rationale=rationale,
-            )
-        )
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=consumer_parsed.file_path, start_line=spec.start_line, end_line=spec.end_line, replacement_lines=(), rationale=rationale))
     return edits
 
 
-def _find_enum_target_for_finding(
-    snapshot: CodemodSourceSnapshot,
-    finding: RefactorFinding,
-) -> OverlapClass | None:
+def _find_enum_target_for_finding(snapshot: CodemodSourceSnapshot, finding: RefactorFinding) -> OverlapClass | None:
     """Resolve the `Enum` owner class referenced by `finding.evidence` / `authority_evidence`."""
     index = snapshot.overlap_class_index
     auth = finding.authority_evidence
-    locs = (*((auth,) if auth is not None else ()), *finding.evidence)
-    for loc in locs:
+    for loc in (*((auth,) if auth is not None else ()), *finding.evidence):
         for sym, facts in index.classes_by_symbol.items():
             if facts.file_path == loc.file_path and facts.line == loc.line:
                 cls_obj = OverlapClass.for_symbol(snapshot, sym)
@@ -1756,11 +1459,7 @@ class _FunctionSwitchLineCollector(ast.NodeVisitor):
             self._add(node.lineno)
 
 
-def evaluate_enum_switch_finding(
-    synthesizer: FindingRecipeSynthesizer,
-    finding: RefactorFinding,
-    context: CodemodSelectorContext,
-) -> FindingRecipeEvaluation | None:
+def evaluate_enum_switch_finding(synthesizer: FindingRecipeSynthesizer, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation | None:
     """Try synthesizing `PushEnumSwitchToOwnerOperation` recipe(s) for an IMPL-2 enum finding."""
     snapshot = context.execution_snapshot()
     enum_cls = _find_enum_target_for_finding(snapshot, finding)
@@ -1769,15 +1468,12 @@ def evaluate_enum_switch_finding(
     valid_members = frozenset(_collect_enum_members(enum_cls.node))
     if len(valid_members) < 2:
         return None
-
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     enum_target = SourceRewriteTarget.for_symbol(enum_cls.file_path, enum_cls.qualname)
-
     candidate_sites: list[tuple[str, int]] = []
     seen_sites: set[tuple[str, int]] = set()
     proj_ev = finding.projection_evidence
-    evidence_locs = (*((proj_ev,) if proj_ev is not None else ()), *finding.evidence)
-    for loc in evidence_locs:
+    for loc in (*((proj_ev,) if proj_ev is not None else ()), *finding.evidence):
         if loc.file_path == enum_cls.file_path and loc.line == enum_cls.node.lineno:
             continue
         parsed = parsed_by_path.get(loc.file_path)
@@ -1791,35 +1487,26 @@ def evaluate_enum_switch_finding(
         enum_local = _enum_local_name_in_module(enum_cls, parsed, bindings)
         if enum_local is None:
             continue
-
         key = (loc.file_path, loc.line)
         if key not in seen_sites:
             seen_sites.add(key)
             candidate_sites.append(key)
-
-        finder = _EnclosingScopeFinder(loc.line)
-        located = finder.locate_body(mod_tree)
+        located = _EnclosingScopeFinder(loc.line).locate_body(mod_tree)
         if located is not None:
             body_list, stmt_idx = located
-            target_node: ast.AST = body_list[stmt_idx]
-            for sline in _candidate_switch_lines_in_function(target_node, enum_local, valid_members):
+            for sline in _candidate_switch_lines_in_function(body_list[stmt_idx], enum_local, valid_members):
                 skey = (loc.file_path, sline)
                 if skey not in seen_sites:
                     seen_sites.add(skey)
                     candidate_sites.append(skey)
-
     proved_ops: list[PushEnumSwitchToOwnerOperation] = []
     used_method_names: set[str] = set()
     covered_ranges_by_file: dict[str, list[tuple[int, int]]] = {}
     for c_file, s_line in sorted(candidate_sites):
         existing_ranges = covered_ranges_by_file.get(c_file, ())
-        if any(lo <= s_line <= hi for lo, hi in existing_ranges):
+        if any((lo <= s_line <= hi for lo, hi in existing_ranges)):
             continue
-        op = PushEnumSwitchToOwnerOperation(
-            target=enum_target,
-            consumer_file_path=c_file,
-            switch_line=s_line,
-        )
+        op = PushEnumSwitchToOwnerOperation(target=enum_target, consumer_file_path=c_file, switch_line=s_line)
         try:
             op.source_edits_from_snapshot(snapshot)
         except NeedsInput:
@@ -1834,34 +1521,15 @@ def evaluate_enum_switch_finding(
         if enum_local is None:
             continue
         spec = _extract_switch_spec(parsed, mod_tree, s_line, enum_local, valid_members)
-        if any(
-            not (spec.end_line < lo or spec.start_line > hi)
-            for lo, hi in covered_ranges_by_file.get(c_file, ())
-        ):
+        if any((not (spec.end_line < lo or spec.start_line > hi) for lo, hi in covered_ranges_by_file.get(c_file, ()))):
             continue
         covered_ranges_by_file.setdefault(c_file, []).append((spec.start_line, spec.end_line))
-        existing = frozenset(_declared_member_names(enum_cls.node)) | valid_members | used_method_names
-        mname = _derive_method_name(spec, enum_cls, existing, "")
+        mname = _derive_method_name(spec, enum_cls, frozenset(_declared_member_names(enum_cls.node)) | valid_members | used_method_names, '')
         used_method_names.add(mname)
-        proved_ops.append(
-            PushEnumSwitchToOwnerOperation(
-                target=enum_target,
-                consumer_file_path=c_file,
-                switch_line=s_line,
-                method_name=mname,
-            )
-        )
-
+        proved_ops.append(PushEnumSwitchToOwnerOperation(target=enum_target, consumer_file_path=c_file, switch_line=s_line, method_name=mname))
     if not proved_ops:
         return None
-
-    recipe = RefactorRecipe(
-        recipe_id=f"{finding.stable_id}-{proved_ops[0].operation_key()}",
-        reason=(
-            f"Pushes {len(proved_ops)} external `{enum_cls.facts.simple_name}` switch(es) directly "
-            f"onto `{enum_cls.qualname}` as polymorphic property/method owner(s) (IMPL-2)."
-        ),
-    )
+    recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{proved_ops[0].operation_key()}', reason=f'Pushes {len(proved_ops)} external `{enum_cls.facts.simple_name}` switch(es) directly onto `{enum_cls.qualname}` as polymorphic property/method owner(s) (IMPL-2).')
     try:
         for proved_op in proved_ops:
             recipe = recipe.with_proved_operation(proved_op, context)
@@ -1928,42 +1596,23 @@ class _ModuleEnumSwitchLeadCollector(ast.NodeVisitor):
 
     def scan(self) -> None:
         for stmt in self._tree.body:
-            cls = _inspect_stmt(stmt)
-            dict_node = cls.dict_table_node()
-            if dict_node is not None:
-                if _extract_dict_arms(dict_node, self._enum_name, self._valid_members) is not None:
-                    self._add_candidate(statement_start_line(stmt))
+            dict_node = _inspect_stmt(stmt).dict_table_node()
+            if dict_node is not None and _extract_dict_arms(dict_node, self._enum_name, self._valid_members) is not None:
+                self._add_candidate(statement_start_line(stmt))
         self.visit(self._tree)
-        fake_parsed = ParsedModule(
-            path=Path(self._file_path),
-            module_name="",
-            source=self._source,
-            module=self._tree,
-        )
+        fake_parsed = ParsedModule(path=Path(self._file_path), module_name='', source=self._source, module=self._tree)
         covered_ranges: list[tuple[int, int]] = []
         for line in sorted(self._candidate_lines):
-            if any(lo <= line <= hi for lo, hi in covered_ranges):
+            if any((lo <= line <= hi for lo, hi in covered_ranges)):
                 continue
             try:
-                spec = _extract_switch_spec(
-                    consumer_parsed=fake_parsed,
-                    tree=self._tree,
-                    switch_line=line,
-                    enum_local_name=self._enum_name,
-                    valid_members=self._valid_members,
-                )
+                spec = _extract_switch_spec(consumer_parsed=fake_parsed, tree=self._tree, switch_line=line, enum_local_name=self._enum_name, valid_members=self._valid_members)
             except NeedsInput:
                 continue
             if not spec.mode.accepts_lead(spec, self._tree, self._valid_members):
                 continue
             covered_ranges.append((spec.start_line, spec.end_line))
-            self.leads.append(
-                PushableEnumSwitchLead(
-                    start_line=spec.start_line,
-                    end_line=spec.end_line,
-                    switch_mode=spec.mode,
-                )
-            )
+            self.leads.append(PushableEnumSwitchLead(start_line=spec.start_line, end_line=spec.end_line, switch_mode=spec.mode))
 
     def visit_If(self, node: ast.If) -> None:
         if _parse_enum_test_clause(node.test, self._enum_name, self._valid_members) is not None:

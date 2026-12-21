@@ -185,28 +185,7 @@ class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
         return self._predicate(proof)
 
 
-@dataclass(frozen=True)
-class DeclaredCarrierExpansionAuthorityProof(CarrierCollapseAuthorityProof):
-    """Fail-closed authority proof for one maximal carrier expansion graph."""
-
-    carrier_authority: CompactProductAuthority | None
-    ambiguous_root_call_identities: tuple[CompactFunctionCallIdentity, ...]
-    competing_carrier_participant_symbols: tuple[str, ...]
-    mutated_parameter_symbols: tuple[str, ...]
-
-    @cached_property
-    def violations(self) -> tuple[DeclaredCarrierExpansionAuthorityViolation, ...]:
-        return tuple(
-            violation
-            for violation in DeclaredCarrierExpansionAuthorityViolation
-            if violation.is_violated_by(self)
-        )
-
-    @property
-    def is_proven(self) -> bool:
-        return not any(
-            violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation
-        )
+DeclaredCarrierExpansionAuthorityProof = declare_record('DeclaredCarrierExpansionAuthorityProof', [('carrier_authority', 'CompactProductAuthority | None'), ('ambiguous_root_call_identities', 'tuple[CompactFunctionCallIdentity, ...]'), ('competing_carrier_participant_symbols', 'tuple[str, ...]'), ('mutated_parameter_symbols', 'tuple[str, ...]')], _bases=(CarrierCollapseAuthorityProof,), namespace={'violations': cached_property(lambda self: tuple((violation for violation in DeclaredCarrierExpansionAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not any((violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation)))})
 
 
 @dataclass(frozen=True)

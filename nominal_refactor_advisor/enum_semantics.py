@@ -146,22 +146,12 @@ class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
         values_by_name: dict[str, object] = {}
         previous_values: list[object] = []
         for count, member in enumerate(self.members):
-            value = member.value.native_value(
-                self.base,
-                member.name,
-                count,
-                tuple(previous_values),
-                values_by_name,
-            )
+            value = member.value.native_value(self.base, member.name, count, tuple(previous_values), values_by_name)
             values_by_name[member.name] = value
             previous_values.append(value)
-        enum_type = self.base.native_type(
-            f"_NRA_{self.identity.replace('.', '_')}",
-            values_by_name,
-        )
-        members = enum_type.__members__
-        if tuple(members) != tuple(member.name for member in self.members):
-            raise ValueError("Enum construction did not preserve declared member names")
+        members = self.base.native_type(f"_NRA_{self.identity.replace('.', '_')}", values_by_name).__members__
+        if tuple(members) != tuple((member.name for member in self.members)):
+            raise ValueError('Enum construction did not preserve declared member names')
         for member in members.values():
             hash(member)
         return members

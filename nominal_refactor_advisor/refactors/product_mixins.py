@@ -122,11 +122,9 @@ class ProductMixinAxisSpec(ProductAxisGeometry):
 def _apply_product_axis_step(snapshot: CodemodSourceSnapshot, axis: ProductMixinAxisSpec, composer_symbols: tuple[str, ...], recipe_id: str) -> CodemodSourceSnapshot:
     """Declare one orthogonal mixin, optionally relocate it to `home_module`, and compose it."""
     creation = MixinCreation.require_for_composers(snapshot, axis.anchor, axis.member_names, axis.mixin_name, axis.docstring, composer_symbols)
-    rationale = creation.documentation.rationale(f"Declare {', '.join(axis.member_names)} once on `{axis.mixin_name}`.")
-    after_create = _apply_edits_to_snapshot(snapshot, creation.source_edits(rationale))
+    after_create = _apply_edits_to_snapshot(snapshot, creation.source_edits(creation.documentation.rationale(f"Declare {', '.join(axis.member_names)} once on `{axis.mixin_name}`.")))
     qualname = '.'.join((*creation.anchor.qualname.split('.')[:-1], axis.mixin_name))
-    initial_target = SourceRewriteTarget(file_path=axis.anchor.file_path, qualname=qualname)
-    move_steps, mixin_target = axis.relocation_steps(snapshot, after_create, initial_target)
+    move_steps, mixin_target = axis.relocation_steps(snapshot, after_create, SourceRewriteTarget(file_path=axis.anchor.file_path, qualname=qualname))
     return in_order_states(after_create, (*move_steps, *tuple((ComposeExistingClassOperation(target=composer, owner=mixin_target) for composer in axis.composers))), f'{recipe_id}-{axis.mixin_name}')[-1]
 
 
@@ -168,19 +166,16 @@ class ProductMixinFactorizationProof:
             seen_mixin_names.add(axis.mixin_name)
             overlap = seen_members & frozenset(axis.member_names)
             if overlap:
-                names = ', '.join((f'`{name}`' for name in sorted(overlap)))
-                raise NeedsInput(f'orthogonal axes share member(s) {names}; disjoint axis member sets are required for conflict-free MI composition (Paper 1 Theorem 4.17)', NeededInput.PROOF)
+                raise NeedsInput(f"orthogonal axes share member(s) {', '.join((f'`{name}`' for name in sorted(overlap)))}; disjoint axis member sets are required for conflict-free MI composition (Paper 1 Theorem 4.17)", NeededInput.PROOF)
             seen_members.update(axis.member_names)
-            anchor_resolved = ResolvedClassTarget.from_rewrite_target(snapshot, axis.anchor)
-            anchor_symbol = anchor_resolved.required_symbol(snapshot)
+            anchor_symbol = ResolvedClassTarget.from_rewrite_target(snapshot, axis.anchor).required_symbol(snapshot)
             anchor_indexed = index.classes_by_symbol.get(anchor_symbol)
             if anchor_indexed is None:
                 raise NeedsInput(f'anchor `{anchor_symbol}` is not in the scanned class index', NeededInput.PROOF)
             composer_symbols: list[str] = []
             composer_modules: list[str] = []
             for composer in axis.composers:
-                resolved = ResolvedClassTarget.from_rewrite_target(snapshot, composer)
-                symbol = resolved.required_symbol(snapshot)
+                symbol = ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot)
                 indexed = index.classes_by_symbol.get(symbol)
                 if indexed is None:
                     raise NeedsInput(f'composer `{symbol}` is not in the scanned class index', NeededInput.PROOF)
@@ -237,21 +232,7 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
         return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, composer_symbols).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 
-@dataclass(frozen=True, kw_only=True)
-class DiscoveredProductAxis(ProductAxisGeometry):
-    """One crossing capability bundle ready for domain naming and product factorization."""
-
-    composer_symbols: tuple[str, ...]
-    has_method: bool
-    recommended_home_module: str | None = None
-
-    def hint_description(self) -> str:
-        home_note = (
-            f", home_module={self.recommended_home_module!r}"
-            if self.recommended_home_module is not None
-            else ""
-        )
-        return f"members={list(self.member_names)} ({len(self.composers)} classes{home_note})"
+DiscoveredProductAxis = declare_record('DiscoveredProductAxis', [('composer_symbols', 'tuple[str, ...]'), ('has_method', 'bool'), ('recommended_home_module', 'str | None', None)], _bases=(ProductAxisGeometry,), kw_only=True, namespace={'hint_description': lambda self: f"members={list(self.member_names)} ({len(self.composers)} classes{(f', home_module={self.recommended_home_module!r}' if self.recommended_home_module is not None else '')})"})
 
 
 @dataclass(frozen=True)
@@ -264,32 +245,14 @@ class ProductFactorizationPlan:
     crossing_class_count: int
     restated_declarations_deleted: int
 
-    def with_picks(
-        self,
-        target: SourceRewriteTarget,
-        picks: Mapping[tuple[str, ...], ProductAxisPick],
-    ) -> FactorProductMixinsOperation:
+    def with_picks(self, target: SourceRewriteTarget, picks: Mapping[tuple[str, ...], ProductAxisPick]) -> FactorProductMixinsOperation:
         """Bind explicit `ProductAxisPick` choices keyed by each axis's sorted `member_names`."""
-
         specs: list[ProductMixinAxisSpec] = []
         for axis in self.axes:
             picked = picks.get(axis.member_names)
             if picked is None:
-                members = ", ".join(axis.member_names)
-                raise NeedsInput(
-                    f"missing explicit `ProductAxisPick` for orthogonal axis ({members})",
-                    NeededInput.OWNER_PICK,
-                )
-            specs.append(
-                ProductMixinAxisSpec(
-                    anchor=axis.anchor,
-                    member_names=axis.member_names,
-                    mixin_name=picked.name,
-                    docstring=picked.judgement,
-                    composers=axis.composers,
-                    home_module=picked.home_module or axis.recommended_home_module,
-                )
-            )
+                raise NeedsInput(f"missing explicit `ProductAxisPick` for orthogonal axis ({', '.join(axis.member_names)})", NeededInput.OWNER_PICK)
+            specs.append(ProductMixinAxisSpec(anchor=axis.anchor, member_names=axis.member_names, mixin_name=picked.name, docstring=picked.judgement, composers=axis.composers, home_module=picked.home_module or axis.recommended_home_module))
         return FactorProductMixinsOperation(target=target, axes=tuple(specs))
 
     def owner_pick_hint(self, owner_name: str | None) -> str:

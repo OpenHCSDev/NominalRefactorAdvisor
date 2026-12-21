@@ -112,9 +112,7 @@ class SymbolDependencyGraph:
                     attached[sym.registered_owner].append(sym.free_names)
             seen: set[str] = set()
             for sym in mod.symbols:
-                if sym.registered_owner or '.' in sym.local_qualname:
-                    continue
-                if sym.local_qualname in seen:
+                if sym.registered_owner or '.' in sym.local_qualname or sym.local_qualname in seen:
                     continue
                 seen.add(sym.local_qualname)
                 free = set(sym.free_names)
@@ -134,8 +132,7 @@ class SymbolDependencyGraph:
             top_syms: list[tuple[str, int, str, tuple[str, ...]]] = []
             seen: set[str] = set()
             for stmt in parsed.module.body:
-                names_and_kind = _top_level_stmt_symbols(stmt)
-                for sym_name, line, decl_kind in names_and_kind:
+                for sym_name, line, decl_kind in _top_level_stmt_symbols(stmt):
                     if sym_name in seen:
                         continue
                     seen.add(sym_name)
@@ -144,11 +141,7 @@ class SymbolDependencyGraph:
         return cls._build_from_inputs(inputs, frozenset((m.import_name.split('.', 1)[0] for m in inputs if m.import_name)))
 
     @classmethod
-    def _build_from_inputs(
-        cls,
-        inputs: Sequence[_ModuleGraphInput],
-        repo_roots: frozenset[str],
-    ) -> SymbolDependencyGraph:
+    def _build_from_inputs(cls, inputs: Sequence[_ModuleGraphInput], repo_roots: frozenset[str]) -> SymbolDependencyGraph:
         nodes: dict[str, SymbolNode] = {}
         symbols_by_module_mut: dict[str, list[str]] = defaultdict(list)
         module_paths: dict[str, str] = {}
@@ -156,25 +149,16 @@ class SymbolDependencyGraph:
         tc_by_module: dict[str, frozenset[str]] = {}
         import_edges_by_module: dict[str, tuple[ImportEdgeTuple, ...]] = {}
         local_symbols_by_module: dict[str, set[str]] = defaultdict(set)
-
         for mod in inputs:
             module_paths[mod.import_name] = mod.file_path
             bindings_by_module[mod.import_name] = dict(mod.top_import_bindings)
             tc_by_module[mod.import_name] = frozenset(mod.type_checking_imports)
             import_edges_by_module[mod.import_name] = mod.import_edges
             for local_name, line, decl_kind, _free in mod.symbols:
-                fqn = f"{mod.import_name}.{local_name}"
-                nodes[fqn] = SymbolNode(
-                    fqn=fqn,
-                    module_name=mod.import_name,
-                    symbol_name=local_name,
-                    file_path=mod.file_path,
-                    line=line,
-                    decl_kind=decl_kind,
-                )
+                fqn = f'{mod.import_name}.{local_name}'
+                nodes[fqn] = SymbolNode(fqn=fqn, module_name=mod.import_name, symbol_name=local_name, file_path=mod.file_path, line=line, decl_kind=decl_kind)
                 symbols_by_module_mut[mod.import_name].append(fqn)
                 local_symbols_by_module[mod.import_name].add(local_name)
-
         known_modules = frozenset(module_paths)
 
         def _resolve_reexport(target: str) -> str:
@@ -182,9 +166,9 @@ class SymbolDependencyGraph:
             current = target
             while current not in nodes and current not in seen:
                 seen.add(current)
-                if "." not in current:
+                if '.' not in current:
                     break
-                mod_part, attr_part = current.rsplit(".", 1)
+                mod_part, attr_part = current.rsplit('.', 1)
                 mod_bindings = bindings_by_module.get(mod_part)
                 if not mod_bindings:
                     break
@@ -193,17 +177,12 @@ class SymbolDependencyGraph:
                     break
                 current = next_target
             return current
-
         outgoing_mut: dict[str, dict[str, SymbolEdge]] = defaultdict(dict)
         incoming_mut: dict[str, dict[str, SymbolEdge]] = defaultdict(dict)
         module_deps_mut: dict[str, dict[str, str]] = defaultdict(dict)
         direct_ext_mut: dict[str, set[str]] = defaultdict(set)
 
-        def _record_target(
-            source_fqn: str,
-            raw_target: str,
-            edge_kind: str,
-        ) -> None:
+        def _record_target(source_fqn: str, raw_target: str, edge_kind: str) -> None:
             resolved = _resolve_reexport(raw_target)
             if resolved == source_fqn:
                 return
@@ -219,18 +198,16 @@ class SymbolDependencyGraph:
                 if prev is None or _edge_priority(edge_kind) < _edge_priority(prev):
                     module_deps_mut[source_fqn][resolved] = edge_kind
                 return
-            # Check parent module for `from pkg.mod import attr` where attr isn't a top-level symbol
-            if "." in resolved:
-                parent_mod = resolved.rsplit(".", 1)[0]
+            if '.' in resolved:
+                parent_mod = resolved.rsplit('.', 1)[0]
                 if parent_mod in known_modules:
                     prev = module_deps_mut[source_fqn].get(parent_mod)
                     if prev is None or _edge_priority(edge_kind) < _edge_priority(prev):
                         module_deps_mut[source_fqn][parent_mod] = edge_kind
                     return
-            root = resolved.split(".", 1)[0]
-            if root and root not in (_STDLIB_ROOTS | repo_roots):
+            root = resolved.split('.', 1)[0]
+            if root and root not in _STDLIB_ROOTS | repo_roots:
                 direct_ext_mut[source_fqn].add(root)
-
         for mod in inputs:
             mod_name = mod.import_name
             mod_bindings = bindings_by_module[mod_name]
@@ -239,61 +216,30 @@ class SymbolDependencyGraph:
             local_imports_by_sym: dict[str, list[str]] = defaultdict(list)
             for sym_local, target in mod.symbol_local_imports:
                 local_imports_by_sym[sym_local].append(target)
-
             for local_name, _line, _kind, free_names in mod.symbols:
-                source_fqn = f"{mod_name}.{local_name}"
+                source_fqn = f'{mod_name}.{local_name}'
                 for name in free_names:
                     if name == local_name:
                         continue
                     if name in mod_local_syms:
-                        target_fqn = f"{mod_name}.{name}"
-                        edge = SymbolEdge(source=source_fqn, target=target_fqn, kind="same_module")
+                        target_fqn = f'{mod_name}.{name}'
+                        edge = SymbolEdge(source=source_fqn, target=target_fqn, kind='same_module')
                         outgoing_mut[source_fqn][target_fqn] = edge
                         incoming_mut[target_fqn][source_fqn] = edge
                         continue
                     bound = mod_bindings.get(name)
                     if bound is not None:
-                        bound_mod = bound if bound in known_modules else bound.rsplit(".", 1)[0]
-                        kind = "type_checking" if bound_mod in mod_tc else "runtime"
-                        _record_target(source_fqn, bound, kind)
+                        _record_target(source_fqn, bound, 'type_checking' if (bound if bound in known_modules else bound.rsplit('.', 1)[0]) in mod_tc else 'runtime')
                 for local_target in local_imports_by_sym.get(local_name, ()):
-                    _record_target(source_fqn, local_target, "local")
-
-        return cls(
-            nodes=nodes,
-            symbols_by_module={m: tuple(sorted(syms)) for m, syms in symbols_by_module_mut.items()},
-            module_paths=module_paths,
-            outgoing_edges={
-                s: tuple(sorted(edges.values(), key=lambda e: e.target))
-                for s, edges in outgoing_mut.items()
-            },
-            incoming_edges={
-                s: tuple(sorted(edges.values(), key=lambda e: e.source))
-                for s, edges in incoming_mut.items()
-            },
-            module_deps_by_symbol={
-                s: tuple(sorted(deps.items())) for s, deps in module_deps_mut.items()
-            },
-            direct_external_roots={s: frozenset(roots) for s, roots in direct_ext_mut.items()},
-            module_import_edges=import_edges_by_module,
-            module_type_checking_imports=tc_by_module,
-        )
+                    _record_target(source_fqn, local_target, 'local')
+        return cls(nodes=nodes, symbols_by_module={m: tuple(sorted(syms)) for m, syms in symbols_by_module_mut.items()}, module_paths=module_paths, outgoing_edges={s: tuple(sorted(edges.values(), key=lambda e: e.target)) for s, edges in outgoing_mut.items()}, incoming_edges={s: tuple(sorted(edges.values(), key=lambda e: e.source)) for s, edges in incoming_mut.items()}, module_deps_by_symbol={s: tuple(sorted(deps.items())) for s, deps in module_deps_mut.items()}, direct_external_roots={s: frozenset(roots) for s, roots in direct_ext_mut.items()}, module_import_edges=import_edges_by_module, module_type_checking_imports=tc_by_module)
 
     def _compute_transitive_closures(self) -> None:
         if self._transitive_external_cache is not None:
             return
         all_syms = sorted(self.nodes)
-        adj = {
-            s: tuple(e.target for e in self.outgoing_edges.get(s, ()))
-            for s in all_syms
-        }
-        sccs = _tarjan_sccs(all_syms, adj)
-        scc_of: dict[str, int] = {}
-        for idx, scc in enumerate(sccs):
-            for s in scc:
-                scc_of[s] = idx
-
-        # Tarjan returns SCCs in reverse topological order (sinks first!).
+        sccs = _tarjan_sccs(all_syms, {s: tuple((e.target for e in self.outgoing_edges.get(s, ()))) for s in all_syms})
+        scc_of: dict[str, int] = {s: idx for idx, scc in enumerate(sccs) for s in scc}
         scc_ext: list[set[str]] = []
         scc_reach: list[set[str]] = []
         for idx, scc in enumerate(sccs):
@@ -308,8 +254,6 @@ class SymbolDependencyGraph:
                         reach.update(scc_reach[dep_scc])
             scc_ext.append(ext)
             scc_reach.append(reach)
-
-        # Reverse pass (sources first) for transitive callers.
         scc_callers: list[set[str]] = [set() for _ in sccs]
         for idx in range(len(sccs) - 1, -1, -1):
             scc = sccs[idx]
@@ -322,16 +266,9 @@ class SymbolDependencyGraph:
                     if src_scc != idx:
                         callers.add(e.source)
                         callers.update(scc_callers[src_scc])
-
-        self._transitive_external_cache = {
-            s: frozenset(scc_ext[scc_of[s]]) for s in all_syms
-        }
-        self._transitive_symbols_cache = {
-            s: frozenset(scc_reach[scc_of[s]] - {s}) for s in all_syms
-        }
-        self._transitive_callers_cache = {
-            s: frozenset(scc_callers[scc_of[s]] - {s}) for s in all_syms
-        }
+        self._transitive_external_cache = {s: frozenset(scc_ext[scc_of[s]]) for s in all_syms}
+        self._transitive_symbols_cache = {s: frozenset(scc_reach[scc_of[s]] - {s}) for s in all_syms}
+        self._transitive_callers_cache = {s: frozenset(scc_callers[scc_of[s]] - {s}) for s in all_syms}
 
     def transitive_external_roots(self, symbol_fqn: str) -> frozenset[str]:
         self._compute_transitive_closures()
@@ -420,12 +357,8 @@ class SymbolDependencyGraph:
             bridge_reasons=reasons,
         )
 
-    def evaluate_strata(
-        self,
-        stratum_graph: StratumGraph,
-    ) -> dict[str, SymbolStratumBounds]:
+    def evaluate_strata(self, stratum_graph: StratumGraph) -> dict[str, SymbolStratumBounds]:
         """Compute `min_legal_strata`, `max_caller_strata`, and `feasible_strata` for every symbol."""
-
         if not stratum_graph.has_strata:
             return {}
         self._compute_transitive_closures()
@@ -450,26 +383,9 @@ class SymbolDependencyGraph:
             dep_frozen = frozenset(dep_strata)
             caller_frozen = frozenset(caller_strata)
             feasible = stratum_graph.feasible_strata(dep_frozen, ext_roots, caller_frozen)
-            has_constraints = bool(dep_frozen or ext_roots or caller_frozen)
-            inverted = has_constraints and not feasible
-            misplaced = (
-                not inverted
-                and declared is not None
-                and bool(feasible)
-                and declared not in feasible
-            )
-            results[fqn] = SymbolStratumBounds(
-                symbol=node,
-                declared_stratum=declared,
-                min_legal_strata=stratum_graph.min_legal_strata(dep_frozen, ext_roots),
-                max_caller_strata=stratum_graph.max_caller_strata(caller_frozen),
-                feasible_strata=feasible,
-                transitive_dep_strata=dep_frozen,
-                transitive_caller_strata=caller_frozen,
-                transitive_external_roots=ext_roots,
-                is_inverted=inverted,
-                is_misplaced=misplaced,
-            )
+            inverted = bool(dep_frozen or ext_roots or caller_frozen) and (not feasible)
+            misplaced = not inverted and declared is not None and bool(feasible) and (declared not in feasible)
+            results[fqn] = SymbolStratumBounds(symbol=node, declared_stratum=declared, min_legal_strata=stratum_graph.min_legal_strata(dep_frozen, ext_roots), max_caller_strata=stratum_graph.max_caller_strata(caller_frozen), feasible_strata=feasible, transitive_dep_strata=dep_frozen, transitive_caller_strata=caller_frozen, transitive_external_roots=ext_roots, is_inverted=inverted, is_misplaced=misplaced)
         return results
 
     def plan_boundary(self, *, lower_prefixes: Sequence[str], upper_prefixes: Sequence[str], forbid_externals: frozenset[str]=frozenset(), lower_label: str='lower', upper_label: str='upper') -> BoundaryPlan:
@@ -523,8 +439,7 @@ class SymbolDependencyGraph:
 
         def _is_direct_sink(sym: str) -> bool:
             return True if sym in upper_syms_all or self.direct_external_roots.get(sym, frozenset()) & forbid_externals else True if any((e.target in upper_syms_all for e in self.outgoing_edges.get(sym, ()))) else any((dep_mod in upper_mods for dep_mod, _k in self.module_deps_by_symbol.get(sym, ())))
-        lower_retained = frozenset((sym for sym in lower_syms_all if not _is_direct_sink(sym) and (not any((e.source in lower_syms_all for e in self.incoming_edges.get(sym, ()))))))
-        seams = self._min_vertex_cut_seams(lower_sources=lower_retained, upper_sinks=upper_syms_all, upper_mods=upper_mods, forbid_externals=forbid_externals)
+        seams = self._min_vertex_cut_seams(lower_sources=frozenset((sym for sym in lower_syms_all if not _is_direct_sink(sym) and (not any((e.source in lower_syms_all for e in self.incoming_edges.get(sym, ())))))), upper_sinks=upper_syms_all, upper_mods=upper_mods, forbid_externals=forbid_externals)
         file_adj: dict[str, set[str]] = defaultdict(set)
         relevant_mods = lower_mods | upper_mods
         for mod in relevant_mods:
@@ -716,8 +631,7 @@ def _dinic_reachable_from(_adj: list[list[list[int]]], src: int) -> set[int]:
     seen: set[int] = {src}
     q: deque[int] = deque([src])
     while q:
-        u = q.popleft()
-        for v, cap, _rev in _adj[u]:
+        for v, cap, _rev in _adj[q.popleft()]:
             if cap > 0 and v not in seen:
                 seen.add(v)
                 q.append(v)

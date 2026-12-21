@@ -459,15 +459,6 @@ def find_threaded_absence_site(
     return None
 
 
-def _upgrade_threaded_to_assigning(
-    function: FunctionNode,
-    site: ThreadedAbsenceBranchSite,
-    escaping: Sequence[str],
-) -> ThreadedAbsenceBranchSite | None:
-    return _wrap_threaded_dispatch_site(
-        site.param_name,
-        _upgrade_dispatch_site_to_assigning(function, site.dispatch, escaping),
-    )
 
 
 class _CallArgWrapping(ABC):
@@ -498,9 +489,8 @@ class _HeldArgWrap(_CallArgWrapping):
     is_always_held = ConstantProperty[bool](True)
 
     def render(self, source: str, family_name: str) -> str:
-        geometry = SourceTextGeometry(source)
-        start, end = geometry.required_node_offsets(self.expr)
-        return f"Held{family_name}({source[start:end]})"
+        start, end = SourceTextGeometry(source).required_node_offsets(self.expr)
+        return f'Held{family_name}({source[start:end]})'
 
     def needed_symbols(self, family_name: str) -> tuple[str, ...]:
         return (f"Held{family_name}",)
@@ -534,9 +524,8 @@ class _FromOptionalArgWrap(_CallArgWrapping):
     expr: ast.expr
 
     def render(self, source: str, family_name: str) -> str:
-        geometry = SourceTextGeometry(source)
-        start, end = geometry.required_node_offsets(self.expr)
-        return f"{family_name}.from_optional({source[start:end]})"
+        start, end = SourceTextGeometry(source).required_node_offsets(self.expr)
+        return f'{family_name}.from_optional({source[start:end]})'
 
     def needed_symbols(self, family_name: str) -> tuple[str, ...]:
         return (family_name,)
@@ -880,52 +869,34 @@ class _KeywordOnlyPlacement(_OverrideParamPlacement):
         return next((kw.value if isinstance(kw.value, ast.Name) and kw.value.id == param_name else None for kw in call.keywords if kw.arg == param_name), None)
 
 
-def _collect_param_probe_lines(
-    function: FunctionNode, param_name: str
-) -> tuple[int, ...]:
+def _collect_param_probe_lines(function: FunctionNode, param_name: str) -> tuple[int, ...]:
     """Return source-ordered lines in `function` probing `param_name is [not] None`."""
-
     lines: list[int] = []
     seen: set[int] = set()
 
     def _visit(node: ast.AST) -> None:
-        if isinstance(
-            node, NestedScope.members
-        ):
+        if isinstance(node, NestedScope.members):
             return
-        if _parse_param_probe(node, param_name) is not None and isinstance(
-            node, ast.Compare
-        ):
-            if node.lineno not in seen:
-                seen.add(node.lineno)
-                lines.append(node.lineno)
+        if _parse_param_probe(node, param_name) is not None and isinstance(node, ast.Compare) and (node.lineno not in seen):
+            seen.add(node.lineno)
+            lines.append(node.lineno)
         for child in ast.iter_child_nodes(node):
             _visit(child)
-
     for stmt in function.body:
         _visit(stmt)
     return tuple(lines)
 
 
-def _resolve_local_store_escapes(
-    function: FunctionNode, site: ThreadedAbsenceBranchSite
-) -> ThreadedAbsenceBranchSite:
+def _resolve_local_store_escapes(function: FunctionNode, site: ThreadedAbsenceBranchSite) -> ThreadedAbsenceBranchSite:
     if not site.checks_local_store_escapes:
         return site
-    escaping = escaping_local_stores(
-        function,
-        site.replaced_ast_nodes(),
-        (site.absent_body, site.held_body),
-    )
+    escaping = escaping_local_stores(function, site.replaced_ast_nodes(), (site.absent_body, site.held_body))
     if not escaping:
         return site
-    upgraded = _upgrade_threaded_to_assigning(function, site, escaping)
+    upgraded = _wrap_threaded_dispatch_site(site.param_name, _upgrade_dispatch_site_to_assigning(function, site.dispatch, escaping))
     if upgraded is not None:
         return upgraded
-    raise NeedsInput(
-        f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside the absence branch",
-        NeededInput.SOURCE_CHANGE,
-    )
+    raise NeedsInput(f"`{function.name}` assigns outer local(s) {', '.join(escaping)} inside the absence branch", NeededInput.SOURCE_CHANGE)
 
 
 def _site_ast_ids(site: ThreadedAbsenceBranchSite) -> set[int]:
@@ -1088,19 +1059,11 @@ def _collect_super_passthrough_arg_nodes(
     return tuple(matched)
 
 
-def _locate_passive_override_param(
-    function: FunctionNode,
-    param_name: str,
-    placement: _OverrideParamPlacement,
-    *,
-    skip_first_receiver: bool,
-) -> tuple[tuple[ast.expr, ...], tuple[ast.expr, ...]]:
+def _locate_passive_override_param(function: FunctionNode, param_name: str, placement: _OverrideParamPlacement, *, skip_first_receiver: bool) -> tuple[tuple[ast.expr, ...], tuple[ast.expr, ...]]:
     """Verify `function` accepts `param_name` compatibly and return its annotation/default tuples."""
-
     args = function.args
     pos_args = list(args.posonlyargs) + list(args.args)
-    offset = 1 if skip_first_receiver and pos_args else 0
-    pos_params = pos_args[offset:]
+    pos_params = pos_args[1 if skip_first_receiver and pos_args else 0:]
     pos_defaults_start = len(pos_params) - len(args.defaults)
     for idx, arg in enumerate(pos_params):
         if arg.arg != param_name:
@@ -1108,47 +1071,30 @@ def _locate_passive_override_param(
         placement.require_positional(idx, function.name, param_name)
         anns = declared_annotations(arg)
         if anns and _strip_none_from_annotation(anns[0]) is None:
-            raise NeedsInput(
-                f"override `{function.name}` annotation `{ast.unparse(anns[0])}` on `{param_name}` is not `T | None`",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'override `{function.name}` annotation `{ast.unparse(anns[0])}` on `{param_name}` is not `T | None`', NeededInput.PROOF)
         default_idx = idx - pos_defaults_start
         if default_idx >= 0:
             default_expr = args.defaults[default_idx]
             if not _is_none_const(default_expr):
-                raise NeedsInput(
-                    f"override `{function.name}` parameter `{param_name}` has non-None default `{ast.unparse(default_expr)}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            return anns, (default_expr,)
-        return anns, ()
-
+                raise NeedsInput(f'override `{function.name}` parameter `{param_name}` has non-None default `{ast.unparse(default_expr)}`', NeededInput.SOURCE_CHANGE)
+            return (anns, (default_expr,))
+        return (anns, ())
     for idx, arg in enumerate(args.kwonlyargs):
         if arg.arg != param_name:
             continue
         placement.require_keyword_only(function.name, param_name)
         anns = declared_annotations(arg)
         if anns and _strip_none_from_annotation(anns[0]) is None:
-            raise NeedsInput(
-                f"override `{function.name}` annotation `{ast.unparse(anns[0])}` on `{param_name}` is not `T | None`",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'override `{function.name}` annotation `{ast.unparse(anns[0])}` on `{param_name}` is not `T | None`', NeededInput.PROOF)
         kw_default = args.kw_defaults[idx]
         if kw_default is not None:
             if not _is_none_const(kw_default):
-                raise NeedsInput(
-                    f"override `{function.name}` parameter `{param_name}` has non-None default `{ast.unparse(kw_default)}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            return anns, (kw_default,)
-        return anns, ()
-
+                raise NeedsInput(f'override `{function.name}` parameter `{param_name}` has non-None default `{ast.unparse(kw_default)}`', NeededInput.SOURCE_CHANGE)
+            return (anns, (kw_default,))
+        return (anns, ())
     if variadic_parameters(args):
-        return (), ()
-    raise NeedsInput(
-        f"override `{function.name}` does not accept parameter `{param_name}`",
-        NeededInput.PROOF,
-    )
+        return ((), ())
+    raise NeedsInput(f'override `{function.name}` does not accept parameter `{param_name}`', NeededInput.PROOF)
 
 
 _ForwardedCalleeTarget = declare_record('_ForwardedCalleeTarget', [('is_method', 'bool'), ('name', 'str'), ('param_name', 'str'), ('call_pos', 'int | None'), ('param_ann', 'ast.expr'), ('default_expr', 'ast.expr | None'), ('branches', 'tuple[_ProvedBranch, ...]'), ('origin_arg_locs', 'frozenset[tuple[str, int, int]]')], _bases=(EnclosedFunctionMixin,), kw_only=True, namespace={'default_exprs': lambda self: (self.default_expr,) if self.default_expr is not None else (), 'has_default': lambda self: self.default_expr is not None, 'override_placement': lambda self: _KeywordOnlyPlacement() if self.call_pos is None else _PositionalPlacement(self.call_pos)})
@@ -1329,8 +1275,7 @@ def _resolve_threaded_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
         if sym == owner_symbol:
             continue
         decl = classes[sym]
-        cmod = snapshot.parsed_module_for_source_path(decl.file_path)
-        found = _locate_class_method(cmod, sym, function.name)
+        found = _locate_class_method(snapshot.parsed_module_for_source_path(decl.file_path), sym, function.name)
         if found is None:
             raise NeedsInput(f'`{decl.qualname}` also declares `{function.name}`; overriding hierarchy is not rewritten', NeededInput.PROOF)
         cls_node, other_fn = found
@@ -1487,11 +1432,8 @@ def _is_unshadowed_in_enclosing_function(node: ast.Name, target_name: str, paren
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 in_function = True
                 params = {arg.arg for arg in ast.walk(cursor.args) if isinstance(arg, ast.arg)}
-                if target_name in params:
+                if target_name in params or (target_name in set(body_bound_names(cursor.body)) and (not any((isinstance(stmt, ast.Global) and target_name in stmt.names for stmt in cursor.body)))):
                     return False
-                if target_name in set(body_bound_names(cursor.body)):
-                    if not any((isinstance(stmt, ast.Global) and target_name in stmt.names for stmt in cursor.body)):
-                        return False
             case ast.Lambda():
                 in_function = True
                 params = {arg.arg for arg in ast.walk(cursor.args) if isinstance(arg, ast.arg)}
@@ -1531,12 +1473,10 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
             if function.name not in mod.source:
                 continue
             node_index = mod.fact(ModuleNodeIndex)
-            candidates: tuple[ast.Name | ast.Attribute, ...] = (*(name_node for name_node in node_index.names_by_id.get(function.name, ()) if isinstance(name_node.ctx, ast.Load)), *node_index.attributes_by_attr.get(function.name, ()))
-            for node in candidates:
+            for node in (*(name_node for name_node in node_index.names_by_id.get(function.name, ()) if isinstance(name_node.ctx, ast.Load)), *node_index.attributes_by_attr.get(function.name, ())):
                 witness = bindings.reference_or_builtin_witness_at(mod, node, line=node.lineno)
                 if witness is None and mod.file_path == source_path and isinstance(node, ast.Name) and (node.lineno < function.lineno) and _is_unshadowed_in_enclosing_function(node, function.name, node_index.parents):
-                    module_end_line = (mod.module.body[-1].end_lineno or function.lineno) + 1 if mod.module.body else function.lineno + 1
-                    witness = bindings.reference_or_builtin_witness_at(mod, node, line=module_end_line)
+                    witness = bindings.reference_or_builtin_witness_at(mod, node, line=(mod.module.body[-1].end_lineno or function.lineno) + 1 if mod.module.body else function.lineno + 1)
                 if witness is None or witness.qualified_name != target_symbol:
                     continue
                 parent = node_index.parents.get(node)
@@ -1588,10 +1528,9 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
         for node in attr_nodes:
             parent = node_index.parents.get(node)
             parent_call = parent if isinstance(parent, ast.Call) and parent.func is node else None
-            if isinstance(node.value, ast.Name) and node.value.id in ('self', 'cls') or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and (node.value.func.id == 'super')):
-                if any((lo <= node.lineno <= hi for lo, hi in reaching_class_ranges)):
-                    definite_hits.append((mod, node, parent_call))
-                    continue
+            if (isinstance(node.value, ast.Name) and node.value.id in ('self', 'cls') or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and (node.value.func.id == 'super'))) and any((lo <= node.lineno <= hi for lo, hi in reaching_class_ranges)):
+                definite_hits.append((mod, node, parent_call))
+                continue
             if isinstance(node.value, ast.Name) and node.value.id in local_owner_qualnames:
                 definite_hits.append((mod, node, parent_call))
                 continue
@@ -1609,9 +1548,8 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
         node_index = mod.fact(ModuleNodeIndex)
         parent = node_index.parents.get(node)
         partial_call = _partial_call_for_ref(mod, node, parent)
-        if partial_call is not None:
-            if _extract_partial_argument(partial_call, param_name, call_pos, node_index.parents.get(partial_call)) is not None:
-                continue
+        if partial_call is not None and _extract_partial_argument(partial_call, param_name, call_pos, node_index.parents.get(partial_call)) is not None:
+            continue
         grandparent = node_index.parents.get(parent) if parent is not None else None
         if _single_param_callback_lambda_name(function, param_name, True, node, parent, grandparent, bindings, mod) is not None:
             continue
@@ -1705,8 +1643,7 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
             raise NeedsInput(f'`{function.name}` is a dunder method whose signature is fixed by Python', NeededInput.PROOF)
         if _has_jit_decorator(function):
             raise NeedsInput(f'`{function.name}` is a JIT-compiled kernel (`@njit`/`@jit`) that cannot accept a Presence family', NeededInput.SOURCE_CHANGE)
-        skip_first = enclosure.class_receiver_symbol(snapshot) is not None
-        param_arg, param_ann, call_pos, default_expr = _locate_parameter(function, parameter_name, skip_first_receiver=skip_first)
+        param_arg, param_ann, call_pos, default_expr = _locate_parameter(function, parameter_name, skip_first_receiver=enclosure.class_receiver_symbol(snapshot) is not None)
         if default_expr is not None and (not _is_none_const(default_expr)):
             raise NeedsInput(f'parameter `{parameter_name}` has non-None default `{ast.unparse(default_expr)}`', NeededInput.SOURCE_CHANGE)
         inner_type = _strip_none_from_annotation(param_ann)
@@ -1724,19 +1661,16 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
         site = primary_specs[0].site
         source_module = snapshot.parsed_module_for_source_path(source_path)
         existing_top = _module_top_level_bound_names(source_module.module)
-        new_family_names = (family_name, f'Absent{family_name}', f'Held{family_name}')
-        for new_name in new_family_names:
+        for new_name in (family_name, f'Absent{family_name}', f'Held{family_name}'):
             if new_name in existing_top:
                 raise NeedsInput(f'`{new_name}` is already bound in {source_path}', NeededInput.OWNER_PICK)
-        placement: _OverrideParamPlacement = _KeywordOnlyPlacement() if call_pos is None else _PositionalPlacement(call_pos)
-        hierarchy = _resolve_threaded_hierarchy(snapshot, source_path, enclosure, function, parameter_name, inner_type, method_name, used_method_names, placement, forwarded_callee=forwarded_callee)
+        hierarchy = _resolve_threaded_hierarchy(snapshot, source_path, enclosure, function, parameter_name, inner_type, method_name, used_method_names, _KeywordOnlyPlacement() if call_pos is None else _PositionalPlacement(call_pos), forwarded_callee=forwarded_callee)
         if forwarded_callee is not None:
             callee_placement = forwarded_callee.override_placement()
             raw_callee_hierarchy = _resolve_threaded_hierarchy(snapshot, source_path, forwarded_callee.enclosure, forwarded_callee.function, forwarded_callee.param_name, inner_type, method_name, used_method_names, callee_placement)
             callee_hierarchy = _ResolvedThreadedHierarchy(family_anchor_line=raw_callee_hierarchy.family_anchor_line, passive_overrides=raw_callee_hierarchy.passive_overrides, branching_overrides=raw_callee_hierarchy.branching_overrides, passthrough_super_args=raw_callee_hierarchy.passthrough_super_args | (forwarded_callee.origin_arg_locs | hierarchy.passthrough_super_args), reaching_symbols=raw_callee_hierarchy.reaching_symbols, owner_qualnames_by_file=raw_callee_hierarchy.owner_qualnames_by_file)
             anchor_line = min(hierarchy.family_anchor_line, callee_hierarchy.family_anchor_line)
-            origin_passive = _PassiveOverrideParamEdit(file_path=source_path, param_annotations=(param_ann,), default_exprs=(default_expr,) if default_expr is not None else ())
-            all_passive_overrides = (origin_passive, *hierarchy.passive_overrides, *callee_hierarchy.passive_overrides)
+            all_passive_overrides = (_PassiveOverrideParamEdit(file_path=source_path, param_annotations=(param_ann,), default_exprs=(default_expr,) if default_expr is not None else ()), *hierarchy.passive_overrides, *callee_hierarchy.passive_overrides)
             all_branching_overrides = (*hierarchy.branching_overrides, *callee_hierarchy.branching_overrides)
             origin_call_args, origin_callbacks = _collect_closed_call_args(snapshot, source_path, enclosure, function, parameter_name, call_pos, default_expr is not None, hierarchy)
             callee_call_args, callee_callbacks = _collect_closed_call_args(snapshot, source_path, forwarded_callee.enclosure, forwarded_callee.function, forwarded_callee.param_name, forwarded_callee.call_pos, forwarded_callee.has_default(), callee_hierarchy)
@@ -1785,8 +1719,7 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
         external_imports_needed.extend(((adapter.file_path, (family_name,)) for adapter in callback_adapters if adapter.file_path != source_path))
         external_imports_needed.extend(((override.file_path, override.needed_family_names(family_name)) for override in all_passive_overrides if override.file_path != source_path))
         for ext_file, sym_names in external_imports_needed:
-            ext_mod = snapshot.parsed_module_for_source_path(ext_file)
-            ext_bound = _module_top_level_bound_names(ext_mod.module)
+            ext_bound = _module_top_level_bound_names(snapshot.parsed_module_for_source_path(ext_file).module)
             for sym_name in sym_names:
                 if sym_name in ext_bound:
                     raise NeedsInput(f'`{sym_name}` is already bound in {ext_file}', NeededInput.OWNER_PICK)
@@ -1859,8 +1792,7 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
                 continue
             params = tuple((arg.param_name for arg in spec.captured_args))
             absent_lines.append('')
-            absent_method = _render_method(InstanceDispatchKind(), spec.method_name, params, spec.absent_body, is_async=spec.is_async, docstring=None, param_annotations=resolved.param_map, return_annotation=resolved.return_annotation)
-            for line in absent_method.splitlines():
+            for line in _render_method(InstanceDispatchKind(), spec.method_name, params, spec.absent_body, is_async=spec.is_async, docstring=None, param_annotations=resolved.param_map, return_annotation=resolved.return_annotation).splitlines():
                 absent_lines.append(f'    {line}' if line else '')
         inner_type_src = format_annotation(self.inner_type)
         held_lines = ['', '', '@dataclass(frozen=True)', f'class Held{self.family_name}({self.family_name}):', f'    """Held `{self.family_name}` carrying its present value."""', '', f'    value: {inner_type_src}']
@@ -1868,199 +1800,69 @@ class ThreadedAbsenceProof(NewNominalFamilySpecMixin):
             params = tuple((arg.param_name for arg in spec.captured_args))
             held_body = spec.held_body if spec.held_body else (ast.Pass(),)
             held_lines.append('')
-            held_method = _render_method(InstanceDispatchKind(), spec.method_name, params, held_body, is_async=spec.is_async, docstring=None, param_annotations=resolved.param_map, return_annotation=resolved.return_annotation)
-            for line in held_method.splitlines():
+            for line in _render_method(InstanceDispatchKind(), spec.method_name, params, held_body, is_async=spec.is_async, docstring=None, param_annotations=resolved.param_map, return_annotation=resolved.return_annotation).splitlines():
                 held_lines.append(f'    {line}' if line else '')
         return ('\n'.join((*base_lines, *absent_lines, *held_lines)) + '\n\n\n', needs_abstractmethod)
 
-    def edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         source_module = snapshot.parsed_module_for_source_path(self.source_path)
         future_ann = _has_future_annotations(source_module.module)
-        source_geometry = SourceTextGeometry(
-            snapshot.sources_by_file_path[self.source_path]
-        )
-        rendered_specs = tuple(
-            (
-                spec,
-                ResolvedMethodAnnotations.for_push(
-                    snapshot,
-                    source_module,
-                    spec.probe_line,
-                    spec.enclosure,
-                    spec.function,
-                    spec.outer_receiver_aliases,
-                    spec.captured_args,
-                    (),
-                    propagates_function_return_type=spec.site.propagates_function_return_type,
-                    is_void_method=spec.site.is_void_method,
-                    insertion_line=self.insert_before_stmt.lineno,
-                    rationale=rationale,
-                ),
-            )
-            for spec in self.method_specs
-        )
-        family_block, needs_abstractmethod = self._render_family_classes(
-            source_module,
-            future_ann,
-            rendered_specs,
-        )
-
-        # Build non-overlapping replacements in `source_path`.
+        source_geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
+        family_block, needs_abstractmethod = self._render_family_classes(source_module, future_ann, tuple(((spec, ResolvedMethodAnnotations.for_push(snapshot, source_module, spec.probe_line, spec.enclosure, spec.function, spec.outer_receiver_aliases, spec.captured_args, (), propagates_function_return_type=spec.site.propagates_function_return_type, is_void_method=spec.site.is_void_method, insertion_line=self.insert_before_stmt.lineno, rationale=rationale)) for spec in self.method_specs)))
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
-
-        first_anchor: ast.AST = (
-            self.insert_before_stmt.decorator_list[0]
-            if isinstance(
-                self.insert_before_stmt,
-                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-            )
-            and self.insert_before_stmt.decorator_list
-            else self.insert_before_stmt
-        )
-        ins_start, _ = source_geometry.required_node_offsets(first_anchor)
-        ins_line_start = source_geometry.source.rfind("\n", 0, ins_start) + 1
-        replacements_by_file.setdefault(self.source_path, []).append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=ins_line_start,
-                end_offset=ins_line_start,
-                replacement_source=family_block,
-            )
-        )
-
-        # Rewrite parameter annotation/default and absence branch for every branching method.
+        ins_start, _ = source_geometry.required_node_offsets(self.insert_before_stmt.decorator_list[0] if isinstance(self.insert_before_stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and self.insert_before_stmt.decorator_list else self.insert_before_stmt)
+        ins_line_start = source_geometry.source.rfind('\n', 0, ins_start) + 1
+        replacements_by_file.setdefault(self.source_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=ins_line_start, end_offset=ins_line_start, replacement_source=family_block))
         for spec in self.method_specs:
-            replacements_by_file[self.source_path].extend(
-                spec.span_replacements(source_geometry, self.family_name)
-            )
-            call_args_str = ", ".join(arg.call_expr for arg in spec.captured_args)
-            raw_call = f"{spec.param_name}.{spec.method_name}({call_args_str})"
-            call_expr = f"await {raw_call}" if spec.is_async else raw_call
+            replacements_by_file[self.source_path].extend(spec.span_replacements(source_geometry, self.family_name))
+            call_args_str = ', '.join((arg.call_expr for arg in spec.captured_args))
+            raw_call = f'{spec.param_name}.{spec.method_name}({call_args_str})'
+            call_expr = f'await {raw_call}' if spec.is_async else raw_call
             rep_start, rep_end = spec.site.replaced_offsets(source_geometry)
-            line_start = source_geometry.source.rfind("\n", 0, rep_start) + 1
+            line_start = source_geometry.source.rfind('\n', 0, rep_start) + 1
             line_indent = source_geometry.source[line_start:rep_start]
             if not line_indent.isspace():
-                line_indent = ""
-            replacements_by_file[self.source_path].append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=rep_start,
-                    end_offset=rep_end,
-                    replacement_source=spec.site.render_call_replacement(
-                        call_expr, line_indent
-                    ),
-                )
-            )
-
-        # Rewrite every caller's argument expression and collect cross-module imports.
+                line_indent = ''
+            replacements_by_file[self.source_path].append(SourceTextSpanReplacement.from_offsets(start_offset=rep_start, end_offset=rep_end, replacement_source=spec.site.render_call_replacement(call_expr, line_indent)))
         needed_caller_imports: dict[tuple[str, str], ModuleImportMutation] = {}
         import_graph = snapshot.module_import_graph
         for item in self.call_args:
             caller_source = snapshot.sources_by_file_path[item.file_path]
             caller_geom = SourceTextGeometry(caller_source)
             a_start, a_end = caller_geom.required_node_offsets(item.arg_expr)
-            replacements_by_file.setdefault(item.file_path, []).append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=a_start,
-                    end_offset=a_end,
-                    replacement_source=item.wrapping.render(
-                        caller_source, self.family_name
-                    ),
-                )
-            )
+            replacements_by_file.setdefault(item.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=a_start, end_offset=a_end, replacement_source=item.wrapping.render(caller_source, self.family_name)))
             if item.file_path != self.source_path:
                 for sym_name in item.wrapping.needed_symbols(self.family_name):
                     key = (item.file_path, sym_name)
                     if key not in needed_caller_imports:
-                        needed_caller_imports[key] = ModuleImportMutation.from_source(
-                            file_path=item.file_path,
-                            import_source=import_graph.required_import_source(
-                                importing_file_path=item.file_path,
-                                imported_file_path=self.source_path,
-                                imported_name=sym_name,
-                            ),
-                            rationale=rationale,
-                        )
+                        needed_caller_imports[key] = ModuleImportMutation.from_source(file_path=item.file_path, import_source=import_graph.required_import_source(importing_file_path=item.file_path, imported_file_path=self.source_path, imported_name=sym_name), rationale=rationale)
         for adapter in self.callback_adapters:
             caller_source = snapshot.sources_by_file_path[adapter.file_path]
             caller_geom = SourceTextGeometry(caller_source)
             r_start, r_end = caller_geom.required_node_offsets(adapter.ref_expr)
-            replacements_by_file.setdefault(adapter.file_path, []).append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=r_start,
-                    end_offset=r_end,
-                    replacement_source=adapter.render(caller_source, self.family_name),
-                )
-            )
+            replacements_by_file.setdefault(adapter.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=r_start, end_offset=r_end, replacement_source=adapter.render(caller_source, self.family_name)))
             if adapter.file_path != self.source_path:
                 key = (adapter.file_path, self.family_name)
                 if key not in needed_caller_imports:
-                    needed_caller_imports[key] = ModuleImportMutation.from_source(
-                        file_path=adapter.file_path,
-                        import_source=import_graph.required_import_source(
-                            importing_file_path=adapter.file_path,
-                            imported_file_path=self.source_path,
-                            imported_name=self.family_name,
-                        ),
-                        rationale=rationale,
-                    )
-
-        # Rewrite parameter annotations/defaults on passive overrides (stub/unused/del-only).
+                    needed_caller_imports[key] = ModuleImportMutation.from_source(file_path=adapter.file_path, import_source=import_graph.required_import_source(importing_file_path=adapter.file_path, imported_file_path=self.source_path, imported_name=self.family_name), rationale=rationale)
         for override in self.passive_overrides:
             ov_geom = SourceTextGeometry(snapshot.sources_by_file_path[override.file_path])
-            replacements_by_file.setdefault(override.file_path, []).extend(
-                override.span_replacements(ov_geom, self.family_name)
-            )
+            replacements_by_file.setdefault(override.file_path, []).extend(override.span_replacements(ov_geom, self.family_name))
             if override.file_path != self.source_path:
                 for sym_name in override.needed_family_names(self.family_name):
                     key = (override.file_path, sym_name)
                     if key not in needed_caller_imports:
-                        needed_caller_imports[key] = ModuleImportMutation.from_source(
-                            file_path=override.file_path,
-                            import_source=import_graph.required_import_source(
-                                importing_file_path=override.file_path,
-                                imported_file_path=self.source_path,
-                                imported_name=sym_name,
-                            ),
-                            rationale=rationale,
-                        )
-
+                        needed_caller_imports[key] = ModuleImportMutation.from_source(file_path=override.file_path, import_source=import_graph.required_import_source(importing_file_path=override.file_path, imported_file_path=self.source_path, imported_name=sym_name), rationale=rationale)
         all_edits: list[NominalSourceEdit] = []
-        # Ensure `ABC`, `abstractmethod` (when needed), and `dataclass` are imported in `source_path`.
         bound_in_source = _module_top_level_bound_names(source_module.module)
-        abc_needed = [
-            name
-            for name in (("ABC", "abstractmethod") if needs_abstractmethod else ("ABC",))
-            if name not in bound_in_source
-        ]
+        abc_needed = [name for name in (('ABC', 'abstractmethod') if needs_abstractmethod else ('ABC',)) if name not in bound_in_source]
         if abc_needed:
-            all_edits.append(
-                ModuleImportMutation.from_source(
-                    file_path=self.source_path,
-                    import_source=f"from abc import {', '.join(abc_needed)}",
-                    rationale=rationale,
-                )
-            )
-        if "dataclass" not in bound_in_source:
-            all_edits.append(
-                ModuleImportMutation.from_source(
-                    file_path=self.source_path,
-                    import_source="from dataclasses import dataclass",
-                    rationale=rationale,
-                )
-            )
+            all_edits.append(ModuleImportMutation.from_source(file_path=self.source_path, import_source=f"from abc import {', '.join(abc_needed)}", rationale=rationale))
+        if 'dataclass' not in bound_in_source:
+            all_edits.append(ModuleImportMutation.from_source(file_path=self.source_path, import_source='from dataclasses import dataclass', rationale=rationale))
         all_edits.extend(needed_caller_imports.values())
         for file_path, reps in replacements_by_file.items():
-            geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            all_edits.append(
-                geom.nominal_edit(
-                    file_path=file_path,
-                    replacements=tuple(
-                        sorted(reps, key=lambda r: (r.start_offset, r.end_offset))
-                    ),
-                    rationale=rationale,
-                )
-            )
+            all_edits.append(SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale))
         return tuple(all_edits)
 
 

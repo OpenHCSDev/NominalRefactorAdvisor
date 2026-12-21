@@ -88,8 +88,6 @@ _pruned_dirs: set[tuple[int, Path]] = set()
 def _db_filename() -> str:
     return f'summaries-{query_cache_revision(_summarize_module.__module__)[:16]}.sqlite3'
 
-def _encode_blob(raw: bytes) -> bytes:
-    return _COMPRESSED_MAGIC + zlib.compress(raw, level=1)
 
 def _decode_blob(payload: bytes | memoryview) -> bytes | None:
     raw = bytes(payload)
@@ -109,11 +107,10 @@ def _prune_stale_dbs(directory: Path, current_name: str) -> None:
     try:
         candidates: list[tuple[float, Path]] = []
         legacy = directory / DB_FILENAME
-        if legacy.is_file() and legacy.name != current_name:
-            if now - legacy.stat().st_mtime >= _PRUNE_MIN_AGE_SECONDS:
-                for suffix in ("", "-wal", "-shm"):
-                    Path(f"{legacy}{suffix}").unlink(missing_ok=True)
-        for entry in directory.glob("summaries-*.sqlite3"):
+        if legacy.is_file() and legacy.name != current_name and (now - legacy.stat().st_mtime >= _PRUNE_MIN_AGE_SECONDS):
+            for suffix in ('', '-wal', '-shm'):
+                Path(f'{legacy}{suffix}').unlink(missing_ok=True)
+        for entry in directory.glob('summaries-*.sqlite3'):
             if entry.name == current_name:
                 continue
             try:
@@ -122,11 +119,11 @@ def _prune_stale_dbs(directory: Path, current_name: str) -> None:
                 continue
             candidates.append((mtime, entry))
         candidates.sort(reverse=True)
-        for mtime, stale in candidates[_KEEP_RECENT_DBS - 1 :]:
+        for mtime, stale in candidates[_KEEP_RECENT_DBS - 1:]:
             if now - mtime < _PRUNE_MIN_AGE_SECONDS:
                 continue
-            for suffix in ("", "-wal", "-shm"):
-                Path(f"{stale}{suffix}").unlink(missing_ok=True)
+            for suffix in ('', '-wal', '-shm'):
+                Path(f'{stale}{suffix}').unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -235,9 +232,7 @@ def _connect(
     except OSError:
         return None
 
-def load_many(
-    directory: Path, keys: Sequence[tuple[str, str]]
-) -> dict[tuple[str, str], bytes]:
+def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bytes]:
     if not keys:
         return {}
     conn = _connect(directory, create=False)
@@ -251,19 +246,13 @@ def load_many(
     try:
         for bucket, bucket_keys in by_bucket.items():
             for start in range(0, len(bucket_keys), _CHUNK_SIZE):
-                chunk = bucket_keys[start : start + _CHUNK_SIZE]
-                placeholders = ",".join("?" * len(chunk))
-                rows = conn.execute(
-                    f"SELECT cache_key, payload FROM records "
-                    f"WHERE bucket = ? AND cache_key IN ({placeholders})",
-                    (bucket, *chunk),
-                )
-                for cache_key, payload in rows:
+                chunk = bucket_keys[start:start + _CHUNK_SIZE]
+                for cache_key, payload in conn.execute(f"SELECT cache_key, payload FROM records WHERE bucket = ? AND cache_key IN ({','.join('?' * len(chunk))})", (bucket, *chunk)):
                     decoded = _decode_blob(payload)
                     if decoded is None:
                         bad_keys.append((bucket, cache_key))
                     else:
-                        found[(bucket, cache_key)] = decoded
+                        found[bucket, cache_key] = decoded
     except sqlite3.Error as exc:
         if is_sqlite_corruption_error(exc):
             _quarantine_corrupted_db(directory)
@@ -294,38 +283,29 @@ def load_one(directory: Path, bucket: str, cache_key: str) -> bytes | None:
         return None
     return decoded
 
-def store_many(
-    directory: Path, rows: Sequence[tuple[str, str, bytes]]
-) -> bool:
+def store_many(directory: Path, rows: Sequence[tuple[str, str, bytes]]) -> bool:
     if not rows:
         return True
-    compressed_rows = [
-        (bucket, cache_key, _encode_blob(payload))
-        for bucket, cache_key, payload in rows
-    ]
+    compressed_rows = [(bucket, cache_key, _COMPRESSED_MAGIC + zlib.compress(payload, level=1)) for bucket, cache_key, payload in rows]
     for attempt in range(2):
         conn = _connect(directory, create=True)
         if conn is None:
             return False
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.executemany(
-                "INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)",
-                compressed_rows,
-            )
-            conn.execute("COMMIT")
+            conn.execute('BEGIN IMMEDIATE')
+            conn.executemany('INSERT OR REPLACE INTO records (bucket, cache_key, payload) VALUES (?, ?, ?)', compressed_rows)
+            conn.execute('COMMIT')
             _prune_stale_dbs(directory, _db_filename())
             return True
         except sqlite3.Error as exc:
             try:
-                conn.execute("ROLLBACK")
+                conn.execute('ROLLBACK')
             except sqlite3.Error:
                 pass
             if attempt == 0:
                 if is_sqlite_corruption_error(exc):
                     _quarantine_corrupted_db(directory)
                     continue
-                # Reopen connection cleanly on transient WAL/lock failure before retrying once.
                 key = (os.getpid(), threading.get_ident(), directory)
                 stale = _conns.pop(key, None)
                 _initialized_dbs.discard(key)
@@ -335,9 +315,7 @@ def store_many(
                     except sqlite3.Error:
                         pass
                 continue
-            CliProgress.phase(
-                f"Warning: summary SQLite write failed for {len(rows)} record(s): {exc}"
-            )
+            CliProgress.phase(f'Warning: summary SQLite write failed for {len(rows)} record(s): {exc}')
             return False
     return False
 
@@ -459,55 +437,28 @@ class _ModuleSummaries:
         compiled, _skipped = self.complete_with_skips(preparations)
         return tuple(preparation.finish(compiled) for preparation in preparations)
 
-    def complete_with_skips(
-        self, preparations: Sequence[ModuleSummaryPreparation],
-    ) -> tuple[dict[SummaryInput, ModuleSummary], tuple[ForeignSyntaxSkip, ...]]:
+    def complete_with_skips(self, preparations: Sequence[ModuleSummaryPreparation]) -> tuple[dict[SummaryInput, ModuleSummary], tuple[ForeignSyntaxSkip, ...]]:
         """Compile pending misses, recording non-Python-3 foreign syntax files cleanly."""
-        requests = {
-            request.inputs: request
-            for preparation in preparations
-            for request in preparation.pending()
-        }
-        scope_hint = (
-            " (for a known file, pass --root <file.py> to compile 1 module)"
-            if len(preparations) > 1 and len(requests) >= 50
-            else ""
-        )
-        CliProgress.phase(
-            f"Summaries: {len(preparations)} modules; {len(requests)} need compilation{scope_hint}"
-        )
+        requests = {request.inputs: request for preparation in preparations for request in preparation.pending()}
+        scope_hint = ' (for a known file, pass --root <file.py> to compile 1 module)' if len(preparations) > 1 and len(requests) >= 50 else ''
+        CliProgress.phase(f'Summaries: {len(preparations)} modules; {len(requests)} need compilation{scope_hint}')
         if not requests:
-            return {}, ()
+            return ({}, ())
         self.before_parallel_compile()
-        plan = ReceivingAnalysisWorkerPlan(
-            0,
-            len(requests),
-            minimum_auto_work_items=32,
-            max_auto_worker_count=min(6, max(1, len(requests) // 24)),
-        )
-        results = plan.map(self.worker_compiler(), requests.values())
+        results = ReceivingAnalysisWorkerPlan(0, len(requests), minimum_auto_work_items=32, max_auto_worker_count=min(6, max(1, len(requests) // 24))).map(self.worker_compiler(), requests.values())
         compiled: dict[SummaryInput, ModuleSummary] = {}
         skipped: list[ForeignSyntaxSkip] = []
 
-        def _on_compiled(
-            request: PendingModuleSummary,
-            summary: ModuleSummary,
-            syntax: bytes,
-        ) -> None:
+        def _on_compiled(request: PendingModuleSummary, summary: ModuleSummary, syntax: bytes) -> None:
             request.inputs.verify_compiled(summary, syntax)
             self.publish_compiled(summary, syntax)
             self.compiled_count += 1
             self.parsed_count += request.parsed_source_count
             compiled[request.inputs] = summary
-
         for request, result in zip(requests.values(), results, strict=True):
-            result.record_into(
-                request,
-                on_compiled=_on_compiled,
-                on_skipped=skipped.append,
-            )
+            result.record_into(request, on_compiled=_on_compiled, on_skipped=skipped.append)
         self.flush_published()
-        return compiled, tuple(skipped)
+        return (compiled, tuple(skipped))
 
     def report_reads(self) -> None:
         """Nonpersistent queries perform no cached record reads."""

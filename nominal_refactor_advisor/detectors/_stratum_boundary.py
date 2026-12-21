@@ -204,9 +204,7 @@ class StratumBoundaryViolationDetector(IssueDetector):
             return []
         raw_violations: list[tuple[ParsedModule, _StratumImportSite, str]] = []
         for mod in modules.modules:
-            if mod.module_name not in target_modules:
-                continue
-            if 'import' not in mod.source:
+            if mod.module_name not in target_modules or 'import' not in mod.source:
                 continue
             collector = _AllImportSitesCollector(mod)
             with mod.transient_ast() as tree:

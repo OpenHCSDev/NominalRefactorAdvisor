@@ -41,8 +41,7 @@ def _pure_builtin_types() -> tuple[type, ...]:
     """Every pure-C `builtins` class (excluding `object`) whose entire MRO stays
     in `builtins` with metaclass `type`: Python exposes each class's exact C3
     bases and own `vars()` without running repository code."""
-    seen: dict[type, None] = {value: None for value in vars(builtins).values() if isinstance(value, type) and value is not object and (value.__module__ == 'builtins') and (type(value) is type) and all((ancestor.__module__ == 'builtins' and type(ancestor) is type for ancestor in value.__mro__))}
-    return tuple(seen)
+    return tuple({value: None for value in vars(builtins).values() if isinstance(value, type) and value is not object and (value.__module__ == 'builtins') and (type(value) is type) and all((ancestor.__module__ == 'builtins' and type(ancestor) is type for ancestor in value.__mro__))})
 
 
 NAMESPACE_READ_NATIVES: tuple[type, ...] = (Generic, *_pure_builtin_types())
@@ -192,12 +191,6 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
         )
 
 
-def _supports_generic_subscript(sub_base: object, generic_entry: type) -> bool:
-    """Decode one runtime or projected base entry for static generic subscriptability."""
-
-    return isinstance(sub_base, DeclarationMroType) and sub_base.supports_generic_subscript(
-        generic_entry
-    )
 
 
 @dataclass(frozen=True)
@@ -299,11 +292,9 @@ class MroBasePolicy(ABC):
         stand_in = NativeStandIn.for_qualified_name(qualified_name)
         return None if stand_in is None else stand_in.entry
 
-    def subscripted_bases_failure(
-        self, declaration: CompactIndexedClass, bases: list[type]
-    ) -> DynamicClassDeclaration | None:
+    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> DynamicClassDeclaration | None:
         """Verify subscripted bases (`Base[T]`) support `typing.Generic`, or return failure."""
-        generic_stand_in = NativeStandIn.for_qualified_name("typing.Generic")
+        generic_stand_in = NativeStandIn.for_qualified_name('typing.Generic')
         generic_entry = None if generic_stand_in is None else generic_stand_in.entry
         if generic_entry is None or not self.is_opaque(generic_entry):
             for pos in declaration.subscripted_base_positions:
@@ -312,9 +303,7 @@ class MroBasePolicy(ABC):
                 sub_base = bases[pos]
                 if sub_base is generic_entry:
                     continue
-                if generic_entry is None or not _supports_generic_subscript(
-                    sub_base, generic_entry
-                ):
+                if generic_entry is None or not (isinstance(sub_base, DeclarationMroType) and sub_base.supports_generic_subscript(generic_entry)):
                     return DynamicClassDeclaration(declaration.symbol)
         return None
 
@@ -444,14 +433,7 @@ class ClassMroAuthority:
             if declaration is None:
                 break
             prefix.append(declaration)
-            if not self.bases.creation_is_static(declaration):
-                break
-            if not declaration.base_references_are_complete:
-                break
-            if (
-                declaration.direct_base_count != 1
-                or len(declaration.resolved_base_symbols) != 1
-            ):
+            if not self.bases.creation_is_static(declaration) or not declaration.base_references_are_complete or declaration.direct_base_count != 1 or (len(declaration.resolved_base_symbols) != 1):
                 break
             symbol = declaration.resolved_base_symbols[0]
         return tuple(prefix)
@@ -475,9 +457,7 @@ class ClassMroAuthority:
             if native_base is not None:
                 bases.append(native_base)
                 continue
-            base_symbol = next(source_bases)
-            resolution = self._resolve(base_symbol, pending)
-            failure = resolution.append_mro_type_or_failure(bases)
+            failure = self._resolve(next(source_bases), pending).append_mro_type_or_failure(bases)
             if failure is not None:
                 return failure
         implicit_base_name = declaration.implicit_base_name

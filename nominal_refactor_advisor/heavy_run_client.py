@@ -99,9 +99,8 @@ class HeavyRunConfig(ZMQConfig):
         return uid_runtime if uid_runtime.is_dir() and os.access(uid_runtime, os.W_OK | os.X_OK) else Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())
 
     def socket_root(self) -> Path:
-        cache_home = str(advisor_cache_layout.persistent_cache_home().resolve())
-        digest = hashlib.sha256(f"{cache_home}:{self.code}".encode()).hexdigest()[:12]
-        return self._runtime_socket_base() / f"nra-heavy-run-{digest}"
+        digest = hashlib.sha256(f'{str(advisor_cache_layout.persistent_cache_home().resolve())}:{self.code}'.encode()).hexdigest()[:12]
+        return self._runtime_socket_base() / f'nra-heavy-run-{digest}'
 
 
 @dataclass(eq=False)
@@ -435,44 +434,27 @@ class RunsHere(HeavyOutcome):
 
     def result(self, own: Callable[[], int]) -> int:
         CoordinatorLifetime.running().refreshed().require_admission()
-        print(f"nra: {self.reason}; running in this process instead", file=sys.stderr, flush=True)
+        print(f'nra: {self.reason}; running in this process instead', file=sys.stderr, flush=True)
         journal = OperationJournal.default()
         owner = ProcessIdentity.current()
-        waiting = journal.change(
-            self.request.operation,
-            lambda receipt: receipt.local_waiting(owner),
-        )
+        waiting = journal.change(self.request.operation, lambda receipt: receipt.local_waiting(owner))
         with LocalOperationCancellation(self.request.operation).receiving() as cancellation:
             with ExecutionCancelToken.activated(cancellation):
                 try:
                     with HeavyRunClient._sigterm_as_interrupt(), ExitStack() as admission:
-                        lease = HostAdmissionLease.for_request(
-                            self.request,
-                            waiting.inputs,
-                            HostMemoryReservations.here(),
-                        )
-                        admission.enter_context(lease.held(operation=self.request.operation))
-                        admission.enter_context(HeavyRunProgress.retaining_to(
-                            partial(journal.progressed, self.request.operation)
-                        ))
+                        admission.enter_context(HostAdmissionLease.for_request(self.request, waiting.inputs, HostMemoryReservations.here()).held(operation=self.request.operation))
+                        admission.enter_context(HeavyRunProgress.retaining_to(partial(journal.progressed, self.request.operation)))
                         journal.change(self.request.operation, lambda receipt: receipt.local_started(owner))
                         with journal.read_activated_inputs(self.request.operation).activated():
                             answer = LocalHeavyAnswer.capture(own)
                 except ExecutionCancelled:
-                    terminal = journal.change(
-                        self.request.operation, lambda receipt: receipt.local_cancelled()
-                    )
+                    terminal = journal.change(self.request.operation, lambda receipt: receipt.local_cancelled())
                 except KeyboardInterrupt as error:
                     interruption = ''.join(traceback.format_exception(error))
-                    journal.change(
-                        self.request.operation,
-                        lambda receipt: receipt.local_interrupted(interruption),
-                    )
+                    journal.change(self.request.operation, lambda receipt: receipt.local_interrupted(interruption))
                     raise
                 else:
-                    terminal = journal.change(
-                        self.request.operation, lambda receipt: receipt.local_completed(answer)
-                    )
+                    terminal = journal.change(self.request.operation, lambda receipt: receipt.local_completed(answer))
                 return terminal.answer().replay()
 
 

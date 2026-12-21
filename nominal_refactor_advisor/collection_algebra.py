@@ -59,11 +59,10 @@ class DeferredBatchSequence(Sequence[ItemT], ABC):
     def _batch(self, index: int) -> tuple[ItemT, ...]:
         if index not in self._materialized_batches:
             if index in self._pending_batches:
-                raise ValueError("Cyclic deferred batch materialization")
+                raise ValueError('Cyclic deferred batch materialization')
             self._pending_batches.add(index)
             try:
-                batch = self._load_batch(index)
-                self._materialized_batches[index] = batch
+                self._materialized_batches[index] = self._load_batch(index)
             finally:
                 self._pending_batches.remove(index)
         return self._materialized_batches[index]

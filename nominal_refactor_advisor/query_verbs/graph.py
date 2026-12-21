@@ -56,8 +56,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
         cycle_class_payload: dict[str, object] | None = None
         if cycle_scc:
             lines.append(f"  CYCLE SCC ({len(cycle_scc)} modules): {', '.join(cycle_scc)}")
-            sym_graph = SymbolDependencyGraph.from_query_index(index)
-            classification = sym_graph.classify_file_scc(cycle_scc)
+            classification = SymbolDependencyGraph.from_query_index(index).classify_file_scc(cycle_scc)
             lines.append(f'  symbol-level cycle check: {classification.summary_line()}')
             cycle_class_payload = {'is_colocation_only': classification.is_colocation_only, 'semantic_symbol_sccs': [list(s) for s in classification.semantic_symbol_sccs]}
             scc_set = frozenset(cycle_scc)

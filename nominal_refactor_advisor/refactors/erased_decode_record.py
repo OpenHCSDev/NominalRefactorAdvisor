@@ -422,14 +422,12 @@ def _family_decoder_absent_key_obstruction(snapshot: CodemodSourceSnapshot, pars
     if not compared_symbols:
         return ''
     class_index = snapshot.compact_class_index
-    families = {ancestor for sym in compared_symbols for ancestor in class_index.ancestor_symbols(sym) if ancestor in class_index.classes_by_symbol and class_index.classes_by_symbol[ancestor].is_abstract}
-    for family_sym in sorted(families):
+    for family_sym in sorted({ancestor for sym in compared_symbols for ancestor in class_index.ancestor_symbols(sym) if ancestor in class_index.classes_by_symbol and class_index.classes_by_symbol[ancestor].is_abstract}):
         for member_sym in sorted(class_index.descendant_symbols(family_sym)):
             member_cls = class_index.classes_by_symbol.get(member_sym)
             if member_cls is None:
                 continue
-            member_node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=member_cls.file_path, qualname=member_cls.qualname)).node
-            for stmt in member_node.body:
+            for stmt in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=member_cls.file_path, qualname=member_cls.qualname)).node.body:
                 if isinstance(stmt, ast.FunctionDef) and stmt.name == '_decode' and (len(stmt.args.args) >= 2):
                     raw_param = stmt.args.args[1].arg
                     for sub in ast.walk(stmt):
@@ -516,21 +514,14 @@ def _collect_straight_line_coercions(
     return tuple(collected)
 
 
-def _matching_existing_dataclasses(
-    snapshot: CodemodSourceSnapshot,
-    erased_symbol: str,
-    field_names: frozenset[str],
-) -> tuple[CompactIndexedClass, ...]:
+def _matching_existing_dataclasses(snapshot: CodemodSourceSnapshot, erased_symbol: str, field_names: frozenset[str]) -> tuple[CompactIndexedClass, ...]:
     """Find non-private scanned `@dataclass` records declaring the exact same fields."""
-
     if len(field_names) < 2:
         return ()
     index = snapshot.compact_class_index
     matches: list[CompactIndexedClass] = []
     for symbol, indexed in index.classes_by_symbol.items():
-        if symbol == erased_symbol or indexed.qualname.rsplit(".", 1)[-1].startswith("_"):
-            continue
-        if not indexed.dataclass_declaration.generates_construction:
+        if symbol == erased_symbol or indexed.qualname.rsplit('.', 1)[-1].startswith('_') or (not indexed.dataclass_declaration.generates_construction):
             continue
         declared_fields: set[str] = set(indexed.own_dataclass_field_names or ())
         for ancestor_sym in index.ancestor_symbols(symbol):
@@ -581,24 +572,15 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
     operation_key_value: ClassVar[str] = "type_erased_decode_record"
     target: SourceRewriteTarget
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         resolved = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         source_path = resolved.file_path
         cls_node = resolved.node
         parsed = snapshot.parsed_module_for_source_path(source_path)
-
         if not ErasedRecordSiteFamily.is_erased_record(cls_node):
-            raise NeedsInput(
-                f"`{cls_node.name}` is not an erased private decode dataclass",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{cls_node.name}` is not an erased private decode dataclass', NeededInput.PROOF)
         if cls_node.bases:
-            raise NeedsInput(
-                f"`{cls_node.name}` declares base classes; typing fold requires a standalone record",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{cls_node.name}` declares base classes; typing fold requires a standalone record', NeededInput.PROOF)
         field_stmts: list[ast.AnnAssign] = []
         for stmt in cls_node.body:
             if is_docstring_statement(stmt):
@@ -607,149 +589,61 @@ class TypeErasedDecodeRecordOperation(RepositorySourceReprovedOperation):
                 case ast.AnnAssign(target=ast.Name()):
                     field_stmts.append(stmt)
                 case _:
-                    raise NeedsInput(
-                        f"`{cls_node.name}` declares non-field body statement(s) that need manual typing",
-                        NeededInput.PROOF,
-                    )
+                    raise NeedsInput(f'`{cls_node.name}` declares non-field body statement(s) that need manual typing', NeededInput.PROOF)
         if not field_stmts:
-            raise NeedsInput(
-                f"`{cls_node.name}` declares no annotated fields",
-                NeededInput.PROOF,
-            )
-        field_names = frozenset(
-            stmt.target.id for stmt in field_stmts if isinstance(stmt.target, ast.Name)
-        )
-        erased_symbol = resolved.required_symbol(snapshot)
-        existing_matches = _matching_existing_dataclasses(
-            snapshot, erased_symbol, field_names
-        )
+            raise NeedsInput(f'`{cls_node.name}` declares no annotated fields', NeededInput.PROOF)
+        field_names = frozenset((stmt.target.id for stmt in field_stmts if isinstance(stmt.target, ast.Name)))
+        existing_matches = _matching_existing_dataclasses(snapshot, resolved.required_symbol(snapshot), field_names)
         if existing_matches:
-            listed = ", ".join(
-                f"`{match.qualname}` ({match.file_path}:{match.line})"
-                for match in existing_matches[:4]
-            )
-            fields_text = ", ".join(sorted(field_names))
-            raise NeedsInput(
-                f"erased record `{cls_node.name}` duplicates the exact field set "
-                f"({fields_text}) of existing dataclass(es) {listed}; decode directly "
-                f"into the existing domain dataclass and delete `{cls_node.name}` "
-                "instead of typing a site-local copy in place",
-                NeededInput.OWNER_PICK,
-            )
-
-        enclosing_fn, block, stmt_idx, assign_stmt, call_node = _locate_sole_construction(
-            parsed, cls_node.name
-        )
+            listed = ', '.join((f'`{match.qualname}` ({match.file_path}:{match.line})' for match in existing_matches[:4]))
+            fields_text = ', '.join(sorted(field_names))
+            raise NeedsInput(f'erased record `{cls_node.name}` duplicates the exact field set ({fields_text}) of existing dataclass(es) {listed}; decode directly into the existing domain dataclass and delete `{cls_node.name}` instead of typing a site-local copy in place', NeededInput.OWNER_PICK)
+        enclosing_fn, block, stmt_idx, assign_stmt, call_node = _locate_sole_construction(parsed, cls_node.name)
         if ErasedRecordSiteFamily.read_keys(call_node) is None:
-            raise NeedsInput(
-                f"`{cls_node.name}` construction does not read literal keys from one mapping",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{cls_node.name}` construction does not read literal keys from one mapping', NeededInput.PROOF)
         kw_by_name = {kw.arg: kw.value for kw in call_node.keywords if kw.arg}
         if frozenset(kw_by_name) != field_names:
-            raise NeedsInput(
-                f"`{cls_node.name}` construction keywords do not match every declared field",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{cls_node.name}` construction keywords do not match every declared field', NeededInput.PROOF)
         target_name_node = assign_stmt.targets[0]
         if not isinstance(target_name_node, ast.Name):
-            raise NeedsInput(
-                f"`{cls_node.name}` construction target is not a simple local name",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{cls_node.name}` construction target is not a simple local name', NeededInput.PROOF)
         var_name = target_name_node.id
-
         audit = _RecordVariableAudit.audit(enclosing_fn, var_name, assign_stmt, field_names)
-        family_obstruction = _family_decoder_absent_key_obstruction(
-            snapshot, parsed, cls_node.name, call_node, field_names
-        )
+        family_obstruction = _family_decoder_absent_key_obstruction(snapshot, parsed, cls_node.name, call_node, field_names)
         if audit.escape_reason:
             detail = audit.escape_reason
             if family_obstruction:
-                detail = f"{detail}; {family_obstruction}"
+                detail = f'{detail}; {family_obstruction}'
             raise NeedsInput(detail, NeededInput.PROOF)
-
-        decoder_types = _typed_decoders_for_module(parsed)
-        plans = _collect_straight_line_coercions(
-            block,
-            stmt_idx,
-            var_name,
-            field_names,
-            decoder_types,
-            audit.attr_reads_by_field,
-        )
+        plans = _collect_straight_line_coercions(block, stmt_idx, var_name, field_names, _typed_decoders_for_module(parsed), audit.attr_reads_by_field)
         plans_by_field = {plan.field_name: plan for plan in plans}
         unproved = sorted(field_names - plans_by_field.keys())
         if unproved:
-            detail = (
-                f"`{cls_node.name}` has unproved field(s) {', '.join(unproved)} "
-                "(no unconditional straight-line typed coercion covering every field)"
-            )
+            detail = f"`{cls_node.name}` has unproved field(s) {', '.join(unproved)} (no unconditional straight-line typed coercion covering every field)"
             if family_obstruction:
-                detail = f"{detail}; {family_obstruction}"
+                detail = f'{detail}; {family_obstruction}'
             raise NeedsInput(detail, NeededInput.PROOF)
-
         _check_evaluation_order_safety(call_node, plans)
-
         source_text = snapshot.sources_by_file_path[source_path]
         geometry = SourceTextGeometry(source_text)
         replacements: list[SourceTextSpanReplacement] = []
-
-        # 1. Replace every erased field declaration with its proved concrete type.
         for stmt in field_stmts:
             if not isinstance(stmt.target, ast.Name):
                 continue
             plan = plans_by_field[stmt.target.id]
             start, end = geometry.required_node_offsets(stmt)
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=f"{plan.field_name}: {plan.type_source}",
-                )
-            )
-
-        # 2. Rewrite the sole construction in exact consumer evaluation order.
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'{plan.field_name}: {plan.type_source}'))
         call_start, call_end = geometry.required_node_offsets(call_node)
-        line_start = source_text.rfind("\n", 0, call_start) + 1
-        call_indent = " " * (len(source_text[line_start:call_start]) - len(source_text[line_start:call_start].lstrip(" ")))
-        kw_indent = f"{call_indent}    "
-        rendered_keywords = "\n".join(
-            f"{kw_indent}{plan.field_name}={plan.wrap_raw_expression(source_text[raw_start:raw_end])},"
-            for plan in plans
-            for raw_start, raw_end in (
-                geometry.required_node_offsets(kw_by_name[plan.field_name]),
-            )
-        )
-        replacements.append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=call_start,
-                end_offset=call_end,
-                replacement_source=f"{cls_node.name}(\n{rendered_keywords}\n{call_indent})",
-            )
-        )
-
-        # 3. Replace each folded consumer coercion call `D(var.f)` with `var.f`.
+        line_start = source_text.rfind('\n', 0, call_start) + 1
+        call_indent = ' ' * (len(source_text[line_start:call_start]) - len(source_text[line_start:call_start].lstrip(' ')))
+        kw_indent = f'{call_indent}    '
+        rendered_keywords = '\n'.join((f'{kw_indent}{plan.field_name}={plan.wrap_raw_expression(source_text[raw_start:raw_end])},' for plan in plans for raw_start, raw_end in (geometry.required_node_offsets(kw_by_name[plan.field_name]),)))
+        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=call_start, end_offset=call_end, replacement_source=f'{cls_node.name}(\n{rendered_keywords}\n{call_indent})'))
         for plan in plans:
             c_start, c_end = geometry.required_node_offsets(plan.call_node)
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=c_start,
-                    end_offset=c_end,
-                    replacement_source=f"{var_name}.{plan.field_name}",
-                )
-            )
-
-        rationale = self.rationale_text(
-            f"Fold proved consumer coercions onto `{cls_node.name}` and type all {len(plans)} field(s) concretely."
-        )
-        return (
-            geometry.nominal_edit(
-                file_path=source_path,
-                replacements=tuple(replacements),
-                rationale=rationale,
-            ),
-        )
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=c_start, end_offset=c_end, replacement_source=f'{var_name}.{plan.field_name}'))
+        rationale = self.rationale_text(f'Fold proved consumer coercions onto `{cls_node.name}` and type all {len(plans)} field(s) concretely.')
+        return (geometry.nominal_edit(file_path=source_path, replacements=tuple(replacements), rationale=rationale),)
 
 
 class ErasedDecodeRecordFindingRecipeSynthesizer(

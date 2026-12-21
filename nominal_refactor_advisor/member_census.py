@@ -52,89 +52,16 @@ class CensusFamilyKind(StrEnum):
 CensusConsumer = declare_record('CensusConsumer', [('file_path', 'str'), ('qualname', 'str'), ('owners_called', 'tuple[str, ...]')], _bases=(SemanticRecord,))
 
 
-@dataclass(frozen=True)
-class MemberSetGroup(SemanticRecord):
-    """Consumers of one family that name exactly the same member set."""
-
-    kind: CensusFamilyKind
-    family: str
-    members: tuple[str, ...]
-    covering_owners: tuple[str, ...]
-    owner_using: tuple[CensusConsumer, ...]
-    bypassing: tuple[CensusConsumer, ...]
-
-    @json_report_property()
-    def consumer_count(self) -> int:
-        return len(self.owner_using) + len(self.bypassing)
-
-    @json_report_property()
-    def owner_using_count(self) -> int:
-        return len(self.owner_using)
-
-    @json_report_property()
-    def bypassing_count(self) -> int:
-        return len(self.bypassing)
+MemberSetGroup = declare_record('MemberSetGroup', [('kind', 'CensusFamilyKind'), ('family', 'str'), ('members', 'tuple[str, ...]'), ('covering_owners', 'tuple[str, ...]'), ('owner_using', 'tuple[CensusConsumer, ...]'), ('bypassing', 'tuple[CensusConsumer, ...]')], _bases=(SemanticRecord,), namespace={'consumer_count': json_report_property()(lambda self: len(self.owner_using) + len(self.bypassing)), 'owner_using_count': json_report_property()(lambda self: len(self.owner_using)), 'bypassing_count': json_report_property()(lambda self: len(self.bypassing))})
 
 
-@dataclass(frozen=True)
-class OwnerCensus(SemanticRecord):
-    """How many consumers name any member an owner covers, and use it."""
-
-    kind: CensusFamilyKind
-    owner: str
-    covered_members: tuple[str, ...]
-    consumers: int
-    owner_using: int
-
-    @json_report_property()
-    def bypassing(self) -> int:
-        return self.consumers - self.owner_using
+OwnerCensus = declare_record('OwnerCensus', [('kind', 'CensusFamilyKind'), ('owner', 'str'), ('covered_members', 'tuple[str, ...]'), ('consumers', 'int'), ('owner_using', 'int')], _bases=(SemanticRecord,), namespace={'bypassing': json_report_property()(lambda self: self.consumers - self.owner_using)})
 
 
-@dataclass(frozen=True)
-class FamilyAddCost(SemanticRecord):
-    """What declaring one more member of a family costs outside its declaration: every
-    function that names two or more of its members without asking an owner has to
-    learn the new one. Correct maintenance is zero."""
-
-    kind: CensusFamilyKind
-    family: str
-    consumers: tuple[CensusConsumer, ...]
-
-    @json_report_property()
-    def edits(self) -> int:
-        return len(self.consumers)
+FamilyAddCost = declare_record('FamilyAddCost', [('kind', 'CensusFamilyKind'), ('family', 'str'), ('consumers', 'tuple[CensusConsumer, ...]')], _bases=(SemanticRecord,), namespace={'edits': json_report_property()(lambda self: len(self.consumers))})
 
 
-@dataclass(frozen=True)
-class MemberAwarenessCensus(SemanticRecord):
-    """Every family's consumers by exact member set, and owner use."""
-
-    scanned_module_count: int
-    single_member_consumers: int
-    groups: tuple[MemberSetGroup, ...]
-    owners: tuple[OwnerCensus, ...]
-    add_member_costs: tuple[FamilyAddCost, ...]
-    inherited: InheritanceAmortization
-    introspected: IntrospectionAmortization
-
-    @json_report_property()
-    def derived_total(self) -> int:
-        """What the declarations derive: inherited pairs plus generic field uses."""
-        return self.inherited.derived_pairs + self.introspected.derived_field_uses
-
-    @json_report_property()
-    def add_member_edits(self) -> int:
-        """Edits outside their declarations that one new member of every family costs."""
-        return sum(cost.edits for cost in self.add_member_costs)
-
-    @json_report_property()
-    def branching_consumers(self) -> int:
-        return sum(group.consumer_count for group in self.groups)
-
-    @json_report_property()
-    def distinct_member_sets(self) -> int:
-        return len({(group.kind, group.members) for group in self.groups})
+MemberAwarenessCensus = declare_record('MemberAwarenessCensus', [('scanned_module_count', 'int'), ('single_member_consumers', 'int'), ('groups', 'tuple[MemberSetGroup, ...]'), ('owners', 'tuple[OwnerCensus, ...]'), ('add_member_costs', 'tuple[FamilyAddCost, ...]'), ('inherited', 'InheritanceAmortization'), ('introspected', 'IntrospectionAmortization')], _bases=(SemanticRecord,), namespace={'derived_total': json_report_property()(lambda self: self.inherited.derived_pairs + self.introspected.derived_field_uses), 'add_member_edits': json_report_property()(lambda self: sum((cost.edits for cost in self.add_member_costs))), 'branching_consumers': json_report_property()(lambda self: sum((group.consumer_count for group in self.groups))), 'distinct_member_sets': json_report_property()(lambda self: len({(group.kind, group.members) for group in self.groups}))})
 
 
 CalledMethod = declare_record('CalledMethod', [('receiver_chain', 'tuple[str, ...]'), ('receiver_qualified_name', 'str | None'), ('method_name', 'str')])
@@ -244,24 +171,20 @@ class CensusCorpus:
     @cached_property
     def _reexports_by_target(self) -> dict[str, tuple[str, ...]]:
         """Reverse re-export adjacency built once per corpus."""
-
         reexports: dict[str, set[str]] = defaultdict(set)
         for module in self.modules:
-            snapshot = self.resolvers[module.file_path].snapshot
-            prefix = f"{module.module_name}."
-            for name, binding in snapshot.bindings_by_name.items():
-                reexports[binding.qualified_name].add(f"{prefix}{name}")
+            prefix = f'{module.module_name}.'
+            for name, binding in self.resolvers[module.file_path].snapshot.bindings_by_name.items():
+                reexports[binding.qualified_name].add(f'{prefix}{name}')
         return {target: tuple(aliases) for target, aliases in reexports.items()}
 
     def aliases_of(self, import_path: str) -> frozenset[str]:
         """The import path and every scanned name that re-exports it."""
-
         aliases = {import_path}
         frontier = [import_path]
         reexports = self._reexports_by_target
         while frontier:
-            target = frontier.pop()
-            for alias in reexports.get(target, ()):
+            for alias in reexports.get(frontier.pop(), ()):
                 if alias not in aliases:
                     aliases.add(alias)
                     frontier.append(alias)
@@ -294,17 +217,6 @@ def _own_definitions(owner: type) -> frozenset[tuple[str, str]]:
     return frozenset((klass.__module__, klass.__qualname__) for klass in below(owner))
 
 
-def _public_method_names(owner: type) -> frozenset[str]:
-    """Names of the public callables a declaration exposes, from its MRO."""
-
-    return frozenset(
-        name
-        for klass in owner.__mro__
-        for name, value in vars(klass).items()
-        if not name.startswith("_")
-        if isinstance(value, (classmethod, staticmethod, property))
-        or callable(value)
-    )
 
 
 _ModuleTypeTestShapesFact = declare_record('_ModuleTypeTestShapesFact', [('shapes', 'tuple[TypeTestShape, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(tuple(type_test_shapes(parsed_module))))})
@@ -314,22 +226,8 @@ class ForeignModuleSource(MemberCensusSource):
     """Classes of foreign modules named by type tests and class patterns."""
 
     def owners(self) -> tuple[MemberOwner, ...]:
-        scanned_modules = frozenset(
-            module.module_name for module in self.corpus.modules
-        )
-        return tuple(
-            ClassOwner(
-                kind=CensusFamilyKind.FOREIGN_MODULE,
-                name=family.import_path(),
-                covered=family.member_names(),
-                method_names=_public_method_names(family),
-                aliases=self.corpus.aliases_of(family.import_path()),
-                definitions=_own_definitions(family),
-            )
-            for root in (ForeignFamily, ForeignAdapter)
-            for family in root.concrete_families()
-            if family.__module__ in scanned_modules
-        )
+        scanned_modules = frozenset((module.module_name for module in self.corpus.modules))
+        return tuple((ClassOwner(kind=CensusFamilyKind.FOREIGN_MODULE, name=family.import_path(), covered=family.member_names(), method_names=frozenset((name for klass in family.__mro__ for name, value in vars(klass).items() if not name.startswith('_') if isinstance(value, (classmethod, staticmethod, property)) or callable(value))), aliases=self.corpus.aliases_of(family.import_path()), definitions=_own_definitions(family)) for root in (ForeignFamily, ForeignAdapter) for family in root.concrete_families() if family.__module__ in scanned_modules))
 
     def observations(self) -> Iterator[MemberObservation]:
         scope = self.corpus.declared_class_scope
@@ -500,8 +398,7 @@ class MemberAwarenessCensusBuilder:
         source_types = tuple(MemberCensusSource.__subclasses__())
         standard_sources = len(source_types) == 3 and set(source_types) == {ForeignModuleSource, EnumSource, OwnClassSource}
         if standard_sources and ScanCache.active() is not None:
-            slot = _base_census_slot()
-            base = slot[0]
+            base = _base_census_slot()[0]
             if base is not None and base.config == corpus.config:
                 changed_modules = tuple((m for m in corpus.modules if base.modules_by_path.get(m.file_path) is not m))
                 cur_paths = {m.file_path for m in corpus.modules}
@@ -556,8 +453,7 @@ class MemberAwarenessCensusBuilder:
                             reverse_edges[alias].append(target)
                         frontier_a = list(changed_reexport_targets)
                         while frontier_a:
-                            node = frontier_a.pop()
-                            for pred in reverse_edges.get(node, ()):
+                            for pred in reverse_edges.get(frontier_a.pop(), ()):
                                 if pred not in alias_affected_symbols:
                                     alias_affected_symbols.add(pred)
                                     frontier_a.append(pred)

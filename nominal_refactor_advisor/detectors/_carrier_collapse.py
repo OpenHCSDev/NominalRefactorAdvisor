@@ -60,9 +60,7 @@ def _cached_focused_product_flow_modules(
 
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
-def _header_import_bindings_by_module(
-    modules: ParsedModuleSet,
-) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
+def _header_import_bindings_by_module(modules: ParsedModuleSet) -> dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]]:
     headers = CompactModuleClassHeader.from_modules(modules.modules)
     resident = ResidentRepoStore.is_enabled()
     digest: str | None = None
@@ -70,15 +68,12 @@ def _header_import_bindings_by_module(
         cache_dir = ParsedModule.first_family_cache_dir(modules.modules)
         digest = CompactModuleClassHeader.headers_content_digest(modules.modules, cache_dir)
         if digest is not None:
-            cached: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] | None = (
-                ResidentRepoStore.get_module_class_headers("import_bindings", digest)
-            )
+            cached: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] | None = ResidentRepoStore.get_module_class_headers('import_bindings', digest)
             if cached is not None:
                 return cached
-    mod_names = frozenset(m.module_name for m in modules)
-    bindings = CompactProductFlowRepository.import_bindings_from_headers(headers, mod_names)
+    bindings = CompactProductFlowRepository.import_bindings_from_headers(headers, frozenset((m.module_name for m in modules)))
     if digest is not None:
-        ResidentRepoStore.put_module_class_headers("import_bindings", digest, bindings)
+        ResidentRepoStore.put_module_class_headers('import_bindings', digest, bindings)
     return bindings
 
 

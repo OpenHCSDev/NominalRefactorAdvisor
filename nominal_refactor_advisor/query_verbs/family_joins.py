@@ -72,36 +72,17 @@ class CompanionFamilyJoin:
     def missing_count(self) -> int:
         return sum(1 for entry in self.entries if entry.is_missing)
 
-    def render_lines(self, focus_member_fqn: str = "") -> list[str]:
-        producer_label = f"{self.key_producer}()" if self.key_is_call else self.key_producer
-        target_short = self.target_family_fqn.rsplit(".", 1)[-1]
-        status = (
-            f"{self.matched_count}/{len(self.entries)} matched, {self.missing_count} MISSING"
-            if self.missing_count
-            else f"{self.matched_count}/{len(self.entries)} matched"
-        )
-        lines = [
-            f"    via {producer_label} -> {target_short}.{self.lookup_method} "
-            f"({self.site_file}:{self.site_line}) [{status}]:"
-        ]
-        selected = (
-            tuple(entry for entry in self.entries if entry.source_fqn == focus_member_fqn)
-            if focus_member_fqn
-            else self.entries
-        )
-        for entry in selected:
+    def render_lines(self, focus_member_fqn: str='') -> list[str]:
+        producer_label = f'{self.key_producer}()' if self.key_is_call else self.key_producer
+        target_short = self.target_family_fqn.rsplit('.', 1)[-1]
+        status = f'{self.matched_count}/{len(self.entries)} matched, {self.missing_count} MISSING' if self.missing_count else f'{self.matched_count}/{len(self.entries)} matched'
+        lines = [f'    via {producer_label} -> {target_short}.{self.lookup_method} ({self.site_file}:{self.site_line}) [{status}]:']
+        for entry in tuple((entry for entry in self.entries if entry.source_fqn == focus_member_fqn)) if focus_member_fqn else self.entries:
             if entry.is_missing:
-                mod_hint = f" (expected under {entry.expected_module})" if entry.expected_module else ""
-                lines.append(
-                    f"      {entry.source_short} -> {entry.resolved_key!r} -> "
-                    f"MISSING in {target_short}{mod_hint}"
-                )
+                lines.append(f"      {entry.source_short} -> {entry.resolved_key!r} -> MISSING in {target_short}{(f' (expected under {entry.expected_module})' if entry.expected_module else '')}")
             else:
-                target_member = entry.target_fqn.rsplit(".", 1)[-1]
-                lines.append(
-                    f"      {entry.source_short} -> {entry.resolved_key!r} -> "
-                    f"{target_member} ({entry.target_location})"
-                )
+                target_member = entry.target_fqn.rsplit('.', 1)[-1]
+                lines.append(f'      {entry.source_short} -> {entry.resolved_key!r} -> {target_member} ({entry.target_location})')
         return lines
 
     def to_payload(self) -> dict[str, object]:
@@ -143,8 +124,7 @@ class _AttrProbe(_ShallowNodeProbe):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         self.attr_name = node.attr
-        probe = _name_probe(node.value)
-        self.base_name = probe
+        self.base_name = _name_probe(node.value)
 
 
 class _StringLiteralProbe(_ShallowNodeProbe):
@@ -234,26 +214,15 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         return (fn_name, fn_params.index(arg_name)) if arg_name in fn_params else ('', -1)
 
     def _maybe_record_lookup_site(self, node: ast.Call, attr_probe: _AttrProbe) -> None:
-        if not attr_probe.base_name or attr_probe.attr_name not in _LOOKUP_METHODS:
-            return
-        if not node.args:
+        if not attr_probe.base_name or attr_probe.attr_name not in _LOOKUP_METHODS or (not node.args):
             return
         arg0 = node.args[0]
         direct_keys = _extract_key_exprs(arg0)
-        enclosing_func = ""
+        enclosing_func = ''
         param_index = -1
         if not direct_keys:
             enclosing_func, param_index = self._resolve_enclosing_param(_bare_name(arg0))
-        self.lookup_sites.append(
-            _MemberNamedCallSite(
-                target_name=attr_probe.base_name,
-                lookup_method=attr_probe.attr_name,
-                lineno=node.lineno,
-                direct_keys=direct_keys,
-                enclosing_func=enclosing_func,
-                param_index=param_index,
-            )
-        )
+        self.lookup_sites.append(_MemberNamedCallSite(target_name=attr_probe.base_name, lookup_method=attr_probe.attr_name, lineno=node.lineno, direct_keys=direct_keys, enclosing_func=enclosing_func, param_index=param_index))
 
     def _record_forwarded_args(self, callee_name: str, args: Sequence[ast.expr]) -> None:
         for idx, arg in enumerate(args):
@@ -537,12 +506,8 @@ def _source_family_member_attrs(
     return frozenset(names)
 
 
-def find_companion_family_joins(
-    index: RepositoryQueryIndex,
-    target: QueryClassRecord,
-) -> tuple[CompanionFamilyJoin, ...]:
+def find_companion_family_joins(index: RepositoryQueryIndex, target: QueryClassRecord) -> tuple[CompanionFamilyJoin, ...]:
     """Trace `DeclaredFamily` -> companion `TargetFamily.member_named(...)` joins."""
-
     source_root = enclosing_declared_family_root(index, target)
     if source_root is None:
         return ()
@@ -550,21 +515,17 @@ def find_companion_family_joins(
     if not source_members:
         return ()
     valid_producers = _source_family_member_attrs(index, source_root)
-    source_family_tokens = frozenset(
-        {source_root.short_name}
-        | {fqn.rsplit(".", 1)[-1] for fqn in source_members.values()}
-    )
+    source_family_tokens = frozenset({source_root.short_name} | {fqn.rsplit('.', 1)[-1] for fqn in source_members.values()})
     ast_cache: dict[str, ast.Module | None] = {}
     meta_cache: dict[str, _ClassMetadataCollector] = {}
-
     joins: list[CompanionFamilyJoin] = []
     seen_joins: set[tuple[str, str, str, int]] = set()
     for module_name, mod in index.modules_by_name.items():
         try:
-            source_text = Path(mod.source_path).read_text(encoding="utf-8")
+            source_text = Path(mod.source_path).read_text(encoding='utf-8')
         except OSError:
             continue
-        if "member_named" not in source_text and "member_or_default" not in source_text:
+        if 'member_named' not in source_text and 'member_or_default' not in source_text:
             continue
         tree = _parse_module_cached(index, module_name, ast_cache)
         if tree is None:
@@ -572,7 +533,7 @@ def find_companion_family_joins(
         scanner = _ModuleJoinScanner()
         scanner.visit(tree)
         rel_file = index.relpath(mod.source_path)
-        mentions_source = any(tok in source_text for tok in source_family_tokens)
+        mentions_source = any((tok in source_text for tok in source_family_tokens))
         for site in scanner.lookup_sites:
             target_cls = _resolve_target_class(index, module_name, scanner, site.target_name)
             if target_cls is None or target_cls.fqn == source_root.fqn:
@@ -580,12 +541,9 @@ def find_companion_family_joins(
             target_members = index.family_member_names(target_cls)
             if not target_members:
                 continue
-            target_meta = _class_metadata(index, target_cls, ast_cache, meta_cache)
-            discovery_pkg = target_meta.discovery_package
+            discovery_pkg = _class_metadata(index, target_cls, ast_cache, meta_cache).discovery_package
             for key_expr in site.candidate_key_exprs(scanner.forward_sites):
-                if key_expr.attr_name not in valid_producers:
-                    continue
-                if key_expr.attr_name == "declared_name" and not mentions_source:
+                if key_expr.attr_name not in valid_producers or (key_expr.attr_name == 'declared_name' and (not mentions_source)):
                     continue
                 dedup_key = (key_expr.attr_name, target_cls.fqn, rel_file, site.lineno)
                 if dedup_key in seen_joins:
@@ -595,46 +553,20 @@ def find_companion_family_joins(
                     member_cls = index.classes_by_fqn.get(member_fqn)
                     if member_cls is None:
                         continue
-                    resolved_key = _evaluate_member_key(
-                        index, member_cls, declared_name, key_expr, ast_cache, meta_cache
-                    )
+                    resolved_key = _evaluate_member_key(index, member_cls, declared_name, key_expr, ast_cache, meta_cache)
                     if not resolved_key:
                         continue
-                    matched_fqn = target_members.get(resolved_key, "")
-                    matched_loc = ""
+                    matched_fqn = target_members.get(resolved_key, '')
+                    matched_loc = ''
                     if matched_fqn:
                         matched_cls = index.classes_by_fqn.get(matched_fqn)
                         if matched_cls is not None:
-                            matched_loc = (
-                                f"{index.relpath(index.module_source_path(matched_cls.owner_module))}"
-                                f":{matched_cls.start_line}"
-                            )
-                    expected_mod = f"{discovery_pkg}.{resolved_key}" if discovery_pkg and not matched_fqn else ""
-                    entries.append(
-                        CompanionFamilyJoinEntry(
-                            source_fqn=member_fqn,
-                            source_short=member_cls.short_name,
-                            resolved_key=resolved_key,
-                            target_fqn=matched_fqn,
-                            target_location=matched_loc,
-                            expected_module=expected_mod,
-                        )
-                    )
-                matched_any = any(not entry.is_missing for entry in entries)
+                            matched_loc = f'{index.relpath(index.module_source_path(matched_cls.owner_module))}:{matched_cls.start_line}'
+                    entries.append(CompanionFamilyJoinEntry(source_fqn=member_fqn, source_short=member_cls.short_name, resolved_key=resolved_key, target_fqn=matched_fqn, target_location=matched_loc, expected_module=f'{discovery_pkg}.{resolved_key}' if discovery_pkg and (not matched_fqn) else ''))
+                matched_any = any((not entry.is_missing for entry in entries))
                 if entries and (mentions_source or matched_any):
                     seen_joins.add(dedup_key)
-                    joins.append(
-                        CompanionFamilyJoin(
-                            source_family_fqn=source_root.fqn,
-                            key_producer=key_expr.attr_name,
-                            key_is_call=key_expr.is_call,
-                            target_family_fqn=target_cls.fqn,
-                            lookup_method=site.lookup_method,
-                            site_file=rel_file,
-                            site_line=site.lineno,
-                            entries=tuple(entries),
-                        )
-                    )
+                    joins.append(CompanionFamilyJoin(source_family_fqn=source_root.fqn, key_producer=key_expr.attr_name, key_is_call=key_expr.is_call, target_family_fqn=target_cls.fqn, lookup_method=site.lookup_method, site_file=rel_file, site_line=site.lineno, entries=tuple(entries)))
     return tuple(joins)
 
 
@@ -663,10 +595,7 @@ def attach_mro_companion_joins(index: RepositoryQueryIndex, result: QueryResult)
     raw_fqn = result.json_payload.get('fqn')
     fqn_key = f'{raw_fqn}' if raw_fqn else ''
     target_cls = index.classes_by_fqn.get(fqn_key) if fqn_key else None
-    if target_cls is None:
-        return result
-    source_root = enclosing_declared_family_root(index, target_cls)
-    return _with_companion_joins(index, result, target_cls, focus_member_fqn='' if source_root is target_cls else target_cls.fqn)
+    return result if target_cls is None else _with_companion_joins(index, result, target_cls, focus_member_fqn='' if enclosing_declared_family_root(index, target_cls) is target_cls else target_cls.fqn)
 
 
 def attach_family_keys_companion_joins(

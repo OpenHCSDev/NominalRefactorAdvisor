@@ -258,9 +258,8 @@ class ArchitectureGuardTargetScope(
 
     def resolve(self, source_index: SourceIndex) -> ResolvedArchitectureGuardTargetScope:
         file_path = SourcePathResolutionAuthority(requested_path=self.file_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths)).required_path()
-        if self.target_qualname is not None:
-            if len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
-                raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
+        if self.target_qualname is not None and len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
+            raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
         return ResolvedArchitectureGuardTargetScope(file_path=file_path, target_qualname=self.target_qualname)
 
 
@@ -276,47 +275,10 @@ ArchitectureGuardRuleResolution = declare_record('ArchitectureGuardRuleResolutio
 ArchitectureGuardViolationTarget = declare_record('ArchitectureGuardViolationTarget', [('target_id', 'str | None', None), ('file_path', 'str | None', None), ('qualname', 'str | None', '<module>')], _bases=(DataclassJsonReport,), namespace={'from_location_target': classmethod(lambda cls, location, target: cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path))})
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardViolation(DataclassJsonReport):
-    """One concrete source location that violates an architecture guard rule."""
-
-    rule_id: str
-    constraint_type: type[ArchitectureGuardConstraint] = json_report_field(
-        included=False
-    )
-    location: SourceLocation = json_report_field(included=False)
-    target_context: ArchitectureGuardViolationTarget = json_report_field(
-        flattened=True
-    )
-    detail: str = ""
-
-    @json_report_property()
-    def violation_kind(self) -> str:
-        return self.constraint_type.discriminator_key()
-
-    @json_report_property()
-    def line(self) -> int:
-        return self.location.line
-
-    @json_report_property()
-    def symbol(self) -> str:
-        return self.location.symbol
+ArchitectureGuardViolation = declare_record('ArchitectureGuardViolation', [('rule_id', 'str'), ('constraint_type', 'type[ArchitectureGuardConstraint]', json_report_field(included=False)), ('location', 'SourceLocation', json_report_field(included=False)), ('target_context', 'ArchitectureGuardViolationTarget', json_report_field(flattened=True)), ('detail', 'str', '')], _bases=(DataclassJsonReport,), namespace={'violation_kind': json_report_property()(lambda self: self.constraint_type.discriminator_key()), 'line': json_report_property()(lambda self: self.location.line), 'symbol': json_report_property()(lambda self: self.location.symbol)})
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardReport(DataclassJsonReport):
-    """Result of checking caller-supplied codemod architecture invariants."""
-
-    rules: tuple[ArchitectureGuardRule, ...]
-    violations: tuple[ArchitectureGuardViolation, ...]
-
-    @json_report_property()
-    def is_clean(self) -> bool:
-        return not self.violations
-
-    @json_report_property()
-    def violation_count(self) -> int:
-        return len(self.violations)
+ArchitectureGuardReport = declare_record('ArchitectureGuardReport', [('rules', 'tuple[ArchitectureGuardRule, ...]'), ('violations', 'tuple[ArchitectureGuardViolation, ...]')], _bases=(DataclassJsonReport,), namespace={'is_clean': json_report_property()(lambda self: not self.violations), 'violation_count': json_report_property()(lambda self: len(self.violations))})
 
 
 @dataclass(frozen=True)

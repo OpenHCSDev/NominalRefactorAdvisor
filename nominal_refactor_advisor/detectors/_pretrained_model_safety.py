@@ -70,10 +70,6 @@ _ON_DEVICE_REDUCTION_ATTRS = frozenset(
 _EXEMPT_STATE_DICT_HASH_OWNERS = frozenset({"digest_state_dict"})
 
 
-def _is_hf_model_loader_name(name: str) -> bool:
-    return name.startswith(_HF_MODEL_CLASS_PREFIXES) or name.endswith(
-        _HF_MODEL_CLASS_SUFFIXES
-    )
 
 
 class _PretrainedLoadVisitor(ast.NodeVisitor):
@@ -114,7 +110,7 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
         if not chain or len(chain) < 2:
             return
         loader_name = chain[-2]
-        if not _is_hf_model_loader_name(loader_name):
+        if not (loader_name.startswith(_HF_MODEL_CLASS_PREFIXES) or loader_name.endswith(_HF_MODEL_CLASS_SUFFIXES)):
             return
         if not frozenset(CallKeywords.of(node.keywords).names) & _DIRECT_DEVICE_LOAD_KWARGS:
             self._pretrained_by_id[id(node)] = (node, loader_name)

@@ -121,7 +121,7 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
             required = ast.unparse(override.required(where))
             text = f'{self.attribute_name} = {required}'
             if override.docstring is not None:
-                text += f'\n{_quoted(override.docstring)}'
+                text += f'''\n{'"""' + override.docstring.replace('"""', '\\"\\"\\"') + '"""'}'''
             replacements.setdefault(declaration.file_path, []).append((*_whole_lines(geometry(declaration.file_path), override.method), _indented(text, override.method)))
         if not replacements:
             raise ValueError(f'no descendant of `{base.qualname}` overrides {method_name!r}')
@@ -156,5 +156,3 @@ def _indented(text: str, method: ast.FunctionDef) -> str:
     return "\n".join(f"{indent}{line}" if line else "" for line in text.splitlines())
 
 
-def _quoted(docstring: str) -> str:
-    return '"""' + docstring.replace('"""', r"\"\"\"") + '"""'

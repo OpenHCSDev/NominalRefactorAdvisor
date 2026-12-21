@@ -695,8 +695,7 @@ class RenameFunctionParameterOperation(
                     raise NeedsInput(f'renaming parameter `{target.qualname}({self.parameter_name})` needs {error}', NeededInput.SOURCE_CHANGE) from error
                 _method_call_keyword_replacements(answered, frozenset((decl_fn for _, decl_fn, _ in method_targets)) if fn_node.name == SourceInitializerSignatureCall.initializer_name else frozenset(), frozenset(((use.file_path, SourceByteSpan.require_node(use.attribute.value)) for use in uses)), _proved_member_call_targets(snapshot, uses), target.qualname, self.parameter_name, self.new_name, geometries, replacements_by_file)
             else:
-                decl_module = snapshot.parsed_module_for_source_path(target.file_path)
-                _top_level_function_call_replacements(snapshot, f'{decl_module.module_name}.{fn_node.name}', target.qualname, self.parameter_name, self.new_name, geometries, replacements_by_file)
+                _top_level_function_call_replacements(snapshot, f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', target.qualname, self.parameter_name, self.new_name, geometries, replacements_by_file)
         rationale = self.rationale or f'Rename parameter {self.parameter_name!r} to {self.new_name!r} on `{target.qualname}`.'
         edits: list[NominalSourceEdit] = []
         for file_path, file_reps in sorted(replacements_by_file.items()):

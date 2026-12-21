@@ -7,34 +7,10 @@ import types
 from collections.abc import Iterable, Mapping
 
 
-def declare_record(
-    name: str,
-    fields: Iterable[str | tuple[str, object] | tuple[str, object, object]] = (),
-    *,
-    _bases: tuple[type, ...] = (),
-    frozen: bool = True,
-    slots: bool = False,
-    kw_only: bool = False,
-    order: bool = False,
-    eq: bool = True,
-    namespace: Mapping[str, object] | None = None,
-    module: str | None = None,
-) -> type:
+def declare_record(name: str, fields: Iterable[str | tuple[str, object] | tuple[str, object, object]]=(), *, _bases: tuple[type, ...]=(), frozen: bool=True, slots: bool=False, kw_only: bool=False, order: bool=False, eq: bool=True, namespace: Mapping[str, object] | None=None, module: str | None=None) -> type:
     """Declare a dataclass record with caller module identity preserved for pickling and typing."""
     caller = sys._getframe(1)
-    mod = module if module is not None else caller.f_globals["__name__"]
-    cls = dataclasses.make_dataclass(
-        name,
-        fields,
-        bases=_bases,
-        frozen=frozen,
-        slots=slots,
-        kw_only=kw_only,
-        order=order,
-        eq=eq,
-        namespace=dict(namespace) if namespace is not None else None,
-        module=mod,
-    )
+    cls = dataclasses.make_dataclass(name, fields, bases=_bases, frozen=frozen, slots=slots, kw_only=kw_only, order=order, eq=eq, namespace=dict(namespace) if namespace is not None else None, module=module if module is not None else caller.f_globals['__name__'])
     cls._declared_source_location = (caller.f_code.co_filename, caller.f_lineno)
     return cls
 

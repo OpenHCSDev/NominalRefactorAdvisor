@@ -67,9 +67,8 @@ class CreateAuthoredModuleOperation(CreateFileOperation):
         except SyntaxError as exc:
             raise NeedsInput(f'authored module source for {file_path!r} has syntax error: {exc}', NeededInput.SOURCE_CHANGE) from exc
         parent_dir = file_path.rpartition('/')[0]
-        if parent_dir:
-            if not [path for path in existing_paths if path.rpartition('/')[0] == parent_dir]:
-                raise NeedsInput(f'package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository', NeededInput.SOURCE_CHANGE)
+        if parent_dir and (not [path for path in existing_paths if path.rpartition('/')[0] == parent_dir]):
+            raise NeedsInput(f'package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository', NeededInput.SOURCE_CHANGE)
         if self.package_home:
             expected_suffix = self.package_home.replace('.', '/')
             if not (parent_dir == expected_suffix or parent_dir.endswith('/' + expected_suffix)):

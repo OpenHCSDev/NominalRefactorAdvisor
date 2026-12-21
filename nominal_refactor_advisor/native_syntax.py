@@ -250,48 +250,31 @@ class NativePythonSyntaxIndex:
         self._statements_by_node[cache_key] = statement
         return statement
 
-    def function_for(
-        self,
-        node: Node,
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    def function_for(self, node: Node) -> ast.FunctionDef | ast.AsyncFunctionDef:
         """Parse one function with its decorators and original source lines."""
-
-        statement_node = (
-            node.parent
-            if node.parent is not None and node.parent.type == "decorated_definition"
-            else node
-        )
-        statement = self.statement_for(statement_node)
+        statement = self.statement_for(node.parent if node.parent is not None and node.parent.type == 'decorated_definition' else node)
         if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            raise TypeError(f"{node.type} did not parse as a Python function")
+            raise TypeError(f'{node.type} did not parse as a Python function')
         return statement
 
     def class_for(self, node: Node) -> ast.ClassDef:
         """Parse one class with its decorators and original source lines."""
-
-        statement_node = (
-            node.parent
-            if node.parent is not None and node.parent.type == "decorated_definition"
-            else node
-        )
-        statement = self.statement_for(statement_node)
+        statement = self.statement_for(node.parent if node.parent is not None and node.parent.type == 'decorated_definition' else node)
         if not isinstance(statement, ast.ClassDef):
-            raise TypeError(f"{node.type} did not parse as a Python class")
+            raise TypeError(f'{node.type} did not parse as a Python class')
         return statement
 
     def arguments_for(self, node: Node) -> ast.arguments:
         """Parse only one function signature into its canonical AST arguments."""
-
         cached = self._arguments_by_node.get(node)
         if cached is not None:
             return cached
-        parameters = node.child_by_field_name("parameters")
+        parameters = node.child_by_field_name('parameters')
         if parameters is None:
-            raise ValueError("function definition has no parameters")
-        source = self.source_for(parameters).decode("utf-8")
-        function = ast.parse(f"def _native_signature{source}: pass").body[0]
+            raise ValueError('function definition has no parameters')
+        function = ast.parse(f"def _native_signature{self.source_for(parameters).decode('utf-8')}: pass").body[0]
         if not isinstance(function, ast.FunctionDef):
-            raise TypeError("function signature did not parse as a function")
+            raise TypeError('function signature did not parse as a function')
         self._arguments_by_node[node] = function.args
         return function.args
 
@@ -325,25 +308,16 @@ class NativePythonSyntaxIndex:
         return function_node
 
     def _definition_header_for(self, node: Node) -> ast.stmt:
-        body = node.child_by_field_name("body")
+        body = node.child_by_field_name('body')
         if body is None:
-            raise ValueError(f"{node.type} has no body")
-        statement_node = (
-            node.parent
-            if node.parent is not None and node.parent.type == "decorated_definition"
-            else node
-        )
-        header = self.source_bytes[statement_node.start_byte : body.start_byte].decode(
-            "utf-8"
-        )
-        source = f"{header}pass"
+            raise ValueError(f'{node.type} has no body')
+        statement_node = node.parent if node.parent is not None and node.parent.type == 'decorated_definition' else node
+        source = f"{self.source_bytes[statement_node.start_byte:body.start_byte].decode('utf-8')}pass"
         if statement_node.start_point.column:
-            source = "if True:\n" + " " * statement_node.start_point.column + source
+            source = 'if True:\n' + ' ' * statement_node.start_point.column + source
             wrapper = ast.parse(source).body[0]
             if not isinstance(wrapper, ast.If) or not wrapper.body:
-                raise TypeError(
-                    "definition header wrapper did not parse as an if block"
-                )
+                raise TypeError('definition header wrapper did not parse as an if block')
             definition = wrapper.body[0]
             ast.increment_lineno(definition, statement_node.start_point.row - 1)
             return definition
@@ -390,16 +364,10 @@ class NativePythonSyntaxIndex:
 
     def expression_for(self, node: Node) -> ast.expr:
         """Parse one native expression fragment with original source lines."""
-
         cached = self._expressions_by_node.get(node)
         if cached is not None:
             return cached
-        source = self.source_for(node).decode("utf-8")
-        # A fluent expression can rely on parentheses owned by an enclosing
-        # syntax node, leaving this exact fragment with a leading ``.method``
-        # continuation.  Synthetic parentheses restore that lexical context
-        # without inserting a line or changing the expression's line numbers.
-        expression = ast.parse(f"({source})", mode="eval").body
+        expression = ast.parse(f"({self.source_for(node).decode('utf-8')})", mode='eval').body
         ast.increment_lineno(expression, node.start_point.row)
         self._expressions_by_node[node] = expression
         return expression

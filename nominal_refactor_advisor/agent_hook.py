@@ -150,13 +150,12 @@ def _nra_answer(arguments: Sequence[str], cwd: Path) -> str:
 def _searched_names(pattern: str) -> tuple[str, ...]:
     """The Python names a pattern made only of names searches for (`X`, `def X`, `a.b`,
     alternations, regex anchors and groups around them), else ()."""
-    unescaped = pattern.replace("\\|", "|").replace("\\.", ".")
-    text = _REGEX_GROUPING.sub("", _REGEX_SPACE.sub(" ", unescaped))
+    text = _REGEX_GROUPING.sub('', _REGEX_SPACE.sub(' ', pattern.replace('\\|', '|').replace('\\.', '.')))
     names: list[str] = []
-    for alternative in text.split("|"):
+    for alternative in text.split('|'):
         words = [word for word in alternative.split()]
         name_words = words[1:] if words[:1] and words[0] in _DECLARATION_WORDS else words
-        name_words = name_words[1:] if name_words[:1] == ["def"] else name_words
+        name_words = name_words[1:] if name_words[:1] == ['def'] else name_words
         if len(name_words) != 1:
             return ()
         name = name_words[0]

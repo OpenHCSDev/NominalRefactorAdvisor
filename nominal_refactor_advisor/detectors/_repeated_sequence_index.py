@@ -78,8 +78,6 @@ def _attr_owner_text(expr: ast.expr) -> str | None:
     return None
 
 
-def _is_membership_op(_op: ast.cmpop) -> bool:
-    return is_ast(_op, (ast.In, ast.NotIn))
 
 
 def _record_attr_owner(expr: ast.expr, owners: list[str], seen: set[str]) -> None:
@@ -103,7 +101,7 @@ def _record_map_owner_node(node: ast.AST, owners: list[str], seen: set[str]) -> 
         case ast.Compare():
             if len(node.ops) != 1 or len(node.comparators) != 1:
                 return
-            if _is_membership_op(node.ops[0]):
+            if is_ast(node.ops[0], (ast.In, ast.NotIn)):
                 _record_attr_owner(node.comparators[0], owners, seen)
 
 
@@ -184,8 +182,7 @@ def _collect_function_scopes(node: ast.AST, class_prefix: str, out: list[tuple[s
             for stmt in node.body:
                 _collect_function_scopes(stmt, next_prefix, out)
         case ast.FunctionDef() | ast.AsyncFunctionDef():
-            qualname = f'{class_prefix}.{node.name}' if class_prefix else node.name
-            out.append((qualname, node))
+            out.append((f'{class_prefix}.{node.name}' if class_prefix else node.name, node))
 
 
 class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
@@ -206,11 +203,7 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
 
     def _build_hit_finding(self, file_path: str, qualname: str, hit: _IndexHit, nearby_maps: tuple[str, ...]) -> RefactorFinding:
         other_maps = [m for m in nearby_maps if m != hit.receiver_expr]
-        if other_maps:
-            shown = ', '.join((f'`{m}`' for m in other_maps[:3]))
-            map_hint = f' This scope already indexes map owner(s) {shown}; pre-index the fallback sequence into the same index map once before the loop.'
-        else:
-            map_hint = ' Pre-build a `{item: idx}` lookup dict once before the loop instead of scanning with `.index(...)` on every iteration.'
+        map_hint = f" This scope already indexes map owner(s) {', '.join((f'`{m}`' for m in other_maps[:3]))}; pre-index the fallback sequence into the same index map once before the loop." if other_maps else ' Pre-build a `{item: idx}` lookup dict once before the loop instead of scanning with `.index(...)` on every iteration.'
         return self.build_finding(f"`{qualname}` calls `{hit.receiver_expr}.index({hit.arg_expr})` inside a loop/comprehension over `{', '.join(hit.loop_vars)}` (O(N*M) repeated linear scan).{map_hint}", (SourceLocation(file_path=file_path, line=hit.line, symbol=qualname),))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:

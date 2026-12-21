@@ -139,11 +139,7 @@ def _class_has_abstract_method(class_node: ast.ClassDef) -> bool:
 
 
 def _build_parent_map(root: ast.AST) -> dict[int, ast.AST]:
-    parents: dict[int, ast.AST] = {}
-    for parent in ast.walk(root):
-        for child in ast.iter_child_nodes(parent):
-            parents[id(child)] = parent
-    return parents
+    return {id(child): parent for parent in ast.walk(root) for child in ast.iter_child_nodes(parent)}
 
 
 def _is_mutating_attr_access(node: ast.Attribute, parents: dict[int, ast.AST]) -> bool:
@@ -404,8 +400,7 @@ class _KeywordDictToDeclaredFamilyStrategy(_HandRolledRegistryStrategy):
         raw_edits: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
         root_geometry = SourceTextGeometry(root_source)
         hdr_start, hdr_end = _class_header_offsets(root_geometry, root_node)
-        kept_bases = [ast.unparse(b) for b in root_node.bases if ast.unparse(b).rsplit('.', 1)[-1] not in (_ABC_NAME, _DECLARED_FAMILY_NAME)]
-        new_bases = [_DECLARED_FAMILY_NAME, *kept_bases]
+        new_bases = [_DECLARED_FAMILY_NAME, *[ast.unparse(b) for b in root_node.bases if ast.unparse(b).rsplit('.', 1)[-1] not in (_ABC_NAME, _DECLARED_FAMILY_NAME)]]
         root_keywords = [ast.unparse(kw) for kw in root_node.keywords]
         root_keywords.append('declared_name=None')
         raw_edits[root_file_path].append((hdr_start, hdr_end, _format_class_header(root_node, new_bases, root_keywords)))
@@ -710,26 +705,15 @@ class HandRolledRegistrationFindingRecipeSynthesizer(
 ):
     """Synthesize `AutoRegisterMeta`/`DeclaredFamily` codemods for hand-rolled `__init_subclass__` registries."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "hand-rolled registration migration needs source context and class evidence",
-                (NeededInput.PROOF,),
-            )
-        class_loc = finding.evidence[0]
+            return self.rejected_evaluation('hand-rolled registration migration needs source context and class evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
-        target = SourceRewriteTarget.from_evidence(snapshot.source_index, class_loc)
+        target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         try:
             proof = _prove_hand_rolled_registration(snapshot, target)
             operation = MigrateHandRolledRegistrationOperation(target=target)
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

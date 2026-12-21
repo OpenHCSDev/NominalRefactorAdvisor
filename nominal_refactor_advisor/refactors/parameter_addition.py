@@ -200,89 +200,69 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
         default = None if self.default_source is None else _expression(self.default_source, '--default')[0]
         return (name if default is None else f'{name}={default}') if annotation is None else f'{name}: {annotation}' if default is None else f'{name}: {annotation} = {default}'
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         name = self.parameter_name
         if not name.isidentifier() or keyword_module.iskeyword(name):
-            raise NeedsInput(f"adding a parameter needs a Python identifier, not {name!r}", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'adding a parameter needs a Python identifier, not {name!r}', NeededInput.SOURCE_CHANGE)
         entry = self.declared_entry()
-        passed, passed_names = _expression(self.caller_source, "--at-callers")
+        passed, passed_names = _expression(self.caller_source, '--at-callers')
         _target_id, target, target_node = self.target_node_from_context(snapshot)
         fn_node = as_function_node(target_node)
         if fn_node is None:
-            raise NeedsInput(
-                f"{self.operation_key()} requires a function or method target, got {type(target_node).__name__}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        change = f"adding parameter {name!r} to `{target.qualname}`"
+            raise NeedsInput(f'{self.operation_key()} requires a function or method target, got {type(target_node).__name__}', NeededInput.SOURCE_CHANGE)
+        change = f'adding parameter {name!r} to `{target.qualname}`'
         declarations: list[tuple[str, FunctionNode]] = [(target.file_path, fn_node)]
         reach: ExtendedMethod | ExtendedFunction
-        if "." in target.qualname:
+        if '.' in target.qualname:
             source_class, method_name = declaring_class(snapshot, target.file_path, target.qualname)
             method = ExtendedMethod(snapshot, source_class, fn_node, covered=self.default_source is not None)
             if method.overridden:
-                raise NeedsInput(
-                    f"{change} needs to start where dispatch starts: it overrides {method.overridden!r}, "
-                    "whose callers would not pass it",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'{change} needs to start where dispatch starts: it overrides {method.overridden!r}, whose callers would not pass it', NeededInput.SOURCE_CHANGE)
             declarations.extend(overriding_declarations(method, method_name))
             reach = method
         else:
-            module = snapshot.parsed_module_for_source_path(target.file_path)
-            reach = ExtendedFunction(snapshot, f"{module.module_name}.{fn_node.name}", fn_node.name)
+            reach = ExtendedFunction(snapshot, f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', fn_node.name)
         for decl_path, decl_fn in declarations:
             require_free_parameter_name(decl_fn, decl_path, name, change)
         try:
             calls = reach.calls()
         except ValueError as error:
-            raise NeedsInput(f"{change} needs {error}", NeededInput.SOURCE_CHANGE) from error
+            raise NeedsInput(f'{change} needs {error}', NeededInput.SOURCE_CHANGE) from error
         geometries: dict[str, SourceTextGeometry] = {}
         replacements: dict[str, list[SourceTextSpanReplacement]] = {}
         for decl_path, decl_fn in declarations:
             start, end, text = SignatureText(geometry_for(snapshot, geometries, decl_path), decl_fn).appended_keyword(entry)
-            replacements.setdefault(decl_path, []).append(
-                SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text)
-            )
-        extended = frozenset(decl_fn for _decl_path, decl_fn in declarations)
-        takes_kwargs = any(kwarg_parameters(decl_fn.args) for _decl_path, decl_fn in declarations)
+            replacements.setdefault(decl_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text))
+        extended = frozenset((decl_fn for _decl_path, decl_fn in declarations))
+        takes_kwargs = any((kwarg_parameters(decl_fn.args) for _decl_path, decl_fn in declarations))
         refusals: list[str] = []
         for file_path, call in calls:
-            where = f"{file_path}:{call.lineno}"
+            where = f'{file_path}:{call.lineno}'
             keywords = CallKeywords.of(call.keywords)
             if name in keywords.names:
-                refusals.append(f"{where} already passes {name!r}")
+                refusals.append(f'{where} already passes {name!r}')
                 continue
             if keywords.splats and takes_kwargs:
-                refusals.append(f"{where} passes `**`, which may already hold {name!r}")
+                refusals.append(f'{where} passes `**`, which may already hold {name!r}')
                 continue
             _caller_parsed = snapshot.parsed_module_for_source_path(file_path)
             if caller_scope_enclosing_function(_caller_parsed, call) in extended:
                 source = name
             else:
-                unbound = sorted(read for read in passed_names if not caller_scope_binds(_caller_parsed, call, read))
+                unbound = sorted((read for read in passed_names if not caller_scope_binds(_caller_parsed, call, read)))
                 if unbound:
                     refusals.append(f"{where} does not bind {', '.join(map(repr, unbound))} for `{passed}`")
                     continue
                 source = passed
-            replacements.setdefault(file_path, []).append(
-                insert_keyword_argument(geometry_for(snapshot, geometries, file_path), call, name, source)
-            )
+            replacements.setdefault(file_path, []).append(insert_keyword_argument(geometry_for(snapshot, geometries, file_path), call, name, source))
         if reach.unseen and self.default_source is None:
             refusals.append(f"--default for the uses no proof resolves to it: {'; '.join(reach.unseen)}")
         if refusals:
             raise NeedsInput(f"{change} needs {'; '.join(refusals)}", NeededInput.SOURCE_CHANGE)
-
-        rationale = self.rationale or f"Add keyword-only parameter {name!r} to `{target.qualname}` and its callers."
+        rationale = self.rationale or f'Add keyword-only parameter {name!r} to `{target.qualname}` and its callers.'
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in sorted(replacements.items()):
             ordered = sorted(file_replacements, key=lambda item: (item.start_offset, item.end_offset))
-            edits.extend(
-                geometry_for(snapshot, geometries, file_path).physical_edits(
-                    file_path=file_path, replacements=ordered, rationale=rationale,
-                )
-            )
+            edits.extend(geometry_for(snapshot, geometries, file_path).physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
         edits.extend(self.import_mutations((path for path, _fn in declarations), rationale=rationale))
         return tuple(edits)

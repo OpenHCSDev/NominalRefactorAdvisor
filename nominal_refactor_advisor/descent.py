@@ -167,64 +167,22 @@ class EnumDeclaration:
 
     @classmethod
     def decoded(cls, module: ParsedModule, node: ast.ClassDef) -> EnumDeclaration:
-        new = next(
-            (
-                statement
-                for statement in node.body
-                if isinstance(statement, ast.FunctionDef)
-                and statement.name == "__new__"
-            ),
-            None,
-        )
-        methods = tuple(
-            statement
-            for statement in node.body
-            if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
-            and statement is not new
-        )
+        new = next((statement for statement in node.body if isinstance(statement, ast.FunctionDef) and statement.name == '__new__'), None)
+        methods = tuple((statement for statement in node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement is not new))
         data_fields = () if new is None else cls._data_fields(new)
         members: list[Member] = []
         for statement in node.body:
-            if not (
-                isinstance(statement, ast.Assign)
-                and len(statement.targets) == 1
-                and isinstance(statement.targets[0], ast.Name)
-            ):
+            if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name)):
                 continue
             member_name = statement.targets[0].id
-            if (
-                len(member_name) > 4
-                and member_name.startswith("__")
-                and member_name.endswith("__")
-            ) or member_name == "_ignore_":
+            if len(member_name) > 4 and member_name.startswith('__') and member_name.endswith('__') or member_name == '_ignore_':
                 continue
-            values = (
-                statement.value.elts
-                if isinstance(statement.value, ast.Tuple)
-                else [statement.value]
-            )
-            extra = values[1:]
+            extra = (statement.value.elts if isinstance(statement.value, ast.Tuple) else [statement.value])[1:]
             if len(extra) > len(data_fields):
-                raise NeedsInput(
-                    f"enum member {member_name} has extra data",
-                    NeededInput.PROOF,
-                )
-            members.append(
-                Member(
-                    member_name,
-                    statement,
-                    tuple(
-                        (name, extra[index] if index < len(extra) else default)
-                        for index, (name, default) in enumerate(data_fields)
-                    ),
-                    owner_name=node.name,
-                )
-            )
+                raise NeedsInput(f'enum member {member_name} has extra data', NeededInput.PROOF)
+            members.append(Member(member_name, statement, tuple(((name, extra[index] if index < len(extra) else default) for index, (name, default) in enumerate(data_fields))), owner_name=node.name))
         if not members:
-            raise NeedsInput(
-                f"enum {node.name} declares no members",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'enum {node.name} declares no members', NeededInput.SOURCE_CHANGE)
         return cls(module, node, tuple(members), new, methods)
 
     @staticmethod
@@ -926,82 +884,30 @@ class Enumerated(Rewritten):
             )
         return enum
 
-    def aliases(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        enum: EnumDeclaration,
-        root_module: ParsedModule,
-        root: str,
-    ) -> dict[ParsedModule, ModuleNames]:
+    def aliases(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration, root_module: ParsedModule, root: str) -> dict[ParsedModule, ModuleNames]:
         """Each module that binds the enum or the root, with the local names it uses."""
-
-        projections = {
-            projection.file_path: projection
-            for projection in CompactModuleClassProjectionFamily.collect_modules(
-                snapshot.parsed_modules
-            )
-        }
-        root_symbol = f"{root_module.module_name}.{root}"
-        imports = {
-            module.file_path: (
-                ()
-                if module.file_path not in projections
-                else projections[module.file_path].import_aliases
-            )
-            for module in snapshot.parsed_modules
-        }
-        # A module that binds the enum re-exports it: its name is the enum too.
+        projections = {projection.file_path: projection for projection in CompactModuleClassProjectionFamily.collect_modules(snapshot.parsed_modules)}
+        imports = {module.file_path: () if module.file_path not in projections else projections[module.file_path].import_aliases for module in snapshot.parsed_modules}
         enum_symbols = {enum.symbol}
-        root_symbols = {root_symbol}
+        root_symbols = {f'{root_module.module_name}.{root}'}
         grew = True
         while grew:
             grew = False
             for module in snapshot.parsed_modules:
                 for local, symbol in imports[module.file_path]:
                     for known in (enum_symbols, root_symbols):
-                        exported = f"{module.module_name}.{local}"
+                        exported = f'{module.module_name}.{local}'
                         if symbol in known and exported not in known:
                             known.add(exported)
                             grew = True
         self.refuse_scoped_imports(snapshot, enum_symbols | root_symbols)
-        imported_symbols = {
-            symbol for aliases in imports.values() for _local, symbol in aliases
-        }
+        imported_symbols = {symbol for aliases in imports.values() for _local, symbol in aliases}
         found: dict[ParsedModule, ModuleNames] = {}
         for module in snapshot.parsed_modules:
             imported = imports[module.file_path]
-            names = ModuleNames(
-                enum=frozenset(
-                    local for local, symbol in imported if symbol in enum_symbols
-                ),
-                root=frozenset(
-                    local for local, symbol in imported if symbol in root_symbols
-                ),
-                reexported=frozenset(
-                    local
-                    for local, symbol in imported
-                    if symbol in enum_symbols and symbol != enum.symbol
-                ),
-                exported=frozenset(
-                    local
-                    for local, symbol in imported
-                    if symbol in enum_symbols | root_symbols
-                    and f"{module.module_name}.{local}" in imported_symbols
-                ),
-            )
+            names = ModuleNames(enum=frozenset((local for local, symbol in imported if symbol in enum_symbols)), root=frozenset((local for local, symbol in imported if symbol in root_symbols)), reexported=frozenset((local for local, symbol in imported if symbol in enum_symbols and symbol != enum.symbol)), exported=frozenset((local for local, symbol in imported if symbol in enum_symbols | root_symbols and f'{module.module_name}.{local}' in imported_symbols)))
             if module is enum.module or module is root_module:
-                enum_local = (
-                    names.enum | {enum.name} if module is enum.module else names.enum
-                )
-                root_local = (
-                    names.root | {root} if module is root_module else names.root
-                )
-                names = ModuleNames(
-                    enum=enum_local,
-                    root=root_local,
-                    reexported=names.reexported,
-                    exported=names.exported,
-                )
+                names = ModuleNames(enum=names.enum | {enum.name} if module is enum.module else names.enum, root=names.root | {root} if module is root_module else names.root, reexported=names.reexported, exported=names.exported)
             if names.enum or names.root:
                 found[module] = names
         return found
@@ -1073,41 +979,21 @@ class Enumerated(Rewritten):
             if isinstance(node, ast.Name) and node.id in names
         )
 
-    def rebind_imports(
-        self,
-        rewrite: Rewrite,
-        aliases: dict[ParsedModule, ModuleNames],
-        enum: EnumDeclaration,
-        root_module: ParsedModule,
-    ) -> None:
+    def rebind_imports(self, rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames], enum: EnumDeclaration, root_module: ParsedModule) -> None:
         """Imports of the enum expand to the classes the rewrite now reads there.
 
-        Derived from the rewritten text: a class the root module declares, which the
-        importer loads now and did not load before, is one the rewrite put there.
-        """
-
-        declared = {
-            statement.name
-            for statement in ast.parse(rewrite.rewritten_source(root_module)).body
-            if isinstance(statement, ast.ClassDef)
-        }
+            Derived from the rewritten text: a class the root module declares, which the
+            importer loads now and did not load before, is one the rewrite put there.
+            """
+        declared = {statement.name for statement in ast.parse(rewrite.rewritten_source(root_module)).body if isinstance(statement, ast.ClassDef)}
         for module, names in aliases.items():
-            loaded = _loaded_names(ast.parse(rewrite.rewritten_source(module)))
-            added = tuple(sorted(declared & loaded - _loaded_names(module.module)))
+            added = tuple(sorted(declared & _loaded_names(ast.parse(rewrite.rewritten_source(module))) - _loaded_names(module.module)))
             if root_module is enum.module:
-                replaced = {
-                    local: tuple(sorted({local, *added}))
-                    for local in names.direct
-                    if module is not enum.module
-                }
+                replaced = {local: tuple(sorted({local, *added})) for local in names.direct if module is not enum.module}
                 if names.reexported and added:
                     rewrite.ensure_import(module, root_module.module_name, added)
             else:
-                replaced = {
-                    local: ()
-                    for local in names.direct
-                    if module is not enum.module
-                }
+                replaced = {local: () for local in names.direct if module is not enum.module}
                 if added and module is not root_module:
                     rewrite.ensure_import(module, root_module.module_name, added)
             rewrite.prune_imports(module, replaced, names.exported)
@@ -1284,8 +1170,7 @@ class External(Branch):
         geometry = rewrite.geometry(self.module)
         start = geometry.line_offsets[self.prelude.lineno - 1]
         end = geometry.node_span_offsets(SourceNodeSpan(self.function))[1]
-        subject = ast.get_source_segment(self.module.source, self.prelude.value)
-        call = f"return {subject}.{self.method}(self, {', '.join(self.parameters)})"
+        call = f"return {ast.get_source_segment(self.module.source, self.prelude.value)}.{self.method}(self, {', '.join(self.parameters)})"
         tail = _signature(self.tail_method, self.function, []) + '\n' + textwrap.indent(rewrite.statements_source(self.module, self.tail.statements), '    ')
         rewrite.span(self.module, start, end, f"{' ' * self.function.body[0].col_offset}{call}\n\n" + textwrap.indent(tail, indent).rstrip('\n'))
         return placed
@@ -1468,37 +1353,9 @@ class Fold(Cases):
             root = parents[0]
         return Family(classes, root)
 
-    def branches(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        enum: EnumDeclaration,
-        holder: Holder,
-        family: Family,
-        aliases: dict[ParsedModule, ModuleNames],
-        answer: Answers,
-    ) -> list[Branch]:
+    def branches(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration, holder: Holder, family: Family, aliases: dict[ParsedModule, ModuleNames], answer: Answers) -> list[Branch]:
         """Every production function whose ``if`` reads the enum, as a guard chain."""
-
-        found: list[Branch] = []
-        for module in aliases:
-            if (
-                PythonSourcePathPolicy.is_test_path(module.path)
-                or module is not holder.module
-            ):
-                continue
-            for owner in module.module.body:
-                if not isinstance(owner, ast.ClassDef) or owner.name == enum.name:
-                    continue
-                for function in owner.body:
-                    if isinstance(function, ast.FunctionDef) and _reads_enum(
-                        function, enum, holder
-                    ):
-                        found.append(
-                            self.branch(
-                                module, owner, function, enum, holder, family, answer
-                            )
-                        )
-        return found
+        return [self.branch(module, owner, function, enum, holder, family, answer) for module in aliases if not (PythonSourcePathPolicy.is_test_path(module.path) or module is not holder.module) for owner in module.module.body if not (not isinstance(owner, ast.ClassDef) or owner.name == enum.name) for function in owner.body if isinstance(function, ast.FunctionDef) and any((isinstance(node, ast.Attribute) and _is_name(node.value, enum.node.name) or (isinstance(node, ast.Attribute) and node.attr in enum.data_fields and isinstance(node.value, ast.Attribute) and (node.value.attr == holder.field_name)) for statement in function.body if isinstance(statement, ast.If) for node in ast.walk(statement.test)))]
 
     def branch(
         self,
@@ -1659,21 +1516,12 @@ class Fold(Cases):
                     family.classes[member].bases = (name,)
         return groups
 
-    def descend(
-        self, rewrite: Rewrite, family: Family, holder: Holder, branch: Branch
-    ) -> None:
-        outcomes = {
-            leaf: branch.outcome(family, leaf) for leaf in family.leaves(branch.root)
-        }
+    def descend(self, rewrite: Rewrite, family: Family, holder: Holder, branch: Branch) -> None:
+        outcomes = {leaf: branch.outcome(family, leaf) for leaf in family.leaves(branch.root)}
         placed = self.placed(family, branch.root, outcomes, branch.tail, None)
-        indent = " " * branch.function.col_offset
-        remaining = branch.install(rewrite, family, holder, placed, indent)
-        for class_name, outcome in remaining.items():
-            rewrite.methods[class_name].append(
-                textwrap.indent(
-                    outcome.source(branch, rewrite, family, class_name), indent
-                )
-            )
+        indent = ' ' * branch.function.col_offset
+        for class_name, outcome in branch.install(rewrite, family, holder, placed, indent).items():
+            rewrite.methods[class_name].append(textwrap.indent(outcome.source(branch, rewrite, family, class_name), indent))
 
     def placed(
         self,
@@ -1711,86 +1559,45 @@ class Fold(Cases):
             placed.update(self.placed(family, child, outcomes, tail, default))
         return placed
 
-    def fold_holder(
-        self,
-        rewrite: Rewrite,
-        enum: EnumDeclaration,
-        holder: Holder,
-        family: Family,
-        groups: dict[str, tuple[str, ...]],
-        branches: list[Branch],
-    ) -> None:
+    def fold_holder(self, rewrite: Rewrite, enum: EnumDeclaration, holder: Holder, family: Family, groups: dict[str, tuple[str, ...]], branches: list[Branch]) -> None:
         module = holder.module
         rewrite.delete_statement(module, holder.field)
         abc_needed: list[str] = []
-        if "ABC" not in [ast.unparse(base) for base in holder.node.bases]:
+        if 'ABC' not in [ast.unparse(base) for base in holder.node.bases]:
             last = holder.node.bases[-1] if holder.node.bases else None
             geometry = rewrite.geometry(module)
             if last is None:
                 line_start = geometry.line_offsets[holder.node.lineno - 1]
                 header_line = module.source[line_start:].splitlines()[0]
-                marker = f"class {holder.name}"
+                marker = f'class {holder.name}'
                 marker_index = header_line.find(marker)
                 if marker_index < 0:
-                    raise NeedsInput(
-                        f"{holder.name} declares no base to extend",
-                        NeededInput.OPERATION,
-                    )
+                    raise NeedsInput(f'{holder.name} declares no base to extend', NeededInput.OPERATION)
                 insert_at = line_start + marker_index + len(marker)
-                rewrite.span(module, insert_at, insert_at, "(ABC)")
+                rewrite.span(module, insert_at, insert_at, '(ABC)')
             else:
                 end = geometry.required_node_offsets(last)[1]
-                rewrite.span(module, end, end, ", ABC")
-            abc_needed.append("ABC")
+                rewrite.span(module, end, end, ', ABC')
+            abc_needed.append('ABC')
         for statement in module.module.body:
-            if (
-                not isinstance(statement, ast.ClassDef)
-                or statement.name not in rewrite.methods
-            ):
-                continue
-            if statement is holder.node:
+            if not isinstance(statement, ast.ClassDef) or statement.name not in rewrite.methods or statement is holder.node:
                 continue
             end = rewrite.geometry(module).required_node_offsets(statement)[1]
-            rewrite.span(
-                module,
-                end,
-                end,
-                "\n\n" + "\n".join(rewrite.methods[statement.name]).rstrip("\n"),
-            )
+            rewrite.span(module, end, end, '\n\n' + '\n'.join(rewrite.methods[statement.name]).rstrip('\n'))
         if rewrite.has_abstract:
-            abc_needed.append("abstractmethod")
+            abc_needed.append('abstractmethod')
         if abc_needed:
-            rewrite.ensure_import(module, "abc", tuple(abc_needed))
-        indent = " " * holder.node.body[0].col_offset
-        holder_methods = "".join(
-            "\n" + source for source in rewrite.methods.get(holder.name, ())
-        )
+            rewrite.ensure_import(module, 'abc', tuple(abc_needed))
+        indent = ' ' * holder.node.body[0].col_offset
+        holder_methods = ''.join(('\n' + source for source in rewrite.methods.get(holder.name, ())))
         classes: list[str] = []
         for member in enum.members:
             parent = family.classes[member.class_name].bases[0]
             if parent in groups and groups[parent][0] == member.class_name:
-                classes.append(
-                    self.class_source(
-                        parent, holder.name, rewrite.methods.get(parent, ()), indent
-                    )
-                )
-            classes.append(
-                self.class_source(
-                    member.class_name,
-                    parent,
-                    rewrite.methods.get(member.class_name, ()),
-                    indent,
-                )
-            )
+                classes.append(self.class_source(parent, holder.name, rewrite.methods.get(parent, ()), indent))
+            classes.append(self.class_source(member.class_name, parent, rewrite.methods.get(member.class_name, ()), indent))
         end = rewrite.geometry(module).required_node_offsets(holder.node)[1]
-        rewrite.span(
-            module,
-            end,
-            end,
-            holder_methods.rstrip("\n")
-            + "\n\n\n"
-            + "\n\n\n".join(classes).rstrip("\n"),
-        )
+        rewrite.span(module, end, end, holder_methods.rstrip('\n') + '\n\n\n' + '\n\n\n'.join(classes).rstrip('\n'))
 
     @staticmethod
     def class_source(name: str, base: str, methods: Iterable[str], indent: str) -> str:
@@ -2006,21 +1813,6 @@ def _enum_typed_names(tree: ast.Module, enum_names: frozenset[str]) -> frozenset
     )
 
 
-def _reads_enum(
-    function: ast.FunctionDef, enum: EnumDeclaration, holder: Holder
-) -> bool:
-    return any(
-        (isinstance(node, ast.Attribute) and _is_name(node.value, enum.node.name))
-        or (
-            isinstance(node, ast.Attribute)
-            and node.attr in enum.data_fields
-            and isinstance(node.value, ast.Attribute)
-            and node.value.attr == holder.field_name
-        )
-        for statement in function.body
-        if isinstance(statement, ast.If)
-        for node in ast.walk(statement.test)
-    )
 
 
 @dataclass

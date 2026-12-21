@@ -90,9 +90,6 @@ _NAMESPACE_DEPENDENT_NAMES: frozenset[str] = frozenset({
 })
 
 
-def _synthesizes_dynamic_exports(module: ParsedModule, explicit_names: frozenset[str]) -> bool:
-    """True when a module synthesizes public exports dynamically at module scope."""
-    return True if '__getattr__' in explicit_names or module_public_export_contract(module).exposure_for('_') is CompactPublicNameExposure.UNRESOLVED else module.fact(ModuleNodeIndex).module_scope_loads('globals') > 0
 
 
 def _has_namespace_dependent_exports(before: ParsedModule, after: ParsedModule) -> bool:
@@ -273,23 +270,8 @@ class _RecordedModuleMove(_RecordedImportCutover):
     @cached_property
     def redirect(self) -> _HistoryModuleRedirect:
         names = self.bindings(self.before)
-        preserves_dynamic = (
-            self.before.source == self.after.source
-            and _synthesizes_dynamic_exports(self.before, names)
-            and not _has_namespace_dependent_exports(self.before, self.after)
-        )
-        return _HistoryModuleRedirect(
-            source_path=self.before.file_path,
-            destinations=_MovedProviderBindings(
-                names,
-                self.bindings(self.after),
-                self.after.file_path,
-                preserves_dynamic_exports=preserves_dynamic,
-            ),
-            reader_path=self.after.file_path,
-            reader_bindings=names,
-            home=self.after.module_name,
-        )
+        preserves_dynamic = self.before.source == self.after.source and (True if '__getattr__' in names or module_public_export_contract(self.before).exposure_for('_') is CompactPublicNameExposure.UNRESOLVED else self.before.fact(ModuleNodeIndex).module_scope_loads('globals') > 0) and (not _has_namespace_dependent_exports(self.before, self.after))
+        return _HistoryModuleRedirect(source_path=self.before.file_path, destinations=_MovedProviderBindings(names, self.bindings(self.after), self.after.file_path, preserves_dynamic_exports=preserves_dynamic), reader_path=self.after.file_path, reader_bindings=names, home=self.after.module_name)
 
 
     def entry_point_groups(self, caller_root: str) -> tuple[_EntryPointGroupStrings, ...]:
@@ -344,8 +326,7 @@ class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceRepro
         def derive():
             snapshot = context.execution_snapshot()
             callers = self.caller_modules(context)
-            metadata = tuple((snapshot.text_file(path).required_text(path) for path in self.project_manifests(context)))
-            moves = self.recorded_moves(callers, metadata)
+            moves = self.recorded_moves(callers, tuple((snapshot.text_file(path).required_text(path) for path in self.project_manifests(context))))
             self.validate_moves(moves)
             provider_modules = tuple((module for move in moves for module in move.provider_modules))
             return (moves, CodemodSourceSnapshot.from_modules(ParsedModuleSet((*callers, *provider_modules))).with_text_files(snapshot.text_files), frozenset((module.file_path for module in provider_modules)))
@@ -529,27 +510,7 @@ class RecordedGitDeclarationMove(CodemodPayloadRecord):
 RecordedGitBindingCutover = declare_record('RecordedGitBindingCutover', [('before', 'GitModuleSource'), ('after', 'GitModuleSource'), ('name', 'str')])
 
 
-@dataclass(frozen=True)
-class _RecordedBindingCutover(_RecordedImportCutover):
-    declarations: tuple[RecordedGitBindingCutover, ...]
-
-    @cached_property
-    def provider_modules(self) -> tuple[ParsedModule, ...]:
-        return (self.before, *(move.after.parsed_module() for move in self.declarations))
-
-    @property
-    def destination_module_names(self) -> frozenset[str]:
-        return frozenset(module.module_name for module in self.provider_modules[1:])
-
-    @cached_property
-    def redirect(self) -> _HistoryImportBoundary:
-        return _HistoryImportBoundary(
-            source_path=self.before.file_path,
-            destinations={
-                move.name: module.file_path
-                for move, module in zip(self.declarations, self.provider_modules[1:], strict=True)
-            },
-        )
+_RecordedBindingCutover = declare_record('_RecordedBindingCutover', [('declarations', 'tuple[RecordedGitBindingCutover, ...]')], _bases=(_RecordedImportCutover,), namespace={'provider_modules': cached_property(lambda self: (self.before, *(move.after.parsed_module() for move in self.declarations))), 'destination_module_names': property(lambda self: frozenset((module.module_name for module in self.provider_modules[1:]))), 'redirect': cached_property(lambda self: _HistoryImportBoundary(source_path=self.before.file_path, destinations={move.name: module.file_path for move, module in zip(self.declarations, self.provider_modules[1:], strict=True)}))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -596,30 +557,18 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
 _DirectGitBindingImportsOperation = declare_record('_DirectGitBindingImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]')], _bases=(RecordedBindingImportsOperation,), kw_only=True, namespace={'binding_cutovers': lambda self: tuple((RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name) for move in self.moves))})
 
 
-def discover_historical_declaration_moves(
-    snapshot: CodemodSourceSnapshot,
-    *,
-    repository: Path,
-    before_revision: str,
-    after_revision: str = "HEAD",
-) -> tuple[RecordedGitDeclarationMove, ...]:
+def discover_historical_declaration_moves(snapshot: CodemodSourceSnapshot, *, repository: Path, before_revision: str, after_revision: str='HEAD') -> tuple[RecordedGitDeclarationMove, ...]:
     """Inventory imported names missing from their current provider module, confirm
     they were declared at `before_revision`, and emit unambiguous 1-to-1 moves to
     their current declaring module in `after_revision`."""
-
     repo_root = repository.resolve()
     repo = Repository(repo_root)
     before_tree = _GitPythonRevision(repo, before_revision)
     after_tree = _GitPythonRevision(repo, after_revision)
     current_tree = ModuleTree(snapshot.parsed_modules)
-
-    unresolved_pairs: set[tuple[str, str]] = set()
-    for parsed in snapshot.parsed_modules:
-        for item in current_tree.unresolved(parsed):
-            unresolved_pairs.add((item.module, item.name))
+    unresolved_pairs: set[tuple[str, str]] = {(item.module, item.name) for parsed in snapshot.parsed_modules for item in current_tree.unresolved(parsed)}
     if not unresolved_pairs:
         return ()
-
     current_owners: dict[str, list[str]] = {}
     for parsed in snapshot.parsed_modules:
         module_path = parsed.path.resolve()
@@ -631,7 +580,6 @@ def discover_historical_declaration_moves(
             continue
         for declared_name in ModuleSymbolTable.from_parsed_module(parsed).declared_names:
             current_owners.setdefault(declared_name, []).append(rel_path)
-
     discovered: list[RecordedGitDeclarationMove] = []
     for old_module_name, name in sorted(unresolved_pairs):
         owners = current_owners.get(name, ())
@@ -640,26 +588,13 @@ def discover_historical_declaration_moves(
         before_path = before_tree.module_path_for_import_name(old_module_name)
         if before_path is None or before_path == owners[0]:
             continue
-        before_module = GitModuleSource(
-            repository=str(repo_root),
-            revision=before_revision,
-            path=before_path,
-        )
+        before_module = GitModuleSource(repository=str(repo_root), revision=before_revision, path=before_path)
         if name not in before_module.binding_table().declared_names:
             continue
-        after_module = GitModuleSource(
-            repository=str(repo_root),
-            revision=after_revision,
-            path=owners[0],
-        )
+        after_module = GitModuleSource(repository=str(repo_root), revision=after_revision, path=owners[0])
         if name not in after_module.binding_table().declared_names:
             continue
-        discovered.append(
-            RecordedGitDeclarationMove(
-                before=GitDeclarationSource(module=before_module, name=name),
-                after=GitDeclarationSource(module=after_module, name=name),
-            )
-        )
+        discovered.append(RecordedGitDeclarationMove(before=GitDeclarationSource(module=before_module, name=name), after=GitDeclarationSource(module=after_module, name=name)))
     return tuple(discovered)
 
 

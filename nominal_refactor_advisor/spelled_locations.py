@@ -70,15 +70,7 @@ LOCATION_SEGMENTS = 2
 """How many leading string segments name a location: `~/.cache/personal-model`."""
 
 
-@dataclass(frozen=True)
-class Location:
-    """Where a path expression points: its base call and its leading string segments."""
-
-    base: str
-    segments: tuple[str, ...]
-
-    def __str__(self) -> str:
-        return " / ".join((f"{self.base}()", *(f'"{segment}"' for segment in self.segments)))
+Location = declare_record('Location', [('base', 'str'), ('segments', 'tuple[str, ...]')], namespace={'__str__': lambda self: ' / '.join((f'{self.base}()', *(f'"{segment}"' for segment in self.segments)))})
 
 
 def _path_chain(node: ast.BinOp) -> Location | None:
@@ -103,8 +95,6 @@ def _path_chain(node: ast.BinOp) -> Location | None:
 
 
 
-def _stored_context_probe(node: ast.AST) -> bool:
-    return is_ast(node, (ast.Store, ast.Del))
 
 
 EnvironmentUse = declare_record('EnvironmentUse', [('site', 'TextSite'), ('key', 'str'), ('writes', 'bool')])
@@ -149,7 +139,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if (ExpressionReference.decoded(node.value).qualified_name or '') in ENVIRONMENT_MAPPINGS:
-            self._use(node, _constant_str_values(node.slice), _stored_context_probe(node.ctx))
+            self._use(node, _constant_str_values(node.slice), is_ast(node.ctx, (ast.Store, ast.Del)))
         self.generic_visit(node)
 
     def _named_scope(self, name: str, node: ast.AST) -> None:

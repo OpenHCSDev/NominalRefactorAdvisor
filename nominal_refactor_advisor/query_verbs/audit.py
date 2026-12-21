@@ -74,10 +74,7 @@ class UnitReach:
     @classmethod
     def of(cls, unit: ConsumerUnit, graph: ClassGraph, hops: int) -> UnitReach:
         held = set(graph.strict_ancestors(unit.classes))
-        in_modules = frozenset(
-            named for module in unit.modules for named in graph.named_in_module.get(module, frozenset())
-        )
-        frontier = (in_modules | graph.named_by(held | unit.classes)) - held - unit.classes
+        frontier = (frozenset((named for module in unit.modules for named in graph.named_in_module.get(module, frozenset()))) | graph.named_by(held | unit.classes)) - held - unit.classes
         held_by_hop = [frozenset(held)]
         named = set(frontier)
         for _hop in range(hops):
@@ -86,9 +83,7 @@ class UnitReach:
             held_by_hop.append(frozenset(held))
             frontier = graph.named_by(frontier | reached) - named - held
             named |= frontier
-        return cls(
-            declared=unit.classes, held_by_hop=tuple(held_by_hop), hand_sites=unit.hand_sites
-        )
+        return cls(declared=unit.classes, held_by_hop=tuple(held_by_hop), hand_sites=unit.hand_sites)
 
 
 class Adoption(ABC):
@@ -495,9 +490,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                         base_fqns.append(rec.fqn)
             for base_fqn in base_fqns:
                 for sub in index.all_subclasses(base_fqn):
-                    if sub.is_abstract:
-                        continue
-                    if index.all_subclasses(sub.fqn):
+                    if sub.is_abstract or index.all_subclasses(sub.fqn):
                         continue
                     mod_rec = modules_by_name.get(sub.owner_module)
                     if consumer_prefixes and (not mod_rec or mod_rec.source_path not in consumer_source_paths):
@@ -596,13 +589,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             if not ext_entries:
                 ext_base_callables_cache[base_ref] = None
                 return None
-            names: set[str] = set()
-            for ext_cls, _src in ext_entries:
-                for ext_anc, _ext_src in index.external_mro(ext_cls.fqn):
-                    for m_name, _mk, _mln, _msig, _mabs, m_callable in ext_anc.members:
-                        if m_callable:
-                            names.add(m_name)
-            result = frozenset(names)
+            result = frozenset({m_name for ext_cls, _src in ext_entries for ext_anc, _ext_src in index.external_mro(ext_cls.fqn) for m_name, _mk, _mln, _msig, _mabs, m_callable in ext_anc.members if m_callable})
             ext_base_callables_cache[base_ref] = result
             return result
         for cap in capability_classes:
@@ -640,11 +627,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                         ext_base_refs_list.append(base_ref)
             cap_ext_base_refs = tuple(ext_base_refs_list)
             for member_name, kind, lineno, _sig, is_abs, is_callable in cap.members:
-                if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable):
-                    continue
-                if kind == 'property':
-                    continue
-                if any((member_name in declared_callables_by_fqn.get(anc_fqn, ()) for anc_fqn in cap_override_ancestors)):
+                if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable) or kind == 'property' or any((member_name in declared_callables_by_fqn.get(anc_fqn, ()) for anc_fqn in cap_override_ancestors)):
                     continue
                 ext_scopes = external_call_scopes_by_name.get(member_name, set())
                 if [(mod_name, scope) for mod_name, scope in ext_scopes if not (mod_name == cap.owner_module and (scope == cap.local_qualname or scope.startswith(own_scope_prefix)))]:
@@ -727,149 +710,56 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         return cls._render(index, args, cls.analyze(index, args))
 
     @classmethod
-    def _render(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-        snap: AdoptionMatrixSnapshot,
-    ) -> QueryResult:
+    def _render(cls, index: RepositoryQueryIndex, args: argparse.Namespace, snap: AdoptionMatrixSnapshot) -> QueryResult:
         limit = args.limit
         total_units = len(snap.consumer_unit_names)
-        siblings_note = (
-            f" | with_siblings={len(snap.sibling_roots)}" if snap.sibling_roots else ""
-        )
-        ext_abc_note = (
-            f" | external_abc_overrides_excluded={snap.external_abc_excluded_count}"
-            if snap.external_abc_excluded_count
-            else ""
-        )
-        lines = [
-            f"ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}{siblings_note}",
-            (
-                f"  capabilities={snap.capability_count} (globs={','.join(snap.cap_globs)}) "
-                f"| consumer_units={total_units} ({', '.join(snap.consumer_unit_names[:12])}"
-                f"{' ...' if total_units > 12 else ''})"
-            ),
-            (
-                f"  summary: zero_caller_methods={len(snap.zero_caller_rows)} | "
-                f"partial_adoption={len(snap.partial_rows)} | full_adoption={len(snap.full_rows)} | "
-                f"unadopted={len(snap.unadopted_rows)}{ext_abc_note}"
-            ),
-        ]
-
-        lines.append("")
-        lines.append(
-            f"ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(snap.zero_caller_rows)}):"
-        )
-        shown_zero = (
-            limit.take(snap.zero_caller_rows)
-        )
-        for zero_row in shown_zero:
-            ext_note = (
-                f"  [unresolved external base: {', '.join(zero_row.unresolved_external_bases)} — pass --with to check ABC contract]"
-                if zero_row.unresolved_external_bases
-                else ""
-            )
-            lines.append(
-                f"  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, "
-                f"inherited_by={zero_row.subclass_count}, external_callers=0){ext_note}"
-            )
-        lines.extend(limit.more(len(snap.zero_caller_rows), "  "))
-
-        lines.append("")
-        lines.append(f"PARTIAL-ADOPTION SKEW ({len(snap.partial_rows)}):")
-        shown_partial = limit.take(snap.partial_rows)
-        for adopt_row in shown_partial:
-            adopted_str = ", ".join(adopt_row.adopted_units[:6])
-            missing_str = ", ".join(adopt_row.missing_units[:6])
-            missing_more = (
-                f" (+{len(adopt_row.missing_units) - 6})"
-                if len(adopt_row.missing_units) > 6
-                else ""
-            )
-            lines.append(
-                f"  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} "
-                f"({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]"
-            )
-        lines.extend(limit.more(len(snap.partial_rows), "  "))
-
-        lines.append("")
-        lines.append(
-            f"INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(snap.hand_wired_rows)}, hops={snap.hops}):"
-        )
-        shown_hand_wired = (
-            limit.take(snap.hand_wired_rows)
-        )
-        for cell_row in shown_hand_wired:
-            lines.append(
-                f"  {cell_row.capability} ({cell_row.location})  "
-                f"inherits=[{', '.join(cell_row.inheriting_units)}]  "
-                f"by_hand=[{', '.join(cell_row.hand_wired_units)}]  "
-                f"missing=[{', '.join(cell_row.missing_units)}]"
-            )
-            lines.extend(f"    {site.text}" for site in cell_row.hand_sites)
-        lines.extend(limit.more(len(snap.hand_wired_rows), "  "))
+        siblings_note = f' | with_siblings={len(snap.sibling_roots)}' if snap.sibling_roots else ''
+        lines = [f'ADOPTION-MATRIX root={index.root} mode={snap.unit_mode}{siblings_note}', f"  capabilities={snap.capability_count} (globs={','.join(snap.cap_globs)}) | consumer_units={total_units} ({', '.join(snap.consumer_unit_names[:12])}{(' ...' if total_units > 12 else '')})", f"  summary: zero_caller_methods={len(snap.zero_caller_rows)} | partial_adoption={len(snap.partial_rows)} | full_adoption={len(snap.full_rows)} | unadopted={len(snap.unadopted_rows)}{(f' | external_abc_overrides_excluded={snap.external_abc_excluded_count}' if snap.external_abc_excluded_count else '')}"]
+        lines.append('')
+        lines.append(f'ZERO-CALLER CAPABILITY METHODS (SUITCASES) ({len(snap.zero_caller_rows)}):')
+        for zero_row in limit.take(snap.zero_caller_rows):
+            ext_note = f"  [unresolved external base: {', '.join(zero_row.unresolved_external_bases)} — pass --with to check ABC contract]" if zero_row.unresolved_external_bases else ''
+            lines.append(f'  {zero_row.capability}.{zero_row.method}  ({zero_row.location}, inherited_by={zero_row.subclass_count}, external_callers=0){ext_note}')
+        lines.extend(limit.more(len(snap.zero_caller_rows), '  '))
+        lines.append('')
+        lines.append(f'PARTIAL-ADOPTION SKEW ({len(snap.partial_rows)}):')
+        for adopt_row in limit.take(snap.partial_rows):
+            adopted_str = ', '.join(adopt_row.adopted_units[:6])
+            missing_str = ', '.join(adopt_row.missing_units[:6])
+            missing_more = f' (+{len(adopt_row.missing_units) - 6})' if len(adopt_row.missing_units) > 6 else ''
+            lines.append(f'  {adopt_row.adopted_count}/{adopt_row.total_units}  {adopt_row.capability} ({adopt_row.location})  has=[{adopted_str}]  missing=[{missing_str}{missing_more}]')
+        lines.extend(limit.more(len(snap.partial_rows), '  '))
+        lines.append('')
+        lines.append(f'INHERITED BY SOME, WIRED BY HAND BY OTHERS ({len(snap.hand_wired_rows)}, hops={snap.hops}):')
+        for cell_row in limit.take(snap.hand_wired_rows):
+            lines.append(f"  {cell_row.capability} ({cell_row.location})  inherits=[{', '.join(cell_row.inheriting_units)}]  by_hand=[{', '.join(cell_row.hand_wired_units)}]  missing=[{', '.join(cell_row.missing_units)}]")
+            lines.extend((f'    {site.text}' for site in cell_row.hand_sites))
+        lines.extend(limit.more(len(snap.hand_wired_rows), '  '))
         if args.html_path:
             html_path = Path(args.html_path)
-            html_path.write_text(
-                adoption_matrix_page_render(str(index.root), snap.cap_globs, snap.hops, list(snap.cell_rows)),
-                encoding="utf-8",
-            )
-            lines.append("")
-            lines.append(f"matrix page written to {html_path}")
-
+            html_path.write_text(adoption_matrix_page_render(str(index.root), snap.cap_globs, snap.hops, list(snap.cell_rows)), encoding='utf-8')
+            lines.append('')
+            lines.append(f'matrix page written to {html_path}')
         if snap.unadopted_rows:
-            lines.append("")
-            lines.append(f"UNADOPTED IN CONSUMERS ({len(snap.unadopted_rows)}):")
+            lines.append('')
+            lines.append(f'UNADOPTED IN CONSUMERS ({len(snap.unadopted_rows)}):')
             shown_unadopted = limit.within(20).take(snap.unadopted_rows)
             for unadopted_row in shown_unadopted:
-                lines.append(
-                    f"  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})"
-                )
-            lines.extend(
-                ResultLimit.hidden_line(len(snap.unadopted_rows), len(shown_unadopted), "  ")
-            )
-
+                lines.append(f'  0/{unadopted_row.total_units}  {unadopted_row.capability} ({unadopted_row.location})')
+            lines.extend(ResultLimit.hidden_line(len(snap.unadopted_rows), len(shown_unadopted), '  '))
         if snap.hand_wired_rows or snap.zero_caller_rows:
-            lines.append("")
+            lines.append('')
             if snap.hand_wired_rows:
                 sample_cap = snap.hand_wired_rows[0]
-                sample_targets = tuple(dict.fromkeys(site.target for site in sample_cap.hand_sites))
+                sample_targets = tuple(dict.fromkeys((site.target for site in sample_cap.hand_sites)))
                 capability = index.classes_by_fqn[sample_cap.capability_fqn]
-                base_source = index.module_source_path(capability.owner_module)
-                adopt = AdoptMixinArguments.example_command(
-                    base=f"{base_source}:{capability.local_qualname}",
-                    targets=sample_targets, root=str(index.root),
-                )
+                adopt = AdoptMixinArguments.example_command(base=f'{index.module_source_path(capability.owner_module)}:{capability.local_qualname}', targets=sample_targets, root=str(index.root))
                 hoist = HoistBaseArguments.example_command(root=str(index.root))
-                lines.append(f"Next (by-hand wiring): {adopt}  |  {hoist}")
+                lines.append(f'Next (by-hand wiring): {adopt}  |  {hoist}')
             if snap.zero_caller_rows:
                 sample_zero = snap.zero_caller_rows[0]
-                lines.append("Next (suitcase check): " + SymbolQueryVerb.example_command(
-                    targets=(f"{sample_zero.capability}.{sample_zero.method}",),
-                    root_override=str(index.root), include_tests=True,
-                ))
-
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "mode": snap.unit_mode,
-                "with_siblings": list(snap.sibling_roots),
-                "external_abc_overrides_excluded": snap.external_abc_excluded_count,
-                "capability_globs": list(snap.cap_globs),
-                "consumer_prefixes": list(snap.consumer_prefixes),
-                "consumer_units": list(snap.consumer_unit_names),
-                "capability_count": snap.capability_count,
-                "zero_caller_methods": [r.to_payload() for r in snap.zero_caller_rows],
-                "partial_adoption": [r.to_payload() for r in snap.partial_rows],
-                "full_adoption": [r.to_payload() for r in snap.full_rows],
-                "unadopted": [r.to_payload() for r in snap.unadopted_rows],
-                "hops": snap.hops,
-                "adoption_cells": [row.to_payload() for row in snap.cell_rows if row.holders],
-                "hand_wired_beside_inheritors": [row.to_payload() for row in snap.hand_wired_rows],
-            },
-        )
+                lines.append('Next (suitcase check): ' + SymbolQueryVerb.example_command(targets=(f'{sample_zero.capability}.{sample_zero.method}',), root_override=str(index.root), include_tests=True))
+        return QueryResult.from_lines(lines, {'root': str(index.root), 'mode': snap.unit_mode, 'with_siblings': list(snap.sibling_roots), 'external_abc_overrides_excluded': snap.external_abc_excluded_count, 'capability_globs': list(snap.cap_globs), 'consumer_prefixes': list(snap.consumer_prefixes), 'consumer_units': list(snap.consumer_unit_names), 'capability_count': snap.capability_count, 'zero_caller_methods': [r.to_payload() for r in snap.zero_caller_rows], 'partial_adoption': [r.to_payload() for r in snap.partial_rows], 'full_adoption': [r.to_payload() for r in snap.full_rows], 'unadopted': [r.to_payload() for r in snap.unadopted_rows], 'hops': snap.hops, 'adoption_cells': [row.to_payload() for row in snap.cell_rows if row.holders], 'hand_wired_beside_inheritors': [row.to_payload() for row in snap.hand_wired_rows]})
 
 
 TEMPLATE: str = "adoption_matrix.html"

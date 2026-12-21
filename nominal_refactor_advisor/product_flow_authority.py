@@ -348,30 +348,7 @@ UnboundedCompactFunctionTarget = declare_member('UnboundedCompactFunctionTarget'
 NamedAttributeCompactFunctionTarget = declare_record('NamedAttributeCompactFunctionTarget', [('attribute_name', 'str', '')], _bases=(OpenCompactFunctionTarget,), namespace={'candidate_symbols_within': lambda self, symbols: frozenset((symbol for symbol in symbols if symbol.rpartition('.')[2] == self.attribute_name or symbol in self.candidate_symbols))})
 
 
-@dataclass(frozen=True)
-class AlternativeCompactFunctionTargets(CompactCallTargetResolution):
-    """Unselected binding alternatives retaining each authority's candidate bound."""
-
-    alternatives: tuple[CompactCallTargetResolution, ...]
-    violation: CompactFunctionTargetResolutionViolation
-
-    @cached_property
-    def possible_symbols(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                symbol
-                for alternative in self.alternatives
-                for symbol in alternative.possible_symbols
-            )
-        )
-
-    def candidate_symbols_within(self, symbols: frozenset[str]) -> frozenset[str]:
-        return frozenset().union(
-            *(
-                alternative.candidate_symbols_within(symbols)
-                for alternative in self.alternatives
-            )
-        )
+AlternativeCompactFunctionTargets = declare_record('AlternativeCompactFunctionTargets', [('alternatives', 'tuple[CompactCallTargetResolution, ...]'), ('violation', 'CompactFunctionTargetResolutionViolation')], _bases=(CompactCallTargetResolution,), namespace={'possible_symbols': cached_property(lambda self: tuple(dict.fromkeys((symbol for alternative in self.alternatives for symbol in alternative.possible_symbols)))), 'candidate_symbols_within': lambda self, symbols: frozenset().union(*(alternative.candidate_symbols_within(symbols) for alternative in self.alternatives))})
 
 
 class _CompactClassMemberResolution(ABC):
@@ -841,9 +818,7 @@ class ProductFlowRepository(
         for projection in self.iter_product_projections(file_paths=file_paths):
             yield from projection.flow_contexts
 
-    def iter_product_runtime_failures(
-        self,
-    ) -> Iterator[CompactProductRuntimeFailure]:
+    def iter_product_runtime_failures(self) -> Iterator[CompactProductRuntimeFailure]:
         """Generate original rejection evidence for eligibility and diagnostics."""
         candidates = self.declared_product_authorities_by_symbol
         if not candidates:
@@ -855,55 +830,21 @@ class ProductFlowRepository(
                     continue
                 resolution = mutation.resolve(self, context)
                 if resolution.candidate_symbols_within(product_symbols):
-                    yield (
-                        CompactProductRuntimeFailure(
-                            context,
-                            mutation,
-                            resolution,
-                            resolution.runtime_mutation_violation,
-                        )
-                    )
+                    yield CompactProductRuntimeFailure(context, mutation, resolution, resolution.runtime_mutation_violation)
             for alias in context.flow.exact_value_aliases:
-                declaration = self._class_for_reference(
-                    context,
-                    alias.source,
-                    line=alias.binding_mutation.line,
-                )
+                declaration = self._class_for_reference(context, alias.source, line=alias.binding_mutation.line)
                 if declaration is not None and declaration.symbol in candidates:
-                    yield (
-                        CompactProductRuntimeFailure(
-                            context,
-                            alias.binding_mutation,
-                            ResolvedCompactClassTarget(declaration),
-                            CompactProductRuntimeViolation.CLASS_OBJECT_ESCAPE,
-                        )
-                    )
+                    yield CompactProductRuntimeFailure(context, alias.binding_mutation, ResolvedCompactClassTarget(declaration), CompactProductRuntimeViolation.CLASS_OBJECT_ESCAPE)
             for call in context.flow.calls:
                 escaped_symbols: set[str] = set()
                 for value in call.arguments.values:
                     reference = value.lexical_reference
                     if reference is None:
                         continue
-                    exact_origin = value.origin_in(context.flow).exact_origin
-                    declaration = self._class_for_reference(
-                        context,
-                        exact_origin or reference,
-                        line=call.line,
-                    )
-                    if (
-                        declaration is not None
-                        and declaration.symbol in candidates
-                        and declaration.symbol not in escaped_symbols
-                    ):
+                    declaration = self._class_for_reference(context, value.origin_in(context.flow).exact_origin or reference, line=call.line)
+                    if declaration is not None and declaration.symbol in candidates and (declaration.symbol not in escaped_symbols):
                         escaped_symbols.add(declaration.symbol)
-                        yield (
-                            CompactProductRuntimeFailure(
-                                context,
-                                call,
-                                ResolvedCompactClassTarget(declaration),
-                                CompactProductRuntimeViolation.CLASS_OBJECT_ESCAPE,
-                            )
-                        )
+                        yield CompactProductRuntimeFailure(context, call, ResolvedCompactClassTarget(declaration), CompactProductRuntimeViolation.CLASS_OBJECT_ESCAPE)
 
     def star_import_origins_for(
         self, module_name: str
@@ -1682,33 +1623,12 @@ class ProductFlowRepository(
             _PRODUCT_MEMBER_ANSWERS
         )
 
-    def _lexical_binding_exists(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        position: CompactFlowPosition,
-    ) -> bool:
+    def _lexical_binding_exists(self, context: CompactFlowContext, reference: LexicalValueReference, position: CompactFlowPosition) -> bool:
         for scope_qualname in context.flow.lexical_scope_qualnames:
-            owner_symbol = (
-                f"{context.module_name}.{scope_qualname}"
-                if scope_qualname
-                else context.module_name
-            )
-            scope_context = self.flow_context_for_symbol(owner_symbol)
+            scope_context = self.flow_context_for_symbol(f'{context.module_name}.{scope_qualname}' if scope_qualname else context.module_name)
             if scope_context is None:
                 continue
-            if (
-                self._scope_binding_resolution(
-                    scope_context,
-                    reference,
-                    (
-                        position
-                        if scope_context.owner_symbol == context.owner_symbol
-                        else None
-                    ),
-                )
-                is not None
-            ):
+            if self._scope_binding_resolution(scope_context, reference, position if scope_context.owner_symbol == context.owner_symbol else None) is not None:
                 return True
         return False
 
@@ -1846,43 +1766,18 @@ class ProductFlowRepository(
         related_class_symbols = (*self.class_index.ancestor_symbols(owner_symbol), *self.class_index.descendant_symbols(owner_symbol))
         return bool({f'{class_symbol}.{method_name}' for class_symbol in related_class_symbols if f'{class_symbol}.{method_name}' in self.function_declarations_by_symbol} - participant_symbols)
 
-    def _lexical_function_target_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        position: CompactFlowPosition,
-        pending_bindings: frozenset[
-            CompactBindingVisit[CompactFlowContext]
-        ] = frozenset(),
-    ) -> CompactCallTargetResolution:
+    def _lexical_function_target_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, position: CompactFlowPosition, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution:
         possible_symbols: list[str] = []
         for scope_qualname in context.flow.lexical_scope_qualnames:
-            owner_symbol = (
-                f"{context.module_name}.{scope_qualname}"
-                if scope_qualname
-                else context.module_name
-            )
+            owner_symbol = f'{context.module_name}.{scope_qualname}' if scope_qualname else context.module_name
             scope_context = self.flow_context_for_symbol(owner_symbol)
-            candidate_symbol = ".".join((owner_symbol, *reference.parts))
-            possible_symbols.append(candidate_symbol)
+            possible_symbols.append('.'.join((owner_symbol, *reference.parts)))
             if scope_context is None:
                 continue
-            resolution = self._scope_binding_resolution(
-                scope_context,
-                reference,
-                (
-                    position
-                    if scope_context.owner_symbol == context.owner_symbol
-                    else None
-                ),
-                pending_bindings,
-            )
+            resolution = self._scope_binding_resolution(scope_context, reference, position if scope_context.owner_symbol == context.owner_symbol else None, pending_bindings)
             if resolution is not None:
                 return resolution
-        return OpenCompactFunctionTarget(
-            tuple(dict.fromkeys(possible_symbols)),
-            CompactFunctionTargetResolutionViolation.MISSING_DECLARATION,
-        )
+        return OpenCompactFunctionTarget(tuple(dict.fromkeys(possible_symbols)), CompactFunctionTargetResolutionViolation.MISSING_DECLARATION)
 
     def _scope_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution | None:
         root_name = reference.root_name
@@ -2022,12 +1917,7 @@ _HEADER_BRACKET_DELTA: Mapping[str, int] = {
 }
 
 
-def _skip_balanced_header_segment(
-    source: str,
-    index: int,
-    *,
-    stop_at_colon: bool,
-) -> int:
+def _skip_balanced_header_segment(source: str, index: int, *, stop_at_colon: bool) -> int:
     """Advance past a balanced parenthesized parameter list or return annotation."""
     depth = 0
     for match in _HEADER_SEGMENT_TOKEN_RE.finditer(source, index):
@@ -2037,9 +1927,8 @@ def _skip_balanced_header_segment(
             depth += delta
             if not stop_at_colon and depth == 0:
                 return match.end()
-        elif tok == ":" and depth == 0:
-            if stop_at_colon:
-                return match.start()
+        elif tok == ':' and depth == 0 and stop_at_colon:
+            return match.start()
     return len(source)
 
 def _top_level_return_tokens_from_source(source: str) -> dict[str, frozenset[str]]:
@@ -2311,37 +2200,14 @@ class CompactProductFlowRepository(ProductFlowRepository):
         return frozenset(selected_names)
 
     @classmethod
-    def focused_module_names_from_class_projections(
-        cls,
-        class_projections: Sequence[CompactModuleClassHeader],
-        class_index: CompactClassFamilyIndex,
-        sources_by_mod: Mapping[str, str],
-        target_names: frozenset[str],
-        *,
-        include_return_factories: bool = True,
-    ) -> frozenset[str]:
+    def focused_module_names_from_class_projections(cls, class_projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex, sources_by_mod: Mapping[str, str], target_names: frozenset[str], *, include_return_factories: bool=True) -> frozenset[str]:
         """Compute the exact focused product-flow module subset directly from
-        already-collected compact class projections without reparsing the repo."""
-
-        mod_names = frozenset(sources_by_mod)
-        bindings_by_mod = cls.import_bindings_from_headers(class_projections, mod_names)
+            already-collected compact class projections without reparsing the repo."""
+        bindings_by_mod = cls.import_bindings_from_headers(class_projections, frozenset(sources_by_mod))
         returns_by_mod: dict[str, tuple[CompactAnnotatedFunctionReturn, ...]] | None = None
-        if include_return_factories and class_projections and isinstance(
-            class_projections[0], CompactModuleClassProjection
-        ):
-            returns_by_mod = {
-                projection.module_name: projection.annotated_function_returns
-                for projection in class_projections
-                if isinstance(projection, CompactModuleClassProjection)
-            }
-        return cls.focused_module_names(
-            class_index=class_index,
-            bindings_by_mod=bindings_by_mod,
-            sources_by_mod=sources_by_mod,
-            target_names=target_names,
-            include_return_factories=include_return_factories,
-            returns_by_mod=returns_by_mod,
-        )
+        if include_return_factories and class_projections and isinstance(class_projections[0], CompactModuleClassProjection):
+            returns_by_mod = {projection.module_name: projection.annotated_function_returns for projection in class_projections if isinstance(projection, CompactModuleClassProjection)}
+        return cls.focused_module_names(class_index=class_index, bindings_by_mod=bindings_by_mod, sources_by_mod=sources_by_mod, target_names=target_names, include_return_factories=include_return_factories, returns_by_mod=returns_by_mod)
 
 
     @classmethod
@@ -2974,58 +2840,33 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
     def class_projections(self) -> tuple[CompactModuleClassHeader, ...]:
         return CompactModuleClassHeader.from_modules(self.modules)
 
-    def require_tracked_class_uses(
-        self,
-        symbols: frozenset[str],
-        *,
-        member_receivers: frozenset[tuple[str, SourceByteSpan]],
-    ) -> None:
+    def require_tracked_class_uses(self, symbols: frozenset[str], *, member_receivers: frozenset[tuple[str, SourceByteSpan]]) -> None:
         """Class reads stay in tracked aliases, plain bases or proved member uses."""
         fetched = self.dynamically_fetched_symbols_within(symbols)
         if fetched:
-            raise ValueError(
-                "Computed namespace fetch can return constructor classes: "
-                + ", ".join(sorted(fetched))
-            )
-        aliases = {
-            (id(context), alias.source_use.position)
-            for context in self.flow_contexts
-            for alias in context.flow.exact_value_aliases
-        }
+            raise ValueError('Computed namespace fetch can return constructor classes: ' + ', '.join(sorted(fetched)))
+        aliases = {(id(context), alias.source_use.position) for context in self.flow_contexts for alias in context.flow.exact_value_aliases}
         bases: dict[tuple[str, SourceByteSpan], ast.expr] = {}
         for module in self.modules:
             for node in ast.walk(module.module):
                 match node:
                     case ast.ClassDef(bases=declared_bases):
                         for declared_base in declared_bases:
-                            bases[
-                                (module.file_path, SourceByteSpan.require_node(declared_base))
-                            ] = declared_base
+                            bases[module.file_path, SourceByteSpan.require_node(declared_base)] = declared_base
         for escape in self.callable_escapes:
-            if not escape.target_resolution.candidate_symbols_within(symbols):
-                continue
-            if (id(escape.context), escape.use.position) in aliases:
+            if not escape.target_resolution.candidate_symbols_within(symbols) or (id(escape.context), escape.use.position) in aliases:
                 continue
             source_read = (escape.context.file_path, escape.use.source_span)
             if source_read in member_receivers:
                 continue
             base = bases.get(source_read)
             if base is None:
-                raise ValueError(
-                    f"Class value escapes tracked calls, aliases and bases at "
-                    f"{escape.context.file_path}:{escape.use.source_span.start_line_index + 1}"
-                )
+                raise ValueError(f'Class value escapes tracked calls, aliases and bases at {escape.context.file_path}:{escape.use.source_span.start_line_index + 1}')
             source = self.source_projection_for_module(escape.context.module_name)
             if source is None:
-                raise ValueError("Class base has no unique original source owner")
+                raise ValueError('Class base has no unique original source owner')
             environment = self.native_reference_environment(source.module)
-            # Header operands use their original AST/native capture join.
-            value = environment.capture(base)
-            value.require_plain_class_base(
-                environment.kernel,
-                escape.context,
-                escape.use.position,
-            )
+            environment.capture(base).require_plain_class_base(environment.kernel, escape.context, escape.use.position)
 
     def captured_value(self, value: CompactFlowValue) -> CapturedReferenceResolution:
         source = self.source_projection_for_module(value.context.module_name)

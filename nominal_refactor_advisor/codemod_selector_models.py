@@ -168,15 +168,14 @@ class SelectionCountExpectation(CodemodPayloadRecord):
         return self.minimum is None and self.maximum is None and self.exact is None
 
     def validate_definition(self) -> None:
-        if self.minimum is not None and self.maximum is not None:
-            if self.minimum > self.maximum:
-                raise ValueError("selection_count min cannot exceed max")
+        if self.minimum is not None and self.maximum is not None and (self.minimum > self.maximum):
+            raise ValueError('selection_count min cannot exceed max')
         if self.exact is None:
             return
         if self.minimum is not None and self.exact < self.minimum:
-            raise ValueError("selection_count exact cannot be less than min")
+            raise ValueError('selection_count exact cannot be less than min')
         if self.maximum is not None and self.exact > self.maximum:
-            raise ValueError("selection_count exact cannot exceed max")
+            raise ValueError('selection_count exact cannot exceed max')
 
     def require_actual_count(self, actual_count: int) -> None:
         self.validate_definition()

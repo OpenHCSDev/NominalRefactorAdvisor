@@ -420,8 +420,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         if needed_class_tokens:
             attr_pattern = re.compile('(?:(?<=[ \\t])|class\\b[^\\n]*:\\s*)(?:' + '|'.join((re.escape(tok) for tok in sorted(needed_class_tokens))) + ')\\s*[:=]')
             ident_needed = [tok for tok in needed_class_tokens if tok.isidentifier()]
-            cand_mods = scope_context.modules_mentioning_identifiers(ident_needed) if len(ident_needed) == len(needed_class_tokens) else sources_by_mod.keys()
-            for mod_name in cand_mods:
+            for mod_name in scope_context.modules_mentioning_identifiers(ident_needed) if len(ident_needed) == len(needed_class_tokens) else sources_by_mod.keys():
                 if mod_name in req_mods:
                     continue
                 source = sources_by_mod[mod_name]

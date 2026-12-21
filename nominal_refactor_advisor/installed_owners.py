@@ -316,18 +316,9 @@ class InstalledDistributionOwners:
     def _modules(distribution: metadata.Distribution) -> Iterator[tuple[str, Path]]:
         for file in distribution.files or ():
             parts = file.parts
-            if (
-                file.suffix != ".py"
-                or not parts
-                or not all(part.isidentifier() for part in (*parts[:-1], file.stem))
-            ):
+            if file.suffix != '.py' or not parts or (not all((part.isidentifier() for part in (*parts[:-1], file.stem)))) or (parts == (PACKAGE_INIT_FILE_NAME,)):
                 continue
-            if parts == (PACKAGE_INIT_FILE_NAME,):
-                continue
-            yield (
-                PythonModulePathIdentity.import_name_of(file),
-                Path(str(distribution.locate_file(file))),
-            )
+            yield (PythonModulePathIdentity.import_name_of(file), Path(str(distribution.locate_file(file))))
 
     @classmethod
     def _owners(

@@ -120,28 +120,17 @@ class ClassMethodReceiverRequirements:
         )
 
     @staticmethod
-    def receiver_aliases(
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-        receiver_name: str,
-    ) -> frozenset[str]:
+    def receiver_aliases(method: ast.FunctionDef | ast.AsyncFunctionDef, receiver_name: str) -> frozenset[str]:
         alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
         for node in ast.walk(method):
             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
-                alias_targets_by_source[node.value.id].update(
-                    target.id for target in node.targets if isinstance(target, ast.Name)
-                )
-            elif (
-                isinstance(node, ast.AnnAssign | ast.NamedExpr)
-                and isinstance(node.target, ast.Name)
-                and isinstance(node.value, ast.Name)
-            ):
+                alias_targets_by_source[node.value.id].update((target.id for target in node.targets if isinstance(target, ast.Name)))
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Name):
                 alias_targets_by_source[node.value.id].add(node.target.id)
-
         aliases = {receiver_name}
         pending = deque((receiver_name,))
         while pending:
-            source_name = pending.popleft()
-            for target_name in alias_targets_by_source[source_name]:
+            for target_name in alias_targets_by_source[pending.popleft()]:
                 if target_name in aliases:
                     continue
                 aliases.add(target_name)
@@ -474,31 +463,14 @@ class CompactClassMethod:
 
     @cached_property
     def semantic_profile(self) -> CompactClassMethodSemanticProfile:
-        statements = _compact_class_method_statements_from_sources(
-            self.statement_sources
-        )
-        coordinates = tuple(
-            coordinate
-            for statement_index, statement in enumerate(statements)
-            for coordinate in _compact_class_method_coordinates(
-                statement,
-                ("body", statement_index),
-            )
-        )
-        return CompactClassMethodSemanticProfile(
-            skeleton=tuple(
-                _compact_class_method_statement_skeleton(statement)
-                for statement in statements
-            ),
-            coordinates=coordinates,
-        )
+        statements = _compact_class_method_statements_from_sources(self.statement_sources)
+        coordinates = tuple((coordinate for statement_index, statement in enumerate(statements) for coordinate in _compact_class_method_coordinates(statement, ('body', statement_index))))
+        return CompactClassMethodSemanticProfile(skeleton=tuple((fast_ast_dump(_CompactClassMethodSemanticSkeletonNormalizer().visit(statement)) for statement in statements)), coordinates=coordinates)
 
 
 _CompactClassMethodSemanticSkeletonNormalizer = declare_member('_CompactClassMethodSemanticSkeletonNormalizer', (ast.NodeTransformer,), visit_arg=lambda self, node: ast.arg(arg='ARG', annotation=None, type_comment=None), visit_Name=lambda self, node: ast.copy_location(ast.Name(id='VAR', ctx=node.ctx), node), visit_Attribute=lambda self, node: ast.copy_location(ast.Attribute(value=self.visit(node.value), attr='ATTR', ctx=node.ctx), node), visit_Constant=lambda self, node: ast.copy_location(ast.Constant(value='CONST'), node))
 
 
-def _compact_class_method_statement_skeleton(statement: ast.stmt) -> str:
-    return fast_ast_dump(_CompactClassMethodSemanticSkeletonNormalizer().visit(statement))
 
 
 def _compact_class_method_coordinates(
@@ -637,37 +609,18 @@ def _cached_class_methods() -> dict[
     return {}
 
 
-def _compact_class_methods(
-    parsed_module: ParsedModule,
-    indexed_class_nodes: tuple[tuple[str, ast.ClassDef], ...],
-    binding_snapshots: Mapping[int | None, DecoratorBindings],
-    *,
-    method_names: frozenset[str] | None = None,
-) -> tuple[CompactClassMethod, ...]:
+def _compact_class_methods(parsed_module: ParsedModule, indexed_class_nodes: tuple[tuple[str, ast.ClassDef], ...], binding_snapshots: Mapping[int | None, DecoratorBindings], *, method_names: frozenset[str] | None=None) -> tuple[CompactClassMethod, ...]:
     methods: list[CompactClassMethod] = []
     source_lines = parsed_module.source_segments.lines
     cache = _cached_class_methods() if ScanCache.active() is not None else None
     for qualname, node in indexed_class_nodes:
-        class_symbol = f"{parsed_module.module_name}.{qualname}"
-        fn_stmts = tuple(
-            statement
-            for statement in FunctionDefinition.within(node.body)
-            if method_names is None or statement.name in method_names
-        )
+        class_symbol = f'{parsed_module.module_name}.{qualname}'
+        fn_stmts = tuple((statement for statement in FunctionDefinition.within(node.body) if method_names is None or statement.name in method_names))
         if not fn_stmts:
             continue
         bindings = binding_snapshots[node.lineno]
         if cache is not None and node.end_lineno is not None:
-            class_src = "".join(source_lines[node.lineno - 1 : node.end_lineno])
-            decorator_flags = tuple(
-                bindings.decorators_bound_to(
-                    statement, PROMOTABLE_METHOD_DECORATOR_IDENTITIES
-                )
-                if statement.decorator_list
-                else ()
-                for statement in fn_stmts
-            )
-            key = (class_symbol, class_src, method_names, decorator_flags)
+            key = (class_symbol, ''.join(source_lines[node.lineno - 1:node.end_lineno]), method_names, tuple((bindings.decorators_bound_to(statement, PROMOTABLE_METHOD_DECORATOR_IDENTITIES) if statement.decorator_list else () for statement in fn_stmts)))
             cached = cache.get(key)
             if cached is not None:
                 cached_lineno, cached_methods = cached
@@ -675,36 +628,16 @@ def _compact_class_methods(
                 if delta == 0:
                     methods.extend(cached_methods)
                 else:
-                    methods.extend(
-                        replace(method, line=method.line + delta)
-                        for method in cached_methods
-                    )
+                    methods.extend((replace(method, line=method.line + delta) for method in cached_methods))
                 continue
         class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-        establishes_nominal_family = any(
-            ClassSymbolResolutionAuthority.establishes_nominal_family(declared_name)
-            for base in node.bases
-            if (
-                declared_name := ClassSymbolResolutionAuthority.declared_base_name(base)
-            )
-            is not None
-        )
+        establishes_nominal_family = any((ClassSymbolResolutionAuthority.establishes_nominal_family(declared_name) for base in node.bases if (declared_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None))
         class_methods: list[CompactClassMethod] = []
         for statement in fn_stmts:
             body = _trim_leading_docstring(list(statement.body))
             if not establishes_nominal_family and len(body) > 2:
                 continue
-            class_methods.append(
-                _compact_class_method(
-                    class_symbol,
-                    statement,
-                    source_lines,
-                    bindings,
-                    class_bound_names,
-                    include_family_semantics=establishes_nominal_family,
-                    body=body,
-                )
-            )
+            class_methods.append(_compact_class_method(class_symbol, statement, source_lines, bindings, class_bound_names, include_family_semantics=establishes_nominal_family, body=body))
         if cache is not None and node.end_lineno is not None:
             cache[key] = (node.lineno, tuple(class_methods))
         methods.extend(class_methods)

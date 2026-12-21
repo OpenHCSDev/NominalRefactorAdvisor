@@ -55,9 +55,6 @@ def _literal_value_probe(node: ast.AST):
     return False if node is None else (_ConstantValueAdapter.decode(node.value).is_revision_literal())
 
 
-def _hand_written_revision(name: str, value: ast.expr) -> bool:
-    """Whether `name = value` writes a revision by hand: a revision's name bound to a literal."""
-    return bool(REVISION_NAME.match(name)) and _literal_value_probe(value)
 
 
 class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -93,11 +90,11 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         return TextSite(self.path, node.lineno, self.lines[node.lineno - 1].strip())
 
     def _revision(self, target: ast.expr, value: ast.expr, node: ast.stmt) -> None:
-        name = ExpressionReference.decoded(target).identifier or ""
-        if not self._depth and _hand_written_revision(name, value):
+        name = ExpressionReference.decoded(target).identifier or ''
+        if not self._depth and (bool(REVISION_NAME.match(name)) and _literal_value_probe(value)):
             self.revisions.append((self.site(node), name))
         prev_target = self._local_target
-        self._local_target = name if self._depth else ""
+        self._local_target = name if self._depth else ''
         self._stored(value)
         self._local_target = prev_target
 

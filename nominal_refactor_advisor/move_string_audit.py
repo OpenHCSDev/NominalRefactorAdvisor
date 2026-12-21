@@ -175,11 +175,7 @@ def _string_literal_collector(_root: ast.AST):
     return literals
 
 
-def _iter_project_files(
-    roots: Sequence[str],
-    *,
-    suffixes: frozenset[str],
-) -> tuple[Path, ...]:
+def _iter_project_files(roots: Sequence[str], *, suffixes: frozenset[str]) -> tuple[Path, ...]:
     seen: set[str] = set()
     collected: list[Path] = []
     for raw_root in roots:
@@ -192,10 +188,8 @@ def _iter_project_files(
             continue
         if not root_path.is_dir():
             continue
-        for candidate in root_path.rglob("*"):
-            if any(part in _IGNORED_DIR_NAMES for part in candidate.parts):
-                continue
-            if candidate.suffix not in suffixes or not candidate.is_file():
+        for candidate in root_path.rglob('*'):
+            if any((part in _IGNORED_DIR_NAMES for part in candidate.parts)) or candidate.suffix not in suffixes or (not candidate.is_file()):
                 continue
             key = candidate.resolve().as_posix()
             if key not in seen:
@@ -275,87 +269,61 @@ def _line_byte_offsets(source_bytes: bytes) -> list[int]:
     return offsets
 
 
-def _rewrite_python_string_literals(
-    file_path: str,
-    source_text: str,
-    module_map: Mapping[str, str],
-    pattern: re.Pattern[str],
-) -> tuple[str, int]:
+def _rewrite_python_string_literals(file_path: str, source_text: str, module_map: Mapping[str, str], pattern: re.Pattern[str]) -> tuple[str, int]:
     """Safely rewrite plain (non-docstring, non-f-string) Python string literals."""
-
     try:
         tree = ast.parse(source_text, filename=file_path)
     except SyntaxError:
-        return source_text, 0
+        return (source_text, 0)
     collector = _string_literal_collector(tree)
-    source_bytes = source_text.encode("utf-8")
+    source_bytes = source_text.encode('utf-8')
     offsets = _line_byte_offsets(source_bytes)
     edits: list[tuple[int, int, bytes, int]] = []
     for item in collector:
-        if item.in_joined_str or pattern.search(item.value) is None:
-            continue
-        if item.lineno - 1 >= len(offsets) or item.end_lineno - 1 >= len(offsets):
+        if item.in_joined_str or pattern.search(item.value) is None or item.lineno - 1 >= len(offsets) or (item.end_lineno - 1 >= len(offsets)):
             continue
         start_b = offsets[item.lineno - 1] + item.col_offset
         end_b = offsets[item.end_lineno - 1] + item.end_col_offset
-        raw_slice = source_bytes[start_b:end_b].decode("utf-8", errors="ignore")
+        raw_slice = source_bytes[start_b:end_b].decode('utf-8', errors='ignore')
         updated_slice, count = pattern.subn(lambda m: module_map[m.group(1)], raw_slice)
         if count > 0 and updated_slice != raw_slice:
-            edits.append((start_b, end_b, updated_slice.encode("utf-8"), count))
+            edits.append((start_b, end_b, updated_slice.encode('utf-8'), count))
     if not edits:
-        return source_text, 0
+        return (source_text, 0)
     edits.sort(key=lambda e: e[0], reverse=True)
     mutable = bytearray(source_bytes)
     total_count = 0
     for start_b, end_b, repl, count in edits:
         mutable[start_b:end_b] = repl
         total_count += count
-    candidate = mutable.decode("utf-8")
+    candidate = mutable.decode('utf-8')
     try:
         ast.parse(candidate, filename=file_path)
     except SyntaxError:
-        return source_text, 0
-    return candidate, total_count
+        return (source_text, 0)
+    return (candidate, total_count)
 
 
-def audit_remaining_module_string_refs(
-    old_modules: Sequence[str],
-    *,
-    roots: Sequence[str],
-    rewritten_text_by_path: Mapping[str, str],
-    deleted_paths: frozenset[str],
-    max_results: int = 100,
-) -> tuple[StringModuleReference, ...]:
+def audit_remaining_module_string_refs(old_modules: Sequence[str], *, roots: Sequence[str], rewritten_text_by_path: Mapping[str, str], deleted_paths: frozenset[str], max_results: int=100) -> tuple[StringModuleReference, ...]:
     """Find remaining string-literal and config references to moved module names."""
-
     if not old_modules or not roots:
         return ()
     pattern = _build_module_pattern(old_modules)
-    deleted_resolved = frozenset(Path(p).resolve().as_posix() for p in deleted_paths)
-    rewritten_resolved = {
-        Path(p).resolve().as_posix(): text
-        for p, text in rewritten_text_by_path.items()
-    }
-
+    deleted_resolved = frozenset((Path(p).resolve().as_posix() for p in deleted_paths))
+    rewritten_resolved = {Path(p).resolve().as_posix(): text for p, text in rewritten_text_by_path.items()}
     findings: list[StringModuleReference] = []
-
-    py_files = _iter_project_files(roots, suffixes=frozenset({".py"}))
-    candidate_py_paths = sorted(
-        {p.as_posix() for p in py_files}
-        | {p for p in rewritten_resolved if p.endswith(".py")}
-    )
-    for py_path in candidate_py_paths:
+    py_files = _iter_project_files(roots, suffixes=frozenset({'.py'}))
+    for py_path in sorted({p.as_posix() for p in py_files} | {p for p in rewritten_resolved if p.endswith('.py')}):
         if py_path in deleted_resolved:
             continue
         if py_path in rewritten_resolved:
             text = rewritten_resolved[py_path]
         else:
             try:
-                text = Path(py_path).read_text(encoding="utf-8", errors="ignore")
+                text = Path(py_path).read_text(encoding='utf-8', errors='ignore')
             except OSError:
                 continue
         findings.extend(_scan_python_string_literals(py_path, text, pattern))
-
     for cfg_path in _iter_project_files(roots, suffixes=_CONFIG_SUFFIXES):
         key = cfg_path.as_posix()
         if key in deleted_resolved:
@@ -364,93 +332,57 @@ def audit_remaining_module_string_refs(
             text = rewritten_resolved[key]
         else:
             try:
-                text = cfg_path.read_text(encoding="utf-8", errors="ignore")
+                text = cfg_path.read_text(encoding='utf-8', errors='ignore')
             except OSError:
                 continue
         findings.extend(_scan_config_file(key, text, pattern))
-
     findings.sort(key=lambda ref: (ref.file_path, ref.line, ref.old_module, ref.kind))
     return tuple(findings[:max_results])
 
 
-def rewrite_and_audit_moved_module_strings(
-    module_map: Mapping[str, str],
-    *,
-    roots: Sequence[str],
-    rewritten_text_by_path: Mapping[str, str],
-    deleted_paths: frozenset[str],
-    rewrite_strings: bool = False,
-    rewrite_configs: bool = False,
-    apply: bool = False,
-    max_results: int = 100,
-) -> StringRewriteOutcome:
+def rewrite_and_audit_moved_module_strings(module_map: Mapping[str, str], *, roots: Sequence[str], rewritten_text_by_path: Mapping[str, str], deleted_paths: frozenset[str], rewrite_strings: bool=False, rewrite_configs: bool=False, apply: bool=False, max_results: int=100) -> StringRewriteOutcome:
     """Optionally rewrite moved module string/config references, then audit what remains."""
-
-    effective_map = {old: new for old, new in module_map.items() if old and new and old != new}
+    effective_map = {old: new for old, new in module_map.items() if old and new and (old != new)}
     if not effective_map or not roots:
         return StringRewriteOutcome()
     pattern = _build_module_pattern(tuple(effective_map))
-    deleted_resolved = frozenset(Path(p).resolve().as_posix() for p in deleted_paths)
-    working_texts: dict[str, str] = {
-        Path(p).resolve().as_posix(): text
-        for p, text in rewritten_text_by_path.items()
-    }
+    deleted_resolved = frozenset((Path(p).resolve().as_posix() for p in deleted_paths))
+    working_texts: dict[str, str] = {Path(p).resolve().as_posix(): text for p, text in rewritten_text_by_path.items()}
     rewrites: list[TextFileRewrite] = []
     rewritten_count = 0
-
     if rewrite_strings:
-        py_files = _iter_project_files(roots, suffixes=frozenset({".py"}))
-        candidate_py_paths = sorted(
-            {p.as_posix() for p in py_files}
-            | {p for p in working_texts if p.endswith(".py")}
-        )
-        for py_path in candidate_py_paths:
+        py_files = _iter_project_files(roots, suffixes=frozenset({'.py'}))
+        for py_path in sorted({p.as_posix() for p in py_files} | {p for p in working_texts if p.endswith('.py')}):
             if py_path in deleted_resolved:
                 continue
             if py_path in working_texts:
                 text = working_texts[py_path]
             else:
                 try:
-                    text = Path(py_path).read_text(encoding="utf-8", errors="ignore")
+                    text = Path(py_path).read_text(encoding='utf-8', errors='ignore')
                 except OSError:
                     continue
             updated, count = _rewrite_python_string_literals(py_path, text, effective_map, pattern)
             if count > 0 and updated != text:
                 working_texts[py_path] = updated
-                rewrites.append(TextFileRewrite(
-                    file_path=py_path, before=PresentFileText(text), after=PresentFileText(updated),
-                ))
+                rewrites.append(TextFileRewrite(file_path=py_path, before=PresentFileText(text), after=PresentFileText(updated)))
                 rewritten_count += count
-
     if rewrite_configs:
         for cfg_path in _iter_project_files(roots, suffixes=_CONFIG_SUFFIXES):
             key = cfg_path.as_posix()
             if key in deleted_resolved:
                 continue
             try:
-                text = cfg_path.read_text(encoding="utf-8", errors="ignore")
+                text = cfg_path.read_text(encoding='utf-8', errors='ignore')
             except OSError:
                 continue
             updated, count = pattern.subn(lambda m: effective_map[m.group(1)], text)
             if count > 0 and updated != text:
                 working_texts[key] = updated
-                rewrites.append(TextFileRewrite(
-                    file_path=key, before=PresentFileText(text), after=PresentFileText(updated),
-                ))
+                rewrites.append(TextFileRewrite(file_path=key, before=PresentFileText(text), after=PresentFileText(updated)))
                 rewritten_count += count
-
-    remaining = audit_remaining_module_string_refs(
-        tuple(effective_map),
-        roots=roots,
-        rewritten_text_by_path=working_texts,
-        deleted_paths=deleted_resolved,
-        max_results=max_results,
-    )
-    outcome = StringRewriteOutcome(
-        rewrites=tuple(rewrites),
-        rewritten_count=rewritten_count,
-        remaining_references=remaining,
-    )
+    remaining = audit_remaining_module_string_refs(tuple(effective_map), roots=roots, rewritten_text_by_path=working_texts, deleted_paths=deleted_resolved, max_results=max_results)
+    outcome = StringRewriteOutcome(rewrites=tuple(rewrites), rewritten_count=rewritten_count, remaining_references=remaining)
     if apply:
         outcome.publish()
     return outcome
@@ -463,41 +395,21 @@ def _display_path(file_path: str, cwd: Path) -> str:
         return file_path
 
 
-def format_string_rewrite_lines(
-    outcome: StringRewriteOutcome,
-    *,
-    cwd: Path,
-    applied: bool,
-) -> tuple[str, ...]:
+def format_string_rewrite_lines(outcome: StringRewriteOutcome, *, cwd: Path, applied: bool) -> tuple[str, ...]:
     """Render concise summary lines for opt-in string/config rewrites."""
-
     if not outcome.rewritten_files:
         return ()
-    prefix = "REWRITTEN" if applied else "DRY-RUN REWRITTEN"
-    lines = [
-        f"{prefix} STRING/CONFIG REFERENCES "
-        f"({outcome.rewritten_count} occurrence(s) in {len(outcome.rewritten_files)} file(s)):"
-    ]
+    lines = [f"{('REWRITTEN' if applied else 'DRY-RUN REWRITTEN')} STRING/CONFIG REFERENCES ({outcome.rewritten_count} occurrence(s) in {len(outcome.rewritten_files)} file(s)):"]
     for path in outcome.rewritten_files:
-        lines.append(f"  ~ {_display_path(path, cwd)}")
+        lines.append(f'  ~ {_display_path(path, cwd)}')
     return tuple(lines)
 
 
-def format_string_audit_lines(
-    refs: Sequence[StringModuleReference],
-    *,
-    cwd: Path,
-) -> tuple[str, ...]:
+def format_string_audit_lines(refs: Sequence[StringModuleReference], *, cwd: Path) -> tuple[str, ...]:
     """Render concise `file:line` lines for remaining string/config references."""
-
     if not refs:
         return ()
-    lines = [
-        f"REMAINING STRING/CONFIG REFERENCES ({len(refs)}) — review/update manually:"
-    ]
+    lines = [f'REMAINING STRING/CONFIG REFERENCES ({len(refs)}) — review/update manually:']
     for ref in refs:
-        rel = _display_path(ref.file_path, cwd)
-        lines.append(
-            f"  {rel}:{ref.line} [{ref.kind}] `{ref.old_module}`: {ref.snippet}"
-        )
+        lines.append(f'  {_display_path(ref.file_path, cwd)}:{ref.line} [{ref.kind}] `{ref.old_module}`: {ref.snippet}')
     return tuple(lines)

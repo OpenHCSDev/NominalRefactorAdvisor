@@ -38,19 +38,10 @@ class StaleMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
     @staticmethod
     def _unresolved_imports(index: RepositoryQueryIndex) -> tuple[UnresolvedImport, ...]:
         """Imported names whose target module is indexed (including `--with` siblings)
-        but does not bind that name."""
-
-        parsed_modules = tuple(
-            index.module_parsed_source(module_name)
-            for module_name in sorted(index.modules_by_name)
-        )
+                but does not bind that name."""
+        parsed_modules = tuple((index.module_parsed_source(module_name) for module_name in sorted(index.modules_by_name)))
         tree = ModuleTree(parsed_modules)
-        found: list[UnresolvedImport] = []
-        for parsed in parsed_modules:
-            found.extend(tree.unresolved(parsed))
-        return tuple(
-            sorted(found, key=lambda item: (item.file_path, item.lineno, item.module, item.name))
-        )
+        return tuple(sorted([_item for parsed in parsed_modules for _item in tree.unresolved(parsed)], key=lambda item: (item.file_path, item.lineno, item.module, item.name)))
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:

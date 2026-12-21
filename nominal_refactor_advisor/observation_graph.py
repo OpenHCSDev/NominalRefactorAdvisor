@@ -158,11 +158,7 @@ class ObservationGraph:
         grouped_by_axis: dict[_ObservationAxis, dict[str, list[StructuralObservation]]] = {}
         for observation in self.observations:
             grouped_by_axis.setdefault((observation.observation_kind, observation.execution_level), {}).setdefault(observation.nominal_witness, []).append(observation)
-        groups_by_axis: _WitnessGroupsByAxis = {}
-        for (observation_kind, execution_level), grouped in grouped_by_axis.items():
-            groups = [NominalWitnessGroup(observation_kind=observation_kind, execution_level=execution_level, nominal_witness=nominal_witness, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line, item.owner_symbol))) for nominal_witness, items in grouped.items()]
-            groups_by_axis[observation_kind, execution_level] = sorted_tuple(groups, key=lambda item: item.nominal_witness)
-        return groups_by_axis
+        return {(observation_kind, execution_level): sorted_tuple([NominalWitnessGroup(observation_kind=observation_kind, execution_level=execution_level, nominal_witness=nominal_witness, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line, item.owner_symbol))) for nominal_witness, items in grouped.items()], key=lambda item: item.nominal_witness) for (observation_kind, execution_level), grouped in grouped_by_axis.items()}
 
     def coherence_cohorts_for(
         self,

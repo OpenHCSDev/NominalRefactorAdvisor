@@ -70,11 +70,9 @@ def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
                 qualname = '.'.join(_class_prefix)
                 symbol = f'{_module.module_name}.{qualname}'
                 if not _scope_parts or len(_scope_parts) == len(_class_prefix) - 1:
-                    extracted = _extract_class_owner_defaults(_node, owner_symbol=symbol, owner_qualname=qualname, owner_file_path=_module.file_path)
-                    owner_defaults.extend(extracted.values())
+                    owner_defaults.extend(_extract_class_owner_defaults(_node, owner_symbol=symbol, owner_qualname=qualname, owner_file_path=_module.file_path).values())
                 _scope_parts.append(_node.name)
-                scope_symbol = f"{_module.module_name}.{'.'.join(_scope_parts)}"
-                _enclosing_classes.append(scope_symbol)
+                _enclosing_classes.append(f"{_module.module_name}.{'.'.join(_scope_parts)}")
                 for child in _node.body:
                     _visit(child)
                 _enclosing_classes.pop()
@@ -219,9 +217,7 @@ class OwnerDefaultLiteralOverrideDetector(
     )
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
-        class_index = CompactClassFamilyIndex.require(context)
-        class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
+        class_resolver = CompactClassReferenceResolver.from_index(CompactModuleClassProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
         proj_modules = OwnerDefaultLiteralOverrideProjectionFamily.modules_in(projections_by_family)
         defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
         for mod in proj_modules:
@@ -249,8 +245,7 @@ class OwnerDefaultLiteralOverrideDetector(
         findings: list[RefactorFinding] = []
         for site in sites:
             owner = site.owner_default
-            message = f"`{site.caller_symbol}` passes redundant `{owner.param_name}={site.arg_repr}` duplicating `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7); drop the argument so the caller inherits the owner's default." if site.matches_owner_default else f"`{site.caller_symbol}` passes bare literal `{owner.param_name}={site.arg_repr}` silently overriding `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7 / Paper1 Thm 4.13); inherit the owner's default or declare a named constant/policy on `{owner.owner_qualname}`."
-            findings.append(self.build_finding(message, (SourceLocation(site.call_file_path, site.call_line, f'{site.caller_symbol}:{owner.param_name}'), SourceLocation(owner.owner_file_path, owner.constant_line, f'{owner.owner_qualname}.{owner.constant_name}'))))
+            findings.append(self.build_finding(f"`{site.caller_symbol}` passes redundant `{owner.param_name}={site.arg_repr}` duplicating `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7); drop the argument so the caller inherits the owner's default." if site.matches_owner_default else f"`{site.caller_symbol}` passes bare literal `{owner.param_name}={site.arg_repr}` silently overriding `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7 / Paper1 Thm 4.13); inherit the owner's default or declare a named constant/policy on `{owner.owner_qualname}`.", (SourceLocation(site.call_file_path, site.call_line, f'{site.caller_symbol}:{owner.param_name}'), SourceLocation(owner.owner_file_path, owner.constant_line, f'{owner.owner_qualname}.{owner.constant_name}'))))
         return findings
 
     def action_keys_for_finding(

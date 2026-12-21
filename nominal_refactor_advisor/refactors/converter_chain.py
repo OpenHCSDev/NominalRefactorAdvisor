@@ -522,9 +522,7 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
         for call in facts.calls:
             self.comprehension_bindings[call] = bindings
 
-    def _bind_comprehension(
-        self, generator: ast.comprehension, bindings: dict[str, tuple[str, ...]]
-    ) -> None:
+    def _bind_comprehension(self, generator: ast.comprehension, bindings: dict[str, tuple[str, ...]]) -> None:
         arguments = _zip_input_arguments(generator.iter)
         if arguments is None:
             extracted = _extract_for_loop_binding(generator.target, generator.iter)
@@ -532,14 +530,10 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
                 name, parts = extracted
                 bindings[name] = self._comprehension_element_type(parts)
             return
-        if not _is_unshadowed_module_symbol(
-            "zip", self._module_context.top_imports, self._module_context.top_defs, self.shadowed_names
-        ):
+        if not _is_unshadowed_module_symbol('zip', self._module_context.top_imports, self._module_context.top_defs, self.shadowed_names):
             return
-        targets = tuple(extract_pure_attr_chain(target) for target in _tuple_elts(generator.target))
-        if len(targets) != len(arguments):
-            return
-        if any(len(target) != 1 for target in targets):
+        targets = tuple((extract_pure_attr_chain(target) for target in _tuple_elts(generator.target)))
+        if len(targets) != len(arguments) or any((len(target) != 1 for target in targets)):
             return
         for target, argument in zip(targets, arguments):
             bindings[target[0]] = self._comprehension_element_type(extract_pure_attr_chain(argument))
@@ -720,10 +714,7 @@ def _extract_call_rhs_default(call_node: ast.Call, *, top_imports: Mapping[str, 
     if not fac_parts:
         return (None, 'default_factory is not a named callable')
     head = fac_parts[0]
-    if len(fac_parts) == 1 and head in _BUILTIN_FACTORIES:
-        if _is_unshadowed_module_symbol(head, top_imports, top_defs, cls_locals):
-            return ((_BUILTIN_FACTORIES[head], ()), '')
-    return ((f"{'.'.join(fac_parts)}()", (head,)), '')
+    return ((_BUILTIN_FACTORIES[head], ()), '') if len(fac_parts) == 1 and head in _BUILTIN_FACTORIES and _is_unshadowed_module_symbol(head, top_imports, top_defs, cls_locals) else ((f"{'.'.join(fac_parts)}()", (head,)), '')
 
 
 _CachedModuleDefaultContext = declare_record('_CachedModuleDefaultContext', [('module_name', 'str'), ('is_package_init', 'bool'), ('top_defs', 'frozenset[str]'), ('top_imports', 'Mapping[str, tuple[str, str]]'), ('classes_by_qualname', 'Mapping[str, ast.ClassDef]')])
@@ -803,10 +794,7 @@ def _record_top_import_from(stmt: ast.ImportFrom, *, module_name: str, is_pkg: b
             top_imports[alias.name] = (f'{abs_mod}.*', f'from {abs_mod} import *')
             continue
         explicit = alias_names(alias)
-        local = explicit[0] if explicit else alias.name
-        fqn = f'{abs_mod}.{alias.name}'
-        stmt_src = f'from {abs_mod} import {alias.name} as {explicit[0]}' if explicit else f'from {abs_mod} import {alias.name}'
-        top_imports[local] = (fqn, stmt_src)
+        top_imports[explicit[0] if explicit else alias.name] = (f'{abs_mod}.{alias.name}', f'from {abs_mod} import {alias.name} as {explicit[0]}' if explicit else f'from {abs_mod} import {alias.name}')
 
 
 def _build_module_default_context(
@@ -834,11 +822,7 @@ def _build_module_default_context(
     )
 
 
-def _load_module_default_context(
-    file_path: str,
-    module_name: str,
-    parsed_tree: ast.Module | None = None,
-) -> _CachedModuleDefaultContext | None:
+def _load_module_default_context(file_path: str, module_name: str, parsed_tree: ast.Module | None=None) -> _CachedModuleDefaultContext | None:
     if parsed_tree is not None:
         return _build_module_default_context(file_path, module_name, parsed_tree)
     try:
@@ -850,8 +834,7 @@ def _load_module_default_context(
     if cached is not None:
         return cached
     try:
-        src = Path(file_path).read_text(encoding="utf-8")
-        tree = ast.parse(src)
+        tree = ast.parse(Path(file_path).read_text(encoding='utf-8'))
     except (OSError, SyntaxError, UnicodeDecodeError):
         return None
     ctx = _build_module_default_context(file_path, module_name, tree)
@@ -865,8 +848,6 @@ def _is_class_only_local(name: str, cls_locals: frozenset[str], ctx: _CachedModu
     return False if name not in cls_locals else name not in ctx.top_imports and name not in ctx.top_defs
 
 
-def _is_unshadowed_safe_builtin(name: str, target_runtime_bindings: Mapping[str, str], target_top_defs: frozenset[str]) -> bool:
-    return False if name not in _SAFE_DEFAULT_BUILTINS else name not in target_runtime_bindings and name not in target_top_defs
 
 
 def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str, str, str, str]], *, copied_count: int, min_copied_fields: int, target_file_path: str, target_runtime_bindings: Mapping[str, str], target_top_defs: frozenset[str], local_shadowed: frozenset[str], parsed_trees_by_path: Mapping[str, ast.Module]={}) -> tuple[tuple[ResolvedFieldDefault, ...] | None, str]:
@@ -884,8 +865,7 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
         cls_node = ctx.classes_by_qualname.get(decl_cls_qn)
         if cls_node is None:
             return (None, f'cannot find class `{decl_cls_qn}` declaring `{field_name}`')
-        facts = collect_class_body_field_facts(cls_node)
-        rhs = facts.field_rhs_values.get(field_name)
+        rhs = collect_class_body_field_facts(cls_node).field_rhs_values.get(field_name)
         if rhs is None:
             return (None, f'omitted field `{field_name}` has no declared default on `{decl_cls_qn}`')
         cls_locals = collect_scope_rebindings(cls_node.body)
@@ -919,7 +899,7 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
                     return (None, f'default symbol `{name}` conflicts with an existing binding in target module')
                 needed_imports.append(f'from {ctx.module_name} import {name}')
             else:
-                if _is_unshadowed_safe_builtin(name, target_runtime_bindings, target_top_defs):
+                if False if name not in _SAFE_DEFAULT_BUILTINS else name not in target_runtime_bindings and name not in target_top_defs:
                     continue
                 return (None, f'cannot resolve default symbol `{name}` for omitted field `{field_name}`')
         resolved.append(ResolvedFieldDefault(field_name=field_name, expr_source=expr_src, needed_imports=tuple(dict.fromkeys(needed_imports))))
@@ -1269,18 +1249,7 @@ def _resolve_field_type_on_class(cls_rec: CompactIndexedClass, attr_name: str, s
     return None
 
 
-def _resolve_source_dataclass(
-    src_parts: tuple[str, ...],
-    *,
-    call_node: ast.Call,
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    enclosing_classes: tuple[CompactIndexedClass, ...],
-    local_bindings: _LocalBindingCollector,
-    parsed: ParsedModule,
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-    import_bindings: Mapping[str, str],
-) -> CompactIndexedClass | None:
+def _resolve_source_dataclass(src_parts: tuple[str, ...], *, call_node: ast.Call, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, enclosing_classes: tuple[CompactIndexedClass, ...], local_bindings: _LocalBindingCollector, parsed: ParsedModule, snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, import_bindings: Mapping[str, str]) -> CompactIndexedClass | None:
     if not src_parts:
         return None
     root_name = src_parts[0]
@@ -1293,9 +1262,8 @@ def _resolve_source_dataclass(
         root_cls = _resolve_symbol_from_parts(comprehension[root_name], parsed, class_index, import_bindings)
         if root_cls is None:
             return None
-    elif enclosing_classes and all_params:
-        if root_name == all_params[0].arg and _is_instance_method(fn_node):
-            root_cls = enclosing_classes[0]
+    elif enclosing_classes and all_params and (root_name == all_params[0].arg) and _is_instance_method(fn_node):
+        root_cls = enclosing_classes[0]
     if root_cls is None:
         loop_elem = local_bindings.loop_var_type_at(root_name, call_node.lineno)
         if loop_elem:
@@ -1304,17 +1272,12 @@ def _resolve_source_dataclass(
         for param in all_params:
             if param.arg == root_name:
                 for ann_expr in declared_annotations(param):
-                    ann = extract_annotation_base(ann_expr)
-                    root_cls = _resolve_symbol_from_parts(ann, parsed, class_index, import_bindings)
+                    root_cls = _resolve_symbol_from_parts(extract_annotation_base(ann_expr), parsed, class_index, import_bindings)
                 break
     if root_cls is None and root_name in local_bindings.annotated_vars:
-        root_cls = _resolve_symbol_from_parts(
-            local_bindings.annotated_vars[root_name], parsed, class_index, import_bindings
-        )
+        root_cls = _resolve_symbol_from_parts(local_bindings.annotated_vars[root_name], parsed, class_index, import_bindings)
     if root_cls is None and root_name in local_bindings.assigned_calls:
-        root_cls = _resolve_symbol_from_parts(
-            local_bindings.assigned_calls[root_name], parsed, class_index, import_bindings
-        )
+        root_cls = _resolve_symbol_from_parts(local_bindings.assigned_calls[root_name], parsed, class_index, import_bindings)
     if root_cls is None:
         return None
     current = root_cls
@@ -1425,10 +1388,8 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
     parsed_trees_by_path = {m.file_path: m.module for m in snapshot.parsed_modules}
     target_mod_ctx = _build_module_default_context(parsed.file_path, parsed.module_name, parsed.module)
     all_params = (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs)
-    has_self = bool(enclosing_classes and all_params) and _is_instance_method(fn_node)
-    self_param = all_params[0].arg if has_self else ''
-    self_field_elems = _collect_class_mro_iterable_field_elems(enclosing_classes[0], snapshot, class_index) if enclosing_classes and self_param else {}
-    local_bindings = _LocalBindingCollector.collect_for_function(fn_node, module_context=target_mod_ctx, self_param=self_param, self_field_iterable_elems=self_field_elems)
+    self_param = all_params[0].arg if bool(enclosing_classes and all_params) and _is_instance_method(fn_node) else ''
+    local_bindings = _LocalBindingCollector.collect_for_function(fn_node, module_context=target_mod_ctx, self_param=self_param, self_field_iterable_elems=_collect_class_mro_iterable_field_elems(enclosing_classes[0], snapshot, class_index) if enclosing_classes and self_param else {})
     local_shadowed = local_bindings.shadowed_names
     collector = _CallsProbe()
     for stmt in fn_node.body:
@@ -1438,9 +1399,7 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
     proved_calls: list[_ProvedConverterCall] = []
     reasons: list[str] = []
     for call in collector.calls:
-        if call_lines and call.lineno not in call_lines:
-            continue
-        if call.args or len(call.keywords) < min_copied_fields:
+        if call_lines and call.lineno not in call_lines or call.args or len(call.keywords) < min_copied_fields:
             continue
         named_kws = _keyword_named_pairs(call.keywords)
         if named_kws is None:
@@ -1449,9 +1408,8 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
         if not callee_parts:
             continue
         target_cls: CompactIndexedClass | None = None
-        if enclosing_classes and cls_param_name:
-            if callee_parts == (cls_param_name,):
-                target_cls = enclosing_classes[0]
+        if enclosing_classes and cls_param_name and (callee_parts == (cls_param_name,)):
+            target_cls = enclosing_classes[0]
         if target_cls is None:
             target_cls = _resolve_symbol_from_parts(callee_parts, parsed, class_index, runtime_bindings)
         if target_cls is None:
@@ -1529,9 +1487,7 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
         if existing_binding is not None and existing_binding != expected_fqn:
             reasons.append(f'line {call.lineno}: `{proj_fn}` is already bound to `{existing_binding}` in module scope')
             continue
-        target_expr_src = ast.get_source_segment(parsed.source, call.func) or '.'.join(callee_parts)
-        source_expr_src = '.'.join(src_parts)
-        proved_calls.append(_ProvedConverterCall(call_node=call, target_expr_src=target_expr_src, source_expr_src=source_expr_src, target_cls=target_cls, source_cls=source_cls, copied_fields=tuple(sorted(copied_names)), override_keywords=override_kws, preserved_defaults=preserved_defaults, projector_module=proj_mod, projector_name=proj_fn))
+        proved_calls.append(_ProvedConverterCall(call_node=call, target_expr_src=ast.get_source_segment(parsed.source, call.func) or '.'.join(callee_parts), source_expr_src='.'.join(src_parts), target_cls=target_cls, source_cls=source_cls, copied_fields=tuple(sorted(copied_names)), override_keywords=override_kws, preserved_defaults=preserved_defaults, projector_module=proj_mod, projector_name=proj_fn))
     return (proved_calls, reasons)
 
 
@@ -1558,8 +1514,7 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
         reasons: list[str] = []
         for matched_fn, enclosing_cls_qualname in targets:
             enclosing_cls = class_index.class_for(f'{parsed.module_name}.{enclosing_cls_qualname}') if enclosing_cls_qualname else None
-            enclosing_classes = (enclosing_cls,) if enclosing_cls is not None else ()
-            fn_proved, fn_reasons = _find_proved_converter_calls(snapshot, parsed, matched_fn, enclosing_classes, min_copied_fields=max(self.min_copied_fields, 2), custom_projectors=custom_projectors, call_lines=call_lines)
+            fn_proved, fn_reasons = _find_proved_converter_calls(snapshot, parsed, matched_fn, (enclosing_cls,) if enclosing_cls is not None else (), min_copied_fields=max(self.min_copied_fields, 2), custom_projectors=custom_projectors, call_lines=call_lines)
             proved_calls.extend(fn_proved)
             reasons.extend(fn_reasons)
         if not proved_calls:

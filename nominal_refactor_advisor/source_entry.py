@@ -334,17 +334,9 @@ class SourceModuleEntryPremise(
         """Require successful completion without upgrading it to an effect contract."""
         self._operation_condition(authority).require_completion()
 
-    def require_definition_available(
-        self,
-        authority: SourceActivationAuthorityABC,
-        value: SourceDefinitionAvailabilityABC,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> None:
+    def require_definition_available(self, authority: SourceActivationAuthorityABC, value: SourceDefinitionAvailabilityABC, prefix: AdmittedExecutionPrefixABC) -> None:
         authority.require_condition_activation(self)
-        condition = self.operation_conditions.get(
-            authority.operation, DeclaredOperationCondition(authority.operation)
-        )
-        condition.require_definition_available(authority, value, prefix)
+        self.operation_conditions.get(authority.operation, DeclaredOperationCondition(authority.operation)).require_definition_available(authority, value, prefix)
 
     def require_import_namespace(
         self,
@@ -407,34 +399,20 @@ class SourceModuleEntryPremise(
                 "Native operation needs an explicit entry condition"
             ) from error
 
-    def __post_init__(
-        self,
-        bindings: dict[NativeDictionaryKey, CapturedReferenceResolution],
-        declared_operation_conditions: Iterable[DeclaredOperationCondition],
-    ) -> None:
+    def __post_init__(self, bindings: dict[NativeDictionaryKey, CapturedReferenceResolution], declared_operation_conditions: Iterable[DeclaredOperationCondition]) -> None:
         conditions = tuple(declared_operation_conditions)
         for condition in conditions:
             if not isinstance(condition, DeclaredOperationCondition):
-                raise TypeError(
-                    "Operation conditions require nominal premise declarations"
-                )
+                raise TypeError('Operation conditions require nominal premise declarations')
             operation = condition.operation
             if self.source.event_operation(operation.event) is not operation:
-                raise ValueError(
-                    "Operation conditions require original source operations"
-                )
-        index = UniqueIdentityIndexAuthority.declarations_by_handle(
-            conditions, lambda condition: condition.operation
-        )
-        object.__setattr__(self, "operation_conditions", MappingProxyType(index))
+                raise ValueError('Operation conditions require original source operations')
+        object.__setattr__(self, 'operation_conditions', MappingProxyType(UniqueIdentityIndexAuthority.declarations_by_handle(conditions, lambda condition: condition.operation)))
         entries = self.capture_initial_entries(bindings)
-        if any(
-            not isinstance(value, CapturedReferenceResolution)
-            for value in entries.values()
-        ):
-            raise TypeError("Source initial bindings require explicit value evidence")
-        object.__setattr__(self, "initial_entries", entries)
-        _ = self.context  # Validate and retain the unique source module context.
+        if any((not isinstance(value, CapturedReferenceResolution) for value in entries.values())):
+            raise TypeError('Source initial bindings require explicit value evidence')
+        object.__setattr__(self, 'initial_entries', entries)
+        _ = self.context
         self.initial.require_frame(self.frame)
 
     @cached_property

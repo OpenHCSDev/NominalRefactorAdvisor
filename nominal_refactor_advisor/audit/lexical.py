@@ -257,25 +257,22 @@ class DecoratorBinding:
         return cls.named(decorator.__module__, decorator.__name__, module, excluding)
 
     @classmethod
-    def named(cls, owner: str, name: str, module: ModuleScope,
-              excluding: frozenset[ast.AST] = frozenset()) -> DecoratorBinding:
+    def named(cls, owner: str, name: str, module: ModuleScope, excluding: frozenset[ast.AST]=frozenset()) -> DecoratorBinding:
         """The spellings binding ``owner.name`` at the module's top level, not counting the
-        bindings ``excluding`` makes."""
+            bindings ``excluding`` makes."""
         package = module.module[:-1]
         names: set[str] = set()
-        declared = module.declarations(module.tree, excluding) if excluding else module.declared
-        for bound, (declaration, statement) in declared.items():
-            match statement, declaration:
-                case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef(), _ if (
-                        ".".join(module.module) == owner and bound == name):
+        for bound, (declaration, statement) in (module.declarations(module.tree, excluding) if excluding else module.declared).items():
+            match (statement, declaration):
+                case [ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef(), _] if '.'.join(module.module) == owner and bound == name:
                     names.add(name)
-                case ast.Import(), ast.alias(name=imported, asname=alias) if imported == owner:
-                    names.add(f"{alias or imported}.{name}")
-                case ast.ImportFrom(module=source, level=level), ast.alias(name=imported):
+                case [ast.Import(), ast.alias(name=imported, asname=alias)] if imported == owner:
+                    names.add(f'{alias or imported}.{name}')
+                case [ast.ImportFrom(module=source, level=level), ast.alias(name=imported)]:
                     base = package[:len(package) - level + 1] if level else ()
-                    resolved = ".".join((*base, source) if source else base)
-                    if f"{resolved}.{imported}" == owner:
-                        names.add(f"{bound}.{name}")
+                    resolved = '.'.join((*base, source) if source else base)
+                    if f'{resolved}.{imported}' == owner:
+                        names.add(f'{bound}.{name}')
                     if resolved == owner and imported == name:
                         names.add(bound)
         return cls(frozenset(names))

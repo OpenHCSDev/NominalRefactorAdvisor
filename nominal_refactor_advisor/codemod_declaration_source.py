@@ -186,18 +186,10 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
 
     def header_replacement(self, lines: tuple[str, ...]) -> SourceTextSpanReplacement:
         """Replace only the header, retaining inline suites and trailing comments."""
-
-        start = self.geometry.required_node_offsets(self.node)[0]
-        span = SourceTextSpan(start, self.signature_span.end_offset)
+        span = SourceTextSpan(self.geometry.required_node_offsets(self.node)[0], self.signature_span.end_offset)
         if not self.source_span.is_reconstructible:
-            raise ValueError("Class header replacement would discard comments")
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=span.start_offset,
-            end_offset=span.end_offset,
-            replacement_source="".join(lines)
-            .removeprefix(self.indentation)
-            .rstrip("\r\n"),
-        )
+            raise ValueError('Class header replacement would discard comments')
+        return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=''.join(lines).removeprefix(self.indentation).rstrip('\r\n'))
 
     def source_edits(self, lines: tuple[str, ...], *, file_path: str, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         """Apply header rendering through the shared exact-boundary contract."""
@@ -315,8 +307,7 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
         )
 
     def header_lines(self, base_items: tuple[str, ...], indentation: str, *, keyword_items: tuple[str, ...] | None=None) -> tuple[str, ...]:
-        resolved_keyword_items = self.keyword_items if keyword_items is None else keyword_items
-        items = (*base_items, *resolved_keyword_items)
+        items = (*base_items, *(self.keyword_items if keyword_items is None else keyword_items))
         header = f"{self.declaration_prefix}({', '.join(items)}):" if items else f'{self.declaration_prefix}:'
         return (f'{indentation}{header}\n',) if len(f'{indentation}{header}') <= self.single_line_header_limit else (f'{indentation}{self.declaration_prefix}(\n', *(f'{indentation}    {item},\n' for item in items), f'{indentation}):\n')
 
@@ -523,37 +514,22 @@ class ClassMemberInsertion(NominalSourceEdit):
         return tuple((self._coalesced_same_target(tuple(insertions_by_target[target_id])) for target_id in sorted(insertions_by_target)))
 
     @classmethod
-    def _coalesced_same_target(
-        cls,
-        insertions: tuple[ClassMemberInsertion, ...],
-    ) -> ClassMemberInsertion:
-        first = insertions[0]
+    def _coalesced_same_target(cls, insertions: tuple[ClassMemberInsertion, ...]) -> ClassMemberInsertion:
         members_by_name: dict[str, ClassMemberSource] = {}
         for insertion in insertions:
             for member in insertion.members:
                 existing = members_by_name.get(member.name)
                 if existing is not None and existing.source != member.source:
-                    raise PhysicalSourceEditConflictError(
-                        f"Class member {member.name!r} has competing derived sources"
-                    )
+                    raise PhysicalSourceEditConflictError(f'Class member {member.name!r} has competing derived sources')
                 members_by_name.setdefault(member.name, member)
-        return replace(
-            first,
-            members=cls.member_sequence(members_by_name.values()),
-            rationale=_joined_rationales(
-                insertion.rationale for insertion in insertions
-            ),
-            contributors=NominalSourceEdit.merged_contributors(insertions),
-            origins=NominalSourceEdit.merged_origins(insertions),
-        )
+        return replace(insertions[0], members=cls.member_sequence(members_by_name.values()), rationale=_joined_rationales((insertion.rationale for insertion in insertions)), contributors=NominalSourceEdit.merged_contributors(insertions), origins=NominalSourceEdit.merged_origins(insertions))
 
     def source_mutation(self, context: CodemodSelectorContext) -> SourceTextMutation:
         target = context.source_index.target_by_id.get(self.target_id)
         node = context.ast_target_nodes_by_id.get(self.target_id)
         if target is None or not isinstance(node, ast.ClassDef):
             raise ValueError(f'Class member insertion target {self.target_id!r} is unavailable')
-        existing_member_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-        collisions = existing_member_names.intersection((member.name for member in self.members))
+        collisions = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body).intersection((member.name for member in self.members))
         if collisions:
             raise ValueError(f'Class {target.qualname!r} already binds members {tuple(sorted(collisions))!r}')
         insertion_point = ClassBodySourceAuthority(node=node, source=context.sources_by_file_path[target.file_path])
@@ -805,19 +781,7 @@ class AuthoredExpressionReadProjection(FunctionReadProjectionABC):
         return f"({ast.unparse(self.expression)})"
 
 
-@dataclass(frozen=True)
-class FunctionProjectedRead:
-    """One actual inserted occurrence, preserving its lexical node identity."""
-
-    read: ast.expr
-    projection: FunctionReadProjectionABC
-    expression: ast.expr
-
-    @cached_property
-    def external_roots(self) -> tuple[ast.Name, ...]:
-        return ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[ast.Expr(value=self.expression)], type_ignores=[])
-        ).external_name_references
+FunctionProjectedRead = declare_record('FunctionProjectedRead', [('read', 'ast.expr'), ('projection', 'FunctionReadProjectionABC'), ('expression', 'ast.expr')], namespace={'external_roots': cached_property(lambda self: ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=self.expression)], type_ignores=[])).external_name_references)})
 
 
 @dataclass(frozen=True)
@@ -883,124 +847,59 @@ class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
             (AuthoredExpressionReadProjection(binding, expression, attribute_path),)
         )
 
-    def replacements_for_projections(
-        self, projections: tuple[FunctionReadProjectionABC, ...]
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def replacements_for_projections(self, projections: tuple[FunctionReadProjectionABC, ...]) -> tuple[SourceTextSpanReplacement, ...]:
         """Bind all source reads and all inserted roots once for this frame."""
         if not projections:
             return ()
         source_node = projections[0].binding.node
-        if source_node.body is not self.node.body or any(
-            projection.binding.node is not source_node for projection in projections
-        ):
-            raise ValueError(
-                "Binding projections must share the original function body"
-            )
+        if source_node.body is not self.node.body or any((projection.binding.node is not source_node for projection in projections)):
+            raise ValueError('Binding projections must share the original function body')
         groups: dict[type[FunctionNamedBindingsABC], set[str]] = defaultdict(set)
         owners: dict[str, type[FunctionNamedBindingsABC]] = {}
         parameter_names = set(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))
         for projection in projections:
             binding = projection.binding
             selection_type = type(binding).selection_type
-            if (
-                owners.setdefault(binding.binding_name, selection_type)
-                is not selection_type
-            ):
-                raise ValueError(
-                    f"Binding {binding.binding_name!r} has conflicting source roles"
-                )
+            if owners.setdefault(binding.binding_name, selection_type) is not selection_type:
+                raise ValueError(f'Binding {binding.binding_name!r} has conflicting source roles')
             groups[selection_type].add(binding.binding_name)
             parameter_names.update(projection.required_parameter_roots)
-        selected = FunctionBindingSelections(
-            source_node,
-            tuple(
-                selection_type(source_node, frozenset(names))
-                for selection_type, names in groups.items()
-            ),
-        )
+        selected = FunctionBindingSelections(source_node, tuple((selection_type(source_node, frozenset(names)) for selection_type, names in groups.items())))
         roots_by_name: dict[str, list[ast.Name]] = defaultdict(list)
         for root in selected.required_references():
             roots_by_name[root.id].append(root)
         uses: list[FunctionProjectedRead] = []
         seen: set[ast.expr] = set()
         for projection in projections:
-            reads = self.selected_accesses(
-                projection.binding.binding_name,
-                tuple(roots_by_name[projection.binding.binding_name]),
-                projection.attribute_path,
-            )
+            reads = self.selected_accesses(projection.binding.binding_name, tuple(roots_by_name[projection.binding.binding_name]), projection.attribute_path)
             if not reads:
-                raise ValueError(
-                    f"Binding {projection.binding.binding_name!r} has no owned reads to project"
-                )
+                raise ValueError(f'Binding {projection.binding.binding_name!r} has no owned reads to project')
             for read in reads:
                 if read in seen:
-                    raise ValueError("Binding projections select the same read twice")
+                    raise ValueError('Binding projections select the same read twice')
                 seen.add(read)
-                expression = ast.fix_missing_locations(
-                    ast.copy_location(copy.deepcopy(projection.expression), read)
-                )
-                uses.append(FunctionProjectedRead(read, projection, expression))
-        source_body_nodes = frozenset(
-            ast.walk(ast.Module(body=source_node.body, type_ignores=[]))
-        )
-        source_globals = tuple(
-            root
-            for root in ModuleLexicalDependencyProjection.from_module(
-                ast.Module(body=[source_node], type_ignores=[])
-            ).external_name_references
-            if root in source_body_nodes
-        )
-        source_parameters = FunctionParameterBindings(
-            source_node, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(source_node)
-        ).required_references()
+                uses.append(FunctionProjectedRead(read, projection, ast.fix_missing_locations(ast.copy_location(copy.deepcopy(projection.expression), read))))
+        source_body_nodes = frozenset(ast.walk(ast.Module(body=source_node.body, type_ignores=[])))
+        source_globals = tuple((root for root in ModuleLexicalDependencyProjection.from_module(ast.Module(body=[source_node], type_ignores=[])).external_name_references if root in source_body_nodes))
+        source_parameters = FunctionParameterBindings(source_node, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(source_node)).required_references()
         memo: dict[int, object] = {id(use.read): use.expression for use in uses}
         rewritten = frozenset(memo)
         projected_function = copy.deepcopy(self.node, memo)
-        projected_dependencies = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[projected_function], type_ignores=[])
-        )
-        projected_globals = frozenset(projected_dependencies.external_name_references)
+        projected_globals = frozenset(ModuleLexicalDependencyProjection.from_module(ast.Module(body=[projected_function], type_ignores=[])).external_name_references)
         for root in source_globals:
             if self.copied_reference(root, memo) not in projected_globals:
-                raise ValueError(
-                    f"Unprojected global {root.id!r} is captured by the receiving frame"
-                )
-        preserved_parameters = tuple(
-            self.copied_reference(root, memo)
-            for root in source_parameters
-            if id(root) not in rewritten and id(root) in memo
-        )
-        names = frozenset(root.id for use in uses for root in use.external_roots)
-        required_parameters = (names & parameter_names) | frozenset(
-            root.id for root in preserved_parameters
-        )
-        parameter_reads = FunctionParameterBindings(
-            projected_function, required_parameters
-        ).required_references()
-        owned_parameters = frozenset(parameter_reads)
-        if any(root not in owned_parameters for root in preserved_parameters):
-            raise ValueError("Unprojected parameter is captured by the receiving frame")
+                raise ValueError(f'Unprojected global {root.id!r} is captured by the receiving frame')
+        preserved_parameters = tuple((self.copied_reference(root, memo) for root in source_parameters if id(root) not in rewritten and id(root) in memo))
+        names = frozenset((root.id for use in uses for root in use.external_roots))
+        owned_parameters = frozenset(FunctionParameterBindings(projected_function, names & parameter_names | frozenset((root.id for root in preserved_parameters))).required_references())
+        if any((root not in owned_parameters for root in preserved_parameters)):
+            raise ValueError('Unprojected parameter is captured by the receiving frame')
         owned = owned_parameters | projected_globals
         for use in uses:
             for root in use.external_roots:
                 if root not in owned:
-                    raise ValueError(
-                        f"Projection root {root.id!r} is captured by another scope"
-                    )
-        return tuple(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=span.start_offset,
-                end_offset=span.end_offset,
-                replacement_source=use.projection.replacement_source,
-            )
-            for use in uses
-            for span in (
-                SourceTextSpan.from_offsets(
-                    self.geometry.required_node_offsets(use.read)
-                ),
-            )
-        )
+                    raise ValueError(f'Projection root {root.id!r} is captured by another scope')
+        return tuple((SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=use.projection.replacement_source) for use in uses for span in (SourceTextSpan.from_offsets(self.geometry.required_node_offsets(use.read)),)))
 
     @staticmethod
     def copied_reference(root: ast.Name, memo: dict[int, object]) -> ast.Name:

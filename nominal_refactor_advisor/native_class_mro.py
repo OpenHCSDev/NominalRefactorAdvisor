@@ -157,11 +157,9 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
 
     @property
     def mro_type(self) -> type:
-        # A valid C3 order places every base after its children. Walking that
-        # order backwards validates shared ancestors once per observation.
         actual_mro = self.native_mro(self.declaration)
         if not actual_mro or actual_mro[0] is not self.declaration:
-            raise ValueError("Native class ancestry excludes its original root")
+            raise ValueError('Native class ancestry excludes its original root')
         projections: dict[NativeClassMroDeclaration, type] = {}
         for original in reversed(actual_mro):
             native = NativeClassMroDeclaration(original)
@@ -169,26 +167,14 @@ class NativeClassMroDeclaration(NativeDeclaration, ClassNamespaceDeclaration):
             if terminal is not None:
                 projections[native] = terminal.python_type
                 continue
-            native_bases = tuple(
-                NativeClassMroDeclaration(base) for base in self.native_bases(original)
-            )
-            if any(base not in projections for base in native_bases):
-                raise ValueError("Native class ancestry excludes its original bases")
-            bases = tuple(projections[base] for base in native_bases)
-            projected = native._projected_mro(bases)
+            native_bases = tuple((NativeClassMroDeclaration(base) for base in self.native_bases(original)))
+            if any((base not in projections for base in native_bases)):
+                raise ValueError('Native class ancestry excludes its original bases')
+            projected = native._projected_mro(tuple((projections[base] for base in native_bases)))
             actual = self.native_mro(original)
-            projected_declarations = tuple(
-                (
-                    owner.declaration.declaration
-                    if isinstance(owner, DeclarationMroType)
-                    else owner
-                )
-                for owner in self.native_mro(projected)
-            )
-            if len(actual) != len(projected_declarations) or any(
-                left is not right for left, right in zip(actual, projected_declarations)
-            ):
-                raise ValueError("Native class has no matching C3 projection")
+            projected_declarations = tuple((owner.declaration.declaration if isinstance(owner, DeclarationMroType) else owner for owner in self.native_mro(projected)))
+            if len(actual) != len(projected_declarations) or any((left is not right for left, right in zip(actual, projected_declarations))):
+                raise ValueError('Native class has no matching C3 projection')
             projections[native] = projected
         return projections[self]
 

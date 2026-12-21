@@ -60,11 +60,8 @@ _SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset(
 )
 
 
-def _extract_method_super_facts(
-    func: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
+def _extract_method_super_facts(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
     """Single-pass extraction of `super().m()`, `Owner.m()`, and own-receiver attribute reads."""
-
     receiver = _receiver_name(func)
     func_name = func.name
     super_methods: set[str] = set()
@@ -80,30 +77,18 @@ def _extract_method_super_facts(
             continue
         if node_type is ast.Call:
             match node:
-                case ast.Call(
-                    func=ast.Attribute(
-                        value=ast.Call(func=ast.Name(id="super")),
-                        attr=attr_name,
-                    )
-                ):
+                case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)):
                     super_methods.add(attr_name)
-                case ast.Call(
-                    func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)
-                ):
+                case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)):
                     direct_calls.add((owner_name, attr_name))
         elif node_type is ast.Attribute:
             assert isinstance(node, ast.Attribute)
             if receiver and node.attr != func_name:
                 value = node.value
-                if type(value) is ast.Name and value.id == receiver:
-                    if type(node.ctx) is ast.Load:
-                        called_own_helpers.add(node.attr)
+                if type(value) is ast.Name and value.id == receiver and (type(node.ctx) is ast.Load):
+                    called_own_helpers.add(node.attr)
         stack.extend(iter_children(node))
-    return (
-        frozenset(super_methods),
-        tuple(sorted(direct_calls)),
-        frozenset(called_own_helpers),
-    )
+    return (frozenset(super_methods), tuple(sorted(direct_calls)), frozenset(called_own_helpers))
 
 
 class _SeveredSuperModuleCollector(ShallowMethodVisitor):
@@ -123,27 +108,9 @@ class _SeveredSuperModuleCollector(ShallowMethodVisitor):
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._class_stack:
             return
-        qual = ".".join(name for name, _ in self._class_stack)
-        is_multi_parent = self._class_stack[-1][1]
-        super_methods, direct_calls, called_own_helpers = _extract_method_super_facts(
-            node
-        )
-        self.sites.append(
-            CompactMethodSuperSite(
-                file_path=self._module.file_path,
-                lineno=node.lineno,
-                symbol=f"{self._module.module_name}.{qual}.{node.name}",
-                group=f"{self._module.module_name}.{qual}",
-                detail=(node.name,),
-                class_qualname=qual,
-                method_name=node.name,
-                is_abstract=_is_abstract_method(node),
-                is_multi_parent=is_multi_parent,
-                super_called_methods=super_methods,
-                direct_class_calls=direct_calls,
-                called_own_helpers=called_own_helpers,
-            )
-        )
+        qual = '.'.join((name for name, _ in self._class_stack))
+        super_methods, direct_calls, called_own_helpers = _extract_method_super_facts(node)
+        self.sites.append(CompactMethodSuperSite(file_path=self._module.file_path, lineno=node.lineno, symbol=f'{self._module.module_name}.{qual}.{node.name}', group=f'{self._module.module_name}.{qual}', detail=(node.name,), class_qualname=qual, method_name=node.name, is_abstract=_is_abstract_method(node), is_multi_parent=self._class_stack[-1][1], super_called_methods=super_methods, direct_class_calls=direct_calls, called_own_helpers=called_own_helpers))
 
 
 class SeveredCooperativeSuperProjectionFamily(
@@ -187,52 +154,31 @@ def _compact_method_calls_super_or_mixin(methods: dict[str, CompactMethodSuperSi
     return False
 
 
-def _find_severed_supers_from_compact(
-    class_index: CompactClassFamilyIndex,
-    method_modules: Sequence[CompactMethodSuperModule],
-    candidate_symbols: frozenset[str] | None = None,
-) -> tuple[SeveredCooperativeSuperSite, ...]:
+def _find_severed_supers_from_compact(class_index: CompactClassFamilyIndex, method_modules: Sequence[CompactMethodSuperModule], candidate_symbols: frozenset[str] | None=None) -> tuple[SeveredCooperativeSuperSite, ...]:
     methods_by_symbol: dict[str, dict[str, CompactMethodSuperSite]] = defaultdict(dict)
     multi_parent_by_symbol: dict[str, bool] = {}
     for mod in method_modules:
         for site in mod.sites:
-            sym = class_index.symbol_for(
-                file_path=site.file_path,
-                qualname=site.class_qualname,
-            )
+            sym = class_index.symbol_for(file_path=site.file_path, qualname=site.class_qualname)
             if sym:
                 methods_by_symbol[sym][site.method_name] = site
                 multi_parent_by_symbol[sym] = site.is_multi_parent
-
     cooperative_methods: dict[tuple[str, str], tuple[CompactMethodSuperSite, bool]] = {}
     for sym, methods in methods_by_symbol.items():
         ancestors: tuple[str, ...] | None = None
         for method_name, method_site in methods.items():
-            if method_name.startswith("__") or method_site.is_abstract:
-                continue
-            if method_name not in method_site.super_called_methods:
+            if method_name.startswith('__') or method_site.is_abstract or method_name not in method_site.super_called_methods:
                 continue
             if ancestors is None:
                 ancestors = class_index.ancestor_symbols(sym)
-            is_pure_mixin = not any(
-                method_name in (anc_methods := methods_by_symbol.get(anc, {}))
-                and not anc_methods[method_name].is_abstract
-                for anc in ancestors
-            )
-            cooperative_methods[(sym, method_name)] = (method_site, is_pure_mixin)
-
+            is_pure_mixin = not any((method_name in (anc_methods := methods_by_symbol.get(anc, {})) and (not anc_methods[method_name].is_abstract) for anc in ancestors))
+            cooperative_methods[sym, method_name] = (method_site, is_pure_mixin)
     if not cooperative_methods:
         return ()
-    coop_method_names = frozenset(name for _, name in cooperative_methods)
-
+    coop_method_names = frozenset((name for _, name in cooperative_methods))
     sites: list[SeveredCooperativeSuperSite] = []
     for sym, methods in sorted(methods_by_symbol.items()):
-        if candidate_symbols is not None and sym not in candidate_symbols:
-            continue
-        if not any(
-            name in coop_method_names and not m.is_abstract
-            for name, m in methods.items()
-        ):
+        if candidate_symbols is not None and sym not in candidate_symbols or not any((name in coop_method_names and (not m.is_abstract) for name, m in methods.items())):
             continue
         indexed_sub = class_index.class_for(sym)
         if not indexed_sub:
@@ -242,9 +188,7 @@ def _find_severed_supers_from_compact(
         ancestor_simple_names: frozenset[str] | None = None
         resolvable: dict[str, CompactMethodSuperSite] | None = None
         for method_name, method_site in sorted(methods.items()):
-            if method_name not in coop_method_names:
-                continue
-            if method_name.startswith("__") or method_site.is_abstract:
+            if method_name not in coop_method_names or method_name.startswith('__') or method_site.is_abstract:
                 continue
             coop_ancestors: list[tuple[CompactIndexedClass, CompactMethodSuperSite]] = []
             for anc_sym in ancestors:
@@ -252,7 +196,7 @@ def _find_severed_supers_from_compact(
                 if not entry:
                     continue
                 mixin_site, is_pure_mixin = entry
-                if not is_pure_mixin and not is_multi_parent:
+                if not is_pure_mixin and (not is_multi_parent):
                     continue
                 indexed_mixin = class_index.class_for(anc_sym)
                 if indexed_mixin:
@@ -260,38 +204,13 @@ def _find_severed_supers_from_compact(
             if not coop_ancestors:
                 continue
             if ancestor_simple_names is None:
-                ancestor_simple_names = frozenset(
-                    anc_cls.simple_name
-                    for anc_sym in ancestors
-                    if (anc_cls := class_index.class_for(anc_sym))
-                )
+                ancestor_simple_names = frozenset((anc_cls.simple_name for anc_sym in ancestors if (anc_cls := class_index.class_for(anc_sym))))
             if resolvable is None:
-                resolvable = {
-                    **{
-                        name: site
-                        for owner in reversed(ancestors)
-                        for name, site in methods_by_symbol.get(owner, {}).items()
-                    },
-                    **methods,
-                }
-            if _compact_method_calls_super_or_mixin(
-                methods, resolvable, method_name, method_name, ancestor_simple_names
-            ):
+                resolvable = {**{name: site for owner in reversed(ancestors) for name, site in methods_by_symbol.get(owner, {}).items()}, **methods}
+            if _compact_method_calls_super_or_mixin(methods, resolvable, method_name, method_name, ancestor_simple_names):
                 continue
             primary_mixin, primary_mixin_site = coop_ancestors[0]
-            sites.append(
-                SeveredCooperativeSuperSite(
-                    spec=SeveredCooperativeSuperSpec(
-                        file_path=indexed_sub.file_path,
-                        line=method_site.lineno,
-                        subclass_qualname=indexed_sub.qualname,
-                        method_name=method_name,
-                        mixin_qualname=primary_mixin.qualname,
-                    ),
-                    mixin_file_path=primary_mixin.file_path,
-                    mixin_method_line=primary_mixin_site.lineno,
-                )
-            )
+            sites.append(SeveredCooperativeSuperSite(spec=SeveredCooperativeSuperSpec(file_path=indexed_sub.file_path, line=method_site.lineno, subclass_qualname=indexed_sub.qualname, method_name=method_name, mixin_qualname=primary_mixin.qualname), mixin_file_path=primary_mixin.file_path, mixin_method_line=primary_mixin_site.lineno))
     sites.sort(key=lambda s: (s.spec.file_path, s.spec.line, s.spec.method_name))
     return tuple(sites)
 
@@ -378,68 +297,29 @@ class SeveredCooperativeSuperDetector(
             ((primary.file_path, f"{primary.symbol}@{primary.line}"),),
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation(
-                "restoring cooperative super() requires subclass and mixin evidence locations",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('restoring cooperative super() requires subclass and mixin evidence locations', (NeededInput.PROOF,))
         sub_loc = finding.evidence[0]
         mixin_loc = finding.evidence[1]
-        if "." not in sub_loc.symbol or "." not in mixin_loc.symbol:
-            return self.rejected_evaluation(
-                "evidence symbols must name `Class.method` for subclass and mixin",
-                (NeededInput.PROOF,),
-            )
-        subclass_qualname, method_name = sub_loc.symbol.rsplit(".", 1)
-        mixin_qualname, _ = mixin_loc.symbol.rsplit(".", 1)
+        if '.' not in sub_loc.symbol or '.' not in mixin_loc.symbol:
+            return self.rejected_evaluation('evidence symbols must name `Class.method` for subclass and mixin', (NeededInput.PROOF,))
+        subclass_qualname, method_name = sub_loc.symbol.rsplit('.', 1)
+        mixin_qualname, _ = mixin_loc.symbol.rsplit('.', 1)
         snapshot = context.execution_snapshot()
         try:
             sub_resolved = context.resolve_source_paths((sub_loc.file_path,))
             mixin_resolved = context.resolve_source_paths((mixin_loc.file_path,))
         except ValueError:
-            return self.rejected_evaluation(
-                "source paths for subclass or mixin could not be resolved",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('source paths for subclass or mixin could not be resolved', (NeededInput.PROOF,))
         if len(sub_resolved) != 1 or len(mixin_resolved) != 1:
-            return self.rejected_evaluation(
-                "source paths did not resolve uniquely",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('source paths did not resolve uniquely', (NeededInput.PROOF,))
         sub_path = next(iter(sub_resolved))
-        mixin_path = next(iter(mixin_resolved))
-        mixin_target = SourceRewriteTarget.for_symbol(mixin_path, mixin_qualname)
-        site_spec = SeveredCooperativeSuperSpec(
-            file_path=sub_path,
-            line=sub_loc.line,
-            subclass_qualname=subclass_qualname,
-            method_name=method_name,
-            mixin_qualname=mixin_qualname,
-        )
-        operation = RestoreCooperativeSuperOperation(target=mixin_target, site=site_spec)
+        mixin_target = SourceRewriteTarget.for_symbol(next(iter(mixin_resolved)), mixin_qualname)
+        operation = RestoreCooperativeSuperOperation(target=mixin_target, site=SeveredCooperativeSuperSpec(file_path=sub_path, line=sub_loc.line, subclass_qualname=subclass_qualname, method_name=method_name, mixin_qualname=mixin_qualname))
         try:
             resolved_mixin = ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target)
-            recipe = (
-                RefactorRecipe(
-                    recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                    reason=(
-                        f"Restore cooperative `super().{method_name}()` in `{subclass_qualname}` "
-                        f"to preserve `{mixin_qualname}` in C3 MRO."
-                    ),
-                )
-                .with_authority_claim(
-                    ast_target_authority_claim_from_target(
-                        resolved_mixin,
-                        authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-                    )
-                )
-                .with_proved_operation(operation, snapshot)
-            )
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.').with_authority_claim(ast_target_authority_claim_from_target(resolved_mixin, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
