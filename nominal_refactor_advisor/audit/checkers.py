@@ -126,12 +126,11 @@ class CheckedRevision(SideCounts):
         (tree / cls.configured).write_bytes(repo.contents(ref, cls.configured))
 
     @classmethod
-    def findings(cls, repo: Project, ref: str, head: str, root: str, selected: list[str],
-                 side: type[Side]) -> tuple[type[Side], tuple[CheckerSite, ...]]:
+    def findings(cls, repo: Project, ref: str, head: str, root: str, selected: list[str], side: type[Side]) -> tuple[type[Side], tuple[CheckerSite, ...]]:
         """Each comparison runs the checker. A checker that reads installed packages (mypy)
-        depends on more than the committed tree, so its findings are never stored by content;
-        the checker's own cache tracks those inputs."""
-        return side, cls.checked(repo, ref, head, root, selected, side)
+            depends on more than the committed tree, so its findings are never stored by content;
+            the checker's own cache tracks those inputs."""
+        return (side, cls.checked(repo, ref, head, root, selected, side))
 
     @classmethod
     def checked(cls, repo: Project, ref: str, head: str, root: str, selected: list[str],
@@ -164,12 +163,8 @@ class CheckedRevision(SideCounts):
         return CheckerSite(path, int(match["line"]), match["message"])
 
     @classmethod
-    def parts(cls, repo: Project, base: str, head: str, changed: set[str],
-              root: str) -> tuple[Callable[[], object], ...]:
-        return tuple(partial(cls.findings, repo, ref, head, root, batch, side)
-                     for side in Side.sides() for ref in (side.ref(base, head),)
-                     for batch in cls.batches(sorted(changed & repo.python_paths(ref, root)))
-                     if batch)
+    def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]:
+        return tuple((partial(cls.findings, repo, ref, head, root, batch, side) for side in Side.sides() for ref in (side.ref(base, head),) for batch in cls.batches(sorted(changed & repo.python_paths(ref, root))) if batch))
 
 
 class Unformatted(Advisory, CheckedRevision):
@@ -259,10 +254,8 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
             return {path: cls.reading(repo, path, (tree / path).read_bytes()) for path in paths}
 
     @classmethod
-    def measured(cls, repo: Project, ref: str, base: str, head: str,
-                 readings: dict[str, dict[MemberCount, int]], root: str) -> Counts:
-        return {identity: value
-                for values in readings.values() for identity, value in values.items()}
+    def measured(cls, repo: Project, ref: str, base: str, head: str, readings: dict[str, dict[MemberCount, int]], root: str) -> Counts:
+        return {identity: value for values in readings.values() for identity, value in values.items()}
 
     @classmethod
     def reading(cls, repo: Project, path: str, source: bytes) -> dict[MemberCount, int]:
@@ -287,12 +280,13 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
 
     @classmethod
     def align(cls, base: Counts, head: Counts) -> tuple[Counts, Counts]:
+
         def names(values):
             result = {}
             for identity in values:
                 result.setdefault(cls.declaration(identity), []).append(identity)
             return result
-        before, after = names(base), names(head)
+        before, after = (names(base), names(head))
         matched = {}
         consumed = set()
         for identity in head:
@@ -301,15 +295,13 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
                 consumed.add(identity)
                 continue
             name = cls.declaration(identity)
-            previous = before.get(name, ())
-            if len(previous) == 1 and len(after[name]) == 1:
+            if len((previous := before.get(name, ()))) == 1 and len(after[name]) == 1:
                 matched[identity] = base[previous[0]]
                 consumed.add(previous[0])
             else:
-                # A new declaration must not introduce any god-class excess.
                 matched[identity] = 0
         current = dict(head)
         for identity in [identity for identity in base if identity not in consumed]:
             matched[identity] = base[identity]
             current[identity] = 0
-        return matched, current
+        return (matched, current)

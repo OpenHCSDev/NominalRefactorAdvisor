@@ -7,14 +7,11 @@ import re
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
-_NUMBERED_DECLARATION_RE = re.compile(
-    r"(?:_\d+|(?:Mixin|Presence|Fields|Base|Record|Family|Result)\d+)$"
-)
+_NUMBERED_DECLARATION_RE = re.compile('(?:_\\d+|(?:Mixin|Presence|Fields|Base|Record|Family|Result)\\d+)$')
 
 
 def has_numbered_declaration_suffix(name: str) -> bool:
     """Whether `name` ends in a generated numeric collision suffix (`_2`, `Mixin12`, `Presence7`)."""
-
     return bool(_NUMBERED_DECLARATION_RE.search(name))
 
 
@@ -57,8 +54,4 @@ def require_fresh_declaration_name(
     )
 
 
-__all__ = (
-    "has_numbered_declaration_suffix",
-    "require_fresh_declaration_name",
-    "reserve_fresh_declaration_name",
-)
+__all__ = ('has_numbered_declaration_suffix', 'require_fresh_declaration_name', 'reserve_fresh_declaration_name')

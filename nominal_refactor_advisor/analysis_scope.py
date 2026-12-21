@@ -35,12 +35,8 @@ class ReportRoot(ABC):
     def contains_selected_root(self, selection: ReportRootSelection) -> bool: ...
 
     @abstractmethod
-    def register_text_matcher(
-        self,
-        exact_files: set[str],
-        exact_dirs: set[str],
-        dir_prefixes: list[str],
-    ) -> None: ...
+    def register_text_matcher(self, exact_files: set[str], exact_dirs: set[str], dir_prefixes: list[str]) -> None:
+        ...
 
 
 class FileReportRoot(ReportRoot):
@@ -96,10 +92,7 @@ class ReportRootSelection:
         return True if text in exact_matches else any((text.startswith(prefix) for prefix in dir_prefixes))
 
     def includes_parent(self, candidate: Path) -> bool:
-        return any(
-            self._by_path[path].includes(candidate)
-            for path in candidate.parents if path in self._by_path
-        )
+        return any((self._by_path[path].includes(candidate) for path in candidate.parents if path in self._by_path))
 
     def intersects(self, root: ReportRoot) -> bool:
         return self.includes(root.path) or root.contains_selected_root(self)
@@ -127,9 +120,7 @@ class InvocationScope(ABC):
 FilesystemInvocationScope = declare_member('FilesystemInvocationScope', (InvocationScope,), resolve=lambda self, build: build())
 
 
-_INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar(
-    'nra_invocation_scope', default=FilesystemInvocationScope()
-)
+_INVOCATION_SCOPE: ContextVar[InvocationScope] = ContextVar('nra_invocation_scope', default=FilesystemInvocationScope())
 
 
 UncoveredContextRoot = declare_record('UncoveredContextRoot', [('root', 'Path'), ('relation', 'str'), ('triggered_by', 'tuple[Path, ...]')])
@@ -144,25 +135,14 @@ class AnalysisPathScope:
     report_selection: ReportRootSelection = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        # A report boundary covering every analysis root is not a focused scan.
-        # Canonicalize it here so cache identities and execution use the same
-        # scope, including callers constructing this declaration directly.
         inputs = PythonModuleInputs.current()
-        analysis_roots, report_roots = (
-            tuple(dict.fromkeys(lexical_absolute_path(root) for root in roots))
-            for roots in (self.analysis_roots, self.report_roots)
-        )
-        object.__setattr__(self, "analysis_roots", analysis_roots)
-        object.__setattr__(self, "report_roots", report_roots)
-        selection = ReportRootSelection(tuple(
-            ReportRoot.for_path(inputs.normalized_path(root)) for root in report_roots
-        ))
-        if selection.roots and self.analysis_roots and all(
-            selection.includes(inputs.normalized_path(root)) for root in self.analysis_roots
-        ):
-            object.__setattr__(self, "report_roots", ())
+        analysis_roots, report_roots = (tuple(dict.fromkeys((lexical_absolute_path(root) for root in roots))) for roots in (self.analysis_roots, self.report_roots))
+        object.__setattr__(self, 'analysis_roots', analysis_roots)
+        object.__setattr__(self, 'report_roots', report_roots)
+        if (selection := ReportRootSelection(tuple((ReportRoot.for_path(inputs.normalized_path(root)) for root in report_roots)))).roots and self.analysis_roots and all((selection.includes(inputs.normalized_path(root)) for root in self.analysis_roots)):
+            object.__setattr__(self, 'report_roots', ())
             selection = ReportRootSelection(())
-        object.__setattr__(self, "report_selection", selection)
+        object.__setattr__(self, 'report_selection', selection)
 
     @classmethod
     def from_requested_roots(cls, requested_roots: tuple[Path, ...], context_roots: tuple[Path, ...]=(), *, auto_context: bool=True, include_tests: bool=False) -> AnalysisPathScope:
@@ -267,8 +247,7 @@ class AnalysisPathScope:
 
     def includes_report_file_path(self, file_path: str) -> bool:
         cache = self._report_path_inclusions_by_file_path
-        cached = cache.get(file_path)
-        if cached is not None:
+        if (cached := cache.get(file_path)) is not None:
             return cached
         candidate = PythonModuleInputs.current().normalized_path(Path(file_path))
         result = self.report_selection.includes(candidate)
@@ -278,8 +257,7 @@ class AnalysisPathScope:
     def includes_report_path(self, file_path: Path) -> bool:
         cache = self._report_path_inclusions_by_file_path
         key = os.fspath(file_path)
-        cached = cache.get(key)
-        if cached is not None:
+        if (cached := cache.get(key)) is not None:
             return cached
         candidate = PythonModuleInputs.current().normalized_path(file_path)
         result = self.report_selection.includes(candidate)
@@ -301,38 +279,13 @@ class SubmittedAnalysisPathScope(AnalysisPathScope, InvocationScope):
 
     @classmethod
     def capture(cls, scope: AnalysisPathScope) -> SubmittedAnalysisPathScope:
-        return cls(
-            analysis_roots=scope.analysis_roots,
-            report_roots=scope.report_roots,
-            report_selection=scope.report_selection,
-        )
+        return cls(analysis_roots=scope.analysis_roots, report_roots=scope.report_roots, report_selection=scope.report_selection)
 
     def resolve(self, build: Callable[[], AnalysisPathScope]) -> AnalysisPathScope:
         return self
 
 
-_IGNORED_SIBLING_PACKAGE_DIRS: frozenset[str] = frozenset(
-    {
-        "__pycache__",
-        "benchmark",
-        "benchmarks",
-        "build",
-        "dist",
-        "docs",
-        "evidence",
-        "examples",
-        "experiments",
-        "node_modules",
-        "paper",
-        "papers",
-        "plans",
-        "references",
-        "results",
-        "scratch",
-        "transcripts",
-        "venv",
-    }
-)
+_IGNORED_SIBLING_PACKAGE_DIRS: frozenset[str] = frozenset({'__pycache__', 'benchmark', 'benchmarks', 'build', 'dist', 'docs', 'evidence', 'examples', 'experiments', 'node_modules', 'paper', 'papers', 'plans', 'references', 'results', 'scratch', 'transcripts', 'venv'})
 
 _TEST_SIBLING_DIRS: frozenset[str] = frozenset({"test", "tests"})
 
@@ -346,7 +299,7 @@ def _is_ignored_sibling_dir(name: str, *, include_tests: bool=False) -> bool:
     return True if name.startswith('.') or (not include_tests and lowered in _TEST_SIBLING_DIRS) else lowered in _IGNORED_SIBLING_PACKAGE_DIRS or lowered.endswith('.egg-info')
 
 
-def _contains_python_sources(directory: Path, *, max_depth: int = 2) -> bool:
+def _contains_python_sources(directory: Path, *, max_depth: int=2) -> bool:
     if max_depth < 0:
         return False
     try:
@@ -356,18 +309,9 @@ def _contains_python_sources(directory: Path, *, max_depth: int = 2) -> bool:
     for entry in entries:
         if _is_ignored_sibling_dir(entry.name):
             continue
-        if entry.is_file() and entry.suffix == ".py":
+        if entry.is_file() and entry.suffix == '.py':
             return True
-    if max_depth == 0:
-        return False
-    for entry in entries:
-        if _is_ignored_sibling_dir(entry.name) or not entry.is_dir():
-            continue
-        if (entry / ".git").exists():
-            continue
-        if _contains_python_sources(entry, max_depth=max_depth - 1):
-            return True
-    return False
+    return False if max_depth == 0 else any((_contains_python_sources(entry, max_depth=max_depth - 1) for entry in entries if not (_is_ignored_sibling_dir(entry.name) or not entry.is_dir() or (entry / '.git').exists())))
 
 
 @singledispatch
@@ -393,27 +337,18 @@ def _toml_str_list_list(value: list) -> tuple[str, ...]:
 def _toml_table(data: Mapping[str, object], *keys: str) -> Mapping[str, object]:
     current: Mapping[str, object] = data
     for key in keys:
-        current = _as_toml_mapping(current.get(key))
-        if not current:
+        if not (current := _as_toml_mapping(current.get(key))):
             return {}
     return current
 
 
-def _declared_package_names_for_container(
-    data: Mapping[str, object],
-    repo_root: Path,
-    resolved_container: Path,
-) -> tuple[str, ...]:
+def _declared_package_names_for_container(data: Mapping[str, object], repo_root: Path, resolved_container: Path) -> tuple[str, ...]:
     names: list[str] = []
     if lexical_absolute_path(repo_root) == resolved_container:
-        setuptools_pkgs = _toml_str_list(_toml_table(data, "tool", "setuptools").get("packages"))
-        names.extend(item.split(".", 1)[0] for item in setuptools_pkgs)
-    hatch_pkgs = _toml_str_list(
-        _toml_table(data, "tool", "hatch", "build", "targets", "wheel").get("packages")
-    )
-    for entry in hatch_pkgs:
-        candidate = lexical_absolute_path(repo_root / entry)
-        if candidate.parent == resolved_container:
+        setuptools_pkgs = _toml_str_list(_toml_table(data, 'tool', 'setuptools').get('packages'))
+        names.extend((item.split('.', 1)[0] for item in setuptools_pkgs))
+    for entry in _toml_str_list(_toml_table(data, 'tool', 'hatch', 'build', 'targets', 'wheel').get('packages')):
+        if (candidate := lexical_absolute_path(repo_root / entry)).parent == resolved_container:
             names.append(candidate.name)
     return tuple(dict.fromkeys(names))
 
@@ -428,8 +363,7 @@ class _SetuptoolsFindConfig:
 
     @classmethod
     def for_container(cls, repo_root: Path, container: Path) -> _SetuptoolsFindConfig:
-        pyproject = repo_root / 'pyproject.toml'
-        if not pyproject.is_file():
+        if not (pyproject := (repo_root / 'pyproject.toml')).is_file():
             return cls()
         try:
             data = tomllib.loads(pyproject.read_text(encoding='utf-8'))
@@ -437,8 +371,7 @@ class _SetuptoolsFindConfig:
             return cls()
         resolved_container = lexical_absolute_path(container)
         declared_names = _declared_package_names_for_container(data, repo_root, resolved_container)
-        find_map = _toml_table(data, 'tool', 'setuptools', 'packages', 'find')
-        if find_map:
+        if (find_map := _toml_table(data, 'tool', 'setuptools', 'packages', 'find')):
             parsed = cls(where=_string_tuple(find_map.get('where', ('.',))) or ('.',), include=(*_string_tuple(find_map.get('include', ())), *declared_names), exclude=_string_tuple(find_map.get('exclude', ())))
             if any((lexical_absolute_path(repo_root / entry) == resolved_container for entry in parsed.where)):
                 return parsed
@@ -452,10 +385,7 @@ class _SetuptoolsFindConfig:
 
 
 def _matches_any_pattern(name: str, patterns: tuple[str, ...]) -> bool:
-    return any(
-        fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(f"{name}.", pattern)
-        for pattern in patterns
-    )
+    return any((fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(f'{name}.', pattern) for pattern in patterns))
 
 
 @dataclass(frozen=True)
@@ -466,14 +396,7 @@ class AnalysisContextRootResolver:
     include_tests: bool = False
 
     def context_roots(self) -> tuple[Path, ...]:
-        return self._dedupe(
-            resolved
-            for root in self.requested_roots
-            for resolved in self.context_roots_for_path(
-                root,
-                include_tests=self.include_tests,
-            )
-        )
+        return self._dedupe((resolved for root in self.requested_roots for resolved in self.context_roots_for_path(root, include_tests=self.include_tests)))
 
     @staticmethod
     def _enclosing_repo_root(directory: Path) -> Path | None:
@@ -485,8 +408,7 @@ class AnalysisContextRootResolver:
 
     @classmethod
     def _ascend_namespace_packages(cls, context_root: Path) -> Path:
-        repo_root = cls._enclosing_repo_root(context_root)
-        if repo_root is None or context_root == repo_root:
+        if (repo_root := cls._enclosing_repo_root(context_root)) is None or context_root == repo_root:
             return context_root
         rel_parts = context_root.relative_to(repo_root).parts
         return context_root if not rel_parts else (context_root if len(rel_parts) < 2 else repo_root / 'src' / rel_parts[1] if all((cls._is_namespace_package_segment(part) for part in rel_parts[1:])) else context_root) if rel_parts[0] == 'src' else repo_root / rel_parts[0] if all((cls._is_namespace_package_segment(part) for part in rel_parts)) else context_root
@@ -494,10 +416,7 @@ class AnalysisContextRootResolver:
     @classmethod
     def context_root_for_path(cls, target: Path) -> Path:
         absolute = lexical_absolute_path(target)
-        is_file_target = absolute.is_file() or (
-            not absolute.exists() and absolute.suffix == ".py"
-        )
-        cursor = absolute.parent if is_file_target else absolute
+        cursor = absolute.parent if absolute.is_file() or (not absolute.exists() and absolute.suffix == '.py') else absolute
         while not cursor.exists() and cursor.parent != cursor:
             cursor = cursor.parent
         context_root = cursor
@@ -520,14 +439,7 @@ class AnalysisContextRootResolver:
         )
 
     @classmethod
-    def _discover_container_siblings(
-        cls,
-        container: Path,
-        *,
-        skip: Path,
-        repo_root: Path,
-        include_tests: bool = False,
-    ) -> list[Path]:
+    def _discover_container_siblings(cls, container: Path, *, skip: Path, repo_root: Path, include_tests: bool=False) -> list[Path]:
         find_cfg = _SetuptoolsFindConfig.for_container(repo_root, container)
         siblings: list[Path] = []
         try:
@@ -539,21 +451,10 @@ class AnalysisContextRootResolver:
                 continue
             name = child.name
             allow_test_sibling = include_tests and name.lower() in _TEST_SIBLING_DIRS
-            if _is_ignored_sibling_dir(name, include_tests=include_tests):
-                continue
-            if find_cfg.excludes(name) and not allow_test_sibling:
-                continue
-            if (child / ".git").exists():
+            if _is_ignored_sibling_dir(name, include_tests=include_tests) or (find_cfg.excludes(name) and (not allow_test_sibling)) or (child / '.git').exists():
                 continue
             if cls._is_src_layout_container(child, container=container, repo_root=repo_root):
-                siblings.extend(
-                    cls._discover_container_siblings(
-                        child,
-                        skip=skip,
-                        repo_root=repo_root,
-                        include_tests=include_tests,
-                    )
-                )
+                siblings.extend(cls._discover_container_siblings(child, skip=skip, repo_root=repo_root, include_tests=include_tests))
                 continue
             if (child / PACKAGE_INIT_FILE_NAME).is_file() or find_cfg.includes(name):
                 siblings.append(child)
@@ -574,8 +475,7 @@ class AnalysisContextRootResolver:
 
     @classmethod
     def _sibling_package_roots(cls, context_root: Path, *, include_tests: bool=False) -> tuple[Path, ...]:
-        container = context_root.parent
-        if container == context_root or not container.is_dir():
+        if (container := context_root.parent) == context_root or not container.is_dir():
             return ()
         if container.name == 'src' and ((container.parent / '.git').exists() or (container.parent / 'pyproject.toml').is_file()):
             repo_root = container.parent
@@ -587,10 +487,9 @@ class AnalysisContextRootResolver:
         unique: list[Path] = []
         seen: set[Path] = set()
         for root in roots:
-            path = Path(root)
-            if path in seen:
+            if (path := Path(root)) in seen:
                 continue
             seen.add(path)
             unique.append(path)
-        selection = ReportRootSelection(tuple(ReportRoot.for_path(path) for path in unique))
-        return tuple(path for path in unique if not selection.includes_parent(path))
+        selection = ReportRootSelection(tuple((ReportRoot.for_path(path) for path in unique)))
+        return tuple((path for path in unique if not selection.includes_parent(path)))

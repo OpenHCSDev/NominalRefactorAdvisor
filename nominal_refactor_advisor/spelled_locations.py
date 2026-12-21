@@ -46,16 +46,7 @@ ENVIRONMENT_MAPPINGS = frozenset({"os.environ", "environ"})
 """The process environment as a mapping."""
 
 ENVIRONMENT_READS = frozenset({"os.getenv", "getenv", "os.environ.get", "environ.get"})
-ENVIRONMENT_WRITES = frozenset(
-    {
-        "os.putenv",
-        "putenv",
-        "os.environ.setdefault",
-        "environ.setdefault",
-        "os.environ.pop",
-        "environ.pop",
-    }
-)
+ENVIRONMENT_WRITES = frozenset({'os.putenv', 'putenv', 'os.environ.setdefault', 'environ.setdefault', 'os.environ.pop', 'environ.pop'})
 
 ENVIRONMENT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 """How an environment variable's name is spelled: `TORCHINDUCTOR_CACHE_DIR`."""
@@ -70,15 +61,7 @@ LOCATION_SEGMENTS = 2
 """How many leading string segments name a location: `~/.cache/personal-model`."""
 
 
-@dataclass(frozen=True)
-class Location:
-    """Where a path expression points: its base call and its leading string segments."""
-
-    base: str
-    segments: tuple[str, ...]
-
-    def __str__(self) -> str:
-        return " / ".join((f"{self.base}()", *(f'"{segment}"' for segment in self.segments)))
+Location = declare_record('Location', [('base', 'str'), ('segments', 'tuple[str, ...]')], namespace={'__str__': lambda self: ' / '.join((f'{self.base}()', *(f'"{segment}"' for segment in self.segments)))})
 
 
 def _path_chain(node: ast.BinOp) -> Location | None:
@@ -103,8 +86,6 @@ def _path_chain(node: ast.BinOp) -> Location | None:
 
 
 
-def _stored_context_probe(node: ast.AST) -> bool:
-    return is_ast(node, (ast.Store, ast.Del))
 
 
 EnvironmentUse = declare_record('EnvironmentUse', [('site', 'TextSite'), ('key', 'str'), ('writes', 'bool')])
@@ -133,8 +114,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.environment.extend(EnvironmentUse(self.site(node), key, writes) for key in keys)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        location = _path_chain(node)
-        if location is not None:
+        if (location := _path_chain(node)) is not None:
             self.locations.setdefault((location, node.lineno), self.site(node))
         self.generic_visit(node)
 
@@ -149,7 +129,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if (ExpressionReference.decoded(node.value).qualified_name or '') in ENVIRONMENT_MAPPINGS:
-            self._use(node, _constant_str_values(node.slice), _stored_context_probe(node.ctx))
+            self._use(node, _constant_str_values(node.slice), is_ast(node.ctx, (ast.Store, ast.Del)))
         self.generic_visit(node)
 
     def _named_scope(self, name: str, node: ast.AST) -> None:
@@ -202,50 +182,23 @@ EnvironmentFactSpelledTwice = declare_record('EnvironmentFactSpelledTwice', [('s
 EnvironmentReadWithoutWriter = declare_record('EnvironmentReadWithoutWriter', [('site', 'TextSite'), ('key', 'str')], _bases=(TextSiteFinding,), namespace={'pattern_id': PatternId.ENVIRONMENT_READ_WITHOUT_WRITER, 'detector_id': 'environment_read_without_writer', 'title': "Diff reads a repository's environment key that nothing sets", 'why': 'A key named for this repository is set by nothing outside it, and nothing inside sets it either: the read always takes its default, and the override it promises is dead.', 'capability_gap': 'delete the dead override, or set the key where its owner decides it', 'summary': property(lambda self: f'`{self.site.text}` reads `{self.key}`, which no code in the scan sets. The override is dead: delete it or set it where it is decided.')})
 
 
-def spelled_locations_written(
-    modules: Iterable[tuple[str, ParsedModule]],
-    changed: frozenset[str],
-    base_sources: Mapping[str, str],
-    repository_name: str,
-    *,
-    base_changed_modules: Iterable[tuple[str, ParsedModule]] = (),
-) -> tuple[DiffGateFinding, ...]:
+def spelled_locations_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str], repository_name: str, *, base_changed_modules: Iterable[tuple[str, ParsedModule]]=()) -> tuple[DiffGateFinding, ...]:
     """The three rules over `modules` (repository-relative path, parse); a site counts when its
     file is in `changed` and its line's text is absent from that file's base copy, excluding
     locations and environment uses conserved across moved/inlined `base_changed_modules`. Keys
     named for the repository start with `repository_name` upper-cased, `-` as `_`."""
-
     if not changed:
         return ()
     all_modules = list(modules)
-    base_lines = {
-        path: frozenset(line.strip() for line in source.splitlines())
-        for path, source in base_sources.items()
-    }
+    base_lines = {path: frozenset((line.strip() for line in source.splitlines())) for path, source in base_sources.items()}
 
     def written(site: TextSite) -> bool:
         return site.path in changed and site.text not in base_lines.get(site.path, frozenset())
-
-    changed_sites = [
-        SpelledLocationSites.of(path, module)
-        for path, module in all_modules
-        if path in changed
-    ]
-    written_locations = frozenset(
-        location
-        for module in changed_sites
-        for (location, _line), site in module.locations.items()
-        if written(site)
-    )
-    written_env_keys = frozenset(
-        use.key
-        for module in changed_sites
-        for use in module.environment
-        if written(use.site)
-    )
-    if not written_locations and not written_env_keys:
+    changed_sites = [SpelledLocationSites.of(path, module) for path, module in all_modules if path in changed]
+    written_locations = frozenset((location for module in changed_sites for (location, _line), site in module.locations.items() if written(site)))
+    written_env_keys = frozenset((use.key for module in changed_sites for use in module.environment if written(use.site)))
+    if not written_locations and (not written_env_keys):
         return ()
-
     base_changed_list = list(base_changed_modules)
     has_base_conservation = bool(base_changed_list)
     base_loc_counts: Counter[Location] = Counter()
@@ -255,14 +208,9 @@ def spelled_locations_written(
     if has_base_conservation:
         for path, module in base_changed_list:
             source = module.source
-            matches_env = bool(written_env_keys) and any(
-                key in source for key in written_env_keys
-            )
-            matches_loc = bool(written_locations) and any(
-                all(segment in source for segment in location.segments)
-                for location in written_locations
-            )
-            if not matches_env and not matches_loc:
+            matches_env = bool(written_env_keys) and any((key in source for key in written_env_keys))
+            matches_loc = bool(written_locations) and any((all((segment in source for segment in location.segments)) for location in written_locations))
+            if not matches_env and (not matches_loc):
                 continue
             base_record = SpelledLocationSites.of(path, module)
             for location, _line in base_record.locations:
@@ -275,7 +223,6 @@ def spelled_locations_written(
                         base_env_write_counts[use.key] += 1
                     else:
                         base_env_read_counts[use.key] += 1
-
     head_loc_counts: Counter[Location] = Counter()
     head_env_use_counts: Counter[str] = Counter()
     head_env_read_counts: Counter[str] = Counter()
@@ -291,20 +238,15 @@ def spelled_locations_written(
                     head_env_write_counts[use.key] += 1
                 else:
                     head_env_read_counts[use.key] += 1
-
     sites = list(changed_sites)
     for path, module in all_modules:
         if path in changed:
             continue
         source = module.source
-        matches_env = bool(written_env_keys) and any(key in source for key in written_env_keys)
-        matches_loc = bool(written_locations) and any(
-            all(segment in source for segment in location.segments)
-            for location in written_locations
-        )
+        matches_env = bool(written_env_keys) and any((key in source for key in written_env_keys))
+        matches_loc = bool(written_locations) and any((all((segment in source for segment in location.segments)) for location in written_locations))
         if matches_env or matches_loc:
             sites.append(SpelledLocationSites.of(path, module))
-
     located: defaultdict[Location, list[TextSite]] = defaultdict(list)
     keyed: defaultdict[str, list[EnvironmentUse]] = defaultdict(list)
     for site_record in sites:
@@ -314,22 +256,17 @@ def spelled_locations_written(
         for use in site_record.environment:
             if use.key in written_env_keys:
                 keyed[use.key].append(use)
-    owned_prefix = repository_name.upper().replace("-", "_") + "_" if repository_name else "\0"
+    owned_prefix = repository_name.upper().replace('-', '_') + '_' if repository_name else '\x00'
     findings: list[DiffGateFinding] = []
     for location, spelled in located.items():
-        loc_budget = (
-            max(0, head_loc_counts[location] - base_loc_counts[location])
-            if has_base_conservation
-            else len(spelled)
-        )
+        loc_budget = max(0, head_loc_counts[location] - base_loc_counts[location]) if has_base_conservation else len(spelled)
         loc_emitted = 0
         for site in spelled:
             if loc_emitted >= loc_budget:
                 break
             if not written(site):
                 continue
-            others = tuple(f"{o.path}:{o.line}" for o in spelled if o is not site)
-            if others:
+            if (others := tuple((f'{o.path}:{o.line}' for o in spelled if o is not site))):
                 findings.append(LocationSpelledTwice(site, location, others))
                 loc_emitted += 1
     for key, uses in keyed.items():
@@ -337,23 +274,11 @@ def spelled_locations_written(
         writer_modules = {use.site.path for use in uses if use.writes}
         set_somewhere = bool(writer_modules)
         is_owned_key = key.startswith(owned_prefix)
-        competing_env_fact = (
-            set_somewhere and len(modules_spelling) >= 2
-            if is_owned_key
-            else len(writer_modules) >= 2
-        )
+        competing_env_fact = set_somewhere and len(modules_spelling) >= 2 if is_owned_key else len(writer_modules) >= 2
         head_spelled = head_env_use_counts[key] if is_owned_key else head_env_write_counts[key]
         base_spelled = base_env_use_counts[key] if is_owned_key else base_env_write_counts[key]
-        spelled_budget = (
-            max(0, head_spelled - base_spelled)
-            if has_base_conservation
-            else len(uses)
-        )
-        read_budget = (
-            max(0, head_env_read_counts[key] - base_env_read_counts[key])
-            if has_base_conservation
-            else len(uses)
-        )
+        spelled_budget = max(0, head_spelled - base_spelled) if has_base_conservation else len(uses)
+        read_budget = max(0, head_env_read_counts[key] - base_env_read_counts[key]) if has_base_conservation else len(uses)
         spelled_emitted = 0
         read_emitted = 0
         for use in uses:
@@ -362,11 +287,7 @@ def spelled_locations_written(
             if competing_env_fact and (is_owned_key or use.writes):
                 if spelled_emitted >= spelled_budget:
                     continue
-                others = tuple(
-                    f"{o.site.path}:{o.site.line}"
-                    for o in uses
-                    if o is not use and (is_owned_key or o.writes)
-                )
+                others = tuple((f'{o.site.path}:{o.site.line}' for o in uses if o is not use and (is_owned_key or o.writes)))
                 findings.append(EnvironmentFactSpelledTwice(use.site, key, others))
                 spelled_emitted += 1
             elif not set_somewhere and is_owned_key:

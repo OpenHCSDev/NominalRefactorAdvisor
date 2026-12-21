@@ -41,8 +41,7 @@ def _pure_builtin_types() -> tuple[type, ...]:
     """Every pure-C `builtins` class (excluding `object`) whose entire MRO stays
     in `builtins` with metaclass `type`: Python exposes each class's exact C3
     bases and own `vars()` without running repository code."""
-    seen: dict[type, None] = {value: None for value in vars(builtins).values() if isinstance(value, type) and value is not object and (value.__module__ == 'builtins') and (type(value) is type) and all((ancestor.__module__ == 'builtins' and type(ancestor) is type for ancestor in value.__mro__))}
-    return tuple(seen)
+    return tuple({value: None for value in vars(builtins).values() if isinstance(value, type) and value is not object and (value.__module__ == 'builtins') and (type(value) is type) and all((ancestor.__module__ == 'builtins' and type(ancestor) is type for ancestor in value.__mro__))})
 
 
 NAMESPACE_READ_NATIVES: tuple[type, ...] = (Generic, *_pure_builtin_types())
@@ -52,28 +51,10 @@ own namespace (`vars()`) names every member it binds, and its bases stay inside
 type parameters its subclass's `__orig_bases__` name, which a base declaring
 none leaves as they were."""
 
-_NATIVE_MRO_BASE_BY_NAME: dict[str, NativeMroBase] = {
-    **{member.value: member for member in NativeMroBase},
-    "object": NativeMroBase.OBJECT,
-}
-_NATIVE_MRO_BASE_BY_TYPE: dict[type, NativeMroBase] = {
-    member.python_type: member for member in NativeMroBase
-}
-_NAMESPACE_READ_NATIVE_BY_NAME: dict[str, type] = {
-    **{
-        f"{native.__module__}.{native.__qualname__}": native
-        for native in NAMESPACE_READ_NATIVES
-    },
-    **{
-        native.__qualname__: native
-        for native in NAMESPACE_READ_NATIVES
-        if builtins.__dict__.get(native.__qualname__) is native
-    },
-}
-_NATIVE_ROOT_TYPE_BY_NAME: dict[str, type] = {
-    **{name: member.python_type for name, member in _NATIVE_MRO_BASE_BY_NAME.items()},
-    **_NAMESPACE_READ_NATIVE_BY_NAME,
-}
+_NATIVE_MRO_BASE_BY_NAME: dict[str, NativeMroBase] = {**{member.value: member for member in NativeMroBase}, 'object': NativeMroBase.OBJECT}
+_NATIVE_MRO_BASE_BY_TYPE: dict[type, NativeMroBase] = {member.python_type: member for member in NativeMroBase}
+_NAMESPACE_READ_NATIVE_BY_NAME: dict[str, type] = {**{f'{native.__module__}.{native.__qualname__}': native for native in NAMESPACE_READ_NATIVES}, **{native.__qualname__: native for native in NAMESPACE_READ_NATIVES if builtins.__dict__.get(native.__qualname__) is native}}
+_NATIVE_ROOT_TYPE_BY_NAME: dict[str, type] = {**{name: member.python_type for name, member in _NATIVE_MRO_BASE_BY_NAME.items()}, **_NAMESPACE_READ_NATIVE_BY_NAME}
 
 
 def namespace_read_native(qualified_name: str) -> type | None:
@@ -92,23 +73,10 @@ class NativeStandIn:
     @staticmethod
     @cache
     def for_qualified_name(qualified_name: str) -> NativeStandIn | None:
-        native = _NAMESPACE_READ_NATIVE_BY_NAME.get(qualified_name)
-        if native is None:
+        if (native := _NAMESPACE_READ_NATIVE_BY_NAME.get(qualified_name)) is None:
             return None
-        stand_in_bases = tuple(
-            base_stand_in.entry
-            for base in native.__bases__
-            if base is not object
-            and (
-                base_stand_in := NativeStandIn.for_qualified_name(
-                    f"{base.__module__}.{base.__qualname__}"
-                )
-            )
-            is not None
-        )
-        return NativeStandIn(
-            type(qualified_name, stand_in_bases, {}), native_declared_names(native)
-        )
+        stand_in_bases = tuple((base_stand_in.entry for base in native.__bases__ if base is not object and (base_stand_in := NativeStandIn.for_qualified_name(f'{base.__module__}.{base.__qualname__}')) is not None))
+        return NativeStandIn(type(qualified_name, stand_in_bases, {}), native_declared_names(native))
 
     @staticmethod
     def stops(entry: type, member_name: str) -> bool | None:
@@ -121,15 +89,13 @@ class NativeStandIn:
 def native_root_type(qualified_name: str) -> type | None:
     """The native class a terminal base names: a `NativeMroBase` root or a
     namespace-read native."""
-
     return _NATIVE_ROOT_TYPE_BY_NAME.get(qualified_name)
 
 
 def native_declared_names(native: type) -> frozenset[str]:
     """What a native's own namespace binds besides what type creation gives
     every class (`__module__`, `__doc__`, `__dict__`, `__weakref__`, ...)."""
-
-    return frozenset(vars(native)) - frozenset(vars(type("Plain", (), {})))
+    return frozenset(vars(native)) - frozenset(vars(type('Plain', (), {})))
 
 
 MroDeclarationT = TypeVar("MroDeclarationT", bound=QualifiedDeclaration)
@@ -152,52 +118,28 @@ class DeclarationMroType(ABCMeta, Generic[MroDeclarationT]):
         )
 
     @classmethod
-    def from_declaration(
-        cls, declaration: MroDeclarationT, bases: tuple[type, ...]
-    ) -> DeclarationMroType[MroDeclarationT]:
-        return cls(declaration.qualified_name, bases, {"declaration": declaration})
+    def from_declaration(cls, declaration: MroDeclarationT, bases: tuple[type, ...]) -> DeclarationMroType[MroDeclarationT]:
+        return cls(declaration.qualified_name, bases, {'declaration': declaration})
 
     @property
     def declared_mro_entries(self) -> tuple[DeclarationMroType[MroDeclarationT], ...]:
-        return tuple(
-            entry for entry in self.__mro__ if isinstance(entry, DeclarationMroType)
-        )
+        return tuple((entry for entry in self.__mro__ if isinstance(entry, DeclarationMroType)))
 
     @property
     def declared_base_entries(self) -> tuple[DeclarationMroType[MroDeclarationT], ...]:
-        return tuple(
-            entry for entry in self.__mro__[1:] if isinstance(entry, DeclarationMroType)
-        )
+        return tuple((entry for entry in self.__mro__[1:] if isinstance(entry, DeclarationMroType)))
 
     declarations = AliasProperty[tuple[MroDeclarationT, ...]]('_declarations')
 
-    def declarations_before(
-        self, stops: Callable[[type], bool]
-    ) -> tuple[MroDeclarationT, ...]:
+    def declarations_before(self, stops: Callable[[type], bool]) -> tuple[MroDeclarationT, ...]:
         """The declarations along this MRO up to the first entry `stops` marks."""
-
-        return tuple(
-            owner.declaration
-            for owner in itertools.takewhile(lambda entry: not stops(entry), self.__mro__)
-            if isinstance(owner, DeclarationMroType)
-        )
+        return tuple((owner.declaration for owner in itertools.takewhile(lambda entry: not stops(entry), self.__mro__) if isinstance(owner, DeclarationMroType)))
 
     def supports_generic_subscript(self, generic_entry: type) -> bool:
         """Whether this declared MRO inherits `typing.Generic` without dynamic subscript hooks."""
-
-        return generic_entry in self.__mro__ and not any(
-            "__class_getitem__" in decl.member_binding_names
-            or "__mro_entries__" in decl.member_binding_names
-            for decl in self.declarations
-        )
+        return generic_entry in self.__mro__ and (not any(('__class_getitem__' in decl.member_binding_names or '__mro_entries__' in decl.member_binding_names for decl in self.declarations)))
 
 
-def _supports_generic_subscript(sub_base: object, generic_entry: type) -> bool:
-    """Decode one runtime or projected base entry for static generic subscriptability."""
-
-    return isinstance(sub_base, DeclarationMroType) and sub_base.supports_generic_subscript(
-        generic_entry
-    )
 
 
 @dataclass(frozen=True)
@@ -221,8 +163,7 @@ class ClassMroResolution(ABC):
 
     def require_mro_type(self) -> DeclarationMroType[CompactIndexedClass]:
         """Return the closed MRO type or raise when this hierarchy is open."""
-
-        raise ValueError("Class value lookup requires a closed MRO")
+        raise ValueError('Class value lookup requires a closed MRO')
 
 
 @dataclass(frozen=True)
@@ -231,9 +172,7 @@ class ResolvedClassMro(ClassMroResolution):
 
     mro_type = AliasProperty['DeclarationMroType[CompactIndexedClass]']('declaration_type')
 
-    def known_prefix(
-        self, authority: ClassMroAuthority, symbol: str
-    ) -> tuple[CompactIndexedClass, ...]:
+    def known_prefix(self, authority: ClassMroAuthority, symbol: str) -> tuple[CompactIndexedClass, ...]:
         return self.declaration_type.declarations
 
     def append_mro_type_or_failure(self, bases: list[type]) -> ClassMroResolution | None:
@@ -283,38 +222,29 @@ class MroBasePolicy(ABC):
         base or a decorator that may replace the class."""
         return False
 
-    def creation_keeps_order(
-        self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]
-    ) -> bool:
+    def creation_keeps_order(self, declaration: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]) -> bool:
         """Whether the code creating `declaration`, whose declared order is
-        `ancestry`, is proved to pass its bases on unchanged."""
+            `ancestry`, is proved to pass its bases on unchanged."""
         return False
 
     def foreign_base(self, qualified_name: str) -> type | None:
         """The type standing for a base the scan does not declare, or None when it
-        has none: a native root itself, a namespace-read native by its stand-in."""
-        native = NativeMroBase.for_qualified_name(qualified_name)
-        if native is not None:
+            has none: a native root itself, a namespace-read native by its stand-in."""
+        if (native := NativeMroBase.for_qualified_name(qualified_name)) is not None:
             return native.python_type
         stand_in = NativeStandIn.for_qualified_name(qualified_name)
         return None if stand_in is None else stand_in.entry
 
-    def subscripted_bases_failure(
-        self, declaration: CompactIndexedClass, bases: list[type]
-    ) -> DynamicClassDeclaration | None:
+    def subscripted_bases_failure(self, declaration: CompactIndexedClass, bases: list[type]) -> DynamicClassDeclaration | None:
         """Verify subscripted bases (`Base[T]`) support `typing.Generic`, or return failure."""
-        generic_stand_in = NativeStandIn.for_qualified_name("typing.Generic")
-        generic_entry = None if generic_stand_in is None else generic_stand_in.entry
-        if generic_entry is None or not self.is_opaque(generic_entry):
+        generic_stand_in = NativeStandIn.for_qualified_name('typing.Generic')
+        if (generic_entry := (None if generic_stand_in is None else generic_stand_in.entry)) is None or not self.is_opaque(generic_entry):
             for pos in declaration.subscripted_base_positions:
                 if pos >= len(bases):
                     return DynamicClassDeclaration(declaration.symbol)
-                sub_base = bases[pos]
-                if sub_base is generic_entry:
+                if (sub_base := bases[pos]) is generic_entry:
                     continue
-                if generic_entry is None or not _supports_generic_subscript(
-                    sub_base, generic_entry
-                ):
+                if generic_entry is None or not (isinstance(sub_base, DeclarationMroType) and sub_base.supports_generic_subscript(generic_entry)):
                     return DynamicClassDeclaration(declaration.symbol)
         return None
 
@@ -349,9 +279,7 @@ class DeclaredBases(MroBasePolicy):
     installed: Callable[[str], CompactIndexedClass | None] = lambda qualified_name: None
     """The class an installed module outside the scan declares under a name."""
     _placeholders: dict[str, type] = field(default_factory=dict)
-    _installed: dict[str, DeclarationMroType[CompactIndexedClass] | None] = field(
-        default_factory=dict
-    )
+    _installed: dict[str, DeclarationMroType[CompactIndexedClass] | None] = field(default_factory=dict)
 
     def creation_is_static(self, declaration: CompactIndexedClass) -> bool:
         return True
@@ -360,28 +288,18 @@ class DeclaredBases(MroBasePolicy):
         return None
 
     def foreign_base(self, qualified_name: str) -> type | None:
-        return (
-            super().foreign_base(qualified_name)
-            or self.installed_base(qualified_name)
-            or self._placeholders.setdefault(qualified_name, type(qualified_name, (), {}))
-        )
+        return super().foreign_base(qualified_name) or self.installed_base(qualified_name) or self._placeholders.setdefault(qualified_name, type(qualified_name, (), {}))
 
-    def installed_base(
-        self, qualified_name: str
-    ) -> DeclarationMroType[CompactIndexedClass] | None:
+    def installed_base(self, qualified_name: str) -> DeclarationMroType[CompactIndexedClass] | None:
         """The installed class, as an MRO entry carrying its declaration, once its
-        whole ancestry resolves; a cycle or an unknown base leaves it opaque."""
-
+            whole ancestry resolves; a cycle or an unknown base leaves it opaque."""
         if qualified_name in self._installed:
             return self._installed[qualified_name]
         self._installed[qualified_name] = None
-        declaration = self.installed(qualified_name)
-        if declaration is None or not declaration.base_references_are_complete:
+        if (declaration := self.installed(qualified_name)) is None or not declaration.base_references_are_complete:
             return None
-        bases = tuple(
-            self.foreign_base(reference.qualified_name) for reference in declaration.base_references
-        )
-        if any(self.is_opaque(base) for base in bases if base is not None) or None in bases:
+        bases = tuple((self.foreign_base(reference.qualified_name) for reference in declaration.base_references))
+        if any((self.is_opaque(base) for base in bases if base is not None)) or None in bases:
             return None
         try:
             entry = DeclarationMroType.from_declaration(declaration, cast(tuple[type, ...], bases))
@@ -400,12 +318,8 @@ class ClassMroAuthority:
 
     classes_by_symbol: Mapping[str, CompactIndexedClass]
     bases: MroBasePolicy = field(default_factory=RuntimeProofBases)
-    _resolutions: dict[str, ClassMroResolution] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
-    _lookup_prefixes: dict[str, tuple[CompactIndexedClass, ...]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
+    _resolutions: dict[str, ClassMroResolution] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _lookup_prefixes: dict[str, tuple[CompactIndexedClass, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
 
     def resolve(self, symbol: str) -> ClassMroResolution:
@@ -423,12 +337,11 @@ class ClassMroAuthority:
     def lookup_prefix(self, symbol: str) -> tuple[CompactIndexedClass, ...]:
         """Known declaration prefix before an opaque or branching base.
 
-        A single direct base guarantees the next declaration even when a later
-        ancestor prevents closing the full C3 order. Never guess past that point.
-        This does not strengthen an OpenClassMro into a runtime proof.
-        """
-        cached = self._lookup_prefixes.get(symbol)
-        if cached is not None:
+            A single direct base guarantees the next declaration even when a later
+            ancestor prevents closing the full C3 order. Never guess past that point.
+            This does not strengthen an OpenClassMro into a runtime proof.
+            """
+        if (cached := self._lookup_prefixes.get(symbol)) is not None:
             return cached
         prefix = self.resolve(symbol).known_prefix(self, symbol)
         self._lookup_prefixes[symbol] = prefix
@@ -440,29 +353,19 @@ class ClassMroAuthority:
         pending = set()
         while symbol not in pending:
             pending.add(symbol)
-            declaration = self.classes_by_symbol.get(symbol)
-            if declaration is None:
+            if (declaration := self.classes_by_symbol.get(symbol)) is None:
                 break
             prefix.append(declaration)
-            if not self.bases.creation_is_static(declaration):
-                break
-            if not declaration.base_references_are_complete:
-                break
-            if (
-                declaration.direct_base_count != 1
-                or len(declaration.resolved_base_symbols) != 1
-            ):
+            if not self.bases.creation_is_static(declaration) or not declaration.base_references_are_complete or declaration.direct_base_count != 1 or (len(declaration.resolved_base_symbols) != 1):
                 break
             symbol = declaration.resolved_base_symbols[0]
         return tuple(prefix)
 
 
     def _derive(self, symbol: str, pending: frozenset[str]) -> ClassMroResolution:
-        declaration = self.classes_by_symbol.get(symbol)
-        if declaration is None:
+        if (declaration := self.classes_by_symbol.get(symbol)) is None:
             return MissingDeclaration(symbol)
-        static = self.bases.creation_is_static(declaration)
-        if not static and (not self.bases.creation_may_keep_order(declaration)):
+        if not (static := self.bases.creation_is_static(declaration)) and (not self.bases.creation_may_keep_order(declaration)):
             return DynamicClassDeclaration(symbol)
         native_bases = tuple((None if reference.qualified_name in self.classes_by_symbol else self.bases.foreign_base(reference.qualified_name) for reference in declaration.base_references))
         if not declaration.base_references_are_complete or len(declaration.resolved_base_symbols) != sum((base is None for base in native_bases)):
@@ -475,21 +378,14 @@ class ClassMroAuthority:
             if native_base is not None:
                 bases.append(native_base)
                 continue
-            base_symbol = next(source_bases)
-            resolution = self._resolve(base_symbol, pending)
-            failure = resolution.append_mro_type_or_failure(bases)
-            if failure is not None:
+            if (failure := self._resolve(next(source_bases), pending).append_mro_type_or_failure(bases)) is not None:
                 return failure
-        implicit_base_name = declaration.implicit_base_name
-        if implicit_base_name is not None:
-            implicit = self.bases.foreign_base(implicit_base_name)
-            if implicit is None:
+        if (implicit_base_name := declaration.implicit_base_name) is not None:
+            if (implicit := self.bases.foreign_base(implicit_base_name)) is None:
                 return UnresolvedBases(symbol)
             bases.append(implicit)
-        if declaration.subscripted_base_positions:
-            subscript_failure = self.bases.subscripted_bases_failure(declaration, bases)
-            if subscript_failure is not None:
-                return subscript_failure
+        if declaration.subscripted_base_positions and (subscript_failure := self.bases.subscripted_bases_failure(declaration, bases)) is not None:
+            return subscript_failure
         try:
             projected = DeclarationMroType.from_declaration(declaration, tuple(bases))
         except TypeError:

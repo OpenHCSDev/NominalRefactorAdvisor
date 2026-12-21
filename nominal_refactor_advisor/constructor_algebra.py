@@ -43,28 +43,20 @@ ConstructorDerivedField = declare_record('ConstructorDerivedField', [('field_nam
 ConstructorConstant = declare_record('ConstructorConstant', [('field_name', 'str'), ('value', 'ConstructorValueT')], _bases=(Generic[ConstructorValueT],))
 
 
-def _bind_constructor_parameters(
-    method_name: str,
-    parameter_names: Sequence[str],
-    args: tuple[ConstructorValueT, ...],
-    kwargs: Mapping[str, ConstructorValueT],
-) -> dict[str, ConstructorValueT]:
+def _bind_constructor_parameters(method_name: str, parameter_names: Sequence[str], args: tuple[ConstructorValueT, ...], kwargs: Mapping[str, ConstructorValueT]) -> dict[str, ConstructorValueT]:
     if len(args) > len(parameter_names):
-        raise TypeError(f"{method_name} received too many positional arguments")
+        raise TypeError(f'{method_name} received too many positional arguments')
     bound: dict[str, ConstructorValueT] = dict(zip(parameter_names, args, strict=False))
-    unexpected = set(kwargs) - set(parameter_names)
-    if unexpected:
-        names = ", ".join(sorted(unexpected))
-        raise TypeError(f"{method_name} received unexpected arguments: {names}")
-    duplicate = set(bound) & set(kwargs)
-    if duplicate:
-        names = ", ".join(sorted(duplicate))
-        raise TypeError(f"{method_name} received duplicate arguments: {names}")
+    if (unexpected := (set(kwargs) - set(parameter_names))):
+        names = ', '.join(sorted(unexpected))
+        raise TypeError(f'{method_name} received unexpected arguments: {names}')
+    if (duplicate := (set(bound) & set(kwargs))):
+        names = ', '.join(sorted(duplicate))
+        raise TypeError(f'{method_name} received duplicate arguments: {names}')
     bound.update(kwargs)
-    missing = tuple(name for name in parameter_names if name not in bound)
-    if missing:
-        names = ", ".join(missing)
-        raise TypeError(f"{method_name} missing required arguments: {names}")
+    if (missing := tuple((name for name in parameter_names if name not in bound))):
+        names = ', '.join(missing)
+        raise TypeError(f'{method_name} missing required arguments: {names}')
     return bound
 
 

@@ -20,49 +20,34 @@ from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.answered_method import AnsweredField, AnsweredUse, attribute_lookup_callee_name
 
-class _TextAnnotationProbe(ShallowAstNodeProbe):
-    """Classify a `str`, `str | None`, `None | str`, or `Optional[str]` annotation AST."""
+def _text_annotation_probe(annotation: ast.expr) -> bool | None:
+    optional = None
 
-    optional: bool | None = None
-
-    @staticmethod
     def _is_str_name(node: ast.expr) -> bool:
-        return ExpressionReference.decoded(node).identifier == "str"
+        return ExpressionReference.decoded(node).identifier == 'str'
 
-    @staticmethod
     def _is_none_const(node: ast.expr) -> bool:
         match node:
             case ast.Constant(value=None):
                 return True
         return False
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == "str":
-            self.optional = False
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        match node.op:
-            case ast.BitOr():
-                if (
-                    self._is_str_name(node.left) and self._is_none_const(node.right)
-                ) or (
-                    self._is_none_const(node.left) and self._is_str_name(node.right)
-                ):
-                    self.optional = True
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if (
-            ExpressionReference.decoded(node.value).qualified_name
-            in {"Optional", "typing.Optional"}
-            and self._is_str_name(node.slice)
-        ):
-            self.optional = True
-
-    @classmethod
-    def classify(cls, annotation: ast.expr) -> bool | None:
-        probe = cls()
-        probe.visit(annotation)
-        return probe.optional
+    def _visit(_node):
+        nonlocal optional
+        match _node:
+            case ast.Name() as node:
+                if node.id == 'str':
+                    optional = False
+            case ast.BinOp() as node:
+                match node.op:
+                    case ast.BitOr():
+                        if _is_str_name(node.left) and _is_none_const(node.right) or (_is_none_const(node.left) and _is_str_name(node.right)):
+                            optional = True
+            case ast.Subscript() as node:
+                if ExpressionReference.decoded(node.value).qualified_name in {'Optional', 'typing.Optional'} and _is_str_name(node.slice):
+                    optional = True
+    _visit(annotation)
+    return optional
 
 
 CarriedMember = declare_record('CarriedMember', [('expression', 'ast.expr'), ('symbol', 'str')], namespace={'source': property(lambda self: ast.unparse(self.expression))})
@@ -87,12 +72,10 @@ class CarrierField:
     @cached_property
     def optional(self) -> bool:
         """Whether the annotation admits None: `str | None` or `Optional[str]`."""
-
-        classified = _TextAnnotationProbe.classify(self.annotation)
-        if classified is not None:
+        if (classified := _text_annotation_probe(self.annotation)) is not None:
             return classified
         text = ast.unparse(self.annotation)
-        raise ValueError(f"{self.answered.symbol}.{self.answered.name} is typed {text!r}, not text")
+        raise ValueError(f'{self.answered.symbol}.{self.answered.name} is typed {text!r}, not text')
 
     @property
     def annotation(self) -> ast.expr:
@@ -102,17 +85,11 @@ class CarrierField:
 
     def carried(self, file_path: str, value: ast.expr, parents: dict[ast.AST, ast.AST], where: str) -> CarriedMember | None:
         """The member a written value carries; None for an admitted None; refuses anything else."""
-
         if isinstance(value, ast.Constant) and value.value is None and self.optional:
             return None
-        if isinstance(value, ast.Attribute) and value.attr == DECLARED_NAME:
-            symbol = self.answered.class_symbol(file_path, value.value, parents)
-            if symbol in self.members:
-                return CarriedMember(value.value, symbol)
-        raise ValueError(
-            f"{where} writes {ast.unparse(value)!r} to {self.answered.name!r}, not a "
-            f"{self.family.qualname} member's declared_name"
-        )
+        if isinstance(value, ast.Attribute) and value.attr == DECLARED_NAME and ((symbol := self.answered.class_symbol(file_path, value.value, parents)) in self.members):
+            return CarriedMember(value.value, symbol)
+        raise ValueError(f"{where} writes {ast.unparse(value)!r} to {self.answered.name!r}, not a {self.family.qualname} member's declared_name")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -147,36 +124,17 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
 
     def carrier(self, snapshot: CodemodSourceSnapshot) -> CarrierField:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        qualname = self.target.qualname
-        if qualname is None or "." not in qualname:
-            raise ValueError("carrier_field_becomes_member requires a Class.field target_qualname")
-        class_name, field_name = qualname.rsplit(".", 1)
-        source_class = ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)
-        )
-        declaration = next(
-            (
-                statement
-                for statement in source_class.node.body
-                if isinstance(statement, ast.AnnAssign)
-                and isinstance(statement.target, ast.Name)
-                and statement.target.id == field_name
-            ),
-            None,
-        )
-        if declaration is None:
-            raise ValueError(f"{qualname!r} is not a field declared in {source_path!r}")
-        carrier = CarrierField(
-            snapshot,
-            AnsweredField(snapshot, source_class, declaration),
-            ResolvedClassTarget.from_rewrite_target(snapshot, self.family),
-        )
-        carrier.optional  # the annotation must be text before anything is read
+        if (qualname := self.target.qualname) is None or '.' not in qualname:
+            raise ValueError('carrier_field_becomes_member requires a Class.field target_qualname')
+        class_name, field_name = qualname.rsplit('.', 1)
+        source_class = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
+        if (declaration := next((statement for statement in source_class.node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == field_name)), None)) is None:
+            raise ValueError(f'{qualname!r} is not a field declared in {source_path!r}')
+        carrier = CarrierField(snapshot, AnsweredField(snapshot, source_class, declaration), ResolvedClassTarget.from_rewrite_target(snapshot, self.family))
+        carrier.optional
         return carrier
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         carrier = self.carrier(snapshot)
         answered = carrier.answered
         declaration = answered.method
@@ -186,22 +144,16 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
 
         def replace(file_path: str, node: ast.AST, text: str) -> None:
             replacements.setdefault(file_path, []).append((node, text))
-
         source_parents = snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents
         family_name = carrier.family.node.name
-        replace(
-            source_path,
-            declaration.annotation,
-            f"type[{family_name}] | None" if carrier.optional else f"type[{family_name}]",
-        )
+        replace(source_path, declaration.annotation, f'type[{family_name}] | None' if carrier.optional else f'type[{family_name}]')
         for optional_value in optional_values(declaration):
-            member = carrier.carried(source_path, optional_value, source_parents, f"{source_path}:{declaration.lineno}")
-            if member is not None:
+            if (member := carrier.carried(source_path, optional_value, source_parents, f'{source_path}:{declaration.lineno}')) is not None:
                 replace(source_path, optional_value, member.source)
         index = snapshot.required_class_family_index
         spellings = {index.classes_by_symbol[symbol].simple_name for symbol in answered.family}
         for parsed in snapshot.parsed_modules:
-            if not any(spelling in parsed.source for spelling in spellings):
+            if not any((spelling in parsed.source for spelling in spellings)):
                 continue
             parents = parsed.fact(ModuleNodeIndex).parents
             for node in ast.walk(parsed.module):
@@ -212,94 +164,62 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         edits: list[NominalSourceEdit] = []
         for file_path, file_replacements in replacements.items():
             geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            edits.append(
-                geometry.nominal_edit(
-                    file_path=file_path,
-                    replacements=tuple(
-                        SourceTextSpanReplacement.from_offsets(
-                            start_offset=start, end_offset=end, replacement_source=text
-                        )
-                        for node, text in file_replacements
-                        for start, end in (geometry.required_node_offsets(node),)
-                    ),
-                    rationale=self.rationale
-                    or f"{answered.symbol}.{answered.name} carries the {family_name} member itself.",
-                )
-            )
+            edits.append(geometry.nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for node, text in file_replacements for start, end in (geometry.required_node_offsets(node),))), rationale=self.rationale or f'{answered.symbol}.{answered.name} carries the {family_name} member itself.'))
         edits.extend(self.family_import(snapshot, carrier, source_path))
         return tuple(edits)
 
     def constructor_writes(self, carrier, file_path, call, parents, replace) -> None:
         """Rewrite the field's keyword in a constructor of the class family; refuse a
-        write the keywords cannot show."""
-
+                write the keywords cannot show."""
         answered = carrier.answered
-        where = f"{file_path}:{call.lineno}"
-        if attribute_lookup_callee_name(call.func) == "replace" and any(
-            keyword.arg == answered.name for keyword in call.keywords
-        ):
-            raise ValueError(f"{where} replaces {answered.name!r} through replace()")
+        where = f'{file_path}:{call.lineno}'
+        if attribute_lookup_callee_name(call.func) == 'replace' and any((keyword.arg == answered.name for keyword in call.keywords)):
+            raise ValueError(f'{where} replaces {answered.name!r} through replace()')
         if answered.class_symbol(file_path, call.func, parents) not in answered.family:
             return
         if call.args:
-            raise ValueError(f"{where} constructs {answered.symbol} positionally; keyword it first")
+            raise ValueError(f'{where} constructs {answered.symbol} positionally; keyword it first')
         if CallKeywords.of(call.keywords).splats:
-            raise ValueError(f"{where} splats keywords into {answered.symbol}")
+            raise ValueError(f'{where} splats keywords into {answered.symbol}')
         for keyword in call.keywords:
-            if keyword.arg == answered.name:
-                member = carrier.carried(file_path, keyword.value, parents, where)
-                if member is not None:
-                    replace(file_path, keyword.value, member.source)
+            if keyword.arg == answered.name and (member := carrier.carried(file_path, keyword.value, parents, where)) is not None:
+                replace(file_path, keyword.value, member.source)
 
     def rewritten_use(self, carrier: CarrierField, use: AnsweredUse, replace) -> None:
         parents = carrier.snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
-        attribute = use.attribute
-        if isinstance(attribute.ctx, ast.Store):
-            assigned = parents.get(attribute)
-            if not isinstance(assigned, (ast.Assign, ast.AnnAssign)) or assigned.value is None:
+        if isinstance((attribute := use.attribute).ctx, ast.Store):
+            if not isinstance((assigned := parents.get(attribute)), (ast.Assign, ast.AnnAssign)) or assigned.value is None:
                 raise ValueError(f'{use.where} writes {carrier.answered.name!r} other than by assignment')
-            member = carrier.carried(use.file_path, assigned.value, parents, use.where)
-            if member is not None:
+            if (member := carrier.carried(use.file_path, assigned.value, parents, use.where)) is not None:
                 replace(use.file_path, assigned.value, member.source)
             return
-        compare = parents.get(attribute)
-        if isinstance(compare, ast.Compare):
-            rewritten = self.compared(carrier, use.file_path, compare, attribute, parents)
-            if rewritten is not None:
-                replace(use.file_path, compare, rewritten)
-                return
+        if isinstance((compare := parents.get(attribute)), ast.Compare) and (rewritten := self.compared(carrier, use.file_path, compare, attribute, parents)) is not None:
+            replace(use.file_path, compare, rewritten)
+            return
         replace(use.file_path, attribute, f'{ast.unparse(attribute)}.{DECLARED_NAME}')
 
     def compared(self, carrier, file_path, compare: ast.Compare, attribute, parents) -> str | None:
         """The comparison asked of the member instead of its spelling, when every
-        other side spells members; None leaves the read to read the spelling."""
-
+            other side spells members; None leaves the read to read the spelling."""
         if len(compare.ops) != 1:
             return None
-        (op,) = compare.ops
-        (other,) = [side for side in (compare.left, *compare.comparators) if side is not attribute]
+        op, = compare.ops
+        other, = [side for side in (compare.left, *compare.comparators) if side is not attribute]
         try:
-            match op, other:
-                case ast.Eq() | ast.NotEq(), ast.Attribute(attr=spelling) if spelling == DECLARED_NAME:
-                    member = carrier.carried(file_path, other, parents, f"{file_path}:{compare.lineno}")
-                    if member is None:
+            match (op, other):
+                case [ast.Eq() | ast.NotEq(), ast.Attribute(attr=spelling)] if spelling == DECLARED_NAME:
+                    if (member := carrier.carried(file_path, other, parents, f'{file_path}:{compare.lineno}')) is None:
                         return None
                     rewritten = copy.deepcopy(compare)
                     rewritten.ops = [ast.Is() if isinstance(op, ast.Eq) else ast.IsNot()]
-                    rewritten.left, rewritten.comparators = (
-                        (copy.deepcopy(attribute), [copy.deepcopy(member.expression)])
-                    )
+                    rewritten.left, rewritten.comparators = (copy.deepcopy(attribute), [copy.deepcopy(member.expression)])
                     return ast.unparse(rewritten)
-                case ast.In() | ast.NotIn(), ast.Tuple(elts=elements) | ast.List(elts=elements) | ast.Set(elts=elements) if (
-                    compare.left is attribute
-                ):
-                    members = [carrier.carried(file_path, element, parents, f"{file_path}:{compare.lineno}") for element in elements]
-                    if any(member is None for member in members):
+                case [ast.In() | ast.NotIn(), ast.Tuple(elts=elements) | ast.List(elts=elements) | ast.Set(elts=elements)] if compare.left is attribute:
+                    members = [carrier.carried(file_path, element, parents, f'{file_path}:{compare.lineno}') for element in elements]
+                    if any((member is None for member in members)):
                         return None
                     rewritten = copy.deepcopy(compare)
-                    rewritten.comparators = [
-                        type(other)(elts=[copy.deepcopy(member.expression) for member in members if member is not None])
-                    ]
+                    rewritten.comparators = [type(other)(elts=[copy.deepcopy(member.expression) for member in members if member is not None])]
                     return ast.unparse(rewritten)
         except ValueError:
             return None

@@ -39,16 +39,14 @@ def _empty_collection_probe(node: ast.AST):
 
 
 def _with_call_arg_probe(node: ast.AST):
-    node = as_ast(node, ast.Call)
-    if node is None:
+    if (node := as_ast(node, ast.Call)) is None:
         return (None, '', False)
     _r_call: ast.Call | None = None
     _r_method_name = ''
     _r_first_arg_empty = False
     if not node.args:
         return (_r_call, _r_method_name, _r_first_arg_empty)
-    projection = ExpressionReference.decoded(node.func).attribute_projection
-    if not projection:
+    if not (projection := ExpressionReference.decoded(node.func).attribute_projection):
         return (_r_call, _r_method_name, _r_first_arg_empty)
     _r_call = node
     _r_method_name = projection[1]
@@ -96,8 +94,7 @@ class EmptyLiteralTargetCallSiteFamily(
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> TargetContextFacts:
-        source = parsed_module.source
-        if "class " not in source and "with " not in source:
+        if 'class ' not in (source := parsed_module.source) and 'with ' not in source:
             return TargetContextFacts(frozenset(), frozenset())
         visitor = _TargetContextVisitor()
         visitor.visit(parsed_module.module)
@@ -105,20 +102,12 @@ class EmptyLiteralTargetCallSiteFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "with " not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'with ' not in parsed_module.source:
             return
         visitor = _TargetContextVisitor()
         visitor.visit(parsed_module.module)
         for call_node, method_name in visitor.empty_calls:
-            yield cls.site(
-                parsed_module,
-                call_node,
-                method_name,
-                method_name,
-                (ast.unparse(call_node),),
-            )
+            yield cls.site(parsed_module, call_node, method_name, method_name, (ast.unparse(call_node),))
 
 
 class EmptyLiteralTargetCallDetector(
@@ -130,28 +119,13 @@ class EmptyLiteralTargetCallDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple(
-            site
-            for item in scope_context.target_items_by_family.get(
-                EmptyLiteralTargetCallSiteFamily, ()
-            )
-            if isinstance(item, ScanModule)
-            for site in item.sites
-        )
-        if not target_sites:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(EmptyLiteralTargetCallSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))):
             return {}
-        target_methods = frozenset(site.group for site in target_sites)
+        target_methods = frozenset((site.group for site in target_sites))
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
-            if (
-                mod_name not in req_mods
-                and ("class " in source or "with " in source)
-                and any(name in source for name in target_methods)
-            ):
+            if mod_name not in req_mods and ('class ' in source or 'with ' in source) and any((name in source for name in target_methods)):
                 req_mods.add(mod_name)
         return {EmptyLiteralTargetCallSiteFamily: frozenset(req_mods)}
 
@@ -165,30 +139,12 @@ class EmptyLiteralTargetCallDetector(
             nonempty.update(module.facts.nonempty_first_arg_methods)
         return frozenset(declared & nonempty)
 
-    restated = RestatedFact(
-        fact="This `with` call passes an empty literal `()` or `[]` as the target collection to a policy/context method whose sibling callers pass real target objects, silently turning the scope into a no-op (IMPL-10).",
-        owner="The target objects (or their target-slot capability mixin) belong in the first argument, and the policy should reject empty targets at entry.",
-        factoring=(
-            "Pass the owned target module(s)/object(s) to the context manager and inherit the required target-slot capability mixin on the target class. "
-            "Template: `class TargetModel(ProvidesCompileTargetSlots, BaseModel): ...` and `with policy.active((model,), device): ...`."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.EMPTY_LITERAL_TARGET_CALL,
-        "Empty literal target collection passed to policy context",
-        "owned target objects passed to the context manager with target-slot capability inherited",
-        "`with obj.method((), ...)` passes empty collection literal where sibling call sites pass non-empty targets",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
-        (ObservationTag.PARTIAL_VIEW, ObservationTag.BUILDER_CALL),
-    )
+    restated = RestatedFact(fact='This `with` call passes an empty literal `()` or `[]` as the target collection to a policy/context method whose sibling callers pass real target objects, silently turning the scope into a no-op (IMPL-10).', owner='The target objects (or their target-slot capability mixin) belong in the first argument, and the policy should reject empty targets at entry.', factoring='Pass the owned target module(s)/object(s) to the context manager and inherit the required target-slot capability mixin on the target class. Template: `class TargetModel(ProvidesCompileTargetSlots, BaseModel): ...` and `with policy.active((model,), device): ...`.')
+    finding_spec = restated.spec(PatternId.EMPTY_LITERAL_TARGET_CALL, 'Empty literal target collection passed to policy context', 'owned target objects passed to the context manager with target-slot capability inherited', '`with obj.method((), ...)` passes empty collection literal where sibling call sites pass non-empty targets', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.BUILDER_CALL))
 
     def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
         calls = _listed((f'`{site.detail[0]}`' for site in sites))
         return f'{len(sites)} `with` scope(s) pass an empty literal target collection ({calls}) where sibling callers pass real targets — silently disabling the policy.'
 
 
-__all__ = [
-    "EmptyLiteralTargetCallDetector",
-    "EmptyLiteralTargetCallSiteFamily",
-    "TargetContextFacts",
-]
+__all__ = ['EmptyLiteralTargetCallDetector', 'EmptyLiteralTargetCallSiteFamily', 'TargetContextFacts']

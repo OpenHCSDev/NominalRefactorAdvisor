@@ -1,6 +1,7 @@
 """Source edits that route foreign-class filters through one declared family."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
@@ -51,17 +52,7 @@ class ImportedClassReference:
             raise NeedsInput(f'Foreign family `{self.import_path}` is not declared in this repository', NeededInput.SOURCE_CHANGE)
 
 
-@dataclass(frozen=True)
-class ForeignFamilyReference(ImportedClassReference):
-    """A declared family named by its qualified import path."""
-
-    @cached_property
-    def family(self) -> type[ForeignFamily]:
-        return getattr(import_module(self.module_name), self.class_name)
-
-    @property
-    def member_names(self) -> frozenset[str]:
-        return self.family.member_names()
+ForeignFamilyReference = declare_record('ForeignFamilyReference', _bases=(ImportedClassReference,), namespace={'family': cached_property(lambda self: getattr(import_module(self.module_name), self.class_name)), 'member_names': property(lambda self: self.family.member_names())})
 
 
 @dataclass(frozen=True)
@@ -73,29 +64,15 @@ class RewrittenLineFit:
 
     def fitted(self, candidate: str, start: int, end: int) -> str:
         """The candidate, black-formatted when it would overflow its line."""
-
-        line_start = self.geometry.line_offsets[
-            self.geometry.line_number_for_offset(start) - 1
-        ]
-        prefix = self.geometry.source[line_start:start]
-        tail = self.geometry.source[end:].partition("\n")[0]
-        if self.fits(prefix, candidate, tail):
+        line_start = self.geometry.line_offsets[self.geometry.line_number_for_offset(start) - 1]
+        if self.fits((prefix := self.geometry.source[line_start:start]), candidate, (tail := self.geometry.source[end:].partition('\n')[0])):
             return candidate
-        indentation = prefix[: len(prefix) - len(prefix.lstrip())]
-        # The formatter budgets only the indentation; the rest of the prefix
-        # (`for x in `) is charged to the line length instead.
-        formatted = PythonExpressionSourceFormatter(
-            self.line_length - (len(prefix) - len(indentation))
-        ).replacement_source(
-            ast.parse(candidate, mode="eval").body, line_prefix=indentation
-        )
+        indentation = prefix[:len(prefix) - len(prefix.lstrip())]
+        formatted = PythonExpressionSourceFormatter(self.line_length - (len(prefix) - len(indentation))).replacement_source(ast.parse(candidate, mode='eval').body, line_prefix=indentation)
         return formatted if self.fits(prefix, formatted, tail) else candidate
 
     def fits(self, prefix: str, text: str, tail: str) -> bool:
-        return all(
-            len(line) <= self.line_length
-            for line in f"{prefix}{text}{tail}".split("\n")
-        )
+        return all((len(line) <= self.line_length for line in f'{prefix}{text}{tail}'.split('\n')))
 
 
 @dataclass(frozen=True)
@@ -113,7 +90,6 @@ class SourceRewriteAuthority(ABC):
     @abstractmethod
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         """Span replacements proving this authority's source rewrite."""
-
         raise NotImplementedError
 
 
@@ -127,19 +103,9 @@ class FunctionRewriteAuthority(SourceRewriteAuthority):
     @cached_property
     def function(self) -> FunctionNode:
         """The function of the indexed module tree that the target node denotes."""
-
         position = (self.declaration.lineno, self.declaration.col_offset)
-        matches = tuple(
-            candidate
-            for candidate in FunctionDefinition.within(
-                ast.walk(self.parsed_module.module)
-            )
-            if (candidate.lineno, candidate.col_offset) == position
-        )
-        if len(matches) != 1:
-            raise ValueError(
-                f"{self.rewrite_name} requires a function declaration target"
-            )
+        if len((matches := tuple((candidate for candidate in FunctionDefinition.within(ast.walk(self.parsed_module.module)) if (candidate.lineno, candidate.col_offset) == position)))) != 1:
+            raise ValueError(f'{self.rewrite_name} requires a function declaration target')
         return matches[0]
 
 
@@ -156,8 +122,7 @@ class FilterSiteABC(ABC):
         """Every site of this shape under `root`, nested scopes included."""
         sites: list[Self] = []
         for node in ast.walk(root):
-            candidate = cls._candidate_from_node(node)
-            if candidate is None:
+            if (candidate := cls._candidate_from_node(node)) is None:
                 continue
             target, call, iterable, build = candidate
             if cls.tested_variable(call, target):
@@ -166,9 +131,7 @@ class FilterSiteABC(ABC):
 
     @classmethod
     @abstractmethod
-    def _candidate_from_node(
-        cls, node: ast.AST
-    ) -> tuple[ast.Name, ast.Call, ast.expr, Callable[[str, ast.Call, ast.expr], Self]] | None:
+    def _candidate_from_node(cls, node: ast.AST) -> tuple[ast.Name, ast.Call, ast.expr, Callable[[str, ast.Call, ast.expr], Self]] | None:
         raise NotImplementedError
 
     def replacements(
@@ -179,9 +142,7 @@ class FilterSiteABC(ABC):
         return (self.within_replacement(fit, family_name, end_offset), *extra)
 
     @abstractmethod
-    def _replacement_end_and_extra(
-        self, fit: RewrittenLineFit
-    ) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
+    def _replacement_end_and_extra(self, fit: RewrittenLineFit) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
         raise NotImplementedError
 
     @staticmethod
@@ -258,8 +219,7 @@ class ContinueFilterSite(FilterSiteABC):
         return None
 
     def _replacement_end_and_extra(self, fit: RewrittenLineFit) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
-        geometry = fit.geometry
-        if geometry.span_contains_comment(SourceTextSpan(*geometry.line_span_offsets(self.statement.lineno, self.statement.end_lineno or self.statement.lineno))):
+        if (geometry := fit.geometry).span_contains_comment(SourceTextSpan(*geometry.line_span_offsets(self.statement.lineno, self.statement.end_lineno or self.statement.lineno))):
             raise ValueError('Loop filter rewrite would discard a comment')
         deleted = geometry.statement_deletion_span(SourceLineSpan(self.statement.lineno, self.statement.end_lineno or self.statement.lineno))
         start_offset, end_offset = geometry.line_span_offsets(deleted.start_line, deleted.end_line)
@@ -282,70 +242,32 @@ class ForeignFamilyFilterAuthority(FunctionRewriteAuthority):
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         """Edits for every site testing exactly the family, or a part if accepted.
 
-        A part-of-family site would widen its filter, so it stays untouched
-        unless widening is accepted; when only such sites exist the first one
-        is handed back, naming the classes the rewrite would add.
-        """
-
+            A part-of-family site would widen its filter, so it stays untouched
+            unless widening is accepted; when only such sites exist the first one
+            is handed back, naming the classes the rewrite would add.
+            """
         members = self.reference.member_names
         replacements: list[SourceTextSpanReplacement] = []
         refusals: list[ValueError] = []
         for shape in FilterSiteABC.__subclasses__():
             for site in shape.in_scope(self.function):
-                tested = self.resolver.qualified_names_of_test(site.condition)
-                if tested is None or not set(tested) <= members:
+                if (tested := self.resolver.qualified_names_of_test(site.condition)) is None or not set(tested) <= members:
                     continue
-                missing = members - set(tested)
-                if missing and not self.accept_widening:
-                    refusals.append(
-                        handback(
-                            self.parsed_module,
-                            site.condition,
-                            f"rewriting to {self.reference.class_name} would widen "
-                            f"the filter to include {', '.join(sorted(missing))}; "
-                            "set accept_widening to allow it",
-                        )
-                    )
+                if (missing := (members - set(tested))) and (not self.accept_widening):
+                    refusals.append(handback(self.parsed_module, site.condition, f"rewriting to {self.reference.class_name} would widen the filter to include {', '.join(sorted(missing))}; set accept_widening to allow it"))
                     continue
-                replacements.extend(
-                    site.replacements(self.fit, self.reference.class_name)
-                )
+                replacements.extend(site.replacements(self.fit, self.reference.class_name))
         if not replacements:
-            raise (
-                refusals[0]
-                if refusals
-                else ValueError(
-                    f"No filter site in {self.function.name!r} tests classes of "
-                    f"{self.reference.import_path}"
-                )
-            )
+            raise refusals[0] if refusals else ValueError(f'No filter site in {self.function.name!r} tests classes of {self.reference.import_path}')
         return tuple(sorted(replacements, key=lambda item: item.start_offset))
 
 
 @cache
-def _foreign_families_by_members(
-    families: tuple[type[ForeignFamily], ...],
-) -> dict[frozenset[str], type[ForeignFamily]]:
+def _foreign_families_by_members(families: tuple[type[ForeignFamily], ...]) -> dict[frozenset[str], type[ForeignFamily]]:
     return {family.member_names(): family for family in families}
 
 
-_SKIP_SUBTREE_TYPES: frozenset[type[ast.AST]] = frozenset(
-    (
-        ast.Name,
-        ast.Constant,
-        ast.Load,
-        ast.Store,
-        ast.Del,
-        ast.Import,
-        ast.ImportFrom,
-        ast.alias,
-        ast.Pass,
-        ast.Break,
-        ast.Continue,
-        ast.Global,
-        ast.Nonlocal,
-    )
-)
+_SKIP_SUBTREE_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal))
 
 
 class ForeignFamilyFilterModuleFamily(
@@ -357,11 +279,9 @@ class ForeignFamilyFilterModuleFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
-        source = parsed_module.source
-        if 'isinstance' not in source or 'for ' not in source:
+        if 'isinstance' not in (source := parsed_module.source) or 'for ' not in source:
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        families_by_members = _foreign_families_by_members(ForeignFamily.concrete_families())
-        if not families_by_members:
+        if not (families_by_members := _foreign_families_by_members(ForeignFamily.concrete_families())):
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         candidates: list[tuple[ast.Call, ast.expr, tuple[FunctionNode, ...]]] = []
         enclosing: list[FunctionNode] = []
@@ -369,8 +289,7 @@ class ForeignFamilyFilterModuleFamily(
         iter_children = ast.iter_child_nodes
 
         def _walk(node: ast.AST) -> None:
-            node_type = type(node)
-            if node_type in skip_types:
+            if (node_type := type(node)) in skip_types:
                 return
             if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
                 fn_node = node
@@ -398,12 +317,7 @@ class ForeignFamilyFilterModuleFamily(
         if not candidates:
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         resolver = TypeArgumentResolver(parsed_module)
-        matched_sites: list[tuple[ast.Call, str]] = []
-        for call, type_argument, ancestors in candidates:
-            tested = resolver.qualified_names(type_argument, resolver.scope_at(ancestors))
-            family = families_by_members.get(frozenset(tested or ()))
-            if family is not None:
-                matched_sites.append((call, family.import_path()))
+        matched_sites: list[tuple[ast.Call, str]] = [(call, family.import_path()) for call, type_argument, ancestors in candidates if (family := families_by_members.get(frozenset(resolver.qualified_names(type_argument, resolver.scope_at(ancestors)) or ()))) is not None]
         if not matched_sites:
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         index = parsed_module.syntax_index

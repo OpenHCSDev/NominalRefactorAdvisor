@@ -59,19 +59,10 @@ class HiddenImportCycleDetector(
     prefers_parallel_synthesis = True
     candidate_type = HiddenImportCycleCandidate
     supports_focused_report_scope = True
-    finding_spec = finding_spec_template(
-        PatternId.HIDDEN_IMPORT_CYCLE,
-        "A hub's declarations sit above the modules that read them",
-        "Modules import names from this hub under `TYPE_CHECKING` or inside functions, and importing them at the top would close a cycle, since the hub already loads them: the names are declared above their readers.",
-        "the declarations the readers take, in a module below the hub that loads no reader",
-        "a module that cycle-refused hidden imports read names from",
-        (CapabilityTag.PROVENANCE,),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    finding_spec = finding_spec_template(PatternId.HIDDEN_IMPORT_CYCLE, "A hub's declarations sit above the modules that read them", 'Modules import names from this hub under `TYPE_CHECKING` or inside functions, and importing them at the top would close a cycle, since the hub already loads them: the names are declared above their readers.', 'the declarations the readers take, in a module below the hub that loads no reader', 'a module that cycle-refused hidden imports read names from', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = frozenset((module.module_name for module in modules if includes_path(module.path)))
-        if not target_modules:
+        if not (target_modules := frozenset((module.module_name for module in modules if includes_path(module.path)))):
             return []
         context = _focused_hidden_import_plan(modules)
         candidates = tuple((HiddenImportCycleCandidate(hub, context.paths_by_module[hub], readers, tuple((SourceLocation(context.paths_by_module[reader], context.hub_reader_lines.get((hub, reader), 1), reader) for reader in readers if reader in context.paths_by_module)), context.hub_cut_edges.get(hub, ())) for hub, readers in sorted(context.hub_readers.items()) if hub in context.paths_by_module and (hub in target_modules or not target_modules.isdisjoint(readers))))
@@ -103,30 +94,16 @@ class HiddenImportCycleDetector(
         )
 
     @classmethod
-    def prewarm_parallel_synthesis(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        findings: Sequence[RefactorFinding],
-    ) -> None:
+    def prewarm_parallel_synthesis(cls, snapshot: CodemodSourceSnapshot, findings: Sequence[RefactorFinding]) -> None:
         cuts = HiddenImportCuts.of(snapshot)
         _ = snapshot.module_import_graph.import_edges_by_module
         has_retype = False
         for finding in findings:
-            if finding.detector_id != cls.effective_detector_id():
+            if finding.detector_id != cls.effective_detector_id() or (evidence := finding.primary_evidence) is None:
                 continue
-            evidence = finding.primary_evidence
-            if evidence is None:
-                continue
-            plans = cuts.plans_for_hub(evidence.symbol)
-            if plans and isinstance(
-                next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]),
-                HubRetype,
-            ):
+            if (plans := cuts.plans_for_hub(evidence.symbol)) and isinstance(next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]), HubRetype):
                 has_retype = True
-            elif (
-                isinstance(finding.metrics, DeclaredBasePickMetrics)
-                and finding.metrics.picked_base is not None
-            ):
+            elif isinstance(finding.metrics, DeclaredBasePickMetrics) and finding.metrics.picked_base is not None:
                 has_retype = True
         if has_retype and TypeErrors.is_available():
             _ = snapshot.type_errors
@@ -135,8 +112,7 @@ class HiddenImportCycleDetector(
     def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:
         if snapshot is None or finding.primary_evidence is None:
             return 0
-        cuts = HiddenImportCuts.of(snapshot)
-        plans = cuts.plans_for_hub(finding.primary_evidence.symbol)
+        plans = HiddenImportCuts.of(snapshot).plans_for_hub(finding.primary_evidence.symbol)
         return 0 if not plans else next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]).synthesis_priority()
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
@@ -145,11 +121,9 @@ class HiddenImportCycleDetector(
             return self.rejected_evaluation('cutting a hidden cycle needs source context and its hub', (NeededInput.OPERATION,))
         snapshot = context.execution_snapshot()
         cuts = HiddenImportCuts.of(snapshot)
-        plans = cuts.plans_for_hub(evidence.symbol)
-        if not plans:
+        if not (plans := cuts.plans_for_hub(evidence.symbol)):
             return self.rejected_evaluation(f'`{evidence.symbol}` keeps no cycle a hidden import closes', (NeededInput.SOURCE_CHANGE,))
-        plan = next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])
-        if isinstance(plan, HubStays):
+        if isinstance((plan := next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])), HubStays):
             picked = finding.metrics.picked_base if isinstance(finding.metrics, DeclaredBasePickMetrics) else None
             try:
                 candidate = ContractBaseCandidate.for_needs(snapshot, cuts.imports, plan.hub, plan.needs, contract_name=None if picked is None else picked.name)

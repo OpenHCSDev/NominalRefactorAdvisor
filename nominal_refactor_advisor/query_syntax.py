@@ -49,13 +49,10 @@ class QuerySourceText:
         return tuple(f"{line:5d} | {self.lines[line - 1]}" for line in range(start + 1, stop + 1))
 
 
-def decode_pickle_record[Record](
-    raw_bytes: bytes, record_type: type[Record], source_label: object
-) -> Record:
+def decode_pickle_record[Record](raw_bytes: bytes, record_type: type[Record], source_label: object) -> Record:
     """Decode one pickled cache payload and verify its declared runtime type once."""
-    raw: object = pickle.loads(raw_bytes)
-    if not isinstance(raw, record_type):
-        raise TypeError(f"Invalid {record_type.__name__} at {source_label}")
+    if not isinstance((raw := pickle.loads(raw_bytes)), record_type):
+        raise TypeError(f'Invalid {record_type.__name__} at {source_label}')
     return raw
 
 
@@ -88,9 +85,7 @@ class QuerySourceSnapshot(ABC):
     @abstractmethod
     def syntax_input(self) -> QuerySyntaxInput: ...
 
-    def recover_snapshot_tree(
-        self, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]
-    ) -> ast.Module:
+    def recover_snapshot_tree(self, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         return self.syntax_input.recover_tree(self.source_text, syntax_bytes_for)
 
 

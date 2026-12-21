@@ -73,53 +73,37 @@ class CheckoutRoot:
         return resolved_candidate_posix[len(prefix):] if resolved_candidate_posix.startswith(prefix) else '.' if resolved_candidate_posix == self.resolved_posix_text else None
 
 
-def _resolved_candidate_forms(
-    candidate_posix: str,
-    roots: tuple[CheckoutRoot, ...],
-) -> tuple[str, ...]:
+def _resolved_candidate_forms(candidate_posix: str, roots: tuple[CheckoutRoot, ...]) -> tuple[str, ...]:
     """Candidate spellings for symlink-mismatch fallback without dereferencing outside file symlinks."""
     forms: list[str] = [candidate_posix]
-    parent_dir, sep, leaf = candidate_posix.rpartition("/")
+    parent_dir, sep, leaf = candidate_posix.rpartition('/')
     if sep and leaf:
-        resolved_parent = Path(parent_dir or "/").resolve().as_posix()
-        dir_resolved = f"/{leaf}" if resolved_parent == "/" else f"{resolved_parent.rstrip('/')}/{leaf}"
-        if dir_resolved not in forms:
+        resolved_parent = Path(parent_dir or '/').resolve().as_posix()
+        if (dir_resolved := (f'/{leaf}' if resolved_parent == '/' else f"{resolved_parent.rstrip('/')}/{leaf}")) not in forms:
             forms.append(dir_resolved)
-    candidate_path = Path(candidate_posix)
-    if candidate_path.is_dir() or any(root.is_file for root in roots):
-        full_resolved = candidate_path.resolve().as_posix()
-        if full_resolved not in forms:
-            forms.append(full_resolved)
+    if ((candidate_path := Path(candidate_posix)).is_dir() or any((root.is_file for root in roots))) and (full_resolved := candidate_path.resolve().as_posix()) not in forms:
+        forms.append(full_resolved)
     return tuple(forms)
 
 
-def _admitted_checkout_text(
-    candidate_posix: str,
-    roots: tuple[CheckoutRoot, ...],
-) -> str:
+def _admitted_checkout_text(candidate_posix: str, roots: tuple[CheckoutRoot, ...]) -> str:
     for index, root in enumerate(roots):
-        relative_text = root.relative_text(candidate_posix)
-        if relative_text is not None:
+        if (relative_text := root.relative_text(candidate_posix)) is not None:
             _validate_relative_text(relative_text)
-            return f"{index}:{relative_text}"
+            return f'{index}:{relative_text}'
     for candidate_form in _resolved_candidate_forms(candidate_posix, roots):
         for index, root in enumerate(roots):
-            relative_text = root.resolved_relative_text(candidate_form)
-            if relative_text is not None:
+            if (relative_text := root.resolved_relative_text(candidate_form)) is not None:
                 _validate_relative_text(relative_text)
-                return f"{index}:{relative_text}"
-    raise CacheCheckoutPathError(f"{candidate_posix} outside every admitted root")
+                return f'{index}:{relative_text}'
+    raise CacheCheckoutPathError(f'{candidate_posix} outside every admitted root')
 
 
 _NON_SIMPLE_REL_RE = re.compile(r"//|\\|\.\.|/\./|^\./|/\.$")
 
 
-def _is_canonical_simple_relative(text: str) -> bool:
-    return False if text[0] == '/' or text[-1] == '/' else _NON_SIMPLE_REL_RE.search(text) is None
 
 
-def _is_clean_absolute_posix(raw: str) -> bool:
-    return False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..'))
 
 
 @ScanCache.cached
@@ -160,8 +144,7 @@ def relative_posix_path(path_text: str | Path, root: Path) -> str:
 
 def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
     """Return canonical lexical absolute presentation roots without dereferencing symlinks."""
-
-    return tuple(str(lexical_absolute_path(root)) for root in roots)
+    return tuple((str(lexical_absolute_path(root)) for root in roots))
 
 
 def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
@@ -197,7 +180,7 @@ def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
 def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
     raw = os.fspath(path)
     if os.path.isabs(raw):
-        if _is_clean_absolute_posix(raw):
+        if False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..')):
             return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
         lexical_path = lexical_absolute_path(raw)
         return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
@@ -227,31 +210,20 @@ def checkout_relative_paths(
     return tuple(_checkout_relative_with_roots(path, observed_roots) for path in paths)
 
 
-def absolute_checkout_path(
-    logical_path: str,
-    roots: tuple[Path | str, ...],
-) -> str:
+def absolute_checkout_path(logical_path: str, roots: tuple[Path | str, ...]) -> str:
     """Resolve a validated logical cache path under its current presentation root."""
-
     root_index, relative_text = _parse_logical_path(logical_path)
     if root_index >= len(roots):
-        raise CacheCheckoutPathError(
-            f"logical root {root_index} is absent from {len(roots)} admitted roots"
-        )
-    lexical_root = lexical_absolute_path(roots[root_index])
-    if lexical_root.is_file():
-        if relative_text != ".":
-            raise CacheCheckoutPathError(
-                f"file root {lexical_root} cannot admit {relative_text!r}"
-            )
+        raise CacheCheckoutPathError(f'logical root {root_index} is absent from {len(roots)} admitted roots')
+    if (lexical_root := lexical_absolute_path(roots[root_index])).is_file():
+        if relative_text != '.':
+            raise CacheCheckoutPathError(f'file root {lexical_root} cannot admit {relative_text!r}')
         return str(lexical_root)
     lexical_path = lexical_absolute_path(lexical_root / relative_text)
     try:
         lexical_path.relative_to(lexical_root)
     except ValueError as error:
-        raise CacheCheckoutPathError(
-            f"logical path {logical_path!r} escapes {lexical_root}"
-        ) from error
+        raise CacheCheckoutPathError(f'logical path {logical_path!r} escapes {lexical_root}') from error
     return str(lexical_path)
 
 
@@ -273,16 +245,13 @@ def _parse_logical_path(logical_path: str) -> tuple[int, str]:
 
 def _validate_relative_text(relative_text: str) -> None:
     if not relative_text:
-        raise CacheCheckoutPathError("empty checkout-relative path")
-    if _is_canonical_simple_relative(relative_text):
+        raise CacheCheckoutPathError('empty checkout-relative path')
+    if False if relative_text[0] == '/' or relative_text[-1] == '/' else _NON_SIMPLE_REL_RE.search(relative_text) is None:
         return
-    relative_path = PurePosixPath(relative_text)
-    if relative_path.is_absolute() or ".." in relative_path.parts:
-        raise CacheCheckoutPathError(f"unsafe checkout-relative path {relative_text!r}")
+    if (relative_path := PurePosixPath(relative_text)).is_absolute() or '..' in relative_path.parts:
+        raise CacheCheckoutPathError(f'unsafe checkout-relative path {relative_text!r}')
     if relative_text != relative_path.as_posix():
-        raise CacheCheckoutPathError(
-            f"non-canonical checkout-relative path {relative_text!r}"
-        )
+        raise CacheCheckoutPathError(f'non-canonical checkout-relative path {relative_text!r}')
 
 
 def lexical_absolute_path(path: Path | str) -> Path:
@@ -347,8 +316,7 @@ class CheckoutRelocation:
 
     def portable_dumps(self, value: object) -> tuple[bytes, bool]:
         """The relocated pickle, or the plain one when relocation leaves the root."""
-        raw = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
-        if not self.is_mentioned_in(raw) and b'pathlib' not in raw:
+        if not self.is_mentioned_in((raw := pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL))) and b'pathlib' not in raw:
             return (raw, True)
         buffer = io.BytesIO()
         _RelocatingPickler(buffer, self).dump(value)
@@ -357,9 +325,8 @@ class CheckoutRelocation:
 
     _CHECKOUT_PERSISTENT_TAG: bytes = b"\x8c\x08checkout"
 
-    def stream_needs_relocation(self, data: bytes, start: int = 0) -> bool:
+    def stream_needs_relocation(self, data: bytes, start: int=0) -> bool:
         """Return whether a protocol-4/5 pickle stream carries a checkout persistent_id."""
-
         return data.find(self._CHECKOUT_PERSISTENT_TAG, start) != -1
 
     def fast_portable_dumps(
@@ -437,22 +404,13 @@ class CheckoutRelocation:
             _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
 
 
-_ACTIVE_RELOCATED_PATH_LOAD: ContextVar[CheckoutRelocation | None] = ContextVar(
-    "_ACTIVE_RELOCATED_PATH_LOAD",
-    default=None,
-)
+_ACTIVE_RELOCATED_PATH_LOAD: ContextVar[CheckoutRelocation | None] = ContextVar('_ACTIVE_RELOCATED_PATH_LOAD', default=None)
 
 
-def _restore_relocated_checkout_path(
-    kind: type[PurePath],
-    suffix: str,
-) -> PurePath:
-    relocation = _ACTIVE_RELOCATED_PATH_LOAD.get()
-    if relocation is None:
-        raise pickle.UnpicklingError(
-            "CheckoutRelocation is required to restore a relocated checkout path"
-        )
-    return kind(f"{relocation.root_texts[0]}{suffix}")
+def _restore_relocated_checkout_path(kind: type[PurePath], suffix: str) -> PurePath:
+    if (relocation := _ACTIVE_RELOCATED_PATH_LOAD.get()) is None:
+        raise pickle.UnpicklingError('CheckoutRelocation is required to restore a relocated checkout path')
+    return kind(f'{relocation.root_texts[0]}{suffix}')
 
 
 @lru_cache(maxsize=None)
@@ -460,24 +418,15 @@ def _cached_dataclass_field_names(cls: type) -> tuple[str, ...]:
     return tuple(f.name for f in dataclass_fields(cls))
 
 
-def _restore_file_path_dataclass(
-    cls: type,
-    file_path_index: int,
-    file_path: str,
-    values: tuple[object, ...],
-) -> object:
-    if file_path.startswith("checkout:"):
-        relocation = _ACTIVE_RELOCATED_PATH_LOAD.get()
-        if relocation is None:
-            raise pickle.UnpicklingError(
-                "CheckoutRelocation is required to restore a relocated file_path"
-            )
+def _restore_file_path_dataclass(cls: type, file_path_index: int, file_path: str, values: tuple[object, ...]) -> object:
+    if file_path.startswith('checkout:'):
+        if (relocation := _ACTIVE_RELOCATED_PATH_LOAD.get()) is None:
+            raise pickle.UnpicklingError('CheckoutRelocation is required to restore a relocated file_path')
         restored_fp: object = relocation.restore_text(file_path)
     else:
         restored_fp = file_path
     instance: object = object.__new__(cls)
-    field_names = _cached_dataclass_field_names(cls)
-    for idx, (name, value) in enumerate(zip(field_names, values, strict=True)):
+    for idx, (name, value) in enumerate(zip(_cached_dataclass_field_names(cls), values, strict=True)):
         object.__setattr__(instance, name, restored_fp if idx == file_path_index else value)
     return instance
 

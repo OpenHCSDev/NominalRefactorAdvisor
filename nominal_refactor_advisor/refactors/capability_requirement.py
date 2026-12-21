@@ -25,26 +25,21 @@ class RequirementAnswer:
     @classmethod
     def of(cls, node: ast.stmt, where: str) -> RequirementAnswer:
         if not isinstance(node, ast.FunctionDef):
-            raise ValueError(f"{where} binds the name other than by a method")
+            raise ValueError(f'{where} binds the name other than by a method')
         match node.decorator_list:
-            case [ast.Name(id="classmethod")]:
+            case [ast.Name(id='classmethod')]:
                 pass
             case _:
-                raise ValueError(f"{where} is not a plain classmethod")
-        arguments = node.args
-        if (
-            len(arguments.args) != 2
-            or arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or arguments.kwarg
-        ):
-            raise ValueError(f"{where} does not take exactly one argument")
+                raise ValueError(f'{where} is not a plain classmethod')
+        if len((arguments := node.args).args) != 2 or arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or arguments.kwarg:
+            raise ValueError(f'{where} does not take exactly one argument')
         body = list(node.body)
-        docstring = ast.get_docstring(node, clean=False)
-        if docstring is not None:
+        if (docstring := ast.get_docstring(node, clean=False)) is not None:
             body = body[1:]
         match body:
             case [ast.Return(value=returned)] if returned is not None:
                 return cls(node, docstring, returned)
-        raise ValueError(f"{where} does more than return its answer")
+        raise ValueError(f'{where} does more than return its answer')
 
     @property
     def parameter(self) -> str:
@@ -94,14 +89,11 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         base_symbol = base.required_symbol(snapshot)
         classes = index.classes_by_symbol
         family = (base_symbol, *index.descendant_symbols(base_symbol), *index.ancestor_symbols(base_symbol))
-        bound = [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]
-        if bound:
+        if (bound := [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]):
             raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
-        base_method = next((node for node in base.node.body if _binds(node, method_name)), None)
-        if base_method is None:
+        if (base_method := next((node for node in base.node.body if _binds(node, method_name)), None)) is None:
             raise ValueError(f'`{base.qualname}` declares no {method_name!r}')
-        answer = RequirementAnswer.of(base_method, f'{base.qualname}.{method_name}')
-        if not (isinstance(answer.returned, ast.Constant) and answer.returned.value is True):
+        if not (isinstance((answer := RequirementAnswer.of(base_method, f'{base.qualname}.{method_name}')).returned, ast.Constant) and answer.returned.value is True):
             raise ValueError(f'`{base.qualname}.{method_name}` does not answer True by default')
         geometries: dict[str, SourceTextGeometry] = {}
         replacements: dict[str, list[tuple[int, int, str]]] = {}
@@ -109,19 +101,17 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         def geometry(file_path: str) -> SourceTextGeometry:
             return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
         for symbol in index.descendant_symbols(base_symbol):
-            declaration = classes[symbol]
-            if method_name not in declaration.member_binding_names:
+            if method_name not in (declaration := classes[symbol]).member_binding_names:
                 continue
             node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=declaration.file_path, qualname=declaration.qualname)).node
             where = f'{declaration.qualname}.{method_name}'
-            overrides = [statement for statement in node.body if _binds(statement, method_name)]
-            if len(overrides) != 1:
+            if len((overrides := [statement for statement in node.body if _binds(statement, method_name)])) != 1:
                 raise ValueError(f'{where} is bound more than once')
             override = RequirementAnswer.of(overrides[0], where)
             required = ast.unparse(override.required(where))
             text = f'{self.attribute_name} = {required}'
             if override.docstring is not None:
-                text += f'\n{_quoted(override.docstring)}'
+                text += f'''\n{'"""' + override.docstring.replace('"""', '\\"\\"\\"') + '"""'}'''
             replacements.setdefault(declaration.file_path, []).append((*_whole_lines(geometry(declaration.file_path), override.method), _indented(text, override.method)))
         if not replacements:
             raise ValueError(f'no descendant of `{base.qualname}` overrides {method_name!r}')
@@ -156,5 +146,3 @@ def _indented(text: str, method: ast.FunctionDef) -> str:
     return "\n".join(f"{indent}{line}" if line else "" for line in text.splitlines())
 
 
-def _quoted(docstring: str) -> str:
-    return '"""' + docstring.replace('"""', r"\"\"\"") + '"""'

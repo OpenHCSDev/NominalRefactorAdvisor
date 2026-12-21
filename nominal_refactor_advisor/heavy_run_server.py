@@ -71,57 +71,16 @@ class OtherNraCode(RuntimeError):
     """The admitted request failed its code/zygote proof; it is never run a second time."""
 
 
-def _run_in_this_process(request: HeavyRequest) -> HeavyAnswer:
-    """Run `request` here, in a worker the zygote forked and admitted for it, as `nra` would in its
-    directory, capturing what it prints. A run that raises answers as a process would: its
-    traceback on stderr and exit code 1, so the caller prints the failure instead of running it a
-    second time. Output a child process writes straight to file descriptors 1 and 2 is not
-    captured."""
-
-    saved_argv, saved_cwd = sys.argv, os.getcwd()
-    sys.argv = ["nra", *request.argv]
-    try:
-        os.chdir(request.cwd)
-        with HeavyRun.entered(operation=request.operation), ReceiptJournal.default().read_inputs(request.operation).activated():
-            return HeavyAnswer.capture(request.invoke)
-    finally:
-        sys.argv = saved_argv
-        os.chdir(saved_cwd)
 
 
 def _run_in_resident_process(request: HeavyRequest) -> HeavyAnswer:
     """Run `request` inside a worker thread of the shared resident analyzer with ContextVar isolation."""
-    with (
-        ExecutionWorkingDirectory.activated(request.cwd),
-        ExecutionArgv.activated(request.argv),
-        HeavyRun.entered(operation=request.operation),
-        ReceiptJournal.default().read_inputs(request.operation).activated(),
-    ):
+    with ExecutionWorkingDirectory.activated(request.cwd), ExecutionArgv.activated(request.argv), HeavyRun.entered(operation=request.operation), ReceiptJournal.default().read_inputs(request.operation).activated():
         return HeavyAnswer.capture(request.invoke)
 
 
-def _serve_forked_resident_fd(fd: int) -> None:
-    """Entry point for a `ResidentAnalyzer` forked directly from the pre-warmed `Zygote`."""
-    run_resident_analyzer(
-        Connection(fd),
-        _run_in_resident_process,
-        HeavyAnswer.failed,
-        HeavyRunServer._warm_forked_resident,
-    )
 
 
-def _serve_zygote_fd(fd: int, spawn_fd: int = -1) -> None:
-    """Entry point for a spawned single-threaded `Zygote` worker process."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    spawn_channel = socket.socket(fileno=spawn_fd) if spawn_fd >= 0 else None
-    run_zygote(
-        Connection(fd),
-        _run_in_this_process,
-        HeavyAnswer.failed,
-        HeavyRunServer._warm_zygote,
-        spawn_channel=spawn_channel,
-        spawn_resident=_serve_forked_resident_fd if spawn_channel is not None else None,
-    )
 
 
 def _serve_resident_fd(fd: int) -> None:
@@ -149,9 +108,8 @@ class _ZygoteForkChannel:
     def _recv_exact(self, size: int) -> bytes:
         chunks = bytearray()
         while len(chunks) < size:
-            chunk = self._sock.recv(size - len(chunks))
-            if not chunk:
-                raise EOFError("zygote fork channel closed")
+            if not (chunk := self._sock.recv(size - len(chunks))):
+                raise EOFError('zygote fork channel closed')
             chunks.extend(chunk)
         return bytes(chunks)
 
@@ -206,19 +164,17 @@ class _ForkedResidentProcess:
     def poll(self) -> int | None:
         if self.returncode is not None:
             return self.returncode
-        code = self._channel.poll_pid(self.pid)
-        if code is not None:
+        if (code := self._channel.poll_pid(self.pid)) is not None:
             self.returncode = code
         return self.returncode
 
-    def wait(self, timeout: float | None = None) -> int:
+    def wait(self, timeout: float | None=None) -> int:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            code = self.poll()
-            if code is not None:
+            if (code := self.poll()) is not None:
                 return code
             if deadline is not None and time.monotonic() >= deadline:
-                raise subprocess.TimeoutExpired(f"ResidentAnalyzer({self.pid})", timeout or 0.0)
+                raise subprocess.TimeoutExpired(f'ResidentAnalyzer({self.pid})', timeout or 0.0)
             time.sleep(0.01)
 
 
@@ -292,19 +248,18 @@ class _WorkerBackend:
     @classmethod
     def format_exit_status(cls, proc: _WorkerProcess) -> str:
         """Describe how `proc` ended (`killed by SIGKILL (signal 9)` / `exited with status N`)."""
-        returncode = proc.returncode
-        if returncode is None:
+        if (returncode := proc.returncode) is None:
             returncode = proc.poll()
         if returncode is None:
-            return "exited"
+            return 'exited'
         if returncode < 0:
             signum = -returncode
             try:
                 sig_name = signal.Signals(signum).name
             except ValueError:
-                return f"killed by signal {signum}"
-            return f"killed by {sig_name} (signal {signum})"
-        return f"exited with status {returncode}"
+                return f'killed by signal {signum}'
+            return f'killed by {sig_name} (signal {signum})'
+        return f'exited with status {returncode}'
 
     @classmethod
     def reap_process(cls, proc: _WorkerProcess, *, timeout: float = 2.0) -> None:
@@ -380,9 +335,8 @@ class _WorkerTarget(ABC):
         del execution_id
 
     @abstractmethod
-    def on_backend_died(
-        self, backend: _WorkerBackend, dead_proc: _WorkerProcess
-    ) -> None: ...
+    def on_backend_died(self, backend: _WorkerBackend, dead_proc: _WorkerProcess) -> None:
+        ...
 
     @abstractmethod
     def terminate_wedged(self, execution_id: str, timeout_seconds: float) -> None: ...
@@ -445,10 +399,7 @@ class _ResidentSlot:
         return 0 if self.backend.dead else ProcessTreeMemory.read(self.backend.pid).proportional_kib
 
     def record_completed_peak(self) -> None:
-        if self.active_memory_cost is None:
-            return
-        observed_pss_kib = self.current_pss_kib()
-        if observed_pss_kib <= 0:
+        if self.active_memory_cost is None or (observed_pss_kib := self.current_pss_kib()) <= 0:
             return
         try:
             self.active_memory_cost.remember_peak(observed_pss_kib)
@@ -458,8 +409,7 @@ class _ResidentSlot:
     def record_emergency_lower_bound(self, observed_pss_kib: int) -> None:
         if observed_pss_kib <= 0:
             return
-        cost = self.active_memory_cost
-        if cost is None and self.last_repository:
+        if (cost := self.active_memory_cost) is None and self.last_repository:
             cost = HeavyJobMemoryCost.at(self.last_repository)
         if cost is None:
             return
@@ -513,10 +463,7 @@ class _ResidentSlot:
         return self.caller is not None and self.caller.is_alive() is False
 
     def execution_expired(self, now: float) -> bool:
-        return (
-            self.execution_timeout_seconds is not None
-            and (now - self.started_at) >= self.execution_timeout_seconds
-        )
+        return self.execution_timeout_seconds is not None and now - self.started_at >= self.execution_timeout_seconds
 
     def wedged_past(self, now: float, timeout_seconds: float) -> bool:
         return self.interrupted_at > 0.0 and (now - self.interrupted_at) >= timeout_seconds
@@ -545,9 +492,7 @@ class _ResidentSlot:
 class _ResidentPool(_WorkerTarget):
     """Pool of single-threaded `ResidentAnalyzer` workers with repo-affinity and explicit queueing."""
 
-    second_slot_min_available_kib: ClassVar[int] = (
-        ResidentDiffLane.min_reserve_kib + 1_048_576
-    )
+    second_slot_min_available_kib: ClassVar[int] = ResidentDiffLane.min_reserve_kib + 1048576
 
     def __init__(
         self,
@@ -566,11 +511,7 @@ class _ResidentPool(_WorkerTarget):
         return sum(1 for slot in self._slots if slot.is_occupied)
 
     def _slot_holders(self) -> tuple[ResidentSlotHolder, ...]:
-        return tuple(
-            holder
-            for slot in self._slots
-            if (holder := slot.holder()) is not None
-        )
+        return tuple((holder for slot in self._slots if (holder := slot.holder()) is not None))
 
     def _memory_admission_block(self, job: RunJob[HeavyRequest, HeavyAnswer], slot: _ResidentSlot, *, active_count: int) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         try:
@@ -583,13 +524,10 @@ class _ResidentPool(_WorkerTarget):
             return (ResidentSecondSlotMemoryBlocker(available_kib=memory.available_kib, min_available_kib=self.second_slot_min_available_kib), ())
         forecast_kib = job.memory_cost.forecast_kib(0)
         current_pss_kib = slot.current_pss_kib()
-        expected_growth_kib = max(0, forecast_kib - current_pss_kib)
-        if expected_growth_kib == 0 and current_pss_kib > 0:
+        if (expected_growth_kib := max(0, forecast_kib - current_pss_kib)) == 0 and current_pss_kib > 0:
             reserve_kib = lane.effective_reserve_kib(memory)
             return (ResidentReserveMemoryBlocker(available_kib=memory.available_kib, reserve_kib=reserve_kib, slot_pss_kib=current_pss_kib), ()) if memory.available_kib < reserve_kib else (None, ())
-        host_budget_kib = lane.budget_kib(memory)
-        reserved_growth_kib = lane.reserved_growth_kib(reservations)
-        if host_budget_kib - reserved_growth_kib < expected_growth_kib:
+        if (host_budget_kib := lane.budget_kib(memory)) - (reserved_growth_kib := lane.reserved_growth_kib(reservations)) < expected_growth_kib:
             reservation_holders = tuple((ResidentSlotHolder(execution_id=reservation.execution_id, worker_pid=reservation.owner.pid, repository=reservation.repository or reservation.directory) for reservation in reservations))
             return (ResidentBudgetMemoryBlocker(expected_growth_kib=expected_growth_kib, host_budget_kib=host_budget_kib, reserved_growth_kib=reserved_growth_kib), reservation_holders)
         return (None, ())
@@ -599,8 +537,7 @@ class _ResidentPool(_WorkerTarget):
         return job.memory_workload_identity or job.directory
 
     def _select_slot_or_blocker(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> tuple[_ResidentSlot | None, ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
-        idle = [slot for slot in self._slots if slot.is_idle]
-        if not idle:
+        if not (idle := [slot for slot in self._slots if slot.is_idle]):
             return (None, ResidentSlotsBusyBlocker(), ())
         affinity_key = self._affinity_key(job)
         chosen = idle[0]
@@ -642,20 +579,9 @@ class _ResidentPool(_WorkerTarget):
         slot_holders = self._slot_holders()
         for index, pending_job in enumerate(self._pending, start=1):
             _slot, blocker, reservation_holders = self._select_slot_or_blocker(pending_job)
-            effective_blocker: ResidentQueueBlocker = (
-                blocker if blocker is not None else ResidentSlotsBusyBlocker()
-            )
-            progress = ResidentQueuedProgress(
-                ahead=index,
-                active_workers=active,
-                worker_count=total,
-                lane=pending_job.admission_lane,
-                blocker=effective_blocker,
-                occupying=slot_holders,
-                memory_reservations=reservation_holders,
-            )
-            previous = self._last_reported_progress.get(pending_job.job_id, HeavyRunProgress())
-            if previous == progress:
+            effective_blocker: ResidentQueueBlocker = blocker if blocker is not None else ResidentSlotsBusyBlocker()
+            progress = ResidentQueuedProgress(ahead=index, active_workers=active, worker_count=total, lane=pending_job.admission_lane, blocker=effective_blocker, occupying=slot_holders, memory_reservations=reservation_holders)
+            if (previous := self._last_reported_progress.get(pending_job.job_id, HeavyRunProgress())) == progress:
                 continue
             self._last_reported_progress[pending_job.job_id] = progress
             self._server.job_progressed(pending_job.job_id, progress, previous=previous)
@@ -669,8 +595,7 @@ class _ResidentPool(_WorkerTarget):
         self._pending.append(job)
 
     def dispatch(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> None:
-        slot = self._pick_idle_slot(job)
-        if slot is not None:
+        if (slot := self._pick_idle_slot(job)) is not None:
             self._start_on_slot(slot, job)
             return
         self._server._register_job_target(job.job_id, self)
@@ -682,23 +607,16 @@ class _ResidentPool(_WorkerTarget):
         for idx in range(len(self._pending) - 1, -1, -1):
             pending_job = self._pending[idx]
             now = time.monotonic()
-            caller = pending_job.request.caller
-            if caller is not None and caller.is_alive() is False:
+            if (caller := pending_job.request.caller) is not None and caller.is_alive() is False:
                 del self._pending[idx]
                 self._last_reported_progress.pop(pending_job.job_id, None)
-                self._server.record_cancel_reason(
-                    pending_job.job_id, "cancelled: submitting client exited"
-                )
+                self._server.record_cancel_reason(pending_job.job_id, 'cancelled: submitting client exited')
                 self._server._resolve_cancelled(pending_job.job_id)
                 removed = True
             elif pending_job.queue_expired(now):
                 del self._pending[idx]
                 self._last_reported_progress.pop(pending_job.job_id, None)
-                self._server.record_cancel_reason(
-                    pending_job.job_id,
-                    f"cancelled: queue deadline exceeded at position {idx + 1} "
-                    f"in lane {pending_job.admission_lane.lane_name}",
-                )
+                self._server.record_cancel_reason(pending_job.job_id, f'cancelled: queue deadline exceeded at position {idx + 1} in lane {pending_job.admission_lane.lane_name}')
                 self._server._resolve_cancelled(pending_job.job_id)
                 removed = True
         return removed
@@ -713,13 +631,10 @@ class _ResidentPool(_WorkerTarget):
                 del self._pending[idx]
                 self._last_reported_progress.pop(pending_job.job_id, None)
                 if caller_dead:
-                    self._server.record_cancel_reason(
-                        pending_job.job_id, "cancelled: submitting client exited"
-                    )
+                    self._server.record_cancel_reason(pending_job.job_id, 'cancelled: submitting client exited')
                 self._server._resolve_cancelled(pending_job.job_id)
                 continue
-            slot = self._pick_idle_slot(pending_job)
-            if slot is None:
+            if (slot := self._pick_idle_slot(pending_job)) is None:
                 if self._active_count() >= len(self._slots):
                     break
                 idx += 1
@@ -826,10 +741,7 @@ class _ResidentPool(_WorkerTarget):
                     pass
 
     def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
-        if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)):
-            return False
-        busy = [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]
-        if not busy:
+        if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)) or not (busy := [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]):
             return False
         pss_by_pid = {slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib for slot in busy}
         victim = max(busy, key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at))
@@ -894,37 +806,25 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._zygote_fork_channel: _ZygoteForkChannel | None = None
 
         def _start_zygote() -> tuple[_WorkerProcess, Connection]:
-            old_channel = self._zygote_fork_channel
-            if old_channel is not None:
+            if (old_channel := self._zygote_fork_channel) is not None:
                 old_channel.close()
             proc, conn, fork_channel = _spawn_zygote_process()
             self._zygote_fork_channel = fork_channel
-            return proc, conn
+            return (proc, conn)
 
         def _start_resident() -> tuple[_WorkerProcess, Connection]:
-            channel = self._zygote_fork_channel
-            if channel is not None:
+            if (channel := self._zygote_fork_channel) is not None:
                 try:
                     return channel.fork_resident()
                 except (EOFError, OSError):
                     channel.close()
             return _spawn_worker_process(_serve_resident_fd.__name__)
-
         zygote_proc, zygote_conn = _start_zygote()
-        self._zygote_backend = _WorkerBackend(
-            Zygote.__name__, _start_zygote, zygote_proc, zygote_conn
-        )
+        self._zygote_backend = _WorkerBackend(Zygote.__name__, _start_zygote, zygote_proc, zygote_conn)
         resident_backends: list[_WorkerBackend] = []
         for idx in range(self.resident_worker_count):
             r_proc, r_conn = _start_resident()
-            resident_backends.append(
-                _WorkerBackend(
-                    f"{ResidentAnalyzer.__name__}-{idx}",
-                    _start_resident,
-                    r_proc,
-                    r_conn,
-                )
-            )
+            resident_backends.append(_WorkerBackend(f'{ResidentAnalyzer.__name__}-{idx}', _start_resident, r_proc, r_conn))
         self._resident_backends = tuple(resident_backends)
         self._zygote_target = _ZygoteTarget(self, self._zygote_backend)
         self._resident_pool = _ResidentPool(self, self._resident_backends)
@@ -937,44 +837,25 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         self._waiting: dict[str, Future[HeavyAnswer]] = {}
         self._cancelled: set[str] = set()
         self._cancel_reasons: dict[str, str] = {}
-        self._in_flight: dict[int, set[str]] = {
-            self._zygote_backend.pid: set(),
-            **{backend.pid: set() for backend in self._resident_backends},
-        }
+        self._in_flight: dict[int, set[str]] = {self._zygote_backend.pid: set(), **{backend.pid: set() for backend in self._resident_backends}}
         self._job_targets: dict[str, _WorkerTarget] = {}
         self._commands: queue.Queue[Callable[[], bool]] = queue.Queue()
         self._sending = threading.RLock()
         self._cancel_lock = threading.RLock()
         self._queue_workers: list[threading.Thread] = []
-        for backend, target in (
-            (self._zygote_backend, self._zygote_target),
-            *((b, self._resident_pool) for b in self._resident_backends),
-        ):
+        for backend, target in ((self._zygote_backend, self._zygote_target), *((b, self._resident_pool) for b in self._resident_backends)):
             self._start_receiver_thread(backend, target)
-        self._command_dispatcher = threading.Thread(
-            target=self._dispatch_commands,
-            daemon=True,
-        )
+        self._command_dispatcher = threading.Thread(target=self._dispatch_commands, daemon=True)
         self._command_dispatcher.start()
-        self._resident_watchdog = threading.Thread(
-            target=self._resident_watchdog_loop,
-            name="nra-resident-watchdog",
-            daemon=True,
-        )
+        self._resident_watchdog = threading.Thread(target=self._resident_watchdog_loop, name='nra-resident-watchdog', daemon=True)
         self._resident_watchdog.start()
 
     zygote_backend = AliasProperty[_WorkerTarget]('_zygote_target')
 
     resident_backend = AliasProperty[_WorkerTarget]('_resident_pool')
 
-    def _start_receiver_thread(
-        self, backend: _WorkerBackend, target: _WorkerTarget
-    ) -> None:
-        threading.Thread(
-            target=self._receive_answers,
-            args=(backend, target, backend.proc, backend.conn),
-            daemon=True,
-        ).start()
+    def _start_receiver_thread(self, backend: _WorkerBackend, target: _WorkerTarget) -> None:
+        threading.Thread(target=self._receive_answers, args=(backend, target, backend.proc, backend.conn), daemon=True).start()
 
     def _respawn_backend_locked(
         self, backend: _WorkerBackend, target: _WorkerTarget
@@ -989,9 +870,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         """Monitor host memory outside single-threaded resident workers; shed or cancel on pressure."""
         while not self._stop_watchdog.wait(self.resident_watchdog_seconds):
             with self._sending:
-                self._resident_pool.reap_wedged_and_abandoned(
-                    self.wedged_interrupt_grace_seconds
-                )
+                self._resident_pool.reap_wedged_and_abandoned(self.wedged_interrupt_grace_seconds)
             try:
                 memory = HostMemory.read()
             except OSError:
@@ -1011,10 +890,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                             self._emergency_shed_at = now
             else:
                 self._emergency_shed_at = 0.0
-                if (
-                    self._resident_pool.has_pending()
-                    and memory.available_kib > ResidentDiffLane().effective_reserve_kib(memory)
-                ):
+                if self._resident_pool.has_pending() and memory.available_kib > ResidentDiffLane().effective_reserve_kib(memory):
                     self._commands.put(self._dispatch_drain_resident)
 
     def _dispatch_commands(self) -> None:
@@ -1085,18 +961,16 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
 
     def _dispatch_run_job(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> bool:
         with self._cancel_lock:
-            waiting = self._waiting.get(job.job_id)
-            if waiting is None or waiting.done():
+            if (waiting := self._waiting.get(job.job_id)) is None or waiting.done():
                 return True
             if job.job_id in self._cancelled:
                 self._waiting.pop(job.job_id, None)
-                reason = self._cancel_reasons.pop(job.job_id, "") or "cancelled"
-                waiting.set_result(HeavyAnswer.failed(reason))
+                waiting.set_result(HeavyAnswer.failed(self._cancel_reasons.pop(job.job_id, '') or 'cancelled'))
                 return True
         target: _WorkerTarget = job.admission_lane.select_backend(self)
         with self._sending:
             if self._stopping:
-                self._fail_waiting(job.job_id, OtherNraCode("heavy-run server is stopping"))
+                self._fail_waiting(job.job_id, OtherNraCode('heavy-run server is stopping'))
                 return False
             target.dispatch(job)
         return True
@@ -1135,11 +1009,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         return True
 
     @staticmethod
-    def _resolve_waiting(
-        waiting: Future[HeavyAnswer] | None,
-        answer: HeavyAnswer,
-    ) -> None:
-        if waiting is not None and not waiting.done():
+    def _resolve_waiting(waiting: Future[HeavyAnswer] | None, answer: HeavyAnswer) -> None:
+        if waiting is not None and (not waiting.done()):
             waiting.set_result(answer)
 
     def _dispatch_interrupt_job(self, execution_id: str) -> bool:
@@ -1208,11 +1079,8 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     @classmethod
     def _warm_forked_resident(cls) -> None:
         """Configure expanded result reuse in a resident forked from the already-frozen `Zygote`,
-        preserving any baseline or report entries already absorbed by the parent zygote."""
-        ResultReuse.expand(
-            reports=cls.resident_kept_reports,
-            baselines=cls.resident_kept_baselines,
-        )
+            preserving any baseline or report entries already absorbed by the parent zygote."""
+        ResultReuse.expand(reports=cls.resident_kept_reports, baselines=cls.resident_kept_baselines)
 
     @classmethod
     def _warm_resident(cls) -> None:
@@ -1239,19 +1107,10 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         return 0
 
     def _handle_cancel(self, message: dict[str, object]) -> dict[str, object]:
-        # Record cancellation under `self._cancel_lock` (microseconds, zero I/O) before
-        # running `super()._handle_cancel`, so `execute_task` cannot register after cancel
-        # and no lock is ever held across blocking pipe writes or `waiting.result()`.
-        execution_id = message.get("execution_id")
-        if isinstance(execution_id, str) and execution_id in self.active_executions:
+        if isinstance((execution_id := message.get('execution_id')), str) and execution_id in self.active_executions:
             with self._cancel_lock:
                 self._cancelled.add(execution_id)
-        response = super()._handle_cancel(message)
-        if (
-            response.get("status") == ResponseType.OK.value
-            and isinstance(execution_id, str)
-            and execution_id in self.active_executions
-        ):
+        if (response := super()._handle_cancel(message)).get('status') == ResponseType.OK.value and isinstance(execution_id, str) and (execution_id in self.active_executions):
             record = self.active_executions[execution_id]
             operation = OperationIdentity.parse(record.subject_id)
             ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
@@ -1262,8 +1121,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         with self._cancel_lock:
             self._cancelled.add(execution_id)
             self._answers.pop(execution_id, None)
-            waiting = self._waiting.get(execution_id)
-            if waiting is not None:
+            if (waiting := self._waiting.get(execution_id)) is not None:
                 self._commands.put(partial(self._dispatch_interrupt_job, execution_id))
         if waiting is not None:
             try:
@@ -1273,17 +1131,11 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 try:
                     waiting.result(timeout=self.terminated_settle_seconds)
                 except TimeoutError as settle_exc:
-                    raise OtherNraCode(
-                        f"Cannot confirm cancellation for {execution_id}: worker backend did not "
-                        f"respond within {self.interrupt_timeout_seconds:.1f}s and did not settle "
-                        f"within {self.terminated_settle_seconds:.1f}s after termination"
-                    ) from settle_exc
+                    raise OtherNraCode(f'Cannot confirm cancellation for {execution_id}: worker backend did not respond within {self.interrupt_timeout_seconds:.1f}s and did not settle within {self.terminated_settle_seconds:.1f}s after termination') from settle_exc
                 except (ExecutionCancelled, OtherNraCode):
                     pass
             except (ExecutionCancelled, OtherNraCode):
                 pass
-        # A not-yet-registered execution cannot register after cancellation:
-        # execute_task checks `self._cancelled` and lifecycle under `self._cancel_lock`.
         record = self.active_executions[execution_id]
         operation = OperationIdentity.parse(record.subject_id)
         ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
@@ -1302,22 +1154,14 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
             self._zygote_target.stop_all()
         self._zygote_target.reap_and_close_all()
 
-    def _receive_answers(
-        self,
-        backend: _WorkerBackend,
-        target: _WorkerTarget,
-        proc: _WorkerProcess,
-        conn: Connection,
-    ) -> None:
+    def _receive_answers(self, backend: _WorkerBackend, target: _WorkerTarget, proc: _WorkerProcess, conn: Connection) -> None:
         """Hand each answer a backend sends to the thread waiting for it; when a backend
-        exits unexpectedly, fail only the jobs sent to that dead backend and mark it for
-        respawn on the next request instead of permanently bricking the server."""
-
+                    exits unexpectedly, fail only the jobs sent to that dead backend and mark it for
+                    respawn on the next request instead of permanently bricking the server."""
         backend_pid = proc.pid
         try:
             while True:
-                reply: ZygoteReply[HeavyAnswer] = conn.recv()
-                if not isinstance(reply, ZygoteReply):
+                if not isinstance((reply := conn.recv()), ZygoteReply):
                     raise TypeError(f'Expected a zygote reply, got {type(reply).__name__}')
                 reply.deliver(self)
         except (EOFError, OSError):
@@ -1326,19 +1170,13 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                     backend.dead = True
             _WorkerBackend.reap_process(proc)
             exit_detail = _WorkerBackend.format_exit_status(proc)
-            gone = OtherNraCode(
-                "heavy-run server is stopping (runtime upgrade or shutdown)"
-                if self._stopping
-                else f"its {backend.name} (PID {backend_pid}) {exit_detail}"
-            )
+            gone = OtherNraCode('heavy-run server is stopping (runtime upgrade or shutdown)' if self._stopping else f'its {backend.name} (PID {backend_pid}) {exit_detail}')
             to_resolve: list[tuple[Future[HeavyAnswer], str]] = []
             with self._cancel_lock:
-                dead_ids = self._in_flight.pop(backend_pid, set())
-                for job_id in dead_ids:
+                for job_id in self._in_flight.pop(backend_pid, set()):
                     self._job_targets.pop(job_id, None)
-                    cancel_reason = self._cancel_reasons.pop(job_id, "")
-                    waiting = self._waiting.pop(job_id, None)
-                    if waiting is not None:
+                    cancel_reason = self._cancel_reasons.pop(job_id, '')
+                    if (waiting := self._waiting.pop(job_id, None)) is not None:
                         to_resolve.append((waiting, cancel_reason))
             for waiting, cancel_reason in to_resolve:
                 if waiting.done():
@@ -1365,30 +1203,14 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def worker_ready(self, job_id: str) -> None:
         self._commands.put(partial(self._dispatch_worker_ready, job_id))
 
-    def job_progressed(
-        self,
-        job_id: str,
-        progress: HeavyRunProgress,
-        *,
-        previous: HeavyRunProgress = HeavyRunProgress(),
-    ) -> None:
-        record = self.active_executions.get(job_id)
-        if record is None:
+    def job_progressed(self, job_id: str, progress: HeavyRunProgress, *, previous: HeavyRunProgress=HeavyRunProgress()) -> None:
+        if (record := self.active_executions.get(job_id)) is None:
             return
         operation = OperationIdentity.parse(record.subject_id)
         ReceiptJournal.default().progressed(operation, progress)
         if progress.display_key == previous.display_key:
             return
-        self.send_progress_update(TaskProgress(
-            execution_id=job_id,
-            subject_id=record.subject_id,
-            phase=progress.label,
-            status=progress.description,
-            percent=0.0,
-            timestamp=time.time(),
-            completed=0,
-            total=0,
-        ).to_dict())
+        self.send_progress_update(TaskProgress(execution_id=job_id, subject_id=record.subject_id, phase=progress.label, status=progress.description, percent=0.0, timestamp=time.time(), completed=0, total=0).to_dict())
 
     def _handle_execute(self, message: dict[str, object]) -> dict[str, object]:
         self._lifetime = self._lifetime.refreshed()
@@ -1403,8 +1225,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         journal = ReceiptJournal.default()
         journal.change(operation, lambda receipt: receipt.submitted())
         response = super()._handle_execute(message)
-        accepted = ExecutionSubmissionResponse.from_wire(response)
-        execution_id = accepted.require_execution_id('Durable NRA admission')
+        execution_id = ExecutionSubmissionResponse.from_wire(response).require_execution_id('Durable NRA admission')
         journal.change(operation, lambda receipt: receipt.admitted(execution_id))
         return response
 

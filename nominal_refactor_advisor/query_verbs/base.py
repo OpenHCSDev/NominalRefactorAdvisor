@@ -27,13 +27,7 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
     """
 
     __registry__: ClassVar[dict[str, type[QueryVerb]]]
-    __registry_config__ = RegistryConfig(
-        registry_dict=LazyDiscoveryDict(),
-        key_attribute="verb_name",
-        skip_if_no_key=True,
-        registry_name="query verb",
-        discovery_package=__package__,
-    )
+    __registry_config__ = RegistryConfig(registry_dict=LazyDiscoveryDict(), key_attribute='verb_name', skip_if_no_key=True, registry_name='query verb', discovery_package=__package__)
     verb_name: ClassVar[str]
     help_text: ClassVar[str]
 
@@ -96,11 +90,8 @@ class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
 
     @classmethod
     @abstractmethod
-    def execute(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-    ) -> QueryResult: ...
+    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
+        ...
 
 
 class SubtreeScoped(QueryVerb):
@@ -110,14 +101,7 @@ class SubtreeScoped(QueryVerb):
 
     @staticmethod
     def add_scope_argument(parser: argparse.ArgumentParser, help_text: str) -> None:
-        parser.add_argument(
-            "--in",
-            dest="in_subtrees",
-            action="append",
-            default=[],
-            metavar="SUBTREE",
-            help=help_text,
-        )
+        parser.add_argument('--in', dest='in_subtrees', action='append', default=[], metavar='SUBTREE', help=help_text)
 
     @classmethod
     def scoped_subtrees(cls, args: argparse.Namespace) -> Sequence[str]:
@@ -180,31 +164,20 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         """Override in subclasses that accept verb-specific flags."""
 
     @classmethod
-    def _split_targets_and_root(
-        cls,
-        args: argparse.Namespace,
-    ) -> tuple[tuple[str, ...], Path]:
-        raw_targets = tuple(str(item) for item in args.targets)
-        root_override = str(args.root_override or "")
-        if root_override:
-            # An explicit root disambiguates directory-shaped target names; retain every target.
-            return raw_targets, resolve(None, root_override)
-        positional = (
-            raw_targets[-1]
-            if len(raw_targets) >= 2 and ExecutionWorkingDirectory.resolve(raw_targets[-1]).is_dir()
-            else None
-        )
-        if positional is not None:
-            return raw_targets[:-1], resolve(positional, None)
+    def _split_targets_and_root(cls, args: argparse.Namespace) -> tuple[tuple[str, ...], Path]:
+        raw_targets = tuple((str(item) for item in args.targets))
+        if (root_override := str(args.root_override or '')):
+            return (raw_targets, resolve(None, root_override))
+        if (positional := (raw_targets[-1] if len(raw_targets) >= 2 and ExecutionWorkingDirectory.resolve(raw_targets[-1]).is_dir() else None)) is not None:
+            return (raw_targets[:-1], resolve(positional, None))
         cls.require_implicit_root_targets(raw_targets)
-        return raw_targets, resolve(None, None)
+        return (raw_targets, resolve(None, None))
 
     @classmethod
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
         if len(targets) == 1:
             reject_directory_as_target(cls.verb_name, targets[0])
-        file_targets: list[str] = [target for target in targets if ExecutionWorkingDirectory.resolve(target).is_file()]
-        if file_targets:
+        if (file_targets := [target for target in targets if ExecutionWorkingDirectory.resolve(target).is_file()]):
             raise ValueError(f'Positional file target(s) {tuple(file_targets)!r} do not select a query root; pass a file root explicitly with --root FILE (or --root . to retain all targets)')
 
     @classmethod
@@ -225,12 +198,8 @@ class _BatchTargetQueryVerb(SubtreeScoped):
 
     @classmethod
     @abstractmethod
-    def execute_one(
-        cls,
-        index: RepositoryQueryIndex,
-        target: str,
-        args: argparse.Namespace,
-    ) -> QueryResult: ...
+    def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult:
+        ...
 
     @classmethod
     def execute(
@@ -254,19 +223,10 @@ class _FileTargetQueryVerb(_BatchTargetQueryVerb):
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
         """Accept in-root file targets; reject existing absolute files outside cwd before indexing."""
         implicit_root = resolve(None, None).resolve()
-        outside: list[str] = []
-        for target in targets:
-            candidate = Path(target)
-            if candidate.is_absolute() and candidate.is_file():
-                resolved_target = candidate.resolve()
-                if resolved_target != implicit_root and not resolved_target.is_relative_to(implicit_root):
-                    outside.append(target)
+        outside: list[str] = [target for target in targets if (candidate := Path(target)).is_absolute() and candidate.is_file() and ((resolved_target := candidate.resolve()) != implicit_root) and (not resolved_target.is_relative_to(implicit_root))]
         if outside:
             sample = outside[0]
-            raise ValueError(
-                f"Absolute file target(s) {tuple(outside)!r} are outside the implicit query root "
-                f"{implicit_root}; pass --root {sample} (or --root {Path(sample).parent}) to query them"
-            )
+            raise ValueError(f'Absolute file target(s) {tuple(outside)!r} are outside the implicit query root {implicit_root}; pass --root {sample} (or --root {Path(sample).parent}) to query them')
 
 
 class _RootOnlyQueryVerb(QueryVerb):
@@ -314,20 +274,9 @@ class IndexRepoMap:
     @classmethod
     def from_index(cls, index: RepositoryQueryIndex) -> IndexRepoMap:
         roots = (index.root, *index._source_bases)
-        source_by_rel = {
-            index.relpath(mod.source_path): Path(mod.source_path) for mod in index.modules
-        }
-        source_by_class_fqn: dict[str, Path] = {}
-        for fqn, rec in index.classes_by_fqn.items():
-            src = index.module_source_path(rec.owner_module)
-            if src:
-                source_by_class_fqn[fqn] = Path(src)
-        return cls(
-            primary_root=index.root,
-            roots=roots,
-            source_by_rel=source_by_rel,
-            source_by_class_fqn=source_by_class_fqn,
-        )
+        source_by_rel = {index.relpath(mod.source_path): Path(mod.source_path) for mod in index.modules}
+        source_by_class_fqn: dict[str, Path] = {fqn: Path(src) for fqn, rec in index.classes_by_fqn.items() if (src := index.module_source_path(rec.owner_module))}
+        return cls(primary_root=index.root, roots=roots, source_by_rel=source_by_rel, source_by_class_fqn=source_by_class_fqn)
 
     @property
     def is_multi_repo(self) -> bool:
@@ -335,8 +284,7 @@ class IndexRepoMap:
 
     def source_for_location(self, location: str) -> Path:
         rel = location.partition(':')[0]
-        cached = self.source_by_rel.get(rel)
-        if cached is not None:
+        if (cached := self.source_by_rel.get(rel)) is not None:
             return cached
         candidate = Path(rel)
         return candidate if candidate.is_absolute() else (self.primary_root / rel).resolve()
@@ -369,8 +317,7 @@ class IndexRepoMap:
             return False
         seen: set[Path] = set()
         for fqn in class_fqns:
-            repo = self.repo_of_class(fqn)
-            if repo is not None:
+            if (repo := self.repo_of_class(fqn)) is not None:
                 seen.add(repo)
                 if len(seen) >= 2:
                     return True
@@ -394,10 +341,5 @@ class MergedSiblingsQueryVerbMixin(QueryVerb):
     """Mixin for query verbs that merge `--with` sibling indexes into the primary index."""
 
     @classmethod
-    def execute_for_siblings(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-        siblings: Sequence[RepositoryQueryIndex],
-    ) -> QueryResult | None:
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult | None:
         return cls.execute(index.merge_with_siblings(siblings), args)

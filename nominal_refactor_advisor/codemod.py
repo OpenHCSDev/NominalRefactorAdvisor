@@ -243,43 +243,13 @@ class ReplaceTargetOperation(SourceReprovedOperation):
         self.decorator_policy.validate_replacement(statements[0])
         return statements[0]
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
-        _target_identifier, target, target_node = self.target_node_from_context(
-            snapshot
-        )
-        replacement_node = self.replacement_declaration
-        if (
-            type(replacement_node) is not type(target_node)
-            or replacement_node.name != target_node.name
-        ):
-            raise ValueError(
-                "Replacement declaration must preserve target identity "
-                f"{type(target_node).__name__} {target_node.name!r}; got "
-                f"{type(replacement_node).__name__} {replacement_node.name!r}"
-            )
-        declaration = NamedDeclarationSourceAuthority(
-            target_node,
-            snapshot.sources_by_file_path[target.file_path],
-        )
-        span = declaration.geometry.node_line_span(
-            SourceNodeSpan(target_node, self.decorator_policy),
-        )
-        return (
-            SourceSpanReplacement(
-                file_path=target.file_path,
-                span=SourceLineSpan(span.start_line, span.end_line),
-                replacement_lines=SourceTargetEditor.source_lines(
-                    self.replacement_block.indented_source(
-                        declaration.declaration_indentation,
-                    )
-                ),
-                rationale=self.rationale,
-                contributors=self.contributors,
-            ),
-        )
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        _target_identifier, target, target_node = self.target_node_from_context(snapshot)
+        if type((replacement_node := self.replacement_declaration)) is not type(target_node) or replacement_node.name != target_node.name:
+            raise ValueError(f'Replacement declaration must preserve target identity {type(target_node).__name__} {target_node.name!r}; got {type(replacement_node).__name__} {replacement_node.name!r}')
+        declaration = NamedDeclarationSourceAuthority(target_node, snapshot.sources_by_file_path[target.file_path])
+        span = declaration.geometry.node_line_span(SourceNodeSpan(target_node, self.decorator_policy))
+        return (SourceSpanReplacement(file_path=target.file_path, span=SourceLineSpan(span.start_line, span.end_line), replacement_lines=SourceTargetEditor.source_lines(self.replacement_block.indented_source(declaration.declaration_indentation)), rationale=self.rationale, contributors=self.contributors),)
 
     def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]:
         return self.source_edits(context) if self.contributors else super().originated_edits(context, recipe_id=recipe_id, plan_item_index=plan_item_index)
@@ -328,8 +298,7 @@ class NominalConstructorCall:
         if call_node.args or keywords.splats:
             return None
         keyword_arguments = tuple(call_node.keywords)
-        keyword_names = keywords.names
-        if len(frozenset(keyword_names)) != len(keyword_names):
+        if len(frozenset((keyword_names := keywords.names))) != len(keyword_names):
             return None
         if scope is not None:
             bindings = FunctionBindingProjection.from_function(scope)
@@ -343,13 +312,9 @@ class NominalConstructorCall:
         return tuple(cast(str, keyword.arg) for keyword in self.keyword_arguments)
 
     def keyword_argument(self, name: str) -> ast.keyword | None:
-        return next(
-            (keyword for keyword in self.keyword_arguments if keyword.arg == name),
-            None,
-        )
+        return next((keyword for keyword in self.keyword_arguments if keyword.arg == name), None)
 
     def required_keyword_argument(self, name: str) -> ast.keyword:
-        keyword = self.keyword_argument(name)
-        if keyword is None:
-            raise ValueError(f"Constructor call has no keyword {name!r}")
+        if (keyword := self.keyword_argument(name)) is None:
+            raise ValueError(f'Constructor call has no keyword {name!r}')
         return keyword

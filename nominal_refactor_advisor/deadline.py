@@ -78,34 +78,25 @@ class ScanDeadline:
             raise ScanDeadlineExceeded(self)
 
 
-_ACTIVE_SCAN_DEADLINE: ContextVar[ScanDeadline | None] = ContextVar(
-    "active_scan_deadline",
-    default=None,
-)
+_ACTIVE_SCAN_DEADLINE: ContextVar[ScanDeadline | None] = ContextVar('active_scan_deadline', default=None)
 
 
 def scan_deadline_checkpoint(stage: str) -> None:
     """Check the active deadline and cooperative cancel token, if any."""
-
     ExecutionCancelToken.check(stage)
-    deadline = _ACTIVE_SCAN_DEADLINE.get()
-    if deadline is not None:
+    if (deadline := _ACTIVE_SCAN_DEADLINE.get()) is not None:
         deadline.checkpoint(stage)
 
 
 def suspend_active_scan_deadline_for_queue() -> None:
     """Pause the active execution deadline while waiting for admission."""
-
-    deadline = _ACTIVE_SCAN_DEADLINE.get()
-    if deadline is not None:
+    if (deadline := _ACTIVE_SCAN_DEADLINE.get()) is not None:
         deadline.suspend_for_queue()
 
 
 def resume_active_scan_deadline_from_queue() -> None:
     """Resume the active execution deadline once admitted."""
-
-    deadline = _ACTIVE_SCAN_DEADLINE.get()
-    if deadline is not None:
+    if (deadline := _ACTIVE_SCAN_DEADLINE.get()) is not None:
         deadline.resume_from_queue()
 
 

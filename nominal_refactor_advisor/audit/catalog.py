@@ -53,10 +53,7 @@ class Rung:
 @dataclass(frozen=True)
 class Catalog:
     root: Path = CATALOG
-    rungs: ClassVar[tuple[str, ...]] = (
-        "implementation.md", "membership.md", "identity.md",
-        "boundaries.md", "over-time.md", "agent-defaults.md",
-    )
+    rungs: ClassVar[tuple[str, ...]] = ('implementation.md', 'membership.md', 'identity.md', 'boundaries.md', 'over-time.md', 'agent-defaults.md')
     FILES: ClassVar[re.Pattern[str]] = re.compile(r"^- Files: .*$", re.M)
     INDEX: ClassVar[str] = "## Index of patterns\n"
 

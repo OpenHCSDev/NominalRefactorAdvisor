@@ -76,21 +76,9 @@ class FunctionArgumentSource:
         return tuple(parameters)
 
     @staticmethod
-    def annotation_roots(
-        parameters: Iterable[FunctionArgumentSource],
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> tuple[ast.expr, ...]:
+    def annotation_roots(parameters: Iterable[FunctionArgumentSource], function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.expr, ...]:
         """Project expressions, preserving the supplied argument-root order."""
-        return (
-            tuple(
-                declared_annotation
-                for parameter in parameters
-                for declared_annotation in declared_annotations(
-                    parameter.argument
-                )
-            )
-            + declared_annotations(function)
-        )
+        return tuple((declared_annotation for parameter in parameters for declared_annotation in declared_annotations(parameter.argument))) + declared_annotations(function)
 
 
 DefaultAnswerT = TypeVar("DefaultAnswerT")
@@ -183,11 +171,7 @@ class FunctionDefaultVisitor(ast.NodeVisitor):
 
     @staticmethod
     def default_roots(arguments: ast.arguments) -> tuple[ast.expr, ...]:
-        return tuple(
-            default
-            for default in (*arguments.defaults, *arguments.kw_defaults)
-            if default is not None
-        )
+        return tuple((default for default in (*arguments.defaults, *arguments.kw_defaults) if default is not None))
 
     def visit_argument_defaults(self, arguments: ast.arguments) -> None:
         for default in self.default_roots(arguments):
@@ -200,13 +184,8 @@ class FunctionDefaultVisitor(ast.NodeVisitor):
 class FunctionAnnotationVisitor(FunctionDefaultVisitor):
     """Shared annotation inventory; iteration alone asserts no evaluation order."""
 
-    def visit_function_annotations(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        roots = FunctionArgumentSource.annotation_roots(
-            FunctionArgumentSource.from_arguments(node.args), node
-        )
-        self.visit_unordered_annotations(roots)
+    def visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.visit_unordered_annotations(FunctionArgumentSource.annotation_roots(FunctionArgumentSource.from_arguments(node.args), node))
 
     def visit_annotation(self, expression: ast.expr) -> None:
         self.visit(expression)
@@ -251,20 +230,17 @@ class ImportAlias:
     @property
     def canonical_key(self) -> tuple[int, str, str, str]:
         """The alias's place in its statement: constants, then classes, then the
-        rest (the order-by-type ruff's import sort keeps), case-insensitively."""
-
-        return (*_member_order(self.name), "")
+            rest (the order-by-type ruff's import sort keeps), case-insensitively."""
+        return (*_member_order(self.name), '')
 
     declares_reexport = ConstantProperty[bool](False)
 
     def legacy_marker_spellings(self) -> tuple[str, ...]:
         """Spellings this alias authors for an imported name: none without `as`."""
-
         return ()
 
     def renamed(self, new_name: str) -> ImportAlias:
         """The alias importing a renamed declaration under the binding it implies."""
-
         return ImportAlias(new_name)
 
     def bound_name_in(self, declaration: ImportDeclarationABC) -> str:
@@ -272,12 +248,10 @@ class ImportAlias:
 
     def bound_names_in(self, declaration: ImportDeclarationABC) -> tuple[str, ...]:
         """The names this alias binds individually: its one name, none for a star."""
-
         return (self.bound_name_in(declaration),)
 
     def module_reference_in(self, declaration: ModuleImportDeclaration) -> str:
         """The dotted module path a module import of this alias reaches by its binding."""
-
         return declaration._unaliased_bound_name(self)
 
     @property
@@ -340,10 +314,7 @@ class ImportFromModuleName:
         return len(self.source) - len(self.module_name)
 
     def resolve(self, module_identity: PythonImportNamespace) -> str | None:
-        return module_identity.resolve_import_from_module(
-            imported_module=self.module_name or None,
-            level=self.level,
-        )
+        return module_identity.resolve_import_from_module(imported_module=self.module_name or None, level=self.level)
 
     @classmethod
     def from_node(cls, node: ast.ImportFrom) -> ImportFromModuleName:
@@ -361,15 +332,11 @@ class ImportOriginResolverABC(ABC, Generic[ImportContextT, ImportResolutionT]):
     """Interpret an actual import origin with consumer-owned execution evidence."""
 
     @abstractmethod
-    def _module_import_resolution(
-        self, origin: ImportedNameOrigin, context: ImportContextT
-    ) -> ImportResolutionT:
+    def _module_import_resolution(self, origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT:
         raise NotImplementedError
 
     @abstractmethod
-    def _member_import_resolution(
-        self, origin: ImportedNameOrigin, context: ImportContextT
-    ) -> ImportResolutionT:
+    def _member_import_resolution(self, origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT:
         raise NotImplementedError
 
 
@@ -408,51 +375,26 @@ class ImportDeclarationABC(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def requested_module_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str | None:
+    def requested_module_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None:
         raise NotImplementedError
 
     @abstractmethod
-    def qualified_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str | None:
+    def qualified_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None:
         """A source catalogue path, not a claim about the imported runtime object."""
         raise NotImplementedError
 
     @abstractmethod
-    def resolve_origin(
-        self,
-        resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT],
-        origin: ImportedNameOrigin,
-        context: ImportContextT,
-    ) -> ImportResolutionT:
+    def resolve_origin(self, resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT], origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT:
         raise NotImplementedError
 
     def names(self) -> tuple[str, ...]:
-        return tuple(
-            name for alias in self.aliases for name in alias.bound_names_in(self)
-        )
+        return tuple((name for alias in self.aliases for name in alias.bound_names_in(self)))
 
-    def origins(
-        self, module_identity: PythonModulePathIdentity
-    ) -> tuple[ImportedNameOrigin, ...]:
-        return tuple(
-            ImportedNameOrigin(self, index, module_identity)
-            for index, alias in enumerate(self.aliases)
-            for _name in alias.bound_names_in(self)
-        )
+    def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]:
+        return tuple((ImportedNameOrigin(self, index, module_identity) for index, alias in enumerate(self.aliases) for _name in alias.bound_names_in(self)))
 
     def name_sources(self) -> tuple[tuple[str, str], ...]:
-        return tuple(
-            (name, self.source_for((alias,)))
-            for alias in self.aliases
-            for name in alias.bound_names_in(self)
-        )
+        return tuple(((name, self.source_for((alias,))) for alias in self.aliases for name in alias.bound_names_in(self)))
 
 
 ModuleImportDeclaration = declare_member('ModuleImportDeclaration', (ImportDeclarationABC,), source_prefix='import', is_future_import=False, module_references=property(lambda self: tuple((ImportFromModuleName(alias.name) for alias in self.aliases))), resolve_origin=lambda self, resolver, origin, context: resolver._module_import_resolution(origin, context), _unaliased_bound_name=lambda self, alias: alias.name.partition('.')[0], requested_module_name=lambda self, alias, module_identity: alias.name, qualified_name=lambda self, alias, module_identity: alias.module_reference_in(self))
@@ -474,22 +416,13 @@ class FromImportDeclaration(ImportDeclarationABC):
     def source_prefix(self) -> str:
         return f"from {self.module_name.source} import"
 
-    def resolve_origin(
-        self,
-        resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT],
-        origin: ImportedNameOrigin,
-        context: ImportContextT,
-    ) -> ImportResolutionT:
+    def resolve_origin(self, resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT], origin: ImportedNameOrigin, context: ImportContextT) -> ImportResolutionT:
         return resolver._member_import_resolution(origin, context)
 
     def _unaliased_bound_name(self, alias: ImportAlias) -> str:
         return alias.name
 
-    def requested_module_name(
-        self,
-        alias: ImportAlias,
-        module_identity: PythonImportNamespace,
-    ) -> str | None:
+    def requested_module_name(self, alias: ImportAlias, module_identity: PythonImportNamespace) -> str | None:
         return self.module_name.resolve(module_identity)
 
     def qualified_name(
@@ -509,11 +442,7 @@ class ImportedNameOrigin:
     alias_index: int
     module_identity: PythonModulePathIdentity
 
-    def resolve(
-        self,
-        resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT],
-        context: ImportContextT,
-    ) -> ImportResolutionT:
+    def resolve(self, resolver: ImportOriginResolverABC[ImportContextT, ImportResolutionT], context: ImportContextT) -> ImportResolutionT:
         return self.declaration.resolve_origin(resolver, self, context)
 
     def __post_init__(self) -> None:
@@ -558,21 +487,12 @@ class ImportBoundNameProjection:
     def names(self) -> tuple[str, ...]:
         return self.declaration.names()
 
-    def origins(
-        self, module_identity: PythonModulePathIdentity
-    ) -> tuple[ImportedNameOrigin, ...]:
+    def origins(self, module_identity: PythonModulePathIdentity) -> tuple[ImportedNameOrigin, ...]:
         return self.declaration.origins(module_identity)
 
-    def qualified_origins(
-        self, module_identity: PythonImportNamespace
-    ) -> tuple[tuple[str, str], ...]:
+    def qualified_origins(self, module_identity: PythonImportNamespace) -> tuple[tuple[str, str], ...]:
         """Project namespace bindings without requiring a filesystem-positioned origin."""
-        return tuple(
-            (name, qualified)
-            for alias in self.declaration.aliases
-            for name in alias.bound_names_in(self.declaration)
-            if (qualified := self.declaration.qualified_name(alias, module_identity)) is not None
-        )
+        return tuple(((name, qualified) for alias in self.declaration.aliases for name in alias.bound_names_in(self.declaration) if (qualified := self.declaration.qualified_name(alias, module_identity)) is not None))
 
     def name_sources(self) -> tuple[tuple[str, str], ...]:
         return self.declaration.name_sources()
@@ -592,9 +512,7 @@ class ScopeBindingCollector(ast.NodeVisitor):
     binding_nodes: dict[str, list[ast.AST]] = field(default_factory=dict)
     """Each bound name's binding statements or targets, so a read can ask which of
     them can run before it."""
-    synchronous_function_nodes: list[ast.FunctionDef] = field(
-        default_factory=list, init=False, repr=False
-    )
+    synchronous_function_nodes: list[ast.FunctionDef] = field(default_factory=list, init=False, repr=False)
     """Synchronous declarations retained at the AST visitor boundary, not call targets."""
 
     def visit(self, node: ast.AST) -> None:
@@ -787,9 +705,7 @@ class ScopeBindingCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ListComp(self, node: ast.ListComp) -> None:
-        _ComprehensionContainingScopeBindingCollector(
-            self.bound_names, binding_nodes=self.binding_nodes
-        ).generic_visit(node)
+        _ComprehensionContainingScopeBindingCollector(self.bound_names, binding_nodes=self.binding_nodes).generic_visit(node)
 
     visit_SetComp = visit_ListComp
     visit_DictComp = visit_ListComp
@@ -1014,24 +930,12 @@ class LexicalScopeBindingAuthority:
         return None
 
     @staticmethod
-    def _reaching_containers(
-        path: Sequence[ast.AST], scope_depth: int
-    ) -> tuple[ast.AST, ...]:
+    def _reaching_containers(path: Sequence[ast.AST], scope_depth: int) -> tuple[ast.AST, ...]:
         """Enclosing loops, eager comprehensions, and ternary tests that can run
-        a later binding before the read at `path[-1]`."""
-
+            a later binding before the read at `path[-1]`."""
         containers: list[ast.AST] = []
         for index in range(scope_depth + 1, len(path) - 1):
-            node = path[index]
-            if isinstance(
-                node,
-                ast.For
-                | ast.AsyncFor
-                | ast.While
-                | ast.ListComp
-                | ast.SetComp
-                | ast.DictComp,
-            ):
+            if isinstance((node := path[index]), ast.For | ast.AsyncFor | ast.While | ast.ListComp | ast.SetComp | ast.DictComp):
                 containers.append(node)
             elif isinstance(node, ast.IfExp) and path[index + 1] is node.body:
                 containers.append(node.test)
@@ -1047,17 +951,17 @@ class LexicalScopeBindingAuthority:
     @classmethod
     def bound_once(cls, read: ast.Name, ancestors: Sequence[ast.AST]) -> bool:
         """Whether every value a read of a name can hold there comes from one
-            reaching binding in its defining scope: a function (its parameter or one
-            binding in its own scope that can run before `read`, none declaring it
-            `global` or `nonlocal`, no nested scope declaring it `nonlocal`) or a
-            comprehension (one target). A later binding strictly after `read` outside
-            any enclosing loop, eager comprehension, or `IfExp.test` cannot reach
-            `read`, unless `read` runs lazily inside a generator expression. A name
-            bound in an enclosing function, a class body or the module can be rebound
-            by code running between, so it is never bound once.
+                reaching binding in its defining scope: a function (its parameter or one
+                binding in its own scope that can run before `read`, none declaring it
+                `global` or `nonlocal`, no nested scope declaring it `nonlocal`) or a
+                comprehension (one target). A later binding strictly after `read` outside
+                any enclosing loop, eager comprehension, or `IfExp.test` cannot reach
+                `read`, unless `read` runs lazily inside a generator expression. A name
+                bound in an enclosing function, a class body or the module can be rebound
+                by code running between, so it is never bound once.
 
-            `ancestors` run from the module down to the read's parent, as for
-            `bound_parameter`."""
+                `ancestors` run from the module down to the read's parent, as for
+                `bound_parameter`."""
         name = read.id
         path = (*ancestors, read)
         deferred = False
@@ -1085,8 +989,7 @@ class LexicalScopeBindingAuthority:
                     collector = ScopeBindingCollector()
                     for generator in scope.generators:
                         collector.visit(generator.target)
-                    target_bindings = collector.binding_nodes.get(name, ())
-                    if target_bindings:
+                    if (target_bindings := collector.binding_nodes.get(name, ())):
                         return len(target_bindings) == 1
                     if isinstance(scope, ast.GeneratorExp):
                         deferred = True
@@ -1145,26 +1048,14 @@ class LexicalScopeBindingAuthority:
         )
 
     @staticmethod
-    def enclosing_comprehensions(
-        reference: ast.AST,
-        boundary: ast.AST,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> tuple[ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, ...]:
+    def enclosing_comprehensions(reference: ast.AST, boundary: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, ...]:
         """Nearest lexical frames, excluding their outer-evaluated first iterable."""
         ancestry = [reference]
         while ancestry[-1] is not boundary:
-            parent = parents.get(ancestry[-1])
-            if parent is None:
+            if (parent := parents.get(ancestry[-1])) is None:
                 return ()
             ancestry.append(parent)
-        return tuple(
-            node
-            for node in ancestry
-            if isinstance(
-                node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-            )
-            and node.generators[0].iter not in ancestry
-        )
+        return tuple((node for node in ancestry if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and node.generators[0].iter not in ancestry))
 
     @staticmethod
     def type_parameter_names(

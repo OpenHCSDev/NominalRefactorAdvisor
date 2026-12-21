@@ -28,132 +28,72 @@ from nominal_refactor_advisor.subgraph_leverage import LayerHubRank, compute_lay
 from nominal_refactor_advisor.symbol_graph import BoundaryPlan, SymbolDependencyGraph, SymbolStratumBounds
 
 
-def _resolve_layer_spec(
-    specs: Sequence[str],
-    stratum_graph: StratumGraph,
-) -> tuple[tuple[str, ...], frozenset[str], str]:
+def _resolve_layer_spec(specs: Sequence[str], stratum_graph: StratumGraph) -> tuple[tuple[str, ...], frozenset[str], str]:
     """Expand stratum names (if declared) or raw module prefixes into `(prefixes, forbid_ext, label)`."""
-
     prefixes: list[str] = []
     forbid_ext: set[str] = set()
     labels: list[str] = []
     for raw in specs:
-        for item in raw.split(","):
-            token = item.strip()
-            if not token:
+        for item in raw.split(','):
+            if not (token := item.strip()):
                 continue
             labels.append(token)
-            decl = stratum_graph.by_name.get(token)
-            if decl is not None:
+            if (decl := stratum_graph.by_name.get(token)) is not None:
                 prefixes.extend(decl.modules)
                 forbid_ext.update(decl.forbid_external)
             else:
                 prefixes.append(token)
-    return (
-        tuple(dict.fromkeys(prefixes)),
-        frozenset(forbid_ext),
-        ",".join(labels) if labels else "",
-    )
+    return (tuple(dict.fromkeys(prefixes)), frozenset(forbid_ext), ','.join(labels) if labels else '')
 
 
-def _format_plan_lines(
-    plan: BoundaryPlan,
-    *,
-    limit: int,
-    dest_dir_label: str = "<dest_dir>",
-) -> list[str]:
-    lines: list[str] = [
-        f"BOUNDARY {plan.lower_label}  <-x-  {plan.upper_label}"
-        + (
-            f"  [forbid-external: {', '.join(plan.forbid_externals)}]"
-            if plan.forbid_externals
-            else ""
-        ),
-        (
-            f"  summary: {len(plan.pure_hoists)} pure hoist(s) | "
-            f"{len(plan.mixed_file_splits)} mixed-file split(s) | "
-            f"{len(plan.inversion_seams)} min-cut inversion seam(s) | "
-            f"{len(plan.colocation_cycles)} co-location cycle(s) | "
-            f"{len(plan.semantic_cycles)} true semantic cycle(s)"
-        ),
-    ]
-
+def _format_plan_lines(plan: BoundaryPlan, *, limit: int, dest_dir_label: str='<dest_dir>') -> list[str]:
+    lines: list[str] = [f'BOUNDARY {plan.lower_label}  <-x-  {plan.upper_label}' + (f"  [forbid-external: {', '.join(plan.forbid_externals)}]" if plan.forbid_externals else ''), f'  summary: {len(plan.pure_hoists)} pure hoist(s) | {len(plan.mixed_file_splits)} mixed-file split(s) | {len(plan.inversion_seams)} min-cut inversion seam(s) | {len(plan.colocation_cycles)} co-location cycle(s) | {len(plan.semantic_cycles)} true semantic cycle(s)']
     if plan.pure_hoists:
-        lines.append(f"  1. PURE HOISTS ({len(plan.pure_hoists)} modules — 0 upper/forbidden deps, move whole file):")
+        lines.append(f'  1. PURE HOISTS ({len(plan.pure_hoists)} modules — 0 upper/forbidden deps, move whole file):')
         for mod in plan.pure_hoists[:limit]:
             dst_name = Path(mod.file_path).name
-            lines.append(
-                f"     - {mod.module_name} ({mod.file_path}) — {mod.total_symbols} symbol(s) lower-clean"
-            )
-            lines.append(
-                f"       cmd: nra codemod move {mod.file_path} {dest_dir_label}/{dst_name} --apply"
-            )
+            lines.append(f'     - {mod.module_name} ({mod.file_path}) — {mod.total_symbols} symbol(s) lower-clean')
+            lines.append(f'       cmd: nra codemod move {mod.file_path} {dest_dir_label}/{dst_name} --apply')
         if len(plan.pure_hoists) > limit:
-            lines.append(f"     ... (+{len(plan.pure_hoists) - limit} more)")
-
+            lines.append(f'     ... (+{len(plan.pure_hoists) - limit} more)')
     if plan.mixed_file_splits:
-        lines.append(f"  2. MIXED-FILE SPLITS ({len(plan.mixed_file_splits)} modules — clean symbol partition, 0 lower->upper edges):")
+        lines.append(f'  2. MIXED-FILE SPLITS ({len(plan.mixed_file_splits)} modules — clean symbol partition, 0 lower->upper edges):')
         for mod in plan.mixed_file_splits[:limit]:
-            bridges = ", ".join(s.rsplit(".", 1)[-1] for s in mod.bridge_symbols[:5])
+            bridges = ', '.join((s.rsplit('.', 1)[-1] for s in mod.bridge_symbols[:5]))
             if len(mod.bridge_symbols) > 5:
-                bridges += f" (+{len(mod.bridge_symbols) - 5})"
-            lines.append(
-                f"     - {mod.module_name} ({mod.file_path}): "
-                f"{len(mod.clean_symbols)} of {mod.total_symbols} lower-clean | "
-                f"{len(mod.bridge_symbols)} bridge/upper [{bridges}]"
-            )
+                bridges += f' (+{len(mod.bridge_symbols) - 5})'
+            lines.append(f'     - {mod.module_name} ({mod.file_path}): {len(mod.clean_symbols)} of {mod.total_symbols} lower-clean | {len(mod.bridge_symbols)} bridge/upper [{bridges}]')
             if mod.clean_symbols:
-                clean_roots = ",".join(s.rsplit(".", 1)[-1] for s in mod.clean_symbols)
-                stop_suffix = ""
-                if mod.bridge_symbols:
-                    stop_names = ",".join(s.rsplit(".", 1)[-1] for s in mod.bridge_symbols)
-                    stop_suffix = f" --stop {stop_names}"
+                clean_roots = ','.join((s.rsplit('.', 1)[-1] for s in mod.clean_symbols))
+                stop_suffix = f" --stop {','.join((s.rsplit('.', 1)[-1] for s in mod.bridge_symbols))}" if mod.bridge_symbols else ''
                 dst_stem = Path(mod.file_path).stem
-                lines.append(
-                    f"       cmd: nra codemod extract {mod.file_path} "
-                    f"{dest_dir_label}/{dst_stem}_extracted.py --roots {clean_roots}{stop_suffix} --apply"
-                )
+                lines.append(f'       cmd: nra codemod extract {mod.file_path} {dest_dir_label}/{dst_stem}_extracted.py --roots {clean_roots}{stop_suffix} --apply')
         if len(plan.mixed_file_splits) > limit:
-            lines.append(f"     ... (+{len(plan.mixed_file_splits) - limit} more)")
-
+            lines.append(f'     ... (+{len(plan.mixed_file_splits) - limit} more)')
     if plan.inversion_seams:
-        lines.append(f"  3. TRUE MIN-CUT INVERSION SEAMS ({len(plan.inversion_seams)} symbol(s) — minimum ABC/hook cut set):")
+        lines.append(f'  3. TRUE MIN-CUT INVERSION SEAMS ({len(plan.inversion_seams)} symbol(s) — minimum ABC/hook cut set):')
         for seam in plan.inversion_seams[:limit]:
             reasons: list[str] = []
             if seam.forbidden_externals:
-                reasons.append("ext:" + ",".join(seam.forbidden_externals))
+                reasons.append('ext:' + ','.join(seam.forbidden_externals))
             if seam.crossing_targets:
-                reasons.append("deps:" + ",".join(seam.crossing_targets[:3]))
-            caller_note = (
-                f" | callers: {', '.join(seam.lower_callers[:3])}"
-                if seam.lower_callers
-                else ""
-            )
-            lines.append(
-                f"     - {seam.symbol.fqn} ({seam.symbol.file_path}:{seam.symbol.line}) "
-                f"[{'; '.join(reasons)}]{caller_note}"
-            )
+                reasons.append('deps:' + ','.join(seam.crossing_targets[:3]))
+            caller_note = f" | callers: {', '.join(seam.lower_callers[:3])}" if seam.lower_callers else ''
+            lines.append(f"     - {seam.symbol.fqn} ({seam.symbol.file_path}:{seam.symbol.line}) [{'; '.join(reasons)}]{caller_note}")
         if len(plan.inversion_seams) > limit:
-            lines.append(f"     ... (+{len(plan.inversion_seams) - limit} more)")
+            lines.append(f'     ... (+{len(plan.inversion_seams) - limit} more)')
     else:
-        lines.append("  3. TRUE MIN-CUT INVERSION SEAMS: 0 (boundary is cleanly separable without new ABCs!)")
-
+        lines.append('  3. TRUE MIN-CUT INVERSION SEAMS: 0 (boundary is cleanly separable without new ABCs!)')
     if plan.colocation_cycles:
-        lines.append(f"  CO-LOCATION CYCLES ({len(plan.colocation_cycles)} — symbol graph is a DAG, split containers):")
+        lines.append(f'  CO-LOCATION CYCLES ({len(plan.colocation_cycles)} — symbol graph is a DAG, split containers):')
         for cyc in plan.colocation_cycles[:limit]:
             lines.append(f"     - {', '.join(cyc.file_scc)}")
     if plan.semantic_cycles:
-        lines.append(f"  TRUE SEMANTIC CYCLES ({len(plan.semantic_cycles)}):")
+        lines.append(f'  TRUE SEMANTIC CYCLES ({len(plan.semantic_cycles)}):')
         for cyc in plan.semantic_cycles[:limit]:
-            lines.append(f"     - {cyc.summary_line()}")
-
+            lines.append(f'     - {cyc.summary_line()}')
     if plan.pure_hoists or plan.mixed_file_splits:
-        lines.append(
-            f"  -> 1-command split: nra boundary --lower {plan.lower_label} "
-            f"--upper {plan.upper_label} --dest-dir {dest_dir_label} "
-            "--execute-plan [--apply] [--drop-failing]"
-        )
-
+        lines.append(f'  -> 1-command split: nra boundary --lower {plan.lower_label} --upper {plan.upper_label} --dest-dir {dest_dir_label} --execute-plan [--apply] [--drop-failing]')
     return lines
 
 
@@ -192,42 +132,29 @@ def _format_stratum_bounds_lines(
 
 
 
-def _build_boundary_chain_steps(
-    plans: Sequence[BoundaryPlan],
-    *,
-    root: Path,
-    dest_dir: Path,
-    limit: int,
-) -> list[list[str]]:
+def _build_boundary_chain_steps(plans: Sequence[BoundaryPlan], *, root: Path, dest_dir: Path, limit: int) -> list[list[str]]:
     steps: list[list[str]] = []
     seen_sources: set[str] = set()
     for plan in plans:
         for mod in plan.pure_hoists[:limit]:
             src_path = (root / mod.file_path).resolve()
-            src_key = str(src_path)
-            if src_key in seen_sources:
-                continue
-            dst_path = (dest_dir / src_path.name).resolve()
-            if src_path == dst_path:
+            if (src_key := str(src_path)) in seen_sources or src_path == (dst_path := (dest_dir / src_path.name).resolve()):
                 continue
             seen_sources.add(src_key)
-            steps.append(["move", str(src_path), str(dst_path)])
+            steps.append(['move', str(src_path), str(dst_path)])
         for mod in plan.mixed_file_splits[:limit]:
             if not mod.clean_symbols:
                 continue
             src_path = (root / mod.file_path).resolve()
-            src_key = str(src_path)
-            if src_key in seen_sources:
+            if (src_key := str(src_path)) in seen_sources:
                 continue
-            roots = ",".join(sym.rsplit(".", 1)[-1] for sym in mod.clean_symbols)
-            dst_path = (dest_dir / f"{src_path.stem}_extracted.py").resolve()
-            if src_path == dst_path:
+            roots = ','.join((sym.rsplit('.', 1)[-1] for sym in mod.clean_symbols))
+            if src_path == (dst_path := (dest_dir / f'{src_path.stem}_extracted.py').resolve()):
                 continue
             seen_sources.add(src_key)
-            step = ["extract", str(src_path), str(dst_path), "--roots", roots]
+            step = ['extract', str(src_path), str(dst_path), '--roots', roots]
             if mod.bridge_symbols:
-                stops = ",".join(sym.rsplit(".", 1)[-1] for sym in mod.bridge_symbols)
-                step.extend(["--stop", stops])
+                step.extend(['--stop', ','.join((sym.rsplit('.', 1)[-1] for sym in mod.bridge_symbols))])
             steps.append(step)
     return steps
 
@@ -273,32 +200,21 @@ class BoundaryPlanExecutionResult:
         return asdict(self)
 
     def format_lines(self) -> list[str]:
-        mode = "APPLIED" if self.applied else "DRY-RUN"
-        lines = [
-            f"BOUNDARY SPLIT {mode}: {len(self.executed_steps)} step(s) executed | "
-            f"{len(self.dropped_steps)} dropped | "
-            f"{len(self.created_files)} created, {len(self.modified_files)} modified, "
-            f"{len(self.deleted_files)} deleted",
-        ]
+        lines = [f"BOUNDARY SPLIT {('APPLIED' if self.applied else 'DRY-RUN')}: {len(self.executed_steps)} step(s) executed | {len(self.dropped_steps)} dropped | {len(self.created_files)} created, {len(self.modified_files)} modified, {len(self.deleted_files)} deleted"]
         for path in self.created_files:
-            lines.append(f"  + {path}")
+            lines.append(f'  + {path}')
         for path in self.modified_files:
-            lines.append(f"  ~ {path}")
+            lines.append(f'  ~ {path}')
         for path in self.deleted_files:
-            lines.append(f"  - {path}")
+            lines.append(f'  - {path}')
         for failure in self.dropped_steps:
             lines.append(f"  ! DROPPED {' '.join(failure.step)}: {failure.reason}")
         if not self.applied and self.executed_steps:
-            lines.append("  (dry-run preview — re-run with --apply to write changes to disk)")
+            lines.append('  (dry-run preview — re-run with --apply to write changes to disk)')
         return lines
 
 
-_BOUNDARY_PREFLIGHT_ERRORS = (
-    CodemodOperationPreflightError,
-    CodemodPlanPreflightError,
-    FileNotFoundError,
-    ValueError,
-)
+_BOUNDARY_PREFLIGHT_ERRORS = (CodemodOperationPreflightError, CodemodPlanPreflightError, FileNotFoundError, ValueError)
 
 
 def _record_step_failure(
@@ -324,13 +240,11 @@ def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, a
     for idx, raw_step in enumerate(steps, start=1):
         step_tuple = tuple(raw_step)
         verb_name, *verb_args = step_tuple
-        step_verb = verbs_by_name.get(verb_name)
-        if step_verb is None:
+        if (step_verb := verbs_by_name.get(verb_name)) is None:
             _record_step_failure(dropped, step_tuple, ValueError(f'boundary step {idx} references unknown codemod verb `{verb_name}`'), drop_failing=drop_failing)
             continue
         try:
-            step_args = _parse_chain_step_args(step_verb, verb_args, idx)
-            ops = tuple(step_verb.build_operations(step_args, snapshot))
+            ops = tuple(step_verb.build_operations(_parse_chain_step_args(step_verb, verb_args, idx), snapshot))
         except _BOUNDARY_PREFLIGHT_ERRORS as exc:
             _record_step_failure(dropped, step_tuple, exc, drop_failing=drop_failing)
             continue
@@ -352,10 +266,8 @@ def execute_boundary_plan_steps(steps: Sequence[Sequence[str]], *, root: Path, a
                     _record_step_failure(dropped, step_tuple, exc, drop_failing=True)
                     continue
                 valid_steps.append((step_tuple, ops))
-            selected_steps = valid_steps
-            if selected_steps:
-                surviving_ops = tuple((op for _, ops in selected_steps for op in ops))
-                result = run_codemod(surviving_ops, apply=apply, snapshot=snapshot)
+            if (selected_steps := valid_steps):
+                result = run_codemod(tuple((op for _, ops in selected_steps for op in ops)), apply=apply, snapshot=snapshot)
     executed = tuple((step for step, _ in selected_steps))
     return BoundaryPlanExecutionResult(applied=apply, executed_steps=executed, dropped_steps=tuple(dropped)) if result is None else BoundaryPlanExecutionResult.from_codemod(result, applied=apply, executed_steps=executed, dropped_steps=dropped)
 
@@ -363,9 +275,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
     """Global symbol-level boundary planner & stratum DAG evaluator."""
 
     verb_name = "boundary"
-    help_text = (
-        "Global symbol-level boundary planner (pure hoists, mixed-file splits, min-cut inversion seams)"
-    )
+    help_text = 'Global symbol-level boundary planner (pure hoists, mixed-file splits, min-cut inversion seams)'
     unscoped_because = "Computes the global symbol-level min-cut boundary plan across the whole repository."
 
     @classmethod
@@ -441,8 +351,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
         extra_forbid: set[str] = set()
         for raw in args.forbid_external:
             for tok in raw.split(','):
-                tok = tok.strip()
-                if tok:
+                if (tok := tok.strip()):
                     extra_forbid.add(tok.split('.', 1)[0])
         plans: list[BoundaryPlan] = []
         hub_sections: list[tuple[str, tuple[LayerHubRank, ...]]] = []
@@ -467,8 +376,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
         elif stratum_graph.has_strata:
             for lower_decl in stratum_graph.strata:
                 upper_strata = [other for other in stratum_graph.strata if other.name != lower_decl.name and (not stratum_graph.allows(lower_decl.name, other.name))]
-                upper_prefixes = tuple(dict.fromkeys((p for u in upper_strata for p in u.modules)))
-                if not bool(upper_prefixes or lower_decl.forbid_external or extra_forbid):
+                if not bool((upper_prefixes := tuple(dict.fromkeys((p for u in upper_strata for p in u.modules)))) or lower_decl.forbid_external or extra_forbid):
                     continue
                 upper_label = ','.join((u.name for u in upper_strata)) or '(externals)'
                 plans.append(sym_graph.plan_boundary(lower_prefixes=lower_decl.modules, upper_prefixes=upper_prefixes, forbid_externals=lower_decl.forbid_external | frozenset(extra_forbid), lower_label=lower_decl.name, upper_label=upper_label))
@@ -478,8 +386,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
             for plan in plans:
                 low_pref, low_forbid, _ = _resolve_layer_spec((plan.lower_label,), stratum_graph)
                 up_pref, _, _ = _resolve_layer_spec((plan.upper_label,), stratum_graph)
-                hubs = compute_layer_hub_ranking(sym_graph, lower_prefixes=low_pref, upper_prefixes=up_pref, lower_label=plan.lower_label, upper_label=plan.upper_label, forbidden_externals=low_forbid | extra_forbid)
-                if hubs:
+                if (hubs := compute_layer_hub_ranking(sym_graph, lower_prefixes=low_pref, upper_prefixes=up_pref, lower_label=plan.lower_label, upper_label=plan.upper_label, forbidden_externals=low_forbid | extra_forbid)):
                     hub_sections.append((f'{plan.lower_label} !-> {plan.upper_label}', hubs))
         lines: list[str] = []
         for rule_label, hubs in hub_sections:
@@ -496,17 +403,14 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
             lines.append('')
         bounds_payload: dict[str, object] | None = None
         if stratum_graph.has_strata:
-            bounds_map = sym_graph.evaluate_strata(stratum_graph)
-            ordered_bounds = sorted(bounds_map.values(), key=lambda b: (b.symbol.file_path, b.symbol.line, b.symbol.fqn))
+            ordered_bounds = sorted(sym_graph.evaluate_strata(stratum_graph).values(), key=lambda b: (b.symbol.file_path, b.symbol.line, b.symbol.fqn))
             lines.extend(_format_stratum_bounds_lines(ordered_bounds, limit=limit))
             bounds_payload = {'inverted': [{'symbol': b.symbol.fqn, 'file': b.symbol.file_path, 'line': b.symbol.line, 'declared': b.declared_stratum, 'min_legal': list(b.min_legal_strata), 'max_caller': list(b.max_caller_strata)} for b in ordered_bounds if b.is_inverted], 'misplaced': [{'symbol': b.symbol.fqn, 'file': b.symbol.file_path, 'line': b.symbol.line, 'declared': b.declared_stratum, 'feasible': list(b.feasible_strata)} for b in ordered_bounds if b.is_misplaced]}
         should_execute = bool(args.execute_plan or args.apply)
         if args.emit_plan or should_execute:
             if not args.dest_dir:
-                flag_name = '--execute-plan/--apply' if should_execute else '--emit-plan'
-                raise ValueError(f'{flag_name} requires --dest-dir <dir>')
-            dest_path = Path(args.dest_dir)
-            if not dest_path.is_absolute():
+                raise ValueError(f"{('--execute-plan/--apply' if should_execute else '--emit-plan')} requires --dest-dir <dir>")
+            if not (dest_path := Path(args.dest_dir)).is_absolute():
                 dest_path = (index.root / dest_path).resolve()
             steps = _build_boundary_chain_steps(plans, root=index.root, dest_dir=dest_path, limit=limit)
             if should_execute:
@@ -517,9 +421,4 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
         return QueryResult.from_lines(lines, {'plans': [p.to_json_dict() for p in plans], 'stratum_audit': bounds_payload})
 
 
-__all__ = (
-    "BoundaryPlanExecutionResult",
-    "BoundaryQueryVerb",
-    "BoundaryStepFailure",
-    "execute_boundary_plan_steps",
-)
+__all__ = ('BoundaryPlanExecutionResult', 'BoundaryQueryVerb', 'BoundaryStepFailure', 'execute_boundary_plan_steps')

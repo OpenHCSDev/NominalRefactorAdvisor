@@ -35,8 +35,7 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
         spans = self.retained_span_index.project((SourceTextSpan(*self.before_geometry.required_node_offsets(operation.node)) for operation in operations))
         corresponding = []
         for span in spans:
-            operation = self.after_calls_by_span.get(span)
-            if operation is None:
+            if (operation := self.after_calls_by_span.get(span)) is None:
                 raise ValueError('Retained text has no unique corresponding call')
             if self.after.call_operation(SourceByteSpan.require_node(operation.node)) is not operation:
                 raise ValueError('Retained call has no original operation association')
@@ -45,43 +44,25 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
 
     @cached_property
     def after_calls_by_span(self) -> dict[SourceTextSpan, SourceFlowOperation]:
-        return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            self.after.call_operations_by_span.values(),
-            lambda operation: SourceTextSpan(
-                *self.after_geometry.required_node_offsets(operation.node)
-            ),
-        )
+        return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.after.call_operations_by_span.values(), lambda operation: SourceTextSpan(*self.after_geometry.required_node_offsets(operation.node)))
 
     @cached_property
     def after_reads_by_span(self) -> dict[SourceTextSpan, ast.AST]:
-        return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-            self.after.reference_reads_by_node,
-            lambda node: SourceTextSpan(
-                *self.after_geometry.required_node_offsets(node)
-            ),
-        )
+        return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.after.reference_reads_by_node, lambda node: SourceTextSpan(*self.after_geometry.required_node_offsets(node)))
 
     def corresponding_reads(self, nodes: Iterable[ast.expr]) -> tuple[ast.expr, ...]:
         """Project an ordered batch without substituting coordinate lookalikes."""
         nodes = tuple(nodes)
         for node in nodes:
             if node not in self.before.reference_reads_by_node:
-                raise ValueError(
-                    "Read correspondence requires an original canonical read"
-                )
+                raise ValueError('Read correspondence requires an original canonical read')
             read = self.before.reference_reads_by_node[node]
             self.before.source_operation(read.context, read.use)
-        spans = self.retained_span_index.project(
-            (
-                SourceTextSpan(*self.before_geometry.required_node_offsets(node))
-                for node in nodes
-            ),
-        )
+        spans = self.retained_span_index.project((SourceTextSpan(*self.before_geometry.required_node_offsets(node)) for node in nodes))
         corresponding = []
         for original, span in zip(nodes, spans, strict=True):
-            node = self.after_reads_by_span.get(span)
-            if node is None or type(node) is not type(original):
-                raise ValueError("Retained text has no unique corresponding read")
+            if (node := self.after_reads_by_span.get(span)) is None or type(node) is not type(original):
+                raise ValueError('Retained text has no unique corresponding read')
             read = self.after.reference_reads_by_node[node]
             self.after.source_operation(read.context, read.use)
             corresponding.append(cast(ast.expr, node))
@@ -103,8 +84,7 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
         rewritten = self.after.module
         if original.module_path_identity != rewritten.module_path_identity:
             raise ValueError('Read correspondence requires the same module identity')
-        document = self.document_simulation
-        if not document.simulation.parse_validation.parse_valid:
+        if not (document := self.document_simulation).simulation.parse_validation.parse_valid:
             raise ValueError('Read correspondence requires a parsed rendering')
         if not document.simulation.base_revision_by_file_path[original.file_path].matches_source(original.source):
             raise ValueError('Read correspondence requires the original document revision')

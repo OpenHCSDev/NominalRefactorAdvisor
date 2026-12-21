@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
@@ -74,10 +75,7 @@ class TargetSetExpressionSelector(CodemodTargetSelector):
 class SourceIndexTargetSelector(CodemodTargetSelector):
     """Select source-index AST targets by kind, path, qualname, or regex."""
 
-    node_kinds: tuple[AstTargetNodeKind, ...] = codemod_payload_field(
-        NodeKindArrayPayloadValueCodec(),
-        default=(),
-    )
+    node_kinds: tuple[AstTargetNodeKind, ...] = codemod_payload_field(NodeKindArrayPayloadValueCodec(), default=())
     file_paths: tuple[str, ...] = ()
     qualnames: tuple[str, ...] = ()
     file_path_patterns: tuple[str, ...] = ()
@@ -85,16 +83,8 @@ class SourceIndexTargetSelector(CodemodTargetSelector):
     qualname_patterns: tuple[str, ...] = ()
 
     @classmethod
-    def for_function_or_method(
-        cls,
-        file_path: str,
-        qualname: str,
-    ) -> SourceIndexTargetSelector:
-        return cls(
-            node_kinds=(AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD),
-            file_paths=(file_path,),
-            qualnames=(qualname,),
-        )
+    def for_function_or_method(cls, file_path: str, qualname: str) -> SourceIndexTargetSelector:
+        return cls(node_kinds=(AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD), file_paths=(file_path,), qualnames=(qualname,))
 
     def target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         node_kinds = frozenset(self.node_kinds)
@@ -135,9 +125,7 @@ class SourceIndexTargetSelector(CodemodTargetSelector):
 class ClassFamilyTargetSelector(CodemodTargetSelector):
     """Select class targets from class-family symbols and graph closure."""
 
-    class_symbols: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec()
-    )
+    class_symbols: tuple[str, ...] = codemod_payload_field(OptionalStringArrayPayloadValueCodec())
     include_self: bool = True
     include_ancestors: bool = False
     include_descendants: bool = False
@@ -155,23 +143,8 @@ class ClassFamilyTargetSelector(CodemodTargetSelector):
         return self.target_ids_for_symbols(context.source_index, class_index, symbols)
 
     @staticmethod
-    def target_ids_for_symbols(
-        source_index: SourceIndex,
-        class_index: ClassFamilyIndex,
-        symbols: Iterable[str],
-    ) -> tuple[str, ...]:
-        target_ids = []
-        for symbol in symbols:
-            indexed_class = class_index.class_for(symbol)
-            if indexed_class is None:
-                continue
-            target = SourceRewriteTarget(
-                qualname=indexed_class.qualname,
-                file_path=indexed_class.file_path,
-            )
-            target_id = target.optional_target_id(source_index)
-            if target_id is not None:
-                target_ids.append(target_id)
+    def target_ids_for_symbols(source_index: SourceIndex, class_index: ClassFamilyIndex, symbols: Iterable[str]) -> tuple[str, ...]:
+        target_ids = [target_id for symbol in symbols if (indexed_class := class_index.class_for(symbol)) is not None if (target_id := SourceRewriteTarget(qualname=indexed_class.qualname, file_path=indexed_class.file_path).optional_target_id(source_index)) is not None]
         return sorted_tuple(target_ids)
 
 
@@ -191,19 +164,13 @@ class InheritanceEdgeTargetSelector(CodemodTargetSelector):
         child_filter = frozenset(self.child_symbols)
         for child_symbol, indexed_class in class_index.classes_by_symbol.items():
             for parent_symbol in indexed_class.resolved_base_symbols:
-                if parent_filter and parent_symbol not in parent_filter:
-                    continue
-                if child_filter and child_symbol not in child_filter:
+                if parent_filter and parent_symbol not in parent_filter or (child_filter and child_symbol not in child_filter):
                     continue
                 if self.include_parents:
                     selected_symbols.add(parent_symbol)
                 if self.include_children:
                     selected_symbols.add(child_symbol)
-        return ClassFamilyTargetSelector.target_ids_for_symbols(
-            context.source_index,
-            class_index,
-            selected_symbols,
-        )
+        return ClassFamilyTargetSelector.target_ids_for_symbols(context.source_index, class_index, selected_symbols)
 
 
 @dataclass(frozen=True)
@@ -216,13 +183,8 @@ class CallSiteSelector:
         allowed_names = frozenset(self.callee_names)
         call_sites = []
         for file_path, source in context.sources_by_file_path.items():
-            visitor = _CallSiteSelectorVisitor(
-                file_path=file_path,
-                source_index=context.source_index,
-                allowed_names=allowed_names,
-            )
-            visitor.visit(ast.parse(source, filename=file_path))
-            call_sites.extend(visitor.call_sites)
+            _visitor_call_sites = _call_site_selector_visitor(ast.parse(source, filename=file_path), file_path=file_path, source_index=context.source_index, allowed_names=allowed_names)
+            call_sites.extend(_visitor_call_sites)
         return sorted_tuple(
             call_sites,
             key=lambda item: (item.file_path, item.line, item.symbol),
@@ -251,41 +213,15 @@ class CodemodSelectorResolutionReport(DataclassJsonReport):
         return cls(selector=selector, selected_target_ids=selected_target_ids, selected_targets=tuple((context.source_index.target_by_id[target_id] for target_id in selected_target_ids if target_id in context.source_index.target_by_id)), missing_target_ids=tuple((target_id for target_id in selected_target_ids if target_id not in context.source_index.target_by_id)))
 
 
-@dataclass(frozen=True)
-class CodemodTargetSourceRecord(DataclassJsonReport):
-    """One selected source-index target with its exact source span."""
-
-    target: AstTargetDigest
-    source: str
-
-    @classmethod
-    def from_context(
-        cls,
-        target: AstTargetDigest,
-        context: CodemodSelectorContext,
-    ) -> CodemodTargetSourceRecord:
-        return cls(
-            target=target,
-            source="".join(
-                SourceTargetEditor(context.sources_by_file_path, target).target_lines
-            ),
-        )
-
-    @json_report_property()
-    def line_count(self) -> int:
-        return self.target.end_line - self.target.line + 1
+CodemodTargetSourceRecord = declare_record('CodemodTargetSourceRecord', [('target', 'AstTargetDigest'), ('source', 'str')], _bases=(DataclassJsonReport,), namespace={'from_context': classmethod(lambda cls, target, context: cls(target=target, source=''.join(SourceTargetEditor(context.sources_by_file_path, target).target_lines))), 'line_count': json_report_property()(lambda self: self.target.end_line - self.target.line + 1)})
 
 
 @dataclass(frozen=True)
 class CodemodTargetSourceReport(DataclassJsonReport):
     """JSON-ready exact source spans for selected codemod targets."""
 
-    selector_resolution: CodemodSelectorResolutionReport = json_report_field(
-        included=False
-    )
-    records: tuple[CodemodTargetSourceRecord, ...] = json_report_field(
-        field_name="targets"
-    )
+    selector_resolution: CodemodSelectorResolutionReport = json_report_field(included=False)
+    records: tuple[CodemodTargetSourceRecord, ...] = json_report_field(field_name='targets')
 
     @json_report_property()
     def selector(self) -> CodemodTargetSelector:
@@ -322,39 +258,29 @@ class CodemodTargetSourceReport(DataclassJsonReport):
         )
 
 
-class _CallSiteSelectorVisitor(ast.NodeVisitor):
-    def __init__(
-        self,
-        *,
-        file_path: str,
-        source_index: SourceIndex,
-        allowed_names: frozenset[str],
-    ) -> None:
-        self.file_path = file_path
-        self.source_index = source_index
-        self.allowed_names = allowed_names
-        self.call_sites: list[CallSiteDigest] = []
+def _call_site_selector_visitor(_root, *, file_path: str, source_index: SourceIndex, allowed_names: frozenset[str]):
+    _s_file_path = file_path
+    _s_source_index = source_index
+    _s_allowed_names = allowed_names
+    (call_sites): list[CallSiteDigest] = []
 
-    def visit_Call(self, node: ast.Call) -> None:
-        symbol = self.call_symbol(node)
-        if symbol in self.allowed_names:
-            self.call_sites.append(
-                CallSiteDigest(
-                    file_path=self.file_path,
-                    line=node.lineno,
-                    symbol=symbol,
-                    enclosing_target_id=self.enclosing_target_id(node.lineno),
-                )
-            )
-        self.generic_visit(node)
-
-    def enclosing_target_id(self, line: int) -> str | None:
-        candidates = [target for target in self.source_index.ast_targets if target.file_path == self.file_path and target.contains_line(line) and (not target.node_kind.is_module)]
+    def _enclosing_target_id(line: int) -> str | None:
+        candidates = [target for target in _s_source_index.ast_targets if target.file_path == _s_file_path and target.contains_line(line) and (not target.node_kind.is_module)]
         return None if not candidates else min(candidates, key=lambda target: (target.end_line - target.line, target.line)).target_id
 
-    @staticmethod
-    def call_symbol(node: ast.Call) -> str:
+    def _call_symbol(node: ast.Call) -> str:
         return _call_surface_name(node.func)
+
+    def _visit(_node):
+        match _node:
+            case ast.Call() as node:
+                if (symbol := _call_symbol(node)) in _s_allowed_names:
+                    call_sites.append(CallSiteDigest(file_path=_s_file_path, line=node.lineno, symbol=symbol, enclosing_target_id=_enclosing_target_id(node.lineno)))
+                visit_children(node, _visit)
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return call_sites
 
 
 def _call_surface_name(node: ast.AST) -> str:

@@ -59,11 +59,10 @@ class DeferredBatchSequence(Sequence[ItemT], ABC):
     def _batch(self, index: int) -> tuple[ItemT, ...]:
         if index not in self._materialized_batches:
             if index in self._pending_batches:
-                raise ValueError("Cyclic deferred batch materialization")
+                raise ValueError('Cyclic deferred batch materialization')
             self._pending_batches.add(index)
             try:
-                batch = self._load_batch(index)
-                self._materialized_batches[index] = batch
+                self._materialized_batches[index] = self._load_batch(index)
             finally:
                 self._pending_batches.remove(index)
         return self._materialized_batches[index]
@@ -144,23 +143,13 @@ class UniqueIdentityIndexAuthority(
         self._declarations_by_handle = {}
         self._values_by_handle = {}
 
-    def add(
-        self,
-        handle: IdentityHandleT,
-        declaration: IdentityDeclarationT,
-        value: IdentityValueT,
-    ) -> None:
+    def add(self, handle: IdentityHandleT, declaration: IdentityDeclarationT, value: IdentityValueT) -> None:
         if handle not in self._declarations_by_handle:
             self._declarations_by_handle[handle] = declaration
             self._values_by_handle[handle] = value
             return
-        existing_declaration = self._declarations_by_handle[handle]
-        if existing_declaration != declaration:
-            raise IdentityHandleCollisionError(
-                handle,
-                existing_declaration,
-                declaration,
-            )
+        if (existing_declaration := self._declarations_by_handle[handle]) != declaration:
+            raise IdentityHandleCollisionError(handle, existing_declaration, declaration)
 
     def values_by_handle(self) -> dict[IdentityHandleT, IdentityValueT]:
         return dict(self._values_by_handle)
@@ -177,43 +166,23 @@ class UniqueIdentityIndexAuthority(
         return index.values_by_handle()
 
     @classmethod
-    def unambiguous_declarations_by_handle(
-        cls,
-        declarations: Iterable[IdentityDeclarationT],
-        handle_for: Callable[[IdentityDeclarationT], IdentityHandleT],
-    ) -> dict[IdentityHandleT, IdentityDeclarationT]:
+    def unambiguous_declarations_by_handle(cls, declarations: Iterable[IdentityDeclarationT], handle_for: Callable[[IdentityDeclarationT], IdentityHandleT]) -> dict[IdentityHandleT, IdentityDeclarationT]:
         """Project only handles represented by exactly one declaration row."""
-
-        return cls.declaration_multiplicity_by_handle(
-            declarations,
-            handle_for,
-        ).unambiguous_declarations_by_handle
+        return cls.declaration_multiplicity_by_handle(declarations, handle_for).unambiguous_declarations_by_handle
 
     @classmethod
-    def declaration_multiplicity_by_handle(
-        cls,
-        declarations: Iterable[IdentityDeclarationT],
-        handle_for: Callable[[IdentityDeclarationT], IdentityHandleT],
-    ) -> IdentityHandleMultiplicityProjection[
-        IdentityHandleT,
-        IdentityDeclarationT,
-    ]:
+    def declaration_multiplicity_by_handle(cls, declarations: Iterable[IdentityDeclarationT], handle_for: Callable[[IdentityDeclarationT], IdentityHandleT]) -> IdentityHandleMultiplicityProjection[IdentityHandleT, IdentityDeclarationT]:
         """Derive unique rows and ambiguous handles from one declaration stream."""
-
         declarations_by_handle: dict[IdentityHandleT, IdentityDeclarationT] = {}
         duplicate_handles: set[IdentityHandleT] = set()
         for declaration in declarations:
-            handle = handle_for(declaration)
-            if handle in declarations_by_handle:
+            if (handle := handle_for(declaration)) in declarations_by_handle:
                 duplicate_handles.add(handle)
             else:
                 declarations_by_handle[handle] = declaration
         for handle in duplicate_handles:
             del declarations_by_handle[handle]
-        return IdentityHandleMultiplicityProjection(
-            unambiguous_declarations_by_handle=declarations_by_handle,
-            ambiguous_handles=frozenset(duplicate_handles),
-        )
+        return IdentityHandleMultiplicityProjection(unambiguous_declarations_by_handle=declarations_by_handle, ambiguous_handles=frozenset(duplicate_handles))
 
 
 def sorted_tuple(items: Iterable[ItemT], *, key: Callable[[ItemT], Any] | None=None, reverse: bool=False) -> tuple[ItemT, ...]:

@@ -6,6 +6,7 @@ loading command payloads from the installed build.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_member
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
@@ -93,16 +94,7 @@ class _VerifySubcommand(_FastSubcommand):
         return cast(_CliVerifyModule, import_module(f'{__package__}.verify')).run_verify_argv(argv)
 
 
-class _RuntimeInstallSubcommand(_FastSubcommand):
-    """Commands sharing the runtime publication payload."""
-
-    @classmethod
-    def delegate_unmanaged_runtime(cls, running: RuntimeRef, argv: Sequence[str]) -> None:
-        return
-
-    @staticmethod
-    def module() -> _CliInstallModule:
-        return cast(_CliInstallModule, import_module(f"{__package__}.runtime_install"))
+_RuntimeInstallSubcommand = declare_member('_RuntimeInstallSubcommand', (_FastSubcommand,), delegate_unmanaged_runtime=classmethod(lambda cls, running, argv: None), module=staticmethod(lambda: cast(_CliInstallModule, import_module(f'{__package__}.runtime_install'))))
 
 
 class _InstallSubcommand(_RuntimeInstallSubcommand):
@@ -176,25 +168,15 @@ class _FromCheckoutSubcommand(_FastSubcommand):
     @staticmethod
     def run(argv: Sequence[str]) -> int:
         if not argv:
-            raise SystemExit("usage: nra --from CHECKOUT ARGS...")
-        checkout = Path(argv[0]).resolve()
-        if not (checkout / __package__ / "__init__.py").is_file():
-            raise SystemExit(f"nra --from: {checkout} has no {__package__} package")
-        os.execv(sys.executable, [sys.executable, "-I", "-c", _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
+            raise SystemExit('usage: nra --from CHECKOUT ARGS...')
+        if not ((checkout := Path(argv[0]).resolve()) / __package__ / '__init__.py').is_file():
+            raise SystemExit(f'nra --from: {checkout} has no {__package__} package')
+        os.execv(sys.executable, [sys.executable, '-I', '-c', _RUN_FROM_CHECKOUT, str(checkout), *argv[1:]])
 
 
 # The child puts the checkout first on its path, drops it from argv, and checks the
 # package it imported is the checkout's before running the command.
-_RUN_FROM_CHECKOUT = f"""
-import sys
-from pathlib import Path
-checkout = Path(sys.argv.pop(1))
-sys.path.insert(0, str(checkout))
-import {__package__}.nra_cli as cli
-if not Path(cli.__file__).resolve().is_relative_to(checkout):
-    raise SystemExit(f"nra --from: imported {{cli.__file__}}, not the checkout's")
-sys.exit(cli.process_main())
-"""
+_RUN_FROM_CHECKOUT = f"""\nimport sys\nfrom pathlib import Path\ncheckout = Path(sys.argv.pop(1))\nsys.path.insert(0, str(checkout))\nimport {__package__}.nra_cli as cli\nif not Path(cli.__file__).resolve().is_relative_to(checkout):\n    raise SystemExit(f"nra --from: imported {{cli.__file__}}, not the checkout's")\nsys.exit(cli.process_main())\n"""
 
 
 class _QueryFastSubcommand(_FastSubcommand):
@@ -224,9 +206,8 @@ class _CodemodSubcommand(_FastSubcommand):
 
     @staticmethod
     def run(argv: Sequence[str]) -> int:
-        sub = argv[0] if argv and not argv[0].startswith("-") else "help"
-        record_ghost_hit(f"nra:codemod:{sub}", repo="NominalRefactorAdvisor")
-        return int(import_module(f"{__package__}.codemod_cli").run_codemod_argv(tuple(argv)))
+        record_ghost_hit(f"nra:codemod:{(argv[0] if argv and (not argv[0].startswith('-')) else 'help')}", repo='NominalRefactorAdvisor')
+        return int(import_module(f'{__package__}.codemod_cli').run_codemod_argv(tuple(argv)))
 
 
 class _FixSubcommand(_FastSubcommand):
@@ -248,25 +229,13 @@ def _run_full_cli_in_process() -> int:
         cli_module.flush_family_sqlite_stores()
 
 
-def _exec_published_runtime_if_installed(
-    running: RuntimeRef,
-    argv: Sequence[str],
-) -> None:
+def _exec_published_runtime_if_installed(running: RuntimeRef, argv: Sequence[str]) -> None:
     """Delegate bare `nra` from another app's venv (missing `nra-runtime.json`) to the
     host's published NRA runtime when one is installed.
     """
-    if running.manifest_path.is_file():
+    if running.manifest_path.is_file() or not Path(__file__).resolve().is_relative_to(running.root) or (not (layout := RuntimeLayout.default()).current.exists()) or ((published := layout.current_ref()).root == running.root):
         return
-    if not Path(__file__).resolve().is_relative_to(running.root):
-        return
-    layout = RuntimeLayout.default()
-    if not layout.current.exists():
-        return
-    published = layout.current_ref()
-    if published.root == running.root:
-        return
-    launcher = published.script("nra")
-    if launcher.is_file():
+    if (launcher := published.script('nra')).is_file():
         os.execv(str(launcher), [str(launcher), *argv])
 
 
@@ -275,8 +244,7 @@ _MAX_LAUNCHER_REFRESHES = 2
 
 
 def _take_launcher_refresh_count() -> int:
-    raw = os.environ.pop(_LAUNCHER_REFRESH_ENV, None)
-    if raw is None:
+    if (raw := os.environ.pop(_LAUNCHER_REFRESH_ENV, None)) is None:
         return 0
     try:
         return max(0, int(raw))
@@ -292,10 +260,7 @@ def _refresh_published_launcher_on_draining(running: RuntimeRef, argv: Sequence[
         published = error.published_runtime()
     except OSError:
         return False
-    if published.root == running.root:
-        return False
-    launcher = published.script('nra')
-    if not launcher.is_file():
+    if published.root == running.root or not (launcher := published.script('nra')).is_file():
         return False
     print(f'nra: runtime changed from {running.root.name} to {published.root.name} before submission; re-launching through the published nra launcher', file=sys.stderr, flush=True)
     sys.stdout.flush()
@@ -306,8 +271,7 @@ def _refresh_published_launcher_on_draining(running: RuntimeRef, argv: Sequence[
 
 
 def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> int:
-    subcommand = _FastSubcommand.__registry__.get(raw_argv[0]) if raw_argv else None
-    if subcommand is not None:
+    if (subcommand := (_FastSubcommand.__registry__.get(raw_argv[0]) if raw_argv else None)) is not None:
         subcommand.delegate_unmanaged_runtime(running, raw_argv)
         record_ghost_hit(f'nra:cli:{subcommand.name}', repo='NominalRefactorAdvisor')
         code = subcommand.run(raw_argv[1:])
@@ -315,13 +279,11 @@ def _dispatch_process_main(running: RuntimeRef, raw_argv: tuple[str, ...]) -> in
         sys.stderr.flush()
         raise SystemExit(code)
     _exec_published_runtime_if_installed(running, raw_argv)
-    if not _HELP_FLAGS.intersection(raw_argv) and any((token == '--diff-base' or token.startswith('--diff-base=') for token in raw_argv)):
-        thin_code: int | None = import_module(f'{__package__}.cli_diff_specs').try_submit_thin_diff_base(raw_argv, fallback=_run_full_cli_in_process)
-        if thin_code is not None:
-            record_ghost_hit('nra:cli:diff_base', repo='NominalRefactorAdvisor')
-            sys.stdout.flush()
-            sys.stderr.flush()
-            os._exit(thin_code)
+    if not _HELP_FLAGS.intersection(raw_argv) and any((token == '--diff-base' or token.startswith('--diff-base=') for token in raw_argv)) and ((thin_code := import_module(f'{__package__}.cli_diff_specs').try_submit_thin_diff_base(raw_argv, fallback=_run_full_cli_in_process)) is not None):
+        record_ghost_hit('nra:cli:diff_base', repo='NominalRefactorAdvisor')
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(thin_code)
     return cast(_CliProcessMainModule, import_module(f'{__package__}.cli')).process_main()
 
 

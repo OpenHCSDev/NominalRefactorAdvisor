@@ -18,29 +18,7 @@ from pathlib import Path, PurePath
 from nominal_refactor_advisor.json_reports import SemanticRecord
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-_IGNORED_PYTHON_TREE_DIRS = frozenset(
-    {
-        ".eggs",
-        ".git",
-        ".hg",
-        ".mypy_cache",
-        ".nox",
-        ".nra-cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".tox",
-        ".venv",
-        ".svn",
-        "__pycache__",
-        "build",
-        "dist",
-        "htmlcov",
-        "node_modules",
-        "site-packages",
-        "unsloth_compiled_cache",
-        "venv",
-    }
-)
+_IGNORED_PYTHON_TREE_DIRS = frozenset({'.eggs', '.git', '.hg', '.mypy_cache', '.nox', '.nra-cache', '.pytest_cache', '.ruff_cache', '.tox', '.venv', '.svn', '__pycache__', 'build', 'dist', 'htmlcov', 'node_modules', 'site-packages', 'unsloth_compiled_cache', 'venv'})
 
 PACKAGE_INIT_FILE_NAME = "__init__.py"
 """The file a package directory's own module is read from."""
@@ -69,56 +47,43 @@ class SourceFileIdentity(ABC):
     @property
     def is_package_init(self) -> bool:
         """Whether this file is a package's own module, its `__init__.py`."""
-
         return source_path_is_package_init(self.path)
 
     @cached_property
     def file_path(self) -> str:
         """Canonical slash-normalized source identity for cross-platform joins."""
-
         return source_path_text(self.path)
 
     @cached_property
     def resolved_file_path(self) -> str:
         """Canonical absolute source identity for filesystem comparisons."""
-
         return resolved_source_path_text(self.path)
 
 
 def source_path_is_package_init(path: str | PathLike[str]) -> bool:
     """Whether the source at ``path`` is a package's own module: the one place
     a path's file name decides it."""
-
     return PurePath(source_path_text(path)).name in (PACKAGE_INIT_FILE_NAME, PACKAGE_STUB_FILE_NAME)
 
 
 def source_path_text(path: str | PathLike[str]) -> str:
     """Return the platform-independent textual identity of one source path."""
-
-    return fspath(path).replace("\\", "/")
+    return fspath(path).replace('\\', '/')
 
 
 def resolved_source_path_text(path: str | PathLike[str]) -> str:
     """Return the absolute platform-independent identity of one source path."""
-
     return Path(path).expanduser().resolve().as_posix()
 
 
-def canonical_source_mapping(
-    source_by_path: Mapping[str, str],
-) -> dict[str, str]:
+def canonical_source_mapping(source_by_path: Mapping[str, str]) -> dict[str, str]:
     """Index source text by canonical path, rejecting ambiguous identities."""
-
     canonical_sources: dict[str, str] = {}
     original_paths: dict[str, str] = {}
     for file_path, source in source_by_path.items():
         canonical_path = source_path_text(file_path)
-        previous_path = original_paths.get(canonical_path)
-        if previous_path is not None:
-            raise ValueError(
-                "Multiple source paths resolve to the same canonical identity: "
-                f"{previous_path!r} and {file_path!r}"
-            )
+        if (previous_path := original_paths.get(canonical_path)) is not None:
+            raise ValueError(f'Multiple source paths resolve to the same canonical identity: {previous_path!r} and {file_path!r}')
         original_paths[canonical_path] = file_path
         canonical_sources[canonical_path] = source
     return canonical_sources
@@ -159,9 +124,7 @@ class PythonSourcePathDiscovery:
     """Discover deterministic Python source paths for one advisor scan root."""
 
     root: Path
-    source_policy: PythonSourcePathPolicy = field(
-        default_factory=PythonSourcePathPolicy
-    )
+    source_policy: PythonSourcePathPolicy = field(default_factory=PythonSourcePathPolicy)
 
     def paths(self) -> tuple[Path, ...]:
         return ((self.root,) if self.source_policy.allows_file_path(self.root) else ()) if self.root.is_file() else SourceListing.of(self.root).paths(self)
@@ -196,11 +159,9 @@ class SourceListing(ABC):
     def of(root: Path) -> SourceListing:
         if subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', '.'], capture_output=True, check=False).returncode == 0:
             return WalkedSourceListing()
-        tracked = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--', '*.py'], capture_output=True, check=False)
-        if tracked.returncode != 0:
+        if (tracked := subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--cached', '--', '*.py'], capture_output=True, check=False)).returncode != 0:
             return WalkedSourceListing()
-        untracked = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others', '--exclude-standard', '--', '*.py'], capture_output=True, check=False)
-        if untracked.returncode != 0:
+        if (untracked := subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--others', '--exclude-standard', '--', '*.py'], capture_output=True, check=False)).returncode != 0:
             return WalkedSourceListing()
         deleted = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--deleted', '--', '*.py'], capture_output=True, check=False)
         deleted_paths = set(deleted.stdout.decode().split('\x00')) if deleted.returncode == 0 else set()
@@ -223,23 +184,17 @@ class GitSourceListing(SourceListing):
     def paths(self, discovery: PythonSourcePathDiscovery) -> tuple[Path, ...]:
         """The live git-listed Python files that the scan's policy admits.
 
-        Tracked files stay admitted even inside hidden directories (such as
-        `.github/scripts/`), while untracked files inside hidden or ignored
-        directories (such as `unsloth_compiled_cache/.locks/`) are pruned by
-        `allows_directory_name`.
-        """
-
+            Tracked files stay admitted even inside hidden directories (such as
+            `.github/scripts/`), while untracked files inside hidden or ignored
+            directories (such as `unsloth_compiled_cache/.locks/`) are pruned by
+            `allows_directory_name`.
+            """
         policy = discovery.source_policy
-        admitted: set[str] = set()
-        for relative in self.relative_paths:
-            if policy.allows_file_path(discovery.root / relative):
-                admitted.add(relative)
+        admitted: set[str] = {relative for relative in self.relative_paths if policy.allows_file_path(discovery.root / relative)}
         for relative in self.untracked_relative_paths:
             rel_path = Path(relative)
-            if not all(
-                policy.allows_directory_name(part) for part in rel_path.parts[:-1]
-            ):
+            if not all((policy.allows_directory_name(part) for part in rel_path.parts[:-1])):
                 continue
             if policy.allows_file_path(discovery.root / relative):
                 admitted.add(relative)
-        return tuple(discovery.root / relative for relative in sorted(admitted))
+        return tuple((discovery.root / relative for relative in sorted(admitted)))

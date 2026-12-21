@@ -34,20 +34,13 @@ PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('rec
 @cache
 def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | None:
     """The body `adapter` runs for property `name`, inherited when not overridden."""
-
-    declaring = next(
-        (vars(klass)[name] for klass in adapter.__mro__ if name in vars(klass)), None
-    )
-    match declaring:
+    match (declaring := next((vars(klass)[name] for klass in adapter.__mro__ if name in vars(klass)), None)):
         case property(fget=function) if function is not None:
             declaration = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
         case _:
             return None
     match (declaration, body_without_docstring(declaration.body)):
-        case (
-            ast.FunctionDef(args=ast.arguments(args=[receiver, *_])),
-            [ast.Return(value=ast.expr() as expression)],
-        ):
+        case [ast.FunctionDef(args=ast.arguments(args=[receiver, *_])), [ast.Return(value=ast.expr() as expression)]]:
             return PropertyBody(expression, receiver.arg)
     return None
 
@@ -63,26 +56,11 @@ class AdapterPropertyBodies:
 
     @cached_property
     def property_names(self) -> tuple[str, ...]:
-        return tuple(
-            sorted(
-                {
-                    name
-                    for adapter in self.family.adapters()
-                    for klass in adapter.__mro__[
-                        : adapter.__mro__.index(self.family) + 1
-                    ]
-                    for name, declared in vars(klass).items()
-                    if isinstance(declared, property)
-                }
-            )
-        )
+        return tuple(sorted({name for adapter in self.family.adapters() for klass in adapter.__mro__[:adapter.__mro__.index(self.family) + 1] for name, declared in vars(klass).items() if isinstance(declared, property)}))
 
     @cached_property
     def adapters_by_name(self) -> dict[str, type[ForeignAdapter]]:
-        return {
-            qualified_name(foreign): adapter
-            for foreign, adapter in self.family.__registry__.items()
-        }
+        return {qualified_name(foreign): adapter for foreign, adapter in self.family.__registry__.items()}
 
     def implements(self, class_name: str, name: str, subject: str, expression: ast.expr) -> bool:
         """Whether property `name` computes `expression` for the class `class_name`.
@@ -129,40 +107,32 @@ class BindArm:
     residuals: tuple[str, ...]
 
     @classmethod
-    def _structural_parts(
-        cls,
-        test: ast.expr,
-        body: list[ast.stmt],
-        *,
-        allow_residuals: bool,
-    ) -> tuple[str, ast.expr, tuple[tuple[str, ast.expr], ...], tuple[str, ...]] | None:
+    def _structural_parts(cls, test: ast.expr, body: list[ast.stmt], *, allow_residuals: bool) -> tuple[str, ast.expr, tuple[tuple[str, ast.expr], ...], tuple[str, ...]] | None:
         match test:
             case ast.BoolOp(op=ast.And(), values=[ast.Call() as call, *rest]):
                 if not allow_residuals:
                     return None
-                residuals = tuple(ast.dump(item) for item in rest)
+                residuals = tuple((ast.dump(item) for item in rest))
             case ast.Call():
-                call, residuals = test, ()
+                call, residuals = (test, ())
             case _:
                 return None
         match BuiltinCallName.isinstance_arguments(call):
-            case (ast.Name(id=subject), type_argument):
+            case [ast.Name(id=subject), type_argument]:
                 pass
             case _:
                 return None
         bindings: list[tuple[str, ast.expr]] = []
         for statement in body:
-            bound = cls.binding(statement)
-            if bound is None:
+            if (bound := cls.binding(statement)) is None:
                 return None
             bindings.append(bound)
-        return subject, type_argument, tuple(bindings), residuals
+        return (subject, type_argument, tuple(bindings), residuals)
 
     @classmethod
     def parsed(cls, test: ast.expr, body: list[ast.stmt], resolver: TypeArgumentResolver, ancestors: tuple[FunctionNode, ...] | None=None) -> tuple[str, Self] | None:
         """(subject, arm) when the arm tests one subject and only binds names."""
-        parts = cls._structural_parts(test, body, allow_residuals=True)
-        if parts is None:
+        if (parts := cls._structural_parts(test, body, allow_residuals=True)) is None:
             return None
         subject, type_argument, bindings, residuals = parts
         if ancestors is None:
@@ -219,15 +189,12 @@ class BindChain:
         )
 
     @classmethod
-    def headed_by(
-        cls, head: ast.If, resolver: TypeArgumentResolver
-    ) -> Self | None:
+    def headed_by(cls, head: ast.If, resolver: TypeArgumentResolver) -> Self | None:
         arms: list[BindArm] = []
         subjects: set[str] = set()
         node = head
         while True:
-            parsed = BindArm.parsed(node.test, node.body, resolver)
-            if parsed is None:
+            if (parsed := BindArm.parsed(node.test, node.body, resolver)) is None:
                 return None
             subjects.add(parsed[0])
             arms.append(parsed[1])
@@ -280,9 +247,8 @@ class AdapterFold:
     @classmethod
     def proving(cls, chain: BindChain, family: type[ForeignAdapter]) -> Self | None:
         """The fold when the arms test exactly the family's classes and each bound
-        name is, for every tested class, one property's body."""
-
-        tested = tuple(name for arm in chain.arms for name in arm.classes)
+            name is, for every tested class, one property's body."""
+        tested = tuple((name for arm in chain.arms for name in arm.classes))
         adapted = family.member_names()
         if set(tested) != adapted or len(tested) != len(adapted):
             return None
@@ -291,21 +257,7 @@ class AdapterFold:
             return None
         properties = []
         for name in chain.names:
-            matching = [
-                candidate
-                for candidate in bodies.property_names
-                if all(
-                    bodies.implements(
-                        class_name,
-                        candidate,
-                        chain.subject,
-                        arm.expression(name),
-                    )
-                    for arm in chain.arms
-                    for class_name in arm.classes
-                )
-            ]
-            if len(matching) != 1:
+            if len((matching := [candidate for candidate in bodies.property_names if all((bodies.implements(class_name, candidate, chain.subject, arm.expression(name)) for arm in chain.arms for class_name in arm.classes))])) != 1:
                 return None
             properties.append((name, matching[0]))
         return cls(chain, family, tuple(properties))
@@ -368,8 +320,7 @@ class AdapterBindChainAuthority(FunctionRewriteAuthority):
         start, end = self.geometry.line_span_offsets(statement.lineno, statement.end_lineno or statement.lineno)
         if self.geometry.span_contains_comment(SourceTextSpan(start, end)):
             raise ValueError('Bind chain rewrite would discard a comment')
-        indentation = self.geometry.lines[statement.lineno - 1][:statement.col_offset]
-        if indentation.strip():
+        if (indentation := self.geometry.lines[statement.lineno - 1][:statement.col_offset]).strip():
             raise ValueError('Bind chain does not begin its own line')
         step = ' ' * (statement.body[0].col_offset - statement.col_offset)
         reads = [f'{name} = {fresh}.{prop}' for name, prop in fold.properties]
@@ -393,22 +344,16 @@ def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.
     first_name_set: frozenset[str] = frozenset()
     node = head
     while True:
-        parts = BindArm._structural_parts(node.test, node.body, allow_residuals=False)
-        if parts is None:
+        if (parts := BindArm._structural_parts(node.test, node.body, allow_residuals=False)) is None:
             return None
         arm_subject, type_argument, bindings, _ = parts
         if not subject:
             subject = arm_subject
             first_names = tuple((name for name, _ in bindings))
-            first_name_set = frozenset(first_names)
-            if len(first_name_set) != len(first_names) or subject in first_name_set:
+            if len((first_name_set := frozenset(first_names))) != len(first_names) or subject in first_name_set:
                 return None
-        else:
-            if arm_subject != subject:
-                return None
-            arm_names = tuple((name for name, _ in bindings))
-            if len(arm_names) != len(first_names) or frozenset(arm_names) != first_name_set:
-                return None
+        elif arm_subject != subject or len((arm_names := tuple((name for name, _ in bindings)))) != len(first_names) or frozenset(arm_names) != first_name_set:
+            return None
         arms.append((type_argument, bindings))
         match node.orelse:
             case [ast.If() as tail] if tail.col_offset == node.col_offset:
@@ -435,8 +380,7 @@ class ForeignAdapterBindChainModuleFamily(
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
         if 'isinstance' not in parsed_module.source:
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        families_by_members = _adapter_families_by_members(ForeignAdapter.concrete_families())
-        if not families_by_members:
+        if not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())):
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         candidates: list[tuple[ast.If, str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None, tuple[FunctionNode, ...]]] = []
         enclosing: list[FunctionNode] = []
@@ -451,11 +395,9 @@ class ForeignAdapterBindChainModuleFamily(
                     case ast.ClassDef(body=body):
                         _walk_statements(body)
                     case ast.If(body=body, orelse=orelse):
-                        if enclosing:
-                            structural = _structural_conjunct_free_chain(statement)
-                            if structural is not None:
-                                subject, arms, guard = structural
-                                candidates.append((statement, subject, arms, guard, tuple(reversed(enclosing))))
+                        if enclosing and (structural := _structural_conjunct_free_chain(statement)) is not None:
+                            subject, arms, guard = structural
+                            candidates.append((statement, subject, arms, guard, tuple(reversed(enclosing))))
                         _walk_statements(body)
                         tail_orelse = orelse
                         while True:
@@ -495,19 +437,12 @@ class ForeignAdapterBindChainModuleFamily(
             tested_list: list[str] = []
             ok = True
             for type_argument, bindings in raw_arms:
-                classes = resolver.qualified_names(type_argument, scope)
-                if classes is None:
+                if (classes := resolver.qualified_names(type_argument, scope)) is None:
                     ok = False
                     break
                 resolved_arms.append(BindArm(classes, bindings, ()))
                 tested_list.extend(classes)
-            if not ok:
-                continue
-            tested_set = frozenset(tested_list)
-            if len(tested_set) != len(tested_list):
-                continue
-            matching_families = families_by_members.get(tested_set)
-            if not matching_families:
+            if not ok or len((tested_set := frozenset(tested_list))) != len(tested_list) or (not (matching_families := families_by_members.get(tested_set))):
                 continue
             chain = BindChain(statement, subject, tuple(resolved_arms), guard)
             for family in matching_families:

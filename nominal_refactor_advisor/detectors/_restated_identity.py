@@ -71,8 +71,6 @@ def _base_restated_identity_slot() -> list[_RestatedIdentityBaseline | None]:
     return [None]
 
 
-def _module_declarations_semantically_equal(old: ModuleDeclarations, new: ModuleDeclarations) -> bool:
-    return True if old is new else False if old.module_name != new.module_name or old.imports != new.imports or old.from_imports != new.from_imports or (old.rebound != new.rebound) or (old.renamed != new.renamed) or (old.imported != new.imported) or (old.names != new.names) or (len(old.classes) != len(new.classes)) or (tuple((name for name, _line in old.bound_after)) != tuple((name for name, _line in new.bound_after))) else all((replace(a, line=0) == replace(b, line=0) for a, b in zip(old.classes, new.classes, strict=True)))
 
 
 class RestatedIdentityDetector(
@@ -120,39 +118,17 @@ class RestatedIdentityDetector(
             IdentitySpellingFamily: frozenset(matching),
             DeclaredIdentityFamily: None,
         }
-    restated = RestatedFact(
-        fact="The string spells a declared identity (a class name, a module's dotted name, a family member's distinct spelling, or an enum member's value), a second copy of it that a rename or a same-spelled sibling breaks silently.",
-        owner="The owner is the declaration itself: the class object, the imported module, a method the family declares, or the enum member.",
-        factoring="Reference the declaration instead of spelling it: name the class (an unquoted annotation, or the class object passed or compared), import the module and pass it or its `__name__`, replace a comparison of member spellings with the member class or a method the family declares, write a lookup by a member's spelling (`F.member_named('x')`, the spelling explicit or derived by the rule the repository declares in `derived-spellings`) as the member class, and write a string in a position a declaration types as an enum as the member it equals, `E.MEMBER` (rewritten when every base up to `StrEnum` keeps the member answering as its string); keep the spelling only in the family's boundary decoder.",
-        operations=(
-            UnquoteResolvedTypeNamesOperation,
-            ReferenceImportedModuleOperation,
-            ReferenceClassNameOperation,
-            ReferenceEnumMemberOperation,
-            ReferenceLookedUpMemberOperation,
-            ReferenceMemberSpellingOperation,
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.RESTATED_IDENTITY,
-        "A string restates a declared identity",
-        "the declared class, module, family member or enum member referenced directly instead of spelled",
-        "a string literal equal to a class name, a scanned module's dotted name or a family member's distinct class keyword or constant, in a type, comparison, match, argument, return or importer position; or a string equal to a member's value of the enum a declaration types its position as (an annotated assignment or field, through `ClassVar`/`Final`, a parameter default, a return in a function declared `-> E`, or a comparison or match against a parameter declared `E` that its function never rebinds)",
-        (CapabilityTag.NOMINAL_IDENTITY,),
-        (ObservationTag.SEMANTIC_STRING_LITERAL,),
-    )
+    restated = RestatedFact(fact="The string spells a declared identity (a class name, a module's dotted name, a family member's distinct spelling, or an enum member's value), a second copy of it that a rename or a same-spelled sibling breaks silently.", owner='The owner is the declaration itself: the class object, the imported module, a method the family declares, or the enum member.', factoring="Reference the declaration instead of spelling it: name the class (an unquoted annotation, or the class object passed or compared), import the module and pass it or its `__name__`, replace a comparison of member spellings with the member class or a method the family declares, write a lookup by a member's spelling (`F.member_named('x')`, the spelling explicit or derived by the rule the repository declares in `derived-spellings`) as the member class, and write a string in a position a declaration types as an enum as the member it equals, `E.MEMBER` (rewritten when every base up to `StrEnum` keeps the member answering as its string); keep the spelling only in the family's boundary decoder.", operations=(UnquoteResolvedTypeNamesOperation, ReferenceImportedModuleOperation, ReferenceClassNameOperation, ReferenceEnumMemberOperation, ReferenceLookedUpMemberOperation, ReferenceMemberSpellingOperation))
+    finding_spec = restated.spec(PatternId.RESTATED_IDENTITY, 'A string restates a declared identity', 'the declared class, module, family member or enum member referenced directly instead of spelled', "a string literal equal to a class name, a scanned module's dotted name or a family member's distinct class keyword or constant, in a type, comparison, match, argument, return or importer position; or a string equal to a member's value of the enum a declaration types its position as (an annotated assignment or field, through `ClassVar`/`Final`, a parameter default, a return in a function declared `-> E`, or a comparison or match against a parameter declared `E` that its function never rebinds)", (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.SEMANTIC_STRING_LITERAL,))
 
-    compact_shared_group_context_builder = staticmethod(
-        DeclaredIdentities.from_projection_groups
-    )
+    compact_shared_group_context_builder = staticmethod(DeclaredIdentities.from_projection_groups)
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: DeclaredIdentities, config: DetectorConfig) -> list[RefactorFinding]:
         site_modules = projections_by_family[IdentitySpellingFamily]
         decl_modules = DeclaredIdentityFamily.modules_in(projections_by_family)
         if ScanCache.active() is not None:
             slot = _base_restated_identity_slot()
-            base = slot[0]
-            if base is not None:
+            if (base := slot[0]) is not None:
                 base_decl_by_path = base.decl_by_path
                 base_site_mod_by_name = base.site_mod_by_name
                 base_resolved_by_name = base.resolved_by_name
@@ -160,23 +136,20 @@ class RestatedIdentityDetector(
                 changed_decl_mods: list[ModuleDeclarations] = []
                 if decls_sem_equal:
                     for dm in decl_modules:
-                        old_dm = base_decl_by_path.get(dm.file_path)
-                        if old_dm is dm:
+                        if (old_dm := base_decl_by_path.get(dm.file_path)) is dm:
                             continue
-                        if old_dm is None or not _module_declarations_semantically_equal(old_dm, dm):
+                        if old_dm is None or not (True if old_dm is dm else False if old_dm.module_name != dm.module_name or old_dm.imports != dm.imports or old_dm.from_imports != dm.from_imports or (old_dm.rebound != dm.rebound) or (old_dm.renamed != dm.renamed) or (old_dm.imported != dm.imported) or (old_dm.names != dm.names) or (len(old_dm.classes) != len(dm.classes)) or (tuple((name for name, _line in old_dm.bound_after)) != tuple((name for name, _line in dm.bound_after))) else all((replace(a, line=0) == replace(b, line=0) for a, b in zip(old_dm.classes, dm.classes, strict=True)))):
                             decls_sem_equal = False
                             changed_decl_mods.append(dm)
                 else:
                     for dm in decl_modules:
-                        old_dm = base_decl_by_path.get(dm.file_path)
-                        if old_dm is not dm:
+                        if (old_dm := base_decl_by_path.get(dm.file_path)) is not dm:
                             changed_decl_mods.append(dm)
                 if decls_sem_equal:
                     resolved: list[RestatingSite] = []
                     for sm in site_modules:
                         if base_site_mod_by_name.get(sm.module_name) is sm:
-                            cached_sites = base_resolved_by_name.get(sm.module_name)
-                            if cached_sites:
+                            if (cached_sites := base_resolved_by_name.get(sm.module_name)):
                                 resolved.extend(cached_sites)
                         else:
                             for site in sm.sites:
@@ -184,15 +157,11 @@ class RestatedIdentityDetector(
                                     resolved.append(found)
                     return super().findings_from_sites(resolved, context.with_carriers(resolved))
                 base_id = base.identities
-                dirty_site_mods: set[str] = set()
-                for sm in site_modules:
-                    if base_site_mod_by_name.get(sm.module_name) is not sm:
-                        dirty_site_mods.add(sm.module_name)
+                dirty_site_mods: set[str] = {sm.module_name for sm in site_modules if base_site_mod_by_name.get(sm.module_name) is not sm}
                 changed_classes = {k for k in base_id.classes.keys() | context.classes.keys() if base_id.classes.get(k) != context.classes.get(k)}
                 for cname in changed_classes:
                     dirty_site_mods.update(base.mods_by_class_lit.get(cname, ()))
-                changed_modules = {k for k in base_id.modules.keys() | context.modules.keys() if base_id.modules.get(k) != context.modules.get(k)}
-                for mname in changed_modules:
+                for mname in {k for k in base_id.modules.keys() | context.modules.keys() if base_id.modules.get(k) != context.modules.get(k)}:
                     dirty_site_mods.update(base.mods_by_module_lit.get(mname, ()))
                 changed_members = {k for k in base_id.members.keys() | context.members.keys() if base_id.members.get(k) != context.members.get(k)}
                 bases_changed = base_id.bases != context.bases
@@ -208,8 +177,7 @@ class RestatedIdentityDetector(
                 if changed_classes or changed_members or bases_changed or lookups_changed:
                     for method in base_id.all_lookup_methods | context.all_lookup_methods:
                         dirty_site_mods.update(base.mods_by_lookup_method.get(method, ()))
-                changed_enum_lits = {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}
-                for lit in changed_enum_lits:
+                for lit in {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}:
                     dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
                 if changed_decl_mods or len(decl_modules) != len(base_decl_by_path):
                     for dm in changed_decl_mods:
@@ -227,8 +195,7 @@ class RestatedIdentityDetector(
                 resolved = []
                 for sm in site_modules:
                     if sm.module_name not in dirty_site_mods:
-                        cached_sites = base_resolved_by_name.get(sm.module_name)
-                        if cached_sites:
+                        if (cached_sites := base_resolved_by_name.get(sm.module_name)):
                             resolved.extend(cached_sites)
                     else:
                         for site in sm.sites:
@@ -272,17 +239,13 @@ class RestatedIdentityDetector(
         declared = context.declarations_of(sites)
         return self.restated.owner if not declared else f"{self.restated.owner} Declared at {_listed((f'`{location.symbol}` ({location.file_path}:{location.line})' for location in declared))}."
 
-    def evidence(
-        self, sites: Sequence[RestatingSite], context: DeclaredIdentities
-    ) -> tuple[SourceLocation, ...]:
+    def evidence(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> tuple[SourceLocation, ...]:
         return (*super().evidence(sites, context), *context.declarations_of(sites))
 
     def finding_context(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> dict[str, object]:
-        carried = context.carried_rewrites(sites)
-        if carried:
+        if (carried := context.carried_rewrites(sites)):
             return {'metrics': CarriedReferenceRewrites(carried)}
-        covering = context.covering_rewrites(sites)
-        if covering:
+        if (covering := context.covering_rewrites(sites)):
             return {'metrics': CoveredReferenceRewrites(covering)}
         site_kinds = tuple(sorted({site.detail[0] for site in sites}))
         return {'metrics': StoppedReferenceRewrites(site_kinds)} if site_kinds else {}

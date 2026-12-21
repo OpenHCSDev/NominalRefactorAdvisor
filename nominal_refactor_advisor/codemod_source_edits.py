@@ -54,8 +54,7 @@ class SourceTokenDelimiter(Family, ABC, root=True, affix="Delimiter"):
     @classmethod
     def advance_reverse_call_parens(cls, depth: int) -> tuple[int, bool]:
         """Step reverse scan for matching call parentheses; returns `(new_depth, matched)`."""
-
-        return depth, False
+        return (depth, False)
 
     @classmethod
     def advance_signature_scan(cls, state: TokenDelimiterScanState) -> bool:
@@ -136,15 +135,10 @@ class SourceNodeDecoratorPolicy(Case):
     includes_decorators: bool
 
     @classmethod
-    def validate_replacement(
-        cls,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> None:
+    def validate_replacement(cls, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         """Require authored decorators to belong to the selected source region."""
         if node.decorator_list:
-            raise ValueError(
-                "Replacement decorators require a decorator-inclusive source region"
-            )
+            raise ValueError('Replacement decorators require a decorator-inclusive source region')
 
     @classmethod
     def start_line(cls, node: ast.stmt) -> int:
@@ -153,8 +147,7 @@ class SourceNodeDecoratorPolicy(Case):
     @classmethod
     def region_start(cls, node: Callable[[], ast.stmt]) -> int | None:
         """Where an edited region starts when not at its target's own line; the
-        target's node is read only by a policy that needs it."""
-
+            target's node is read only by a policy that needs it."""
         return None
 
     @classmethod
@@ -166,24 +159,7 @@ class SourceNodeDecoratorPolicy(Case):
 Exclude = declare_member('Exclude', (SourceNodeDecoratorPolicy,), value='exclude', includes_decorators=False, node_start_line=classmethod(lambda cls, node, self: node.lineno))
 
 
-class Include(SourceNodeDecoratorPolicy):
-    value = "include"
-    includes_decorators = True
-
-    @classmethod
-    def validate_replacement(
-        cls,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> None:
-        pass
-
-    @classmethod
-    def region_start(cls, node: Callable[[], ast.stmt]) -> int | None:
-        return cls.start_line(node())
-
-    @classmethod
-    def start_line(cls, node: ast.stmt) -> int:
-        return statement_start_line(node)
+Include = declare_member('Include', (SourceNodeDecoratorPolicy,), value='include', includes_decorators=True, validate_replacement=classmethod(lambda cls, node: None), region_start=classmethod(lambda cls, node: cls.start_line(node())), start_line=classmethod(lambda cls, node: statement_start_line(node)))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -204,82 +180,27 @@ class SourceRewriteContributor(SourceEditOrigin, CodemodPayloadRecord):
     source_hash: str
 
     @classmethod
-    def from_target(
-        cls,
-        *,
-        recipe_id: str,
-        plan_item_declaration: str,
-        plan_item_index: int,
-        target: AstTargetDigest,
-        sources_by_file_path: Mapping[str, str],
-    ) -> SourceRewriteContributor:
-        return cls.from_source_span(
-            recipe_id=recipe_id,
-            plan_item_declaration=plan_item_declaration,
-            plan_item_index=plan_item_index,
-            file_path=target.file_path,
-            line=target.line,
-            end_line=target.end_line,
-            sources_by_file_path=sources_by_file_path,
-        )
+    def from_target(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, target: AstTargetDigest, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
+        return cls.from_source_span(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=target.file_path, line=target.line, end_line=target.end_line, sources_by_file_path=sources_by_file_path)
 
     @classmethod
-    def from_source_edit(
-        cls,
-        *,
-        recipe_id: str,
-        plan_item_declaration: str,
-        plan_item_index: int,
-        source_edit: PhysicalSourceEdit,
-        sources_by_file_path: Mapping[str, str],
-    ) -> SourceRewriteContributor:
-        return cls.from_source_span(
-            recipe_id=recipe_id,
-            plan_item_declaration=plan_item_declaration,
-            plan_item_index=plan_item_index,
-            file_path=source_edit.file_path,
-            line=source_edit.start_line,
-            end_line=source_edit.end_line,
-            sources_by_file_path=sources_by_file_path,
-        )
+    def from_source_edit(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, source_edit: PhysicalSourceEdit, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
+        return cls.from_source_span(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=source_edit.file_path, line=source_edit.start_line, end_line=source_edit.end_line, sources_by_file_path=sources_by_file_path)
 
     @classmethod
     def from_source_span(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, file_path: str, line: int, end_line: int, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
         return cls(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=file_path, line=line, end_line=end_line, source_hash=CodemodSourceRevision.hash_source(SourceLineSpan(line, end_line).source_from(sources_by_file_path[file_path])))
 
-    def for_target(
-        self,
-        target: AstTargetDigest,
-        sources_by_file_path: Mapping[str, str],
-    ) -> SourceRewriteContributor:
-        return type(self).from_target(
-            recipe_id=self.recipe_id,
-            plan_item_declaration=self.plan_item_declaration,
-            plan_item_index=self.plan_item_index,
-            target=target,
-            sources_by_file_path=sources_by_file_path,
-        )
+    def for_target(self, target: AstTargetDigest, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
+        return type(self).from_target(recipe_id=self.recipe_id, plan_item_declaration=self.plan_item_declaration, plan_item_index=self.plan_item_index, target=target, sources_by_file_path=sources_by_file_path)
 
     @property
     def identity(self) -> tuple[object, ...]:
-        return (
-            *super().identity,
-            self.file_path,
-            self.line,
-            self.end_line,
-        )
+        return (*super().identity, self.file_path, self.line, self.end_line)
 
     def require_source(self, sources_by_file_path: Mapping[str, str]) -> None:
-        source = sources_by_file_path.get(self.file_path)
-        if source is None or self.source_hash != CodemodSourceRevision.hash_source(
-            SourceLineSpan(self.line, self.end_line).source_from(source)
-        ):
-            raise CodemodSourceRevisionError(
-                "Compiled source rewrite contributor no longer matches "
-                f"{self.file_path}:{self.line}-{self.end_line}: "
-                f"{self.recipe_id}/{self.plan_item_declaration}"
-                f"[{self.plan_item_index}]"
-            )
+        if (source := sources_by_file_path.get(self.file_path)) is None or self.source_hash != CodemodSourceRevision.hash_source(SourceLineSpan(self.line, self.end_line).source_from(source)):
+            raise CodemodSourceRevisionError(f'Compiled source rewrite contributor no longer matches {self.file_path}:{self.line}-{self.end_line}: {self.recipe_id}/{self.plan_item_declaration}[{self.plan_item_index}]')
 
 
 _SourcePeerInput = TypeVar("_SourcePeerInput")
@@ -304,29 +225,16 @@ class NominalSourceEdit(ABC):
         return False
 
     @classmethod
-    def projected_peers(
-        cls,
-        inputs: Iterable[_SourcePeerInput],
-        declaration: Callable[[_SourcePeerInput], NominalSourceEdit],
-    ) -> Iterator[tuple[_SourcePeerInput, Self]]:
+    def projected_peers(cls, inputs: Iterable[_SourcePeerInput], declaration: Callable[[_SourcePeerInput], NominalSourceEdit]) -> Iterator[tuple[_SourcePeerInput, Self]]:
         """Admit each actual input under this exact nominal declaration once."""
         for item in inputs:
-            peer = declaration(item)
-            if type(peer) is not cls:
-                raise ValueError(
-                    "Source peer groups require the exact nominal declaration"
-                )
-            yield item, cast(Self, peer)
+            if type((peer := declaration(item))) is not cls:
+                raise ValueError('Source peer groups require the exact nominal declaration')
+            yield (item, cast(Self, peer))
 
-    def resolved_peer_windows(
-        self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
-    ) -> tuple[SourceEditWindowABC, ...]:
+    def resolved_peer_windows(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]:
         """Preserve nominal peer coalescence before resolving each output window."""
-        return tuple(
-            window
-            for edit in self.coalesced_with_peers(peers, context)
-            for window in edit.resolved_windows(context)
-        )
+        return tuple((window for edit in self.coalesced_with_peers(peers, context) for window in edit.resolved_windows(context)))
 
     @abstractmethod
     def resolved_windows(
@@ -357,51 +265,26 @@ class NominalSourceEdit(ABC):
         )
 
     def with_origin(self, origin: SourceEditOrigin) -> NominalSourceEdit:
-        return replace(
-            self,
-            origins=SourceEditOrigin.merge(self.origins, (origin,)),
-        )
+        return replace(self, origins=SourceEditOrigin.merge(self.origins, (origin,)))
 
-    def coalesced_with_peers(
-        self,
-        peers: tuple[NominalSourceEdit, ...],
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         """Coalesce edits owned by this exact nominal declaration."""
-        return tuple(
-            window.physical_edit
-            for window in self.resolved_peer_windows(peers, context)
-        )
+        return tuple((window.physical_edit for window in self.resolved_peer_windows(peers, context)))
 
-    def resolved_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def resolved_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
         """Derive physical output from this declaration's authoritative source windows."""
-        return tuple(window.physical_edit for window in self.resolved_windows(context))
+        return tuple((window.physical_edit for window in self.resolved_windows(context)))
 
     @classmethod
-    def coalesced_by_declaration(
-        cls,
-        edits: Iterable[NominalSourceEdit],
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        return tuple(
-            coalesced
-            for group in cls.declaration_groups(edits, lambda edit: edit)
-            for coalesced in group[0].coalesced_with_peers(group, context)
-        )
+    def coalesced_by_declaration(cls, edits: Iterable[NominalSourceEdit], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+        return tuple((coalesced for group in cls.declaration_groups(edits, lambda edit: edit) for coalesced in group[0].coalesced_with_peers(group, context)))
 
     @staticmethod
-    def merged_origins(
-        edits: Iterable[NominalSourceEdit],
-    ) -> tuple[SourceEditOrigin, ...]:
+    def merged_origins(edits: Iterable[NominalSourceEdit]) -> tuple[SourceEditOrigin, ...]:
         return SourceEditOrigin.merge(*(edit.origins for edit in edits))
 
     @staticmethod
-    def merged_contributors(
-        edits: Iterable[NominalSourceEdit],
-    ) -> tuple[SourceRewriteContributor, ...]:
+    def merged_contributors(edits: Iterable[NominalSourceEdit]) -> tuple[SourceRewriteContributor, ...]:
         return SourceRewriteContributor.merge(*(edit.contributors for edit in edits))
 
     def classify_edit(self, import_mutations_by_file, non_import_files):
@@ -436,10 +319,8 @@ class SourceIntervalProjectionABC(ABC):
         spans = tuple(spans)
         return self._project_retained_interiors(spans) if spans else ()
 
-    def _project_retained_interiors(
-        self, spans: tuple[SourceTextSpan, ...]
-    ) -> tuple[SourceTextSpan, ...]:
-        raise ValueError("Opaque source window has no unchanged-text correspondence")
+    def _project_retained_interiors(self, spans: tuple[SourceTextSpan, ...]) -> tuple[SourceTextSpan, ...]:
+        raise ValueError('Opaque source window has no unchanged-text correspondence')
 
 
 class SourceEditWindowABC(SourceIntervalProjectionABC):
@@ -475,12 +356,8 @@ class PhysicalSourceEdit(SourceEditWindowABC, SingleFileNominalSourceEditABC):
     def end_line(self) -> int:
         """Last original line the edit owns; an insertion owns none (start - 1)."""
 
-    def resolved_peer_windows(
-        self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
-    ) -> tuple[SourceEditWindowABC, ...]:
-        return self.coalesced_window_peers(
-            cast(tuple[PhysicalSourceEdit, ...], peers), context
-        )
+    def resolved_peer_windows(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]:
+        return self.coalesced_window_peers(cast(tuple[PhysicalSourceEdit, ...], peers), context)
 
     @classmethod
     def coalesced_window_peers(cls, windows: tuple[SourceEditWindowABC, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]:
@@ -596,9 +473,7 @@ class SourceSpanEdit(PhysicalSourceEdit):
     end_line = AliasProperty[int]('span.end_line')
 
     def original_span(self, geometry: SourceTextGeometry) -> SourceTextSpan:
-        return SourceTextSpan(
-            *geometry.line_span_offsets(self.start_line, self.end_line)
-        )
+        return SourceTextSpan(*geometry.line_span_offsets(self.start_line, self.end_line))
 
     def __post_init__(self) -> None:
         if self.start_line > self.end_line:
@@ -671,9 +546,8 @@ class KeyedSourceEditCoalescence(KeyedSourceEdit):
     @classmethod
     def coalesced_group(cls, peers: tuple[Self, ...]) -> Self:
         """Merge payload and evidence from one group of this declaration's peers."""
-        groups = cls.peer_groups(peers)
-        if len(groups) != 1:
-            raise ValueError("Coalescence requires one nonempty source peer group")
+        if len((groups := cls.peer_groups(peers))) != 1:
+            raise ValueError('Coalescence requires one nonempty source peer group')
         return cls._coalesced_owned_group(groups[0])
 
     def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
@@ -720,17 +594,11 @@ class SourceSpanDeletion(SourceSpanEdit):
 
     @classmethod
     def coalesced_group(cls, peers: tuple[Self, ...]) -> Self:
-        groups = cls.projected_peer_groups(peers, lambda peer: peer)
-        if len(groups) != 1:
-            raise ValueError("Coalescence requires one nonempty source peer group")
+        if len((groups := cls.projected_peer_groups(peers, lambda peer: peer))) != 1:
+            raise ValueError('Coalescence requires one nonempty source peer group')
         merged = groups[0][0]
         for peer in groups[0][1:]:
-            merged = replace(
-                merged,
-                span=SourceLineSpan(
-                    merged.start_line, max(merged.end_line, peer.end_line)
-                ),
-            ).with_evidence_from((merged, peer))
+            merged = replace(merged, span=SourceLineSpan(merged.start_line, max(merged.end_line, peer.end_line))).with_evidence_from((merged, peer))
         return merged
 
     @classmethod
@@ -797,44 +665,14 @@ class SourceSpanDeletion(SourceSpanEdit):
         return cls(file_path=target_digest.file_path, span=cls.target_span(context, target_digest), rationale=rationale or f'Delete target {target_digest.qualname!r}.')
 
     @classmethod
-    def for_statement(
-        cls,
-        context: CodemodSelectorContext,
-        target_digest: AstTargetDigest,
-        *,
-        rationale: str = "",
-    ) -> Self:
+    def for_statement(cls, context: CodemodSelectorContext, target_digest: AstTargetDigest, *, rationale: str='') -> Self:
         """Delete one complete target and the separator owned by its statement."""
-
-        return cls.for_statement_span(
-            file_path=target_digest.file_path,
-            source=context.sources_by_file_path[target_digest.file_path],
-            statement_span=cls.target_span(context, target_digest),
-            rationale=rationale or f"Delete target {target_digest.qualname!r}.",
-        )
+        return cls.for_statement_span(file_path=target_digest.file_path, source=context.sources_by_file_path[target_digest.file_path], statement_span=cls.target_span(context, target_digest), rationale=rationale or f'Delete target {target_digest.qualname!r}.')
 
     @classmethod
-    def for_statement_node(
-        cls,
-        *,
-        file_path: str,
-        source: str,
-        statement: ast.stmt,
-        rationale: str = "",
-    ) -> Self:
+    def for_statement_node(cls, *, file_path: str, source: str, statement: ast.stmt, rationale: str='') -> Self:
         """Delete one parsed statement and the separator that it owns."""
-
-        return cls.for_statement_span(
-            file_path=file_path,
-            source=source,
-            statement_span=SourceTextGeometry(source).node_line_span(
-                SourceNodeSpan(
-                    statement,
-                    Include,
-                )
-            ),
-            rationale=rationale,
-        )
+        return cls.for_statement_span(file_path=file_path, source=source, statement_span=SourceTextGeometry(source).node_line_span(SourceNodeSpan(statement, Include)), rationale=rationale)
 
     @classmethod
     def for_statement_span(cls, *, file_path: str, source: str, statement_span: SourceLineSpan, rationale: str='') -> Self:
@@ -872,8 +710,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
     def _with_enclosing_headers(self, context: CodemodSelectorContext) -> SourceInsertion:
         if self.enclosing_header_lines:
             return self
-        source = context.sources_by_file_path.get(self.file_path)
-        if source is None:
+        if (source := context.sources_by_file_path.get(self.file_path)) is None:
             return self
         enclosing = SourceTextGeometry(source).enclosing_header_lines_for_insertion(self.insertion_line, self.inserted_lines, module_node=context.module_nodes_by_file_path.get(self.file_path))
         return self if not enclosing else replace(self, enclosing_header_lines=enclosing)
@@ -882,9 +719,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         return self.coalesced_window_peers(tuple((cast(SourceInsertion, peer)._with_enclosing_headers(context) for peer in peers)), context)
 
     def conflicts_with(self, other: PhysicalSourceEdit) -> bool:
-        return other.conflicts_with_insertion(
-            self.insertion_line, self.enclosing_header_lines
-        )
+        return other.conflicts_with_insertion(self.insertion_line, self.enclosing_header_lines)
 
     def conflicts_with_span(self, start_line: int, end_line: int) -> bool:
         return True if start_line < self.insertion_line <= end_line else False if end_line < self.insertion_line - 1 else any((start_line <= header_line < end_line for header_line in self.enclosing_header_lines))
@@ -896,9 +731,7 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         return False
 
     @staticmethod
-    def _coalesced_group(
-        insertions: tuple[SourceInsertion, ...],
-    ) -> SourceInsertion:
+    def _coalesced_group(insertions: tuple[SourceInsertion, ...]) -> SourceInsertion:
         unique_insertions: list[SourceInsertion] = []
         seen_sources: set[tuple[str, ...]] = set()
         seen_member_names: set[str] = set()
@@ -907,48 +740,16 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
             seen_enclosing_headers.update(insertion.enclosing_header_lines)
             if insertion.inserted_lines in seen_sources:
                 continue
-            overlap = seen_member_names.intersection(insertion.declared_member_names)
-            if overlap:
-                raise PhysicalSourceEditConflictError(
-                    "Conflicting class member insertions declare "
-                    f"{tuple(sorted(overlap))!r} at "
-                    f"{insertion.file_path}:{insertion.insertion_line}"
-                )
+            if (overlap := seen_member_names.intersection(insertion.declared_member_names)):
+                raise PhysicalSourceEditConflictError(f'Conflicting class member insertions declare {tuple(sorted(overlap))!r} at {insertion.file_path}:{insertion.insertion_line}')
             seen_sources.add(insertion.inserted_lines)
             seen_member_names.update(insertion.declared_member_names)
             unique_insertions.append(insertion)
-        unique_insertions.sort(
-            key=lambda insertion: (
-                insertion.layer.sort_bucket(
-                    indentation=_insertion_indentation(insertion.inserted_lines),
-                    attaches_to_following=any(
-                        header_line >= insertion.insertion_line
-                        for header_line in insertion.enclosing_header_lines
-                    ),
-                ),
-                (
-                    insertion.declared_member_names
-                    if insertion.layer.commutes_within_layer
-                    else ()
-                ),
-                (
-                    insertion.inserted_lines
-                    if insertion.layer.commutes_within_layer
-                    else ()
-                ),
-            )
-        )
+        unique_insertions.sort(key=lambda insertion: (insertion.layer.sort_bucket(indentation=_insertion_indentation(insertion.inserted_lines), attaches_to_following=any((header_line >= insertion.insertion_line for header_line in insertion.enclosing_header_lines))), insertion.declared_member_names if insertion.layer.commutes_within_layer else (), insertion.inserted_lines if insertion.layer.commutes_within_layer else ()))
         coalesced_lines = unique_insertions[0].inserted_lines
         for insertion in unique_insertions[1:]:
-            coalesced_lines = insertion.leading_boundary.coalesce_lines(
-                coalesced_lines, insertion.inserted_lines
-            )
-        return replace(
-            unique_insertions[0],
-            inserted_lines=coalesced_lines,
-            declared_member_names=tuple(sorted(seen_member_names)),
-            enclosing_header_lines=tuple(sorted(seen_enclosing_headers)),
-        )
+            coalesced_lines = insertion.leading_boundary.coalesce_lines(coalesced_lines, insertion.inserted_lines)
+        return replace(unique_insertions[0], inserted_lines=coalesced_lines, declared_member_names=tuple(sorted(seen_member_names)), enclosing_header_lines=tuple(sorted(seen_enclosing_headers)))
 
     def inserts_at_same_line(self, left):
         return left.insertion_line == self.insertion_line
@@ -990,11 +791,8 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
     @classmethod
     def distinct(cls, creations: Iterable[SourceFileCreation]) -> tuple[SourceFileCreation, ...]:
         """Creations of one path with one text are one creation: two moves into
-        one new package both declare its empty `__init__.py`."""
-
-        return tuple(
-            {(creation.file_path, creation.source): creation for creation in creations}.values()
-        )
+            one new package both declare its empty `__init__.py`."""
+        return tuple({(creation.file_path, creation.source): creation for creation in creations}.values())
 
     @staticmethod
     def conflicting_paths(creations: tuple[SourceFileCreation, ...]) -> tuple[str, ...]:
@@ -1005,8 +803,7 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
 
     def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         creations = SourceFileCreation.distinct((cast(SourceFileCreation, peer) for peer in peers))
-        duplicate_paths = SourceFileCreation.conflicting_paths(creations)
-        if duplicate_paths:
+        if (duplicate_paths := SourceFileCreation.conflicting_paths(creations)):
             raise ValueError(f'Source files require one creation authority: {duplicate_paths!r}')
         return creations
 
@@ -1033,19 +830,12 @@ class TextFileChange(OperationFileChangeMixin, ABC):
     @staticmethod
     def rewrites(changes: Iterable[TextFileChange]) -> tuple[TextFileRewrite, ...]:
         """Each file's changes folded by their kind; a file two kinds touch refuses."""
-
         rewrites: list[TextFileRewrite] = []
-        for file_path, group in groupby(
-            sorted(changes, key=attrgetter("file_path")), key=attrgetter("file_path")
-        ):
+        for file_path, group in groupby(sorted(changes, key=attrgetter('file_path')), key=attrgetter('file_path')):
             file_changes = tuple(group)
-            kinds = {type(change) for change in file_changes}
-            if len(kinds) != 1:
-                raise PhysicalSourceEditConflictError(
-                    f"{file_path!r} is both edited and carried: "
-                    f"{tuple(sorted(kind.__name__ for kind in kinds))!r}"
-                )
-            (kind,) = kinds
+            if len((kinds := {type(change) for change in file_changes})) != 1:
+                raise PhysicalSourceEditConflictError(f'{file_path!r} is both edited and carried: {tuple(sorted((kind.__name__ for kind in kinds)))!r}')
+            kind, = kinds
             rewrites.extend(kind.folded(file_changes))
         return tuple(rewrites)
 
@@ -1063,13 +853,7 @@ class TextFileEdit(TextFileChange):
     @property
     def rewritten(self) -> str:
         """This edit's text with its own spans replaced."""
-        return self.applied(
-            self.source,
-            sorted(
-                (replacement.start_offset, replacement.end_offset, replacement.replacement_source)
-                for replacement in self.replacements
-            ),
-        )
+        return self.applied(self.source, sorted(((replacement.start_offset, replacement.end_offset, replacement.replacement_source) for replacement in self.replacements)))
 
     @staticmethod
     def applied(source: str, spans: Sequence[tuple[int, int, str]]) -> str:
@@ -1082,8 +866,7 @@ class TextFileEdit(TextFileChange):
     def folded(cls, changes: tuple[TextFileEdit, ...]) -> tuple[TextFileRewrite, ...]:
         """Edits of one file must read the same text and touch disjoint spans."""
         file_path = changes[0].file_path
-        sources = {edit.source for edit in changes}
-        if len(sources) != 1:
+        if len((sources := {edit.source for edit in changes})) != 1:
             raise PhysicalSourceEditConflictError(f'Text edits of {file_path!r} read different texts')
         source, = sources
         spans = sorted({(replacement.start_offset, replacement.end_offset, replacement.replacement_source) for edit in changes for replacement in edit.replacements})
@@ -1195,20 +978,12 @@ class SourceTextSpan(SourceOffsetSpan):
 
     def contains_comment(self, source: str) -> bool:
         try:
-            return any(
-                token.type == tokenize.COMMENT
-                for token in tokenize.generate_tokens(
-                    io.StringIO(self.source_text(source)).readline
-                )
-            )
+            return any((token.type == tokenize.COMMENT for token in tokenize.generate_tokens(io.StringIO(self.source_text(source)).readline)))
         except (IndentationError, tokenize.TokenError):
             return True
 
     def replacement(self, source: str, new_source: str) -> SourceTextReplacement:
-        return SourceTextReplacement(
-            old_source=self.source_text(source),
-            new_source=new_source,
-        )
+        return SourceTextReplacement(old_source=self.source_text(source), new_source=new_source)
 
 
 SourceTextSpanReplacement = declare_record('SourceTextSpanReplacement', _bases=(ReplacementSource, SourceOffsetSpan, SourceIntervalProjectionABC), namespace={'replacement_length': property(lambda self: len(self.replacement_source)), 'original_span': lambda self, geometry: self, 'from_offsets': classmethod(lambda cls, *, start_offset, end_offset, replacement_source: cls(start_offset=start_offset, end_offset=end_offset, replacement_source=replacement_source))})
@@ -1227,22 +1002,13 @@ class ExactSourceEditResolution:
 
     def __post_init__(self) -> None:
         if not self.mutations:
-            raise ValueError("Exact source resolution requires nonempty mutation peers")
-        first = self.mutations[0]
-        if not isinstance(first, SourceTextMutation) or any(
-            type(peer) is not type(first) for peer in self.mutations
-        ):
-            raise ValueError(
-                "Exact source resolution requires one nominal mutation declaration"
-            )
-        if any(peer.revision != first.revision for peer in self.mutations):
-            raise CodemodSourceRevisionError(
-                "Exact edits require one original source revision"
-            )
+            raise ValueError('Exact source resolution requires nonempty mutation peers')
+        if not isinstance((first := self.mutations[0]), SourceTextMutation) or any((type(peer) is not type(first) for peer in self.mutations)):
+            raise ValueError('Exact source resolution requires one nominal mutation declaration')
+        if any((peer.revision != first.revision for peer in self.mutations)):
+            raise CodemodSourceRevisionError('Exact edits require one original source revision')
         if not first.revision.matches_source(self.geometry.source):
-            raise CodemodSourceRevisionError(
-                "Exact edits no longer match their original source revision"
-            )
+            raise CodemodSourceRevisionError('Exact edits no longer match their original source revision')
 
     @cached_property
     def replacement_inputs(
@@ -1265,20 +1031,12 @@ class ExactSourceEditResolution:
         }
 
     @cached_property
-    def projections(
-        self,
-    ) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
-        return self.geometry.physical_edit_projections(
-            file_path=self.mutations[0].revision.file_path,
-            replacements=self.replacement_inputs,
-            module_node=self.module_node,
-        )
+    def projections(self) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
+        return self.geometry.physical_edit_projections(file_path=self.mutations[0].revision.file_path, replacements=self.replacement_inputs, module_node=self.module_node)
 
     @cached_property
     def windows(self) -> tuple[ExactSourceWindow, ...]:
-        return tuple(
-            ExactSourceWindow(self, index) for index in range(len(self.projections))
-        )
+        return tuple((ExactSourceWindow(self, index) for index in range(len(self.projections))))
 
 
 @dataclass(frozen=True)
@@ -1301,29 +1059,19 @@ class ExactSourceWindow(SourceEditWindowABC):
 
     def __post_init__(self) -> None:
         if not 0 <= self.projection_index < len(self.resolution.projections):
-            raise ValueError(
-                "Exact source window requires an actual resolution projection"
-            )
+            raise ValueError('Exact source window requires an actual resolution projection')
 
     @property
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         return self.resolution.projections[self.projection_index][1]
 
     @cached_property
-    def replacement_inputs(
-        self,
-    ) -> tuple[tuple[SourceTextMutation, SourceTextSpanReplacement], ...]:
-        return tuple(
-            occurrence
-            for replacement in self.replacements
-            for occurrence in self.resolution.replacement_inputs[replacement]
-        )
+    def replacement_inputs(self) -> tuple[tuple[SourceTextMutation, SourceTextSpanReplacement], ...]:
+        return tuple((occurrence for replacement in self.replacements for occurrence in self.resolution.replacement_inputs[replacement]))
 
     @cached_property
     def physical_edit(self) -> PhysicalSourceEdit:
-        return self.resolution.projections[self.projection_index][0].with_evidence_from(
-            mutation for mutation, replacement in self.replacement_inputs
-        )
+        return self.resolution.projections[self.projection_index][0].with_evidence_from((mutation for mutation, replacement in self.replacement_inputs))
 
     def _project_retained_interiors(
         self, spans: tuple[SourceTextSpan, ...]
@@ -1366,7 +1114,6 @@ class SourceTextReplacement(CodemodPayloadRecord):
 
     def exact_match_offset(self, source: str, *, subject: str) -> int:
         """Return the sole match offset or reject an unproved transformation."""
-
         match_count = 0
         match_offset = -1
         search_offset = 0
@@ -1376,15 +1123,7 @@ class SourceTextReplacement(CodemodPayloadRecord):
             match_count += 1
             search_offset = candidate_offset + 1
         if match_count != 1:
-            excerpt = (
-                self.old_source
-                if len(self.old_source) <= 120
-                else f"{self.old_source[:117]}..."
-            )
-            raise ValueError(
-                f"Expected exactly one match for source text {excerpt!r} in {subject!r}; "
-                f"found {match_count}"
-            )
+            raise ValueError(f"Expected exactly one match for source text {(self.old_source if len(self.old_source) <= 120 else f'{self.old_source[:117]}...')!r} in {subject!r}; found {match_count}")
         return match_offset
 
 
@@ -1392,9 +1131,7 @@ class SourceTextReplacement(CodemodPayloadRecord):
 class SourceTextPatch:
     """Non-empty ordered exact transformations over one source surface."""
 
-    replacements: tuple[SourceTextReplacement, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceTextReplacement)
-    )
+    replacements: tuple[SourceTextReplacement, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(SourceTextReplacement))
 
     def __post_init__(self) -> None:
         if not self.replacements:
@@ -1454,25 +1191,15 @@ class SourceRetainedSpanIndex:
 
     @cached_property
     def _disruption_indices(self) -> tuple[int, ...]:
-        return tuple(
-            index
-            for index, (span, length) in enumerate(
-                zip(self._input_spans, self._replacement_lengths, strict=True)
-            )
-            if span.start_offset != span.end_offset or length
-        )
+        return tuple((index for index, (span, length) in enumerate(zip(self._input_spans, self._replacement_lengths, strict=True)) if span.start_offset != span.end_offset or length))
 
     @cached_property
     def _starts(self) -> tuple[int, ...]:
-        return tuple(
-            self._input_spans[index].start_offset for index in self._disruption_indices
-        )
+        return tuple((self._input_spans[index].start_offset for index in self._disruption_indices))
 
     @cached_property
     def _ends(self) -> tuple[int, ...]:
-        return tuple(
-            self._input_spans[index].end_offset for index in self._disruption_indices
-        )
+        return tuple((self._input_spans[index].end_offset for index in self._disruption_indices))
 
     @cached_property
     def _prefix_deltas(self) -> tuple[int, ...]:
@@ -1493,68 +1220,35 @@ class SourceRetainedSpanIndex:
         interiors: dict[int, list[tuple[int, SourceTextSpan]]] = {}
         for position, span in enumerate(spans):
             if not span.is_within(self._domain) or span.start_offset == span.end_offset:
-                raise ValueError(
-                    "Retained source span must be nonempty and fit its source"
-                )
-            preceding = bisect_right(self._ends, span.start_offset)
-            following = bisect_left(self._starts, span.end_offset)
-            if preceding == following:
+                raise ValueError('Retained source span must be nonempty and fit its source')
+            if (preceding := bisect_right(self._ends, span.start_offset)) == (following := bisect_left(self._starts, span.end_offset)):
                 delta = self._prefix_deltas[preceding]
-                projected[position] = SourceTextSpan(
-                    span.start_offset + delta, span.end_offset + delta
-                )
-            elif following == preceding + 1 and span.is_within(
-                self._input_spans[self._disruption_indices[preceding]]
-            ):
+                projected[position] = SourceTextSpan(span.start_offset + delta, span.end_offset + delta)
+            elif following == preceding + 1 and span.is_within(self._input_spans[self._disruption_indices[preceding]]):
                 interiors.setdefault(preceding, []).append((position, span))
             else:
-                raise ValueError(
-                    "Edited source span has no unchanged-text correspondence across window boundaries"
-                )
+                raise ValueError('Edited source span has no unchanged-text correspondence across window boundaries')
         for event, occurrences in interiors.items():
             index = self._disruption_indices[event]
-            relative_spans = self.ordered_inputs[index].project_retained_interiors(
-                tuple(span for _position, span in occurrences)
-            )
-            after_start = (
-                self._input_spans[index].start_offset + self._prefix_deltas[event]
-            )
+            relative_spans = self.ordered_inputs[index].project_retained_interiors(tuple((span for _position, span in occurrences)))
+            after_start = self._input_spans[index].start_offset + self._prefix_deltas[event]
             output_domain = SourceTextSpan(0, self._replacement_lengths[index])
-            for (position, original), relative in zip(
-                occurrences, relative_spans, strict=True
-            ):
-                if (
-                    not relative.is_within(output_domain)
-                    or relative.end_offset - relative.start_offset
-                    != original.end_offset - original.start_offset
-                ):
-                    raise ValueError(
-                        "Retained interior must preserve its extent within replacement output"
-                    )
-                projected[position] = SourceTextSpan(
-                    after_start + relative.start_offset,
-                    after_start + relative.end_offset,
-                )
-        return tuple(projected[position] for position in range(len(spans)))
+            for (position, original), relative in zip(occurrences, relative_spans, strict=True):
+                if not relative.is_within(output_domain) or relative.end_offset - relative.start_offset != original.end_offset - original.start_offset:
+                    raise ValueError('Retained interior must preserve its extent within replacement output')
+                projected[position] = SourceTextSpan(after_start + relative.start_offset, after_start + relative.end_offset)
+        return tuple((projected[position] for position in range(len(spans))))
 
 
 @dataclass(frozen=True)
 class SourceTextGeometry(SourceLineSegmentAuthority):
     """Line and offset geometry for source-index anchored rewrites."""
 
-    literal_node_types: ClassVar[tuple[type[ast.expr], ...]] = (
-        ast.Constant,
-        ast.JoinedStr,
-        *((ast.TemplateStr,) if sys.version_info >= (3, 14) else ()),
-    )
+    literal_node_types: ClassVar[tuple[type[ast.expr], ...]] = (ast.Constant, ast.JoinedStr, *((ast.TemplateStr,) if sys.version_info >= (3, 14) else ()))
 
-    def exact_span_index(
-        self, replacements: Iterable[SourceTextSpanReplacement]
-    ) -> SourceRetainedSpanIndex:
+    def exact_span_index(self, replacements: Iterable[SourceTextSpanReplacement]) -> SourceRetainedSpanIndex:
         """Bind one canonical exact edit set for reusable retained-span projection."""
-        return SourceRetainedSpanIndex(
-            self, self.replacements_in_span(0, self.end_offset, replacements)
-        )
+        return SourceRetainedSpanIndex(self, self.replacements_in_span(0, self.end_offset, replacements))
 
     @cached_property
     def logical_lines(self) -> tuple[str, ...]:
@@ -1571,39 +1265,25 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             else self.line_offsets[line - 1]
         )
 
-    def project_unchanged_spans(
-        self,
-        spans: Iterable[SourceTextSpan],
-        replacements: Iterable[SourceTextSpanReplacement],
-    ) -> tuple[SourceTextSpan, ...]:
+    def project_unchanged_spans(self, spans: Iterable[SourceTextSpan], replacements: Iterable[SourceTextSpanReplacement]) -> tuple[SourceTextSpan, ...]:
         """Transport retained text through exact edits, preserving endpoint policy.
 
-        Insertions at a span's start precede it; insertions at its end follow it.
-        Edited interiors reject origin even when replacement text is identical.
-        Use exact_span_index to retain the index across repeated queries.
-        """
+            Insertions at a span's start precede it; insertions at its end follow it.
+            Edited interiors reject origin even when replacement text is identical.
+            Use exact_span_index to retain the index across repeated queries.
+            """
         return self.exact_span_index(replacements).project(spans)
 
-    def enclosing_header_lines_for_insertion(
-        self,
-        insertion_line: int,
-        inserted_lines: tuple[str, ...],
-        *,
-        module_node: ast.Module | None = None,
-    ) -> tuple[int, ...]:
+    def enclosing_header_lines_for_insertion(self, insertion_line: int, inserted_lines: tuple[str, ...], *, module_node: ast.Module | None=None) -> tuple[int, ...]:
         """Return header lines of enclosing compound blocks required by an indented insertion."""
-        min_indent = _insertion_indentation(inserted_lines)
-        if min_indent <= 0:
+        if (min_indent := _insertion_indentation(inserted_lines)) <= 0:
             return ()
-        parsed = module_node
-        if parsed is None:
+        if (parsed := module_node) is None:
             try:
                 parsed = ast.parse(self.source)
             except SyntaxError:
                 return ()
-        return _enclosing_compound_header_lines(
-            parsed, self.lines, insertion_line, min_indent
-        )
+        return tuple(sorted(_enclosing_block_collector(parsed, self.lines, insertion_line, min_indent)))
 
     def physical_edit_projections(self, *, file_path: str, replacements: Iterable[SourceTextSpanReplacement], rationale: str='', module_node: ast.Module | None=None) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
         """Retain the exact inputs of each physical edit for provenance consumers."""
@@ -1611,11 +1291,9 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         line_windows: list[tuple[int, int, list[SourceTextSpanReplacement]]] = []
         insertions: list[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]]] = []
         for replacement in ordered:
-            insertion_line = self._line_start_insertion_line(replacement)
-            if insertion_line is not None:
+            if (insertion_line := self._line_start_insertion_line(replacement)) is not None:
                 inserted_lines = tuple(replacement.replacement_source.splitlines(keepends=True))
-                enclosing_headers = self.enclosing_header_lines_for_insertion(insertion_line, inserted_lines, module_node=module_node)
-                insertions.append((SourceInsertion(file_path=file_path, insertion_line=insertion_line, inserted_lines=inserted_lines, enclosing_header_lines=enclosing_headers, rationale=rationale), (replacement,)))
+                insertions.append((SourceInsertion(file_path=file_path, insertion_line=insertion_line, inserted_lines=inserted_lines, enclosing_header_lines=self.enclosing_header_lines_for_insertion(insertion_line, inserted_lines, module_node=module_node), rationale=rationale), (replacement,)))
                 continue
             start_line = self.line_number_for_offset(replacement.start_offset)
             end_line = self.line_number_for_offset(max(replacement.start_offset, replacement.end_offset - 1))
@@ -1626,21 +1304,9 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             line_windows.append((start_line, end_line, [replacement]))
         return (*tuple(((SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=start_line, end_line=end_line, replacement_lines=tuple(self.source_with_replacements_in_span(*self.line_span_offsets(start_line, end_line), window_replacements).splitlines(keepends=True)), rationale=rationale), tuple(window_replacements)) for start_line, end_line, window_replacements in line_windows)), *insertions)
 
-    def nominal_edit(
-        self,
-        *,
-        file_path: str,
-        replacements: tuple[SourceTextSpanReplacement, ...],
-        rationale: str = "",
-    ) -> SourceTextMutation:
+    def nominal_edit(self, *, file_path: str, replacements: tuple[SourceTextSpanReplacement, ...], rationale: str='') -> SourceTextMutation:
         """Retain exact spans and their source revision until all peers are known."""
-        return SourceTextMutation(
-            revision=CodemodSourceRevision(
-                file_path, CodemodSourceRevision.hash_source(self.source)
-            ),
-            replacements=replacements,
-            rationale=rationale,
-        )
+        return SourceTextMutation(revision=CodemodSourceRevision(file_path, CodemodSourceRevision.hash_source(self.source)), replacements=replacements, rationale=rationale)
 
     line_offsets = AliasProperty[tuple[int, ...]]('layout.line_offsets')
 
@@ -1658,15 +1324,12 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         return self.tokens[bisect_left(self.token_start_offsets, span.start_offset):bisect_left(self.token_start_offsets, span.end_offset)]
 
     def span_contains_comment(self, span: SourceTextSpan) -> bool:
-        return any(
-            token.type == tokenize.COMMENT for token in self.tokens_in_span(span)
-        )
+        return any((token.type == tokenize.COMMENT for token in self.tokens_in_span(span)))
 
     def remove_separated_elements(self, elements: tuple[ast.AST, ...], selected: tuple[ast.AST, ...], body_span: SourceTextSpan) -> tuple[SourceTextSpanReplacement, ...]:
         """Delete comma-separated elements while retaining every surviving source span."""
         ordered = tuple(sorted(elements, key=self.required_node_offsets))
-        chosen = frozenset(selected)
-        if not chosen or len(chosen) != len(selected) or (not chosen.issubset(ordered)):
+        if not (chosen := frozenset(selected)) or len(chosen) != len(selected) or (not chosen.issubset(ordered)):
             raise ValueError('Element deletion requires unique selected original elements')
         spans = tuple((SourceTextSpan(*self.required_node_offsets(node)) for node in ordered))
         if any((not span.is_within(body_span) for span in spans)):
@@ -1677,39 +1340,26 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
                 continue
             run = tuple(group)
             first, last = (run[0][0], run[-1][0])
-            span = body_span if len(chosen) == len(ordered) else SourceTextSpan(spans[first].start_offset, spans[last + 1].start_offset) if last + 1 < len(ordered) else SourceTextSpan(spans[first - 1].end_offset, spans[last].end_offset)
-            if self.span_contains_comment(span):
+            if self.span_contains_comment((span := (body_span if len(chosen) == len(ordered) else SourceTextSpan(spans[first].start_offset, spans[last + 1].start_offset) if last + 1 < len(ordered) else SourceTextSpan(spans[first - 1].end_offset, spans[last].end_offset)))):
                 raise ValueError('Element deletion would remove a comment')
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=''))
         return tuple(replacements)
 
     def literal_continuation_lines(self, root: ast.AST) -> frozenset[int]:
         """Lines whose source belongs to literals and must retain its indentation."""
-
-        return frozenset(
-            line_number
-            for node in ast.walk(root)
-            if isinstance(node, self.literal_node_types)
-            for line_number in range(
-                node.lineno + 1, SourceByteSpan.require_node(node).end_line_index + 2
-            )
-        )
+        return frozenset((line_number for node in ast.walk(root) if isinstance(node, self.literal_node_types) for line_number in range(node.lineno + 1, SourceByteSpan.require_node(node).end_line_index + 2)))
 
     def call_argument_span(self, node: ast.Call) -> SourceTextSpan:
         """Locate the final call parentheses, retaining a parenthesised callee."""
-
         start, end = self.required_node_offsets(node)
         depth = 0
         for token in reversed(self.tokens_in_span(SourceTextSpan(start, end))):
-            delimiter = SourceTokenDelimiter.for_op(token)
-            if delimiter is None:
+            if (delimiter := SourceTokenDelimiter.for_op(token)) is None:
                 continue
             depth, matched = delimiter.advance_reverse_call_parens(depth)
             if matched:
-                return SourceTextSpan(
-                    self.token_position_offset(token.end), end - 1
-                )
-        raise ValueError("Call argument parentheses are unavailable")
+                return SourceTextSpan(self.token_position_offset(token.end), end - 1)
+        raise ValueError('Call argument parentheses are unavailable')
 
     def function_parameter_span(
         self,
@@ -1730,57 +1380,28 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
                 return SourceTextSpan(parentheses.start_offset, self.token_position_offset(token.end))
         raise ValueError(f'Cannot resolve signature colon for {node.name!r}')
 
-    def function_parameter_parentheses(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> SourceTextSpan:
+    def function_parameter_parentheses(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> SourceTextSpan:
         """Resolve the parameter delimiters, after any generic type parameters."""
-
-        function_start, function_end = self.byte_span_offsets(
-            SourceByteSpan.require_node(node)
-        )
-        indexed_tokens = tuple(
-            (
-                token,
-                self.token_position_offset(token.start),
-                self.token_position_offset(token.end),
-            )
-            for token in self.tokens
-            if token.type != tokenize.ENDMARKER
-        )
-        definition_index = next(
-            (
-                index
-                for index, (token, start_offset, _end_offset) in enumerate(
-                    indexed_tokens
-                )
-                if token.type == tokenize.NAME
-                and token.string == "def"
-                and function_start <= start_offset < function_end
-            ),
-            None,
-        )
-        if definition_index is None:
-            raise ValueError(f"Cannot resolve parameter span for {node.name!r}")
+        function_start, function_end = self.byte_span_offsets(SourceByteSpan.require_node(node))
+        indexed_tokens = tuple(((token, self.token_position_offset(token.start), self.token_position_offset(token.end)) for token in self.tokens if token.type != tokenize.ENDMARKER))
+        if (definition_index := next((index for index, (token, start_offset, _end_offset) in enumerate(indexed_tokens) if token.type == tokenize.NAME and token.string == 'def' and (function_start <= start_offset < function_end)), None)) is None:
+            raise ValueError(f'Cannot resolve parameter span for {node.name!r}')
         opening_offset = None
         depth = 0
-        for token, start_offset, end_offset in indexed_tokens[definition_index + 1 :]:
+        for token, start_offset, end_offset in indexed_tokens[definition_index + 1:]:
             if end_offset > function_end:
                 break
             if token.type != tokenize.OP:
                 continue
-            if token.string == "(" and depth == 0:
+            if token.string == '(' and depth == 0:
                 opening_offset = start_offset
-            if token.string in "([{":
+            if token.string in '([{':
                 depth += 1
-            elif token.string in ")]}":
+            elif token.string in ')]}':
                 depth -= 1
                 if depth == 0 and opening_offset is not None:
-                    return SourceTextSpan(
-                        start_offset=opening_offset,
-                        end_offset=end_offset,
-                    )
-        raise ValueError(f"Cannot resolve parameter closing for {node.name!r}")
+                    return SourceTextSpan(start_offset=opening_offset, end_offset=end_offset)
+        raise ValueError(f'Cannot resolve parameter closing for {node.name!r}')
 
     def node_span_offsets(self, span: SourceNodeSpan) -> tuple[int, int]:
         return self.line_span_offsets(self.node_start_line(span), span.end_line)
@@ -1811,31 +1432,22 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         return None if span is None or not span.fits_lines(self.lines) else self.byte_span_offsets(span)
 
     def required_node_offsets(self, node: ast.AST) -> tuple[int, int]:
-        offsets = self.node_offsets(node)
-        if offsets is None:
-            raise ValueError("AST node lacks source offsets")
+        if (offsets := self.node_offsets(node)) is None:
+            raise ValueError('AST node lacks source offsets')
         return offsets
 
     def target_span_offsets(self, target: AstTargetDigest) -> tuple[int, int]:
         return (self.line_offsets[target.line - 1], self.line_offsets[target.end_line] if target.end_line < len(self.line_offsets) else self.end_offset)
 
-    def target_source_with_replacements(
-        self,
-        target: AstTargetDigest,
-        replacements: Iterable[SourceTextSpanReplacement],
-    ) -> str:
-        return self.source_with_replacements_in_span(
-            *self.target_span_offsets(target),
-            replacements,
-        )
+    def target_source_with_replacements(self, target: AstTargetDigest, replacements: Iterable[SourceTextSpanReplacement]) -> str:
+        return self.source_with_replacements_in_span(*self.target_span_offsets(target), replacements)
 
     def line_indent(self, offset: int) -> str:
-        line_start = self.source.rfind("\n", 0, offset) + 1
-        line_end = self.source.find("\n", offset)
-        if line_end == -1:
+        line_start = self.source.rfind('\n', 0, offset) + 1
+        if (line_end := self.source.find('\n', offset)) == -1:
             line_end = len(self.source)
         line = self.source[line_start:line_end]
-        return line[: len(line) - len(line.lstrip())]
+        return line[:len(line) - len(line.lstrip())]
 
     def line_prefix(self, offset: int) -> str:
         return self.source[self.source.rfind('\n', 0, offset) + 1:offset]
@@ -1861,20 +1473,9 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         fragments.append(self.source[cursor:span_end])
         return "".join(fragments)
 
-    def physical_edits(
-        self,
-        *,
-        file_path: str,
-        replacements: Iterable[SourceTextSpanReplacement],
-        rationale: str = "",
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def physical_edits(self, *, file_path: str, replacements: Iterable[SourceTextSpanReplacement], rationale: str='') -> tuple[PhysicalSourceEdit, ...]:
         """Project offset edits into the smallest independent line edits."""
-        return tuple(
-            edit
-            for edit, _window in self.physical_edit_projections(
-                file_path=file_path, replacements=replacements, rationale=rationale
-            )
-        )
+        return tuple((edit for edit, _window in self.physical_edit_projections(file_path=file_path, replacements=replacements, rationale=rationale)))
 
     def _line_start_insertion_line(self, replacement: SourceTextSpanReplacement) -> int | None:
         if replacement.start_offset != replacement.end_offset:
@@ -1892,53 +1493,24 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             line_number = candidate_line
         return line_number
 
-    def replacements_in_span(
-        self,
-        span_start: int,
-        span_end: int,
-        replacements: Iterable[SourceTextSpanReplacement],
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def replacements_in_span(self, span_start: int, span_end: int, replacements: Iterable[SourceTextSpanReplacement]) -> tuple[SourceTextSpanReplacement, ...]:
         """Return one unambiguous replacement per offset span."""
-
-        target = SourceTextSpan(span_start, span_end)
-        if not target.is_within(SourceTextSpan(0, self.end_offset)):
-            raise ValueError(
-                "Replacement target span must fit the source geometry: "
-                f"{span_start}:{span_end}"
-            )
+        if not (target := SourceTextSpan(span_start, span_end)).is_within(SourceTextSpan(0, self.end_offset)):
+            raise ValueError(f'Replacement target span must fit the source geometry: {span_start}:{span_end}')
         replacement_by_span: dict[SourceTextSpan, SourceTextSpanReplacement] = {}
         for replacement in replacements:
             if not replacement.is_within(target):
-                raise ValueError(
-                    "Offset replacement must fit its target span: "
-                    f"{replacement.start_offset}:{replacement.end_offset} "
-                    f"outside {span_start}:{span_end}"
-                )
-            replacement_span = SourceTextSpan(
-                start_offset=replacement.start_offset,
-                end_offset=replacement.end_offset,
-            )
-            existing = replacement_by_span.get(replacement_span)
-            if existing is None:
+                raise ValueError(f'Offset replacement must fit its target span: {replacement.start_offset}:{replacement.end_offset} outside {span_start}:{span_end}')
+            replacement_span = SourceTextSpan(start_offset=replacement.start_offset, end_offset=replacement.end_offset)
+            if (existing := replacement_by_span.get(replacement_span)) is None:
                 replacement_by_span[replacement_span] = replacement
                 continue
             if existing.replacement_source != replacement.replacement_source:
-                raise PhysicalSourceEditConflictError(
-                    "Offset replacements assign different source to the same span: "
-                    f"{replacement.start_offset}:{replacement.end_offset}"
-                )
-
-        ordered = sorted_tuple(
-            replacement_by_span.values(),
-            key=lambda item: (item.start_offset, item.end_offset),
-        )
+                raise PhysicalSourceEditConflictError(f'Offset replacements assign different source to the same span: {replacement.start_offset}:{replacement.end_offset}')
+        ordered = sorted_tuple(replacement_by_span.values(), key=lambda item: (item.start_offset, item.end_offset))
         for first, second in pairwise(ordered):
             if first.overlaps(second):
-                raise PhysicalSourceEditConflictError(
-                    "Offset replacement spans overlap: "
-                    f"{first.start_offset}:{first.end_offset} and "
-                    f"{second.start_offset}:{second.end_offset}"
-                )
+                raise PhysicalSourceEditConflictError(f'Offset replacement spans overlap: {first.start_offset}:{first.end_offset} and {second.start_offset}:{second.end_offset}')
         return ordered
 
     def line_span_offsets(self, start_line: int, end_line: int) -> tuple[int, int]:
@@ -1962,9 +1534,7 @@ class SourceTargetEditor:
 
     @property
     def file_lines(self) -> list[str]:
-        return list(
-            SourceTextGeometry(self.sources[self.target.file_path]).logical_lines
-        )
+        return list(SourceTextGeometry(self.sources[self.target.file_path]).logical_lines)
 
     @property
     def start_line(self) -> int:
@@ -1976,8 +1546,7 @@ class SourceTargetEditor:
 
     def replacement_source(self, replacements: Iterable[SourceEditWindowABC]) -> str:
         lines = self.target_lines
-        ordered_windows = self.ordered_windows(replacements)
-        for window in reversed(ordered_windows):
+        for window in reversed(self.ordered_windows(replacements)):
             replacement = window.physical_edit
             lines[replacement.start_line - self.start_line:replacement.end_line - self.start_line + 1] = list(replacement.replacement_lines)
         return ''.join(lines)
@@ -1995,8 +1564,7 @@ class SourceTargetEditor:
 
     def exact_text_patch(self, patch: SourceTextPatch, *, rationale: str='') -> PhysicalSourceEdit:
         """Apply ordered exact transformations as one target-level rewrite."""
-        target_source = ''.join(self.target_lines)
-        return self.minimal_replacement_edit(patch.apply(target_source, subject=self.target.qualname), rationale=rationale or f'Patch exact source text inside {self.target.qualname!r}.')
+        return self.minimal_replacement_edit(patch.apply(''.join(self.target_lines), subject=self.target.qualname), rationale=rationale or f'Patch exact source text inside {self.target.qualname!r}.')
 
     def minimal_replacement_edit(
         self,
@@ -2032,39 +1600,17 @@ class SourceTargetEditor:
             rationale=rationale,
         )
 
-    def ordered_windows(
-        self,
-        windows: Iterable[SourceEditWindowABC],
-    ) -> tuple[SourceEditWindowABC, ...]:
+    def ordered_windows(self, windows: Iterable[SourceEditWindowABC]) -> tuple[SourceEditWindowABC, ...]:
         """Order and admit actual windows under this target's physical geometry."""
-        ordered_windows = sorted_tuple(
-            windows,
-            key=lambda window: (
-                window.physical_edit.start_line,
-                window.physical_edit.end_line,
-            ),
-        )
+        ordered_windows = sorted_tuple(windows, key=lambda window: (window.physical_edit.start_line, window.physical_edit.end_line))
         previous_end = self.start_line - 1
         for window in ordered_windows:
-            replacement = window.physical_edit
-            if replacement.file_path != self.target.file_path:
-                raise ValueError(
-                    f"Replacement file {replacement.file_path!r} does not match "
-                    f"target file {self.target.file_path!r}"
-                )
-            if (
-                replacement.start_line < self.start_line
-                or replacement.end_line > self.target.end_line
-            ):
-                raise ValueError(
-                    f"Replacement {replacement.start_line}:{replacement.end_line} "
-                    f"is outside target {self.target.qualname!r}"
-                )
+            if (replacement := window.physical_edit).file_path != self.target.file_path:
+                raise ValueError(f'Replacement file {replacement.file_path!r} does not match target file {self.target.file_path!r}')
+            if replacement.start_line < self.start_line or replacement.end_line > self.target.end_line:
+                raise ValueError(f'Replacement {replacement.start_line}:{replacement.end_line} is outside target {self.target.qualname!r}')
             if replacement.start_line <= previous_end:
-                raise ValueError(
-                    f"Overlapping line replacements in {self.target.file_path!r} "
-                    f"at line {replacement.start_line}"
-                )
+                raise ValueError(f'Overlapping line replacements in {self.target.file_path!r} at line {replacement.start_line}')
             previous_end = replacement.end_line
         return ordered_windows
 
@@ -2094,19 +1640,8 @@ class SourceLineSpan:
     end_line: int
 
     @classmethod
-    def from_offsets(
-        cls,
-        geometry: SourceTextGeometry,
-        start_offset: int,
-        end_offset: int,
-    ) -> Self:
-        return cls(
-            start_line=cls.line_number_for_offset(geometry, start_offset),
-            end_line=cls.line_number_for_offset(
-                geometry,
-                max(start_offset, end_offset - 1),
-            ),
-        )
+    def from_offsets(cls, geometry: SourceTextGeometry, start_offset: int, end_offset: int) -> Self:
+        return cls(start_line=cls.line_number_for_offset(geometry, start_offset), end_line=cls.line_number_for_offset(geometry, max(start_offset, end_offset - 1)))
 
     @staticmethod
     def line_number_for_offset(
@@ -2132,17 +1667,8 @@ class SourceLineSpan:
     def line_replacement(self, *, file_path: str, replacement_lines: tuple[str, ...], rationale: str='') -> PhysicalSourceEdit:
         return SourceInsertion(file_path=file_path, insertion_line=self.start_line, inserted_lines=replacement_lines, rationale=rationale) if self.start_line > self.end_line else SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=self.start_line, end_line=self.end_line, replacement_lines=replacement_lines, rationale=rationale)
 
-    def line_deletion(
-        self,
-        *,
-        file_path: str,
-        rationale: str = "",
-    ) -> SourceSpanDeletion:
-        return SourceSpanDeletion(
-            file_path=file_path,
-            span=self,
-            rationale=rationale,
-        )
+    def line_deletion(self, *, file_path: str, rationale: str='') -> SourceSpanDeletion:
+        return SourceSpanDeletion(file_path=file_path, span=self, rationale=rationale)
 
 
 def _joined_rationales(rationales: Iterable[str]) -> str:
@@ -2155,20 +1681,7 @@ SourceRewriteDelta = declare_record('SourceRewriteDelta', [('operation', 'ClassV
 PlannedSourceRewrite = declare_record('PlannedSourceRewrite', [('target_id', 'str')], _bases=(SourceRewriteDelta,), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class SimulatedSourceRewrite(
-    SourceTargetSpan,
-    SourceRewriteDelta,
-    DataclassJsonReport,
-):
-    """Resolved source span and replacement preview for one planned rewrite."""
-
-    replacement_source: str = json_report_field(included=False)
-    original_source: str = json_report_field(included=False)
-
-    @json_report_property(field_name="operation")
-    def report_operation(self) -> RewriteOperation:
-        return self.operation
+SimulatedSourceRewrite = declare_record('SimulatedSourceRewrite', [('replacement_source', 'str', json_report_field(included=False)), ('original_source', 'str', json_report_field(included=False))], _bases=(SourceTargetSpan, SourceRewriteDelta, DataclassJsonReport), kw_only=True, namespace={'report_operation': json_report_property(field_name='operation')(lambda self: self.operation)})
 
 
 ResolvedSourceRewrite = declare_record('ResolvedSourceRewrite', [('rewrite', 'PlannedSourceRewrite'), ('target', 'AstTargetDigest')])
@@ -2190,12 +1703,7 @@ class PlannedRewriteConflictError(ValueError):
             f"{second.target.target_id!r}"
         )
 
-    def __reduce__(
-        self,
-    ) -> tuple[
-        type[PlannedRewriteConflictError],
-        tuple[ResolvedSourceRewrite, ResolvedSourceRewrite],
-    ]:
+    def __reduce__(self) -> tuple[type[PlannedRewriteConflictError], tuple[ResolvedSourceRewrite, ResolvedSourceRewrite]]:
         return (type(self), (self.first, self.second))
 
 
@@ -2205,67 +1713,33 @@ class PlannedRewriteSelectionAuthority:
 
     source_index: SourceIndex
 
-    def resolved_rewrites(
-        self,
-        rewrites: Iterable[PlannedSourceRewrite],
-    ) -> tuple[ResolvedSourceRewrite, ...]:
-        resolved = tuple(
-            ResolvedSourceRewrite(
-                rewrite=rewrite,
-                target=self.required_target(rewrite),
-            )
-            for rewrite in self.coalesced_exact_rewrites(rewrites)
-        )
-        ordered = sorted_tuple(resolved, key=self.resolved_sort_key)
+    def resolved_rewrites(self, rewrites: Iterable[PlannedSourceRewrite]) -> tuple[ResolvedSourceRewrite, ...]:
+        ordered = sorted_tuple(tuple((ResolvedSourceRewrite(rewrite=rewrite, target=self.required_target(rewrite)) for rewrite in self.coalesced_exact_rewrites(rewrites))), key=self.resolved_sort_key)
         self.require_disjoint(ordered)
         return ordered
 
     @staticmethod
-    def coalesced_exact_rewrites(
-        rewrites: Iterable[PlannedSourceRewrite],
-    ) -> tuple[PlannedSourceRewrite, ...]:
+    def coalesced_exact_rewrites(rewrites: Iterable[PlannedSourceRewrite]) -> tuple[PlannedSourceRewrite, ...]:
         rewrites_by_edit: dict[tuple[str, str], PlannedSourceRewrite] = {}
         for rewrite in rewrites:
-            edit_key = (
-                rewrite.target_id,
-                rewrite.replacement_source,
-            )
-            existing = rewrites_by_edit.get(edit_key)
-            if existing is None:
+            edit_key = (rewrite.target_id, rewrite.replacement_source)
+            if (existing := rewrites_by_edit.get(edit_key)) is None:
                 rewrites_by_edit[edit_key] = rewrite
                 continue
-            rewrites_by_edit[edit_key] = replace(
-                existing,
-                rationale=_joined_rationales((existing.rationale, rewrite.rationale)),
-                contributors=SourceRewriteContributor.merge(
-                    existing.contributors,
-                    rewrite.contributors,
-                ),
-            )
+            rewrites_by_edit[edit_key] = replace(existing, rationale=_joined_rationales((existing.rationale, rewrite.rationale)), contributors=SourceRewriteContributor.merge(existing.contributors, rewrite.contributors))
         return tuple(rewrites_by_edit.values())
 
-    def select(
-        self,
-        rewrites: Iterable[PlannedSourceRewrite],
-    ) -> tuple[PlannedSourceRewrite, ...]:
-        return tuple(item.rewrite for item in self.resolved_rewrites(rewrites))
+    def select(self, rewrites: Iterable[PlannedSourceRewrite]) -> tuple[PlannedSourceRewrite, ...]:
+        return tuple((item.rewrite for item in self.resolved_rewrites(rewrites)))
 
     def required_target(self, rewrite: PlannedSourceRewrite) -> AstTargetDigest:
-        target = self.source_index.target_by_id.get(rewrite.target_id)
-        if target is None:
-            raise KeyError(f"Unknown source-index target id: {rewrite.target_id}")
+        if (target := self.source_index.target_by_id.get(rewrite.target_id)) is None:
+            raise KeyError(f'Unknown source-index target id: {rewrite.target_id}')
         return target
 
     @staticmethod
-    def resolved_sort_key(
-        item: ResolvedSourceRewrite,
-    ) -> tuple[str, int, int, str]:
-        return (
-            item.target.file_path,
-            item.target.line,
-            -item.target.end_line,
-            item.target.qualname,
-        )
+    def resolved_sort_key(item: ResolvedSourceRewrite) -> tuple[str, int, int, str]:
+        return (item.target.file_path, item.target.line, -item.target.end_line, item.target.qualname)
 
     @classmethod
     def require_disjoint(
@@ -2280,11 +1754,7 @@ class PlannedRewriteSelectionAuthority:
 
     @staticmethod
     def overlaps(first: AstTargetDigest, second: AstTargetDigest) -> bool:
-        return (
-            first.file_path == second.file_path
-            and first.line <= second.end_line
-            and second.line <= first.end_line
-        )
+        return first.file_path == second.file_path and first.line <= second.end_line and (second.line <= first.end_line)
 
 
 @dataclass(frozen=True)
@@ -2295,28 +1765,13 @@ class CodemodSourceRevision(CodemodPayloadRecord):
     source_hash: str | None
 
     @classmethod
-    def capture(
-        cls,
-        sources_by_file_path: Mapping[str, str],
-        *,
-        required_paths: Iterable[str] = (),
-        known_hashes: Mapping[str, str] | None = None,
-    ) -> tuple[CodemodSourceRevision, ...]:
+    def capture(cls, sources_by_file_path: Mapping[str, str], *, required_paths: Iterable[str]=(), known_hashes: Mapping[str, str] | None=None) -> tuple[CodemodSourceRevision, ...]:
         """Capture the supplied source context, including absent creation targets."""
-
-        return tuple(
-            cls.from_sources(
-                path,
-                sources_by_file_path,
-                known_hashes=known_hashes,
-            )
-            for path in sorted(set(sources_by_file_path).union(required_paths))
-        )
+        return tuple((cls.from_sources(path, sources_by_file_path, known_hashes=known_hashes) for path in sorted(set(sources_by_file_path).union(required_paths))))
 
     @classmethod
     def from_sources(cls, file_path: str, sources_by_file_path: Mapping[str, str], *, known_hashes: Mapping[str, str] | None=None) -> CodemodSourceRevision:
-        source = sources_by_file_path.get(file_path)
-        if source is None:
+        if (source := sources_by_file_path.get(file_path)) is None:
             source_hash: str | None = None
         else:
             source_hash = cached if known_hashes is not None and (cached := known_hashes.get(file_path)) is not None else cls.hash_source(source)
@@ -2327,27 +1782,15 @@ class CodemodSourceRevision(CodemodPayloadRecord):
     def matches_source(self, source: str | None) -> bool:
         return self.source_hash is None if source is None else self.source_hash == self.hash_source(source)
 
-    def require_path_state(
-        self,
-        path: Path | None = None,
-        *,
-        encoding: str = "utf-8",
-    ) -> None:
-        source_path = Path(self.file_path) if path is None else path
-        if not source_path.exists():
-            current_source = (
-                Repository.virtual_source_text(source_path) if path is None else None
-            )
+    def require_path_state(self, path: Path | None=None, *, encoding: str='utf-8') -> None:
+        if not (source_path := (Path(self.file_path) if path is None else path)).exists():
+            current_source = Repository.virtual_source_text(source_path) if path is None else None
         elif source_path.is_file():
             current_source = read_source_text(source_path, encoding=encoding)
         else:
-            raise CodemodSourceRevisionError(
-                f"Codemod source path is not a file: {source_path}"
-            )
+            raise CodemodSourceRevisionError(f'Codemod source path is not a file: {source_path}')
         if not self.matches_source(current_source):
-            raise CodemodSourceRevisionError(
-                f"Codemod source changed after simulation: {self.file_path}"
-            )
+            raise CodemodSourceRevisionError(f'Codemod source changed after simulation: {self.file_path}')
 
 
 class CodemodSourceRevisionError(ValueError):
@@ -2363,10 +1806,8 @@ def _enclosing_block_collector(_root: ast.AST, lines: Sequence[str], insertion_l
     def _record_block(node: ast.stmt) -> None:
         if node.lineno >= _insertion_line:
             return
-        if node.col_offset < _min_indent:
-            end_lineno = node.end_lineno or node.lineno
-            if _insertion_line <= end_lineno + 1 or _gap_preserves_block(_lines, end_lineno, _insertion_line, node.col_offset):
-                headers.add(node.lineno)
+        if node.col_offset < _min_indent and (_insertion_line <= (end_lineno := (node.end_lineno or node.lineno)) + 1 or _gap_preserves_block(_lines, end_lineno, _insertion_line, node.col_offset)):
+            headers.add(node.lineno)
         _visit_children(node)
 
     def _visit_children(_cur: ast.AST) -> None:
@@ -2394,13 +1835,10 @@ def _insertion_indentation(inserted_lines: tuple[str, ...]) -> int:
 
 def _gap_preserves_block(lines: Sequence[str], end_lineno: int, insertion_line: int, block_col_offset: int) -> bool:
     for line in lines[end_lineno:insertion_line - 1]:
-        stripped = line.lstrip(' \t')
-        if not stripped.strip():
+        if not (stripped := line.lstrip(' \t')).strip():
             continue
         if not stripped.startswith('#') or len(line) - len(stripped) <= block_col_offset:
             return False
     return True
 
 
-def _enclosing_compound_header_lines(tree: ast.Module, lines: Sequence[str], insertion_line: int, min_indent: int) -> tuple[int, ...]:
-    return tuple(sorted(_enclosing_block_collector(tree, lines, insertion_line, min_indent)))

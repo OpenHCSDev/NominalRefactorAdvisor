@@ -22,15 +22,13 @@ from nominal_refactor_advisor.source_index import SourceFileDigest, SourceIndex
 
 def _strict_ancestor_packages(module_name: str) -> frozenset[str]:
     """Return strict ancestor package names for `module_name` (`a.b.c` -> `{'a', 'a.b'}`)."""
-
-    parts = module_name.split(".")
-    if len(parts) <= 1:
+    if len((parts := module_name.split('.'))) <= 1:
         return frozenset()
     ancestors: set[str] = set()
     prefix = parts[0]
     ancestors.add(prefix)
     for part in parts[1:-1]:
-        prefix = f"{prefix}.{part}"
+        prefix = f'{prefix}.{part}'
         ancestors.add(prefix)
     return frozenset(ancestors)
 
@@ -72,12 +70,10 @@ def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePat
             return [_TopLevelRuntimeImportSpec(lineno, alias.name, '') for alias in node.names]
         case ast.ImportFrom():
             _result: list[_TopLevelRuntimeImportSpec] = []
-            resolved_module = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
-            if resolved_module is None:
+            if (resolved_module := identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None:
                 return _result
             for alias in node.names:
-                submodule_candidate = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
-                _result.append(_TopLevelRuntimeImportSpec(lineno, resolved_module, submodule_candidate))
+                _result.append(_TopLevelRuntimeImportSpec(lineno, resolved_module, f'{resolved_module}.{alias.name}' if alias.name != '*' else ''))
             return _result
         case _:
             return []
@@ -91,10 +87,7 @@ class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeIm
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[_TopLevelRuntimeImportSpec]:
         identity = parsed_module.module_path_identity
-        specs: list[_TopLevelRuntimeImportSpec] = []
-        for statement in parsed_module.module.body:
-            specs.extend(_runtime_import_specs_visitor_probe(statement, identity, statement.lineno))
-        return specs
+        return [_item for statement in parsed_module.module.body for _item in _runtime_import_specs_visitor_probe(statement, identity, statement.lineno)]
 
 
 class _LazyParsedModuleAstMap(Mapping[str, ast.Module]):
@@ -125,14 +118,12 @@ def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceMod
                 for alias in _node.names:
                     edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=alias.name))
             case ast.ImportFrom():
-                resolved_module = _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
-                if resolved_module is None:
+                if (resolved_module := _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)) is None:
                     continue
                 known = _graph.known_module_names
                 for alias in _node.names:
                     submodule_target = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
-                    explicit_target = submodule_target if submodule_target and submodule_target in known else resolved_module
-                    edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=explicit_target))
+                    edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=submodule_target if submodule_target and submodule_target in known else resolved_module))
     return edges
 
 
@@ -147,9 +138,7 @@ class SourceModuleImportGraph:
     module_nodes_by_file_path: Mapping[str, ast.Module] = field(default_factory=dict)
     imported_modules_by_module: Mapping[str, frozenset[str]] | None = None
     runtime_import_specs_by_file_path: Mapping[str, tuple[_TopLevelRuntimeImportSpec, ...]] | None = None
-    _known_targets_cache: dict[str, frozenset[str]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
+    _known_targets_cache: dict[str, frozenset[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @classmethod
     def of_modules(cls, modules: Iterable[ParsedModule]) -> SourceModuleImportGraph:
@@ -192,9 +181,7 @@ class SourceModuleImportGraph:
 
     @cached_property
     def known_module_names(self) -> frozenset[str]:
-        return frozenset(
-            source_file.module_name for source_file in self.source_index.files
-        )
+        return frozenset((source_file.module_name for source_file in self.source_index.files))
 
     @cached_property
     def source_files_by_module_name(
@@ -214,8 +201,7 @@ class SourceModuleImportGraph:
 
     def unique_source_file_for_module_name(self, module_name: str) -> SourceFileDigest | None:
         """Return the unique parsed owner of a module identity or fail closed."""
-        candidates = self.source_files_by_module_name.get(module_name, ())
-        if len(candidates) > 1:
+        if len((candidates := self.source_files_by_module_name.get(module_name, ()))) > 1:
             raise ValueError(f'Module identity {module_name!r} has multiple source authorities: {tuple((candidate.file_path for candidate in candidates))!r}')
         return None if not candidates else candidates[0]
 
@@ -223,27 +209,13 @@ class SourceModuleImportGraph:
     def import_edges_by_module(self) -> dict[str, frozenset[str]]:
         return dict(self.imported_modules_by_module) if self.imported_modules_by_module is not None else {source_file.module_name: self.import_edges_for_source_file(source_file) for source_file in self.source_index.files}
 
-    def _edges_from_specs(
-        self,
-        source_file: SourceFileDigest,
-        specs: tuple[_TopLevelRuntimeImportSpec, ...],
-        line_by_edge: dict[tuple[str, str], int] | None = None,
-    ) -> frozenset[str]:
+    def _edges_from_specs(self, source_file: SourceFileDigest, specs: tuple[_TopLevelRuntimeImportSpec, ...], line_by_edge: dict[tuple[str, str], int] | None=None) -> frozenset[str]:
         importer = source_file.module_name
         ancestors = _strict_ancestor_packages(importer)
         known = self.known_module_names
         edges: set[str] = set()
         for spec in specs:
-            explicit_target = (
-                spec.submodule_candidate
-                if spec.submodule_candidate and spec.submodule_candidate in known
-                else spec.resolved_module
-            )
-            targets = self._runtime_targets_for_reference(
-                importer_module=importer,
-                importer_ancestors=ancestors,
-                target_module=explicit_target,
-            )
+            targets = self._runtime_targets_for_reference(importer_module=importer, importer_ancestors=ancestors, target_module=spec.submodule_candidate if spec.submodule_candidate and spec.submodule_candidate in known else spec.resolved_module)
             if line_by_edge is not None:
                 for target in targets:
                     line_by_edge.setdefault((importer, target), spec.lineno)
@@ -259,28 +231,21 @@ class SourceModuleImportGraph:
         module_node = self.module_nodes_by_file_path.get(source_file.file_path)
         return frozenset() if module_node is None else frozenset(_runtime_statement_edges_visitor(module_node.body, self, source_file))
 
-    def statement_edges(
-        self,
-        source_file: SourceFileDigest,
-        statement: ast.stmt,
-    ) -> frozenset[str]:
+    def statement_edges(self, source_file: SourceFileDigest, statement: ast.stmt) -> frozenset[str]:
         return self.runtime_statement_edges(source_file, statement)
 
     def known_import_targets(self, module_name: str) -> frozenset[str]:
         """Every known module on the path to `module_name`: importing `a.b.c`
-        first executes `a/__init__.py` then `a/b/__init__.py`, so each ancestor
-        package is an implicit import target whose cycle must be checked."""
-
-        cached = self._known_targets_cache.get(module_name)
-        if cached is not None:
+            first executes `a/__init__.py` then `a/b/__init__.py`, so each ancestor
+            package is an implicit import target whose cycle must be checked."""
+        if (cached := self._known_targets_cache.get(module_name)) is not None:
             return cached
         known = self.known_module_names
         targets: set[str] = set()
-        parts = module_name.split(".")
-        prefix = ""
+        parts = module_name.split('.')
+        prefix = ''
         for part in parts:
-            prefix = part if not prefix else f"{prefix}.{part}"
-            if prefix in known:
+            if (prefix := (part if not prefix else f'{prefix}.{part}')) in known:
                 targets.add(prefix)
         result = frozenset(targets)
         self._known_targets_cache[module_name] = result
@@ -297,40 +262,22 @@ class SourceModuleImportGraph:
 
     def reaching_back(self, importing_module: str, imported_module: str) -> str | None:
         """The module an import of `imported_module` would newly run that already
-        imports `importing_module` at load, directly or not; None when the
-        import closes no new cycle. Ancestor packages of `importing_module` are
-        already executing on Python's import stack, and ancestor packages that
-        `importing_module` already imports are pre-existing package-parent edges
-        rather than cycles introduced by importing a sibling submodule."""
-
+            imports `importing_module` at load, directly or not; None when the
+            import closes no new cycle. Ancestor packages of `importing_module` are
+            already executing on Python's import stack, and ancestor packages that
+            `importing_module` already imports are pre-existing package-parent edges
+            rather than cycles introduced by importing a sibling submodule."""
         if importing_module == imported_module:
             return None
-        importer_ancestors = _strict_ancestor_packages(importing_module)
-        triggered = self._runtime_targets_for_reference(
-            importer_module=importing_module,
-            importer_ancestors=importer_ancestors,
-            target_module=imported_module,
-        )
-        existing_edges = self.import_edges_by_module.get(importing_module, frozenset())
-        newly_triggered = triggered - (existing_edges - {imported_module})
-        return next(
-            (
-                target
-                for target in sorted(newly_triggered)
-                if self.module_reaches(target, importing_module)
-            ),
-            None,
-        )
+        newly_triggered = self._runtime_targets_for_reference(importer_module=importing_module, importer_ancestors=_strict_ancestor_packages(importing_module), target_module=imported_module) - (self.import_edges_by_module.get(importing_module, frozenset()) - {imported_module})
+        return next((target for target in sorted(newly_triggered) if self.module_reaches(target, importing_module)), None)
 
     def cycle_for_import(self, *, importing_file_path: str, imported_file_path: str) -> tuple[str, ...] | None:
         """Shortest module cycle closed by importing `imported_file_path` into
-            `importing_file_path`, or None when acyclic."""
+                    `importing_file_path`, or None when acyclic."""
         importing_module = self.module_name_for_file_path(importing_file_path)
         imported_module = self.module_name_for_file_path(imported_file_path)
-        if importing_module is None or imported_module is None:
-            return None
-        back = self.reaching_back(importing_module, imported_module)
-        if back is None:
+        if importing_module is None or imported_module is None or (back := self.reaching_back(importing_module, imported_module)) is None:
             return None
         path = _shortest_directed_path(self.import_edges_by_module, back, importing_module)
         return (importing_module, back, importing_module) if path is None else (importing_module, *path)
@@ -341,16 +288,13 @@ class SourceModuleImportGraph:
 
     def required_module_name_for_file_path(self, file_path: str) -> str:
         """The module name of a file the move needs one for; refuses when the
-        snapshot does not know the file."""
-
-        module_name = self.module_name_for_file_path(file_path)
-        if module_name is None:
-            raise ValueError(f"{file_path!r} has no module identity in the snapshot")
+            snapshot does not know the file."""
+        if (module_name := self.module_name_for_file_path(file_path)) is None:
+            raise ValueError(f'{file_path!r} has no module identity in the snapshot')
         return module_name
 
     def source_file_for_path(self, file_path: str) -> SourceFileDigest | None:
-        exact_match = self.source_file_by_path.get(file_path)
-        if exact_match is not None:
+        if (exact_match := self.source_file_by_path.get(file_path)) is not None:
             return exact_match
         resolved_path = SourcePathResolutionAuthority(requested_path=file_path, candidate_set=self.source_path_candidates).optional_path()
         return None if resolved_path is None else self.source_file_by_path.get(resolved_path)
@@ -391,13 +335,12 @@ class SourceModuleImportGraph:
 
     def required_module_import_source(self, *, importing_file_path: str, imported_file_path: str, bound_name: str) -> str:
         """Return one canonical acyclic import of the scanned module at `imported_file_path`
-            bound to `bound_name` (e.g. `from pkg import mod as alias` or `import pkg as alias`)."""
+                bound to `bound_name` (e.g. `from pkg import mod as alias` or `import pkg as alias`)."""
         if self.import_would_create_cycle(importing_file_path=importing_file_path, imported_file_path=imported_file_path):
             cycle = self.cycle_for_import(importing_file_path=importing_file_path, imported_file_path=imported_file_path)
             cycle_detail = f": {' -> '.join(cycle)}" if cycle is not None else ''
             raise ValueError(f'Importing module {imported_file_path!r} as {bound_name!r} into {importing_file_path!r} would create a module cycle{cycle_detail}')
-        module_name = self.module_name_for_file_path(imported_file_path)
-        if module_name is None or not python_module_name_is_importable(module_name) or (not python_module_name_is_importable(bound_name)):
+        if (module_name := self.module_name_for_file_path(imported_file_path)) is None or not python_module_name_is_importable(module_name) or (not python_module_name_is_importable(bound_name)):
             raise ValueError(f'No canonical module import exists for {imported_file_path!r} as {bound_name!r} into {importing_file_path!r}')
         if '.' in module_name:
             parent_module, leaf_module = module_name.rsplit('.', 1)
@@ -408,51 +351,18 @@ class SourceModuleImportGraph:
         """Return one canonical acyclic explicit re-export or fail closed."""
         return f'from {self.required_import_module_reference(importing_file_path=importing_file_path, imported_file_path=imported_file_path, imported_name=imported_name)} import {imported_name} as {imported_name}\n'
 
-    def required_import_module_reference(
-        self,
-        *,
-        importing_file_path: str,
-        imported_file_path: str,
-        imported_name: str,
-    ) -> str:
+    def required_import_module_reference(self, *, importing_file_path: str, imported_file_path: str, imported_name: str) -> str:
         """Prove and return the canonical module reference for one import."""
-
         importing_file = self.source_file_for_path(importing_file_path)
         imported_file = self.source_file_for_path(imported_file_path)
-        if (
-            importing_file is not None
-            and imported_file is not None
-            and importing_file.module_name == imported_file.module_name
-        ):
-            raise NeedsInput(
-                f"Importing {imported_name!r} from {imported_file_path!r} into itself "
-                f"would create a self-import cycle",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if self.import_would_create_cycle(
-            importing_file_path=importing_file_path,
-            imported_file_path=imported_file_path,
-        ):
-            cycle = self.cycle_for_import(
-                importing_file_path=importing_file_path,
-                imported_file_path=imported_file_path,
-            )
-            cycle_detail = f": {' -> '.join(cycle)}" if cycle is not None else ""
-            raise NeedsInput(
-                f"Importing {imported_name!r} from {imported_file_path!r} into "
-                f"{importing_file_path!r} would create a module cycle{cycle_detail}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        module_reference = self.import_module_reference(
-            importing_file_path=importing_file_path,
-            imported_file_path=imported_file_path,
-            imported_name=imported_name,
-        )
-        if module_reference is None:
-            raise ValueError(
-                f"No canonical import exists for {imported_name!r} from "
-                f"{imported_file_path!r} into {importing_file_path!r}"
-            )
+        if importing_file is not None and imported_file is not None and (importing_file.module_name == imported_file.module_name):
+            raise NeedsInput(f'Importing {imported_name!r} from {imported_file_path!r} into itself would create a self-import cycle', NeededInput.SOURCE_CHANGE)
+        if self.import_would_create_cycle(importing_file_path=importing_file_path, imported_file_path=imported_file_path):
+            cycle = self.cycle_for_import(importing_file_path=importing_file_path, imported_file_path=imported_file_path)
+            cycle_detail = f": {' -> '.join(cycle)}" if cycle is not None else ''
+            raise NeedsInput(f'Importing {imported_name!r} from {imported_file_path!r} into {importing_file_path!r} would create a module cycle{cycle_detail}', NeededInput.SOURCE_CHANGE)
+        if (module_reference := self.import_module_reference(importing_file_path=importing_file_path, imported_file_path=imported_file_path, imported_name=imported_name)) is None:
+            raise ValueError(f'No canonical import exists for {imported_name!r} from {imported_file_path!r} into {importing_file_path!r}')
         return module_reference
 
     def module_reaches(self, start_module: str, target_module: str) -> bool:
@@ -475,8 +385,7 @@ class SourceModuleImportGraph:
         reached: set[str] = set()
         stack = [start_module]
         while stack:
-            module_name = stack.pop()
-            if module_name in visited:
+            if (module_name := stack.pop()) in visited:
                 continue
             visited.add(module_name)
             for imported_module in self.import_edges_by_module.get(module_name, ()):
@@ -487,15 +396,11 @@ class SourceModuleImportGraph:
     @cached_property
     def _direct_external_roots_by_module(self) -> dict[str, frozenset[str]]:
         """Top-level third-party package roots directly imported at load by each module."""
-
-        repo_roots = frozenset(
-            module_name.split(".", 1)[0] for module_name in self.known_module_names
-        )
+        repo_roots = frozenset((module_name.split('.', 1)[0] for module_name in self.known_module_names))
         stdlib_roots = sys.stdlib_module_names
         result: dict[str, frozenset[str]] = {}
         for source_file in self.source_index.files:
-            module_node = self.module_nodes_by_file_path.get(source_file.file_path)
-            if module_node is None:
+            if (module_node := self.module_nodes_by_file_path.get(source_file.file_path)) is None:
                 result[source_file.module_name] = frozenset()
                 continue
             roots: set[str] = set()
@@ -503,12 +408,10 @@ class SourceModuleImportGraph:
                 match stmt:
                     case ast.Import(names=aliases):
                         for alias in aliases:
-                            root = alias.name.split(".", 1)[0]
-                            if root not in stdlib_roots and root not in repo_roots:
+                            if (root := alias.name.split('.', 1)[0]) not in stdlib_roots and root not in repo_roots:
                                 roots.add(root)
                     case ast.ImportFrom(module=mod_name, level=0) if mod_name:
-                        root = mod_name.split(".", 1)[0]
-                        if root not in stdlib_roots and root not in repo_roots:
+                        if (root := mod_name.split('.', 1)[0]) not in stdlib_roots and root not in repo_roots:
                             roots.add(root)
             result[source_file.module_name] = frozenset(roots)
         return result
@@ -544,9 +447,8 @@ class SourceModuleImportGraph:
 
     def introduced_external_roots_for_import_source(self, *, importing_file_path: str, import_source: str) -> tuple[str, ...]:
         """Sorted third-party package roots that adding `import_source` to `importing_file_path`
-            would introduce (directly for third-party imports or transitively for scanned imports)."""
-        importing_file = self.source_file_for_path(importing_file_path)
-        if importing_file is None:
+                would introduce (directly for third-party imports or transitively for scanned imports)."""
+        if (importing_file := self.source_file_for_path(importing_file_path)) is None:
             return ()
         try:
             parsed = ast.parse(import_source)
@@ -562,12 +464,10 @@ class SourceModuleImportGraph:
             match stmt:
                 case ast.Import(names=aliases):
                     for alias in aliases:
-                        root = alias.name.split('.', 1)[0]
-                        if root not in stdlib_roots and root not in repo_roots:
+                        if (root := alias.name.split('.', 1)[0]) not in stdlib_roots and root not in repo_roots:
                             added.add(root)
                 case ast.ImportFrom(module=mod_name, level=0) if mod_name:
-                    root = mod_name.split('.', 1)[0]
-                    if root not in stdlib_roots and root not in repo_roots:
+                    if (root := mod_name.split('.', 1)[0]) not in stdlib_roots and root not in repo_roots:
                         added.add(root)
         return tuple(sorted(added - self.transitive_external_roots(importing_file.module_name)))
 
@@ -598,97 +498,57 @@ class SourceModuleImportGraph:
         return frozenset(_runtime_statement_edges_visitor((statement,), self, source_file))
 
     @cached_property
-    def _cached_runtime_edges_and_lines(
-        self,
-    ) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
+    def _cached_runtime_edges_and_lines(self) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
         edges_by_module: dict[str, frozenset[str]] = {}
         line_by_edge: dict[tuple[str, str], int] = {}
         if self.runtime_import_specs_by_file_path is not None:
             for source_file in self.source_index.files:
-                specs = self.runtime_import_specs_by_file_path.get(source_file.file_path)
-                if specs is None:
+                if (specs := self.runtime_import_specs_by_file_path.get(source_file.file_path)) is None:
                     edges_by_module[source_file.module_name] = frozenset()
                     continue
-                edges_by_module[source_file.module_name] = self._edges_from_specs(
-                    source_file, specs, line_by_edge
-                )
-            return edges_by_module, line_by_edge
-        if (
-            self.imported_modules_by_module is not None
-            and not self.module_nodes_by_file_path
-        ):
-            return dict(self.imported_modules_by_module), line_by_edge
+                edges_by_module[source_file.module_name] = self._edges_from_specs(source_file, specs, line_by_edge)
+            return (edges_by_module, line_by_edge)
+        if self.imported_modules_by_module is not None and (not self.module_nodes_by_file_path):
+            return (dict(self.imported_modules_by_module), line_by_edge)
         for source_file in self.source_index.files:
-            module_node = self.module_nodes_by_file_path.get(source_file.file_path)
-            if module_node is None:
+            if (module_node := self.module_nodes_by_file_path.get(source_file.file_path)) is None:
                 edges_by_module[source_file.module_name] = frozenset()
                 continue
             edges: set[str] = set()
             for statement in module_node.body:
-                stmt_edges = self.runtime_statement_edges(source_file, statement)
-                if not stmt_edges:
+                if not (stmt_edges := self.runtime_statement_edges(source_file, statement)):
                     continue
                 lineno = statement.lineno
                 for target in stmt_edges:
                     line_by_edge.setdefault((source_file.module_name, target), lineno)
                 edges.update(stmt_edges)
             edges_by_module[source_file.module_name] = frozenset(edges)
-        return edges_by_module, line_by_edge
+        return (edges_by_module, line_by_edge)
 
-    def _runtime_edges_and_lines(
-        self,
-    ) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
+    def _runtime_edges_and_lines(self) -> tuple[dict[str, frozenset[str]], dict[tuple[str, str], int]]:
         return self._cached_runtime_edges_and_lines
 
-    def _introduced_cycles_from_edges(
-        self,
-        base_edges: Mapping[str, frozenset[str]],
-        head_edges: Mapping[str, frozenset[str]],
-        head_lines: Mapping[tuple[str, str], int],
-        changed_modules: frozenset[str],
-    ) -> tuple[IntroducedImportCycle, ...]:
+    def _introduced_cycles_from_edges(self, base_edges: Mapping[str, frozenset[str]], head_edges: Mapping[str, frozenset[str]], head_lines: Mapping[tuple[str, str], int], changed_modules: frozenset[str]) -> tuple[IntroducedImportCycle, ...]:
         best_by_site: dict[tuple[str, int], IntroducedImportCycle] = {}
         for importer in sorted(changed_modules):
-            source_file = self.unique_source_file_for_module_name(importer)
-            if source_file is None:
+            if (source_file := self.unique_source_file_for_module_name(importer)) is None:
                 continue
-            added_targets = sorted(
-                head_edges.get(importer, frozenset())
-                - base_edges.get(importer, frozenset())
-            )
-            for target in added_targets:
-                path = _shortest_directed_path(head_edges, target, importer)
-                if path is None:
-                    continue
-                if (
-                    _shortest_directed_path(base_edges, importer, target) is not None
-                    and _shortest_directed_path(base_edges, target, importer) is not None
-                ):
+            for target in sorted(head_edges.get(importer, frozenset()) - base_edges.get(importer, frozenset())):
+                if (path := _shortest_directed_path(head_edges, target, importer)) is None or (_shortest_directed_path(base_edges, importer, target) is not None and _shortest_directed_path(base_edges, target, importer) is not None):
                     continue
                 lineno = head_lines.get((importer, target), 1)
                 cycle = (importer, *path)
                 site_key = (importer, lineno)
-                previous = best_by_site.get(site_key)
-                if previous is None or len(cycle) < len(previous.cycle):
-                    best_by_site[site_key] = IntroducedImportCycle(
-                        importer=importer,
-                        file_path=source_file.file_path,
-                        lineno=lineno,
-                        cycle=cycle,
-                    )
-        return tuple(best_by_site[key] for key in sorted(best_by_site))
+                if (previous := best_by_site.get(site_key)) is None or len(cycle) < len(previous.cycle):
+                    best_by_site[site_key] = IntroducedImportCycle(importer=importer, file_path=source_file.file_path, lineno=lineno, cycle=cycle)
+        return tuple((best_by_site[key] for key in sorted(best_by_site)))
 
     @staticmethod
     def _raise_for_cycles(cycles: tuple[IntroducedImportCycle, ...]) -> None:
         if not cycles:
             return
-        detail = "; ".join(item.summary() for item in cycles)
-        prefix = (
-            "codemod closes a top-level import cycle: "
-            if len(cycles) == 1
-            else f"codemod closes {len(cycles)} top-level import cycles: "
-        )
-        raise NeedsInput(prefix + detail, NeededInput.SOURCE_CHANGE)
+        detail = '; '.join((item.summary() for item in cycles))
+        raise NeedsInput(('codemod closes a top-level import cycle: ' if len(cycles) == 1 else f'codemod closes {len(cycles)} top-level import cycles: ') + detail, NeededInput.SOURCE_CHANGE)
 
     def newly_introduced_cycles_against(
         self,
@@ -730,27 +590,12 @@ class SourceModuleImportGraph:
             changed_modules=changed_modules,
         )
 
-    def require_no_newly_introduced_cycles(
-        self,
-        base_graph: SourceModuleImportGraph,
-        *,
-        changed_file_paths: Iterable[str],
-    ) -> None:
+    def require_no_newly_introduced_cycles(self, base_graph: SourceModuleImportGraph, *, changed_file_paths: Iterable[str]) -> None:
         """Refuse any simulated edit set that closes a new top-level import cycle."""
+        self._raise_for_cycles(self.newly_introduced_cycles_for_files(base_graph, changed_file_paths=changed_file_paths))
 
-        self._raise_for_cycles(
-            self.newly_introduced_cycles_for_files(
-                base_graph,
-                changed_file_paths=changed_file_paths,
-            )
-        )
-
-    def require_no_newly_introduced_cycles_for_sources(
-        self,
-        rewritten_sources: Mapping[str, str],
-    ) -> None:
+    def require_no_newly_introduced_cycles_for_sources(self, rewritten_sources: Mapping[str, str]) -> None:
         """Fast pre-wave cycle check against rewritten file text without rebuilding a snapshot."""
-
         if not rewritten_sources:
             return
         base_edges, _ = self._runtime_edges_and_lines()
@@ -758,14 +603,12 @@ class SourceModuleImportGraph:
         head_lines: dict[tuple[str, str], int] = {}
         changed_modules: set[str] = set()
         for file_path, source in rewritten_sources.items():
-            source_file = self.source_file_for_path(file_path)
-            if source_file is None:
+            if (source_file := self.source_file_for_path(file_path)) is None:
                 continue
             module_node = ast.parse(source, filename=file_path)
             edges: set[str] = set()
             for statement in module_node.body:
-                stmt_edges = self.runtime_statement_edges(source_file, statement)
-                if not stmt_edges:
+                if not (stmt_edges := self.runtime_statement_edges(source_file, statement)):
                     continue
                 lineno = statement.lineno
                 for target in stmt_edges:
@@ -775,29 +618,14 @@ class SourceModuleImportGraph:
             changed_modules.add(source_file.module_name)
         if not changed_modules:
             return
-        self._raise_for_cycles(
-            self._introduced_cycles_from_edges(
-                base_edges,
-                head_edges,
-                head_lines,
-                frozenset(changed_modules),
-            )
-        )
+        self._raise_for_cycles(self._introduced_cycles_from_edges(base_edges, head_edges, head_lines, frozenset(changed_modules)))
 
-    def runtime_cycle_for_added_edge(
-        self,
-        importer_module: str,
-        target_module: str,
-        *,
-        added_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...] = (),
-        retained_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...] = (),
-    ) -> tuple[str, ...] | None:
+    def runtime_cycle_for_added_edge(self, importer_module: str, target_module: str, *, added_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...]=(), retained_runtime_import_sources: tuple[tuple[str, tuple[str, ...]], ...]=()) -> tuple[str, ...] | None:
         """Return a shortest top-level runtime cycle if `importer_module` importing
-        `target_module` (with planned runtime imports added to moved modules) closes
-        a cycle through Python's package-init execution order. A module named in
-        `retained_runtime_import_sources` imports exactly those sources once the edit
-        lands: a move deletes the imports only its moved declarations read."""
-
+                    `target_module` (with planned runtime imports added to moved modules) closes
+                    a cycle through Python's package-init execution order. A module named in
+                    `retained_runtime_import_sources` imports exactly those sources once the edit
+                    lands: a move deletes the imports only its moved declarations read."""
         base_runtime_edges, _ = self._runtime_edges_and_lines()
         runtime_edges = base_runtime_edges
         if added_runtime_import_sources or retained_runtime_import_sources:
@@ -805,10 +633,7 @@ class SourceModuleImportGraph:
             for mod_name, import_sources in retained_runtime_import_sources:
                 runtime_edges[mod_name] = frozenset(self._edges_of_sources(mod_name, import_sources))
             for mod_name, import_sources in added_runtime_import_sources:
-                if not import_sources:
-                    continue
-                source_file = self.unique_source_file_for_module_name(mod_name)
-                if source_file is None:
+                if not import_sources or (source_file := self.unique_source_file_for_module_name(mod_name)) is None:
                     continue
                 extra: set[str] = set()
                 for import_source in import_sources:
@@ -819,33 +644,19 @@ class SourceModuleImportGraph:
                     for stmt in parsed.body:
                         extra.update(self.runtime_statement_edges(source_file, stmt))
                 if extra:
-                    runtime_edges[mod_name] = (
-                        runtime_edges.get(mod_name, frozenset()) | extra
-                    )
-        importer_ancestors = _strict_ancestor_packages(importer_module)
-        triggered = self._runtime_targets_for_reference(
-            importer_module=importer_module,
-            importer_ancestors=importer_ancestors,
-            target_module=target_module,
-        )
+                    runtime_edges[mod_name] = runtime_edges.get(mod_name, frozenset()) | extra
+        triggered = self._runtime_targets_for_reference(importer_module=importer_module, importer_ancestors=_strict_ancestor_packages(importer_module), target_module=target_module)
         existing_edges = base_runtime_edges.get(importer_module, frozenset())
         for start in sorted(triggered):
-            if (
-                start != target_module
-                and start in existing_edges
-                and _shortest_directed_path(base_runtime_edges, start, importer_module)
-                is not None
-            ):
+            if start != target_module and start in existing_edges and (_shortest_directed_path(base_runtime_edges, start, importer_module) is not None):
                 continue
-            path = _shortest_directed_path(runtime_edges, start, importer_module)
-            if path is not None:
+            if (path := _shortest_directed_path(runtime_edges, start, importer_module)) is not None:
                 return (importer_module, *path)
         return None
 
     @cached_property
     def _runtime_load_edges(self) -> dict[str, frozenset[str]]:
         """Top-level runtime import edges, kept: the graph is fixed for its source state."""
-
         return self._runtime_edges_and_lines()[0]
 
     def runtime_load_chain(self, start_module: str, target_module: str) -> tuple[str, ...] | None:
@@ -864,9 +675,7 @@ class SourceModuleImportGraph:
 
     def _edges_of_sources(self, module_name: str, import_sources: tuple[str, ...]) -> set[str]:
         """The runtime import edges `module_name` would have with these import statements."""
-
-        source_file = self.unique_source_file_for_module_name(module_name)
-        if source_file is None:
+        if (source_file := self.unique_source_file_for_module_name(module_name)) is None:
             return set()
         edges: set[str] = set()
         for import_source in import_sources:
@@ -876,14 +685,13 @@ class SourceModuleImportGraph:
 
     def topological_subtree_order(self, file_paths: Iterable[str]) -> tuple[str, ...]:
         """Order `file_paths` upstream-first (dependencies before dependents)
-            using top-level runtime import edges inside the subtree.
+                        using top-level runtime import edges inside the subtree.
 
-            Non-`__init__.py` modules and deeper subpackages break ties ahead of
-            enclosing `__init__.py` modules unless a submodule explicitly imports
-            its package `__init__.py`, in which case that runtime edge wins.
-            """
-        unique_paths = tuple(sorted(dict.fromkeys(file_paths)))
-        if len(unique_paths) <= 1:
+                        Non-`__init__.py` modules and deeper subpackages break ties ahead of
+                        enclosing `__init__.py` modules unless a submodule explicitly imports
+                        its package `__init__.py`, in which case that runtime edge wins.
+                        """
+        if len((unique_paths := tuple(sorted(dict.fromkeys(file_paths))))) <= 1:
             return unique_paths
 
         def _priority(path: str) -> tuple[int, int, str]:
@@ -892,8 +700,7 @@ class SourceModuleImportGraph:
         path_by_module: dict[str, str] = {}
         unmapped: list[str] = []
         for path in unique_paths:
-            module_name = self.module_name_for_file_path(path)
-            if module_name is None or module_name in path_by_module:
+            if (module_name := self.module_name_for_file_path(path)) is None or module_name in path_by_module:
                 unmapped.append(path)
             else:
                 path_by_module[module_name] = path
@@ -919,7 +726,6 @@ class SourceModuleImportGraph:
                 if in_degree[dependent] == 0:
                     heapq.heappush(ready, (_priority(path_by_module[dependent]), dependent))
         if len(visited) < len(members):
-            remaining = sorted((path_by_module[mod] for mod in members if mod not in visited), key=_priority)
-            ordered.extend(remaining)
+            ordered.extend(sorted((path_by_module[mod] for mod in members if mod not in visited), key=_priority))
         ordered.extend(sorted(unmapped, key=_priority))
         return tuple(ordered)

@@ -93,10 +93,9 @@ class Runner(ABC, typing.Generic[P]):
         return base, head
 
     @classmethod
-    def grown_sites(cls, results: list, delta: Counts,
-                    changed: ChangedPaths) -> dict[MeasureCount, list[Site]]:
+    def grown_sites(cls, results: list, delta: Counts, changed: ChangedPaths) -> dict[MeasureCount, list[Site]]:
         """The sites of each grown count that the parts' results already hold. A runner whose
-        results hold none answers none; a LocatedSource reads its sites from the head afterwards."""
+            results hold none answers none; a LocatedSource reads its sites from the head afterwards."""
         return {}
 
 
@@ -265,8 +264,7 @@ class ChangeMeasure(Compared):
         """The before/after counts."""
 
     @classmethod
-    def parts(cls, repo: Project, base: str, head: str, changed: set[str],
-              root: str) -> tuple[Callable[[], object], ...]:
+    def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]:
         return (partial(cls.counted, repo, base, head, changed, root),)
 
     @classmethod
@@ -316,8 +314,7 @@ class InventoryReading[Reading](Runner):
 
     @classmethod
     def read_fresh(cls, repo: Project, ref: str, paths: list[str]) -> dict[str, Reading]:
-        return {path: cls.reading(repo, path, source)
-                for path, source in repo.sources(ref, set(paths))}
+        return {path: cls.reading(repo, path, source) for path, source in repo.sources(ref, set(paths))}
 
     @classmethod
     def parts(cls, repo: Project, base: str, head: str, changed: set[str],
@@ -369,8 +366,7 @@ class CountedSource(Compared):
         return SyntaxPasses
 
     @classmethod
-    def parts(cls, repo: Project, base: str, head: str, changed: set[str],
-              root: str) -> tuple[Callable[[], object], ...]:
+    def parts(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Callable[[], object], ...]:
         return SyntaxPasses.parts(repo, base, head, changed, root)
 
     @classmethod
@@ -413,8 +409,7 @@ class SourcePosition(MroDispatch):
     positions every node a pass counts except a comprehension clause."""
 
     @handles(ast.stmt, ast.expr, ast.arg, ast.keyword, ast.excepthandler, ast.alias, ast.pattern)
-    def positioned(self, node: ast.stmt | ast.expr | ast.arg | ast.keyword | ast.excepthandler
-                   | ast.alias | ast.pattern) -> range:
+    def positioned(self, node: ast.stmt | ast.expr | ast.arg | ast.keyword | ast.excepthandler | ast.alias | ast.pattern) -> range:
         return range(node.lineno, typing.cast(int, node.end_lineno) + 1)
 
     def lines(self, node: ast.AST) -> range:
@@ -509,15 +504,12 @@ class SyntaxPasses(InventoryReading[dict[type[CountedSource], int]]):
         return {measure: measure.count(repo, source, path) for measure in cls.passes()}
 
     @classmethod
-    def measured(cls, repo: Project, ref: str, base: str, head: str,
-                 readings: dict[str, dict[type[CountedSource], int]], root: str) -> Counts:
-        return {key: value for measure in cls.passes() for key, value in measure.tally(
-            [(path, reading[measure]) for path, reading in readings.items()]).items()}
+    def measured(cls, repo: Project, ref: str, base: str, head: str, readings: dict[str, dict[type[CountedSource], int]], root: str) -> Counts:
+        return {key: value for measure in cls.passes() for key, value in measure.tally([(path, reading[measure]) for path, reading in readings.items()]).items()}
 
     @classmethod
-    def side(cls, side: type[Side], repo: Project, ref: str,
-             paths: list[str]) -> tuple[type[Side], dict[str, dict[type[CountedSource], int]]]:
-        return side, cls.read(repo, ref, paths)
+    def side(cls, side: type[Side], repo: Project, ref: str, paths: list[str]) -> tuple[type[Side], dict[str, dict[type[CountedSource], int]]]:
+        return (side, cls.read(repo, ref, paths))
 
     @classmethod
     def parts(cls, repo: Project, base: str, head: str, changed: set[str],
@@ -557,8 +549,7 @@ class DeclaredClass:
     @classmethod
     def top(cls, module: ModuleScope) -> dict[str, DeclaredClass]:
         """The module's classes whose module-level name is still that one declaration."""
-        return {name: cls(module, statement) for name, (_, statement) in module.declared.items()
-                if isinstance(statement, ast.ClassDef)}
+        return {name: cls(module, statement) for name, (_, statement) in module.declared.items() if isinstance(statement, ast.ClassDef)}
 
     @cached_property
     def declarations(self) -> dict[str, tuple[ast.AST, ast.stmt]]:
@@ -567,14 +558,12 @@ class DeclaredClass:
     @cached_property
     def fields(self) -> dict[str, ast.AnnAssign]:
         """The class body's annotated names bound by that annotation alone."""
-        return {name: statement for name, (_, statement) in self.declarations.items()
-                if isinstance(statement, ast.AnnAssign)}
+        return {name: statement for name, (_, statement) in self.declarations.items() if isinstance(statement, ast.AnnAssign)}
 
     @cached_property
     def methods(self) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
         """The class body's functions bound by that definition alone."""
-        return {name: statement for name, (_, statement) in self.declarations.items()
-                if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)}
+        return {name: statement for name, (_, statement) in self.declarations.items() if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)}
 
     def binds(self, name: str) -> bool:
         """Whether the class scope still binds ``name`` in any form."""
@@ -588,10 +577,9 @@ class DeclaredClass:
     @cached_property
     def parents(self) -> frozenset[str]:
         """The proved identity keys of the direct bases. Bases are read from this class's
-        scope, so a base name the class body rebinds proves nothing; a call, a subscript or a
-        name the module binds twice resolves to no class."""
-        return frozenset(key for base in self.node.bases
-                         for key in self.module.identity(self.node, base).keys())
+            scope, so a base name the class body rebinds proves nothing; a call, a subscript or a
+            name the module binds twice resolves to no class."""
+        return frozenset((key for base in self.node.bases for key in self.module.identity(self.node, base).keys()))
 
     @cached_property
     def annotated(self) -> DecoratorBinding:
@@ -599,8 +587,7 @@ class DeclaredClass:
 
     def compared(self, field: str) -> list[ast.expr]:
         """The field's name, its type without typing.Annotated metadata, and its default."""
-        statement = self.fields[field]
-        match statement.annotation:
+        match (statement := self.fields[field]).annotation:
             case ast.Subscript(value=value, slice=ast.Tuple(elts=[declared, *_])) if self.annotated.marks(value):
                 annotation: ast.expr = declared
             case annotation:
@@ -652,45 +639,16 @@ class DeclaredDefinition:
     @property
     def statements(self) -> Iterator[ast.stmt]:
         """Every statement of the body at every depth: a `finally` left unchanged under an
-        edited `try` is still the same statement, and `transfer` pays each occurrence once
-        however many enclosing statements also match."""
-        return (node for statement in self.node.body for node in ast.walk(statement)
-                if isinstance(node, ast.stmt))
+            edited `try` is still the same statement, and `transfer` pays each occurrence once
+            however many enclosing statements also match."""
+        return (node for statement in self.node.body for node in ast.walk(statement) if isinstance(node, ast.stmt))
 
     @cached_property
     def shapes(self) -> Counter[str]:
         return Counter(ast.dump(part) for part in self.parts)
 
 
-@dataclass(frozen=True, eq=False)
-class ChangedModules:
-    """The changed modules of one comparison, each revision of each walked once: the heads
-    the changed lines are read in, the bases of every module present at the base, and the
-    moves the declarations prove, which no measure changes."""
-
-    sources: tuple[ChangedSource, ...]
-    left: tuple[ChangedSource, ...]
-
-    @cached_property
-    def heads(self) -> dict[str, dict[str, DeclaredClass]]:
-        """Each changed head module's top-level classes, read from the trees the changed lines
-        are counted in."""
-        return {source.path: DeclaredClass.top(source.head) for source in self.sources}
-
-    @cached_property
-    def bases(self) -> dict[str, dict[str, DeclaredClass]]:
-        """Each changed module's top-level classes at the base."""
-        return {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}
-
-    @cached_property
-    def kept(self) -> tuple[tuple[DeclaredClass, DeclaredClass], ...]:
-        """Each class present in the same module at both revisions, base then head."""
-        return tuple((self.bases[path][name], classes[name]) for path, classes in self.heads.items()
-                     for name in sorted(self.bases[path].keys() & classes.keys()))
-
-    @cached_property
-    def moves(self) -> tuple[Move, ...]:
-        return tuple(move for member in ProvedMove.members() for move in member.moves(self))
+ChangedModules = declare_record('ChangedModules', [('sources', 'tuple[ChangedSource, ...]'), ('left', 'tuple[ChangedSource, ...]')], eq=False, namespace={'heads': cached_property(lambda self: {source.path: DeclaredClass.top(source.head) for source in self.sources}), 'bases': cached_property(lambda self: {source.path: DeclaredClass.top(source.base) for source in (*self.left, *self.sources)}), 'kept': cached_property(lambda self: tuple(((self.bases[path][name], classes[name]) for path, classes in self.heads.items() for name in sorted(self.bases[path].keys() & classes.keys())))), 'moves': cached_property(lambda self: tuple((move for member in ProvedMove.members() for move in member.moves(self))))})
 
 
 class ProvedMove(Family, ABC, root=True, affix="Move"):
@@ -718,27 +676,23 @@ class ProvedMove(Family, ABC, root=True, affix="Move"):
         return credited
 
     @staticmethod
-    def transfer(measure: type[CleanChangedLines], move: Move, gone: set[int], came: set[int],
-                 departed: Counter[tuple[str, str]], credited: Counter[ast.AST]) -> None:
+    def transfer(measure: type[CleanChangedLines], move: Move, gone: set[int], came: set[int], departed: Counter[tuple[str, str]], credited: Counter[ast.AST]) -> None:
         """One move's occurrences, paid one for one by those that left the old declaration.
-        The parts are proved the same, so they pair node for node in walk order; parts whose
-        raw shapes differ pair nothing. A head node reached by two matching parts, such as a
-        statement and the unchanged block that holds it, takes only what it is still owed, so
-        it cannot spend the departure its twin elsewhere needs."""
+            The parts are proved the same, so they pair node for node in walk order; parts whose
+            raw shapes differ pair nothing. A head node reached by two matching parts, such as a
+            statement and the unchanged block that holds it, takes only what it is still owed, so
+            it cannot spend the departure its twin elsewhere needs."""
         scope = move.left.module.scope(move.left.node)
         scopes = move.left.module.names.found
         for gave, took in zip(move.gave, move.took, strict=True):
-            before, after = list(ast.walk(gave)), list(ast.walk(took))
+            before, after = (list(ast.walk(gave)), list(ast.walk(took)))
             if [type(node) for node in before] != [type(node) for node in after]:
                 continue
             for old, new in zip(before, after, strict=True):
-                if ((carried := min(measure.occurrences(old), measure.occurrences(new) - credited[new]))
-                        and id(old) in gone and id(new) in came):
-                    identity = scopes[old], ast.unparse(old)
-                    if identity[0] == scope or identity[0].startswith(f"{scope}."):
-                        paid = min(carried, departed[identity])
-                        departed[identity] -= paid
-                        credited[new] += paid
+                if (carried := min(measure.occurrences(old), measure.occurrences(new) - credited[new])) and id(old) in gone and (id(new) in came) and ((identity := (scopes[old], ast.unparse(old)))[0] == scope or identity[0].startswith(f'{scope}.')):
+                    paid = min(carried, departed[identity])
+                    departed[identity] -= paid
+                    credited[new] += paid
 
 
 class FieldExtraction(ProvedMove):
@@ -799,31 +753,26 @@ class DefinitionRename(ProvedMove):
     def renamed(cls, gone: list[DeclaredDefinition], new: list[DeclaredDefinition]) -> Iterator[Move]:
         """The moves of each definition renamed inside one enclosing scope."""
         for old, replacement in cls.replacements(gone, new):
-            pending = {shape: [part for part in old.parts if ast.dump(part) == shape]
-                       for shape in old.shapes}
+            pending = {shape: [part for part in old.parts if ast.dump(part) == shape] for shape in old.shapes}
             for part in replacement.parts:
-                if pending.get(shape := ast.dump(part)):
+                if pending.get((shape := ast.dump(part))):
                     yield Move(old, (pending[shape].pop(0),), replacement, (part,))
 
     @staticmethod
-    def replacements(gone: list[DeclaredDefinition], new: list[DeclaredDefinition],
-                     ) -> Iterator[tuple[DeclaredDefinition, DeclaredDefinition]]:
+    def replacements(gone: list[DeclaredDefinition], new: list[DeclaredDefinition]) -> Iterator[tuple[DeclaredDefinition, DeclaredDefinition]]:
         """Each gone definition paired with the new one that is its unique best match, and
-        whose unique best match it is in turn."""
-        shared = {(old, replacement): sum((old.shapes & replacement.shapes).values())
-                  for old in gone for replacement in new}
+            whose unique best match it is in turn."""
+        shared = {(old, replacement): sum((old.shapes & replacement.shapes).values()) for old in gone for replacement in new}
         type Pair = tuple[DeclaredDefinition, DeclaredDefinition]
 
         def best(candidates: list[Pair]) -> tuple[Pair, ...]:
             """The one candidate sharing the most parts, or none on a tie or nothing shared."""
-            ranked = sorted(candidates, key=shared.__getitem__, reverse=True)
-            match ranked:
+            match (ranked := sorted(candidates, key=shared.__getitem__, reverse=True)):
                 case [top, second, *_] if shared[top] == shared[second]:
                     return ()
                 case [top, *_] if shared[top]:
                     return (top,)
             return ()
-
         for old in gone:
             for pair in best([(old, replacement) for replacement in new]):
                 if best([(other, pair[1]) for other in gone]) == (pair,):
@@ -950,100 +899,56 @@ class CleanChangedLines(NonBlockingCompared, OccurrenceMeasure):
     @classmethod
     def missing(cls, head: Counts, introduced: dict[FileCount, list[int]]) -> list[MeasureCount]:
         """A file with occurrences at the head but no introduced-site report is unproved: only
-        an explicit report, even an empty one, says no occurrence there is new."""
-        return [key for key, value in head.items()
-                if cls.owns(key) and value > 0 and key not in introduced]
+            an explicit report, even an empty one, says no occurrence there is new."""
+        return [key for key, value in head.items() if cls.owns(key) and value > 0 and (key not in introduced)]
 
     @classmethod
-    def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]],
-                      extracted: Counter[ast.AST]) -> list[int]:
+    def changed_sites(cls, repo: Project, source: ChangedSource, departed: Counter[tuple[str, str]], extracted: Counter[ast.AST]) -> list[int]:
         """The line of each occurrence written there that the base lacks and no changed module
-        gave up; a moved occurrence spends the departure it came from, and an occurrence a
-        proved move carried spends its credit.
+            gave up; a moved occurrence spends the departure it came from, and an occurrence a
+            proved move carried spends its credit.
 
-        An occurrence is its scope and text, not its lines: one whose identity is new is
-        written even where the patch kept its lines, as when Git aligns a method's unchanged
-        text across the class header that moved around it. Occurrences on changed lines are
-        paid first, so a site points at the line that changed when one did."""
+            An occurrence is its scope and text, not its lines: one whose identity is new is
+            written even where the patch kept its lines, as when Git aligns a method's unchanged
+            text across the class header that moved around it. Occurrences on changed lines are
+            paid first, so a site points at the line that changed when one did."""
         scopes = source.head.names.found
         unwritten = cls.identities(repo, source.head)
         unwritten.subtract(cls.identities(repo, source.base))
-        counted = [(node, count, cls.position.lines(node)) for node in cls.sites(repo, source.head)
-                   if (count := cls.occurrences(node))]
+        counted = [(node, count, cls.position.lines(node)) for node in cls.sites(repo, source.head) if (count := cls.occurrences(node))]
         sites = []
         for node, count, lines in sorted(counted, key=lambda site: not source.lines.intersection(site[2])):
-            identity = scopes[node], cls.occurrence_text(node)
+            identity = (scopes[node], cls.occurrence_text(node))
             arrived = max(0, min(count, unwritten[identity]))
             unwritten[identity] -= arrived
             moved = min(arrived, departed[identity])
             departed[identity] -= moved
             carried = min(arrived - moved, extracted[node])
             extracted[node] -= carried
-            line = min(source.lines.intersection(lines), default=lines.start)
-            sites.extend([line] * (arrived - moved - carried))
+            sites.extend([min(source.lines.intersection(lines), default=lines.start)] * (arrived - moved - carried))
         return sites
 
 
-@dataclass(frozen=True)
-class Comparison(DataclassJsonReport):
-    """The JSON report: the compared revisions and paths, then each count keyed by its text."""
-
-    root: str
-    base_revision: str
-    head_revision: str
-    paths: tuple[str, ...]
-    base: dict[MeasureCount, int]
-    head: dict[MeasureCount, int]
-    introduced: dict[FileCount, list[int]]
-    found: dict[MeasureCount, list[Site]]
-
-    @json_report_property()
-    def delta(self) -> dict[MeasureCount, int]:
-        return {name: value - self.base[name] for name, value in self.head.items()}
-
-    @json_report_property()
-    def missing(self) -> list[MeasureCount]:
-        """Counts whose measure's required evidence the comparison lacks, in order."""
-        return sorted(key for measure in Compared.members()
-                      for key in measure.missing(self.head, self.introduced))
-
-    @property
-    def failed(self) -> bool:
-        return (any(measure.blocks(self.delta) for measure in Compared.members())
-                or any(self.introduced.values()) or bool(self.missing))
+Comparison = declare_record('Comparison', [('root', 'str'), ('base_revision', 'str'), ('head_revision', 'str'), ('paths', 'tuple[str, ...]'), ('base', 'dict[MeasureCount, int]'), ('head', 'dict[MeasureCount, int]'), ('introduced', 'dict[FileCount, list[int]]'), ('found', 'dict[MeasureCount, list[Site]]')], _bases=(DataclassJsonReport,), namespace={'delta': json_report_property()(lambda self: {name: value - self.base[name] for name, value in self.head.items()}), 'missing': json_report_property()(lambda self: sorted((key for measure in Compared.members() for key in measure.missing(self.head, self.introduced)))), 'failed': property(lambda self: any((measure.blocks(self.delta) for measure in Compared.members())) or any(self.introduced.values()) or bool(self.missing))})
 
 
-def compare(repo: Project, base: str, head: str, root: str, workers: int,
-            measured: tuple[type[Compared], ...]) -> Comparison:
-    source_root = Path(root)
-    if source_root.is_absolute() or ".." in source_root.parts or not source_root.parts:
-        raise ValueError("--root must be a repository-relative source directory")
-    root = source_root.as_posix().rstrip("/") + "/"
-    base, head = repo.revision(base), repo.revision(head)
+def compare(repo: Project, base: str, head: str, root: str, workers: int, measured: tuple[type[Compared], ...]) -> Comparison:
+    if (source_root := Path(root)).is_absolute() or '..' in source_root.parts or (not source_root.parts):
+        raise ValueError('--root must be a repository-relative source directory')
+    root = source_root.as_posix().rstrip('/') + '/'
+    base, head = (repo.revision(base), repo.revision(head))
     changed = ChangedPaths.of(repo, base, head)
     touched = changed.touched
     paths = set(touched & (repo.python_paths(base, root) | repo.python_paths(head, root)))
     before: Counts = {}
     after: Counts = {}
     introduced: dict[FileCount, list[int]] = {}
-    # Every measure reads production Python paths only, so with none touched each would
-    # report no change.
     if not touched & (repo.production_paths(base) | repo.production_paths(head)):
         return Comparison(root, base, head, (), before, after, introduced, {})
-
-    # A pass of a shared runner is measured once, by that runner.
-    measures = tuple(dict.fromkeys(measure.run_by() for measure in measured))
-    # Forked workers start from the already-imported measures instead of importing them again.
+    measures = tuple(dict.fromkeys((measure.run_by() for measure in measured)))
     with repo.pool(workers) as pool:
-        parts = {measure: [pool.submit(part)
-                           for part in measure.parts(repo, base, head, paths, root)]
-                 for measure in measures}
-        sites = [pool.submit(
-            CleanChangedLines.introduced, repo, base, head,
-            tuple(sorted(paths & repo.python_paths(head, root))),
-            tuple(sorted(paths & repo.python_paths(base, root))),
-        )]
-        # Each measure combines as soon as its parts finish, while slower checkers still run.
+        parts = {measure: [pool.submit(part) for part in measure.parts(repo, base, head, paths, root)] for measure in measures}
+        sites = [pool.submit(CleanChangedLines.introduced, repo, base, head, tuple(sorted(paths & repo.python_paths(head, root))), tuple(sorted(paths & repo.python_paths(base, root))))]
         combined = {}
         results: dict[type[Runner], list] = {measure: [] for measure in measures}
         owners = {future: measure for measure, futures in parts.items() for future in futures}
@@ -1051,34 +956,19 @@ def compare(repo: Project, base: str, head: str, root: str, workers: int,
             if not parts[measure]:
                 combined[measure] = measure.combine([], repo, base, head, paths, root)
         for future in as_completed(owners):
-            measure = owners[future]
-            if measure not in combined and all(part.done() for part in parts[measure]):
+            if (measure := owners[future]) not in combined and all((part.done() for part in parts[measure])):
                 results[measure] = [part.result() for part in parts[measure]]
                 combined[measure] = measure.combine(results[measure], repo, base, head, paths, root)
-        # A shared runner measures all its passes; the comparison holds only the asked ones.
         for measure in measures:
             for side, taken in zip((before, after), combined[measure], strict=True):
-                side.update({key: value for key, value in taken.items()
-                             if any(asked.owns(key) for asked in measured)})
+                side.update({key: value for key, value in taken.items() if any((asked.owns(key) for asked in measured))})
         for path_sites in sites:
-            introduced.update({identity: sorted(found)
-                               for identity, found in path_sites.result().items()})
-    comparison = Comparison(root, base, head, tuple(sorted(paths)),
-                            MeasureCount.paired(before, changed),
-                            MeasureCount.paired(after, changed), introduced, {})
-    # A measure whose results hold its findings reports them for each grown count.
-    found = {key: sites for measure in measures
-             for key, sites in measure.grown_sites(results[measure], comparison.delta,
-                                                   changed).items()
-             if any(asked.owns(key) for asked in measured)}
-    # Only a grown measure is read for its sites, so a clean change pays for none.
-    grown = [measure for measure in LocatedSource.members()
-             if measure in measured and measure.grown(comparison.delta)]
-    if grown:
+            introduced.update({identity: sorted(found) for identity, found in path_sites.result().items()})
+    comparison = Comparison(root, base, head, tuple(sorted(paths)), MeasureCount.paired(before, changed), MeasureCount.paired(after, changed), introduced, {})
+    found = {key: sites for measure in measures for key, sites in measure.grown_sites(results[measure], comparison.delta, changed).items() if any((asked.owns(key) for asked in measured))}
+    if (grown := [measure for measure in LocatedSource.members() if measure in measured and measure.grown(comparison.delta)]):
         sources = repo.sources(head, paths & repo.python_paths(head, root))
-        found |= {key: sites for measure in grown
-                  for key, sites in measure.located(repo, sources).items()
-                  if comparison.delta[key] > 0}
+        found |= {key: sites for measure in grown for key, sites in measure.located(repo, sources).items() if comparison.delta[key] > 0}
     return dataclasses.replace(comparison, found=found)
 
 

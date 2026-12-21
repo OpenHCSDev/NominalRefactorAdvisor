@@ -53,10 +53,7 @@ class ProductFactorizationCandidate:
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
-        return tuple(
-            SourceLocation(cls.file_path, cls.line, cls.qualname)
-            for cls in self.classes
-        )
+        return tuple((SourceLocation(cls.file_path, cls.line, cls.qualname) for cls in self.classes))
 
     def metrics(self) -> ProductFactorizationMetrics:
         return self.factorization
@@ -134,9 +131,7 @@ def _framework_root_ancestors(
     )
 
 
-def _connected_components(
-    adjacency: dict[str, set[str]],
-) -> tuple[tuple[str, ...], ...]:
+def _connected_components(adjacency: dict[str, set[str]]) -> tuple[tuple[str, ...], ...]:
     seen: set[str] = set()
     components: list[tuple[str, ...]] = []
     for start in sorted(adjacency):
@@ -145,8 +140,7 @@ def _connected_components(
         stack = [start]
         comp: set[str] = set()
         while stack:
-            current = stack.pop()
-            if current in comp:
+            if (current := stack.pop()) in comp:
                 continue
             comp.add(current)
             seen.add(current)
@@ -169,25 +163,19 @@ def _non_dunder_method_identities(
     return frozenset(method_identities)
 
 
-def _extract_bundles(
-    verdicts: ClassOverlapVerdicts,
-    component: frozenset[str],
-    *,
-    allow_single_method_bundles: bool,
-) -> tuple[ProductCapabilityBundle, ...]:
+def _extract_bundles(verdicts: ClassOverlapVerdicts, component: frozenset[str], *, allow_single_method_bundles: bool) -> tuple[ProductCapabilityBundle, ...]:
     names_by_extent: dict[frozenset[str], set[str]] = defaultdict(set)
     method_by_extent: dict[frozenset[str], bool] = defaultdict(bool)
     seen_identities: set[ClassBodyDeclarationIdentity] = set()
     for symbol in sorted(component):
         for declaration in verdicts.bodies.declarations_of(symbol).values():
-            if declaration.name.startswith("__") and declaration.name.endswith("__"):
+            if declaration.name.startswith('__') and declaration.name.endswith('__'):
                 continue
             for identity in declaration.identities:
                 if identity in seen_identities:
                     continue
                 seen_identities.add(identity)
-                holders = frozenset(verdicts.bodies.holders.get(identity, ())) & component
-                if len(holders) < 2 or len(holders) >= len(component):
+                if len((holders := (frozenset(verdicts.bodies.holders.get(identity, ())) & component))) < 2 or len(holders) >= len(component):
                     continue
                 names_by_extent[holders].add(declaration.name)
                 if declaration.kind.is_concrete_method:
@@ -195,36 +183,26 @@ def _extract_bundles(
     bundles: list[ProductCapabilityBundle] = []
     for extent, names in names_by_extent.items():
         has_method = method_by_extent[extent]
-        if len(names) < 2 and not (allow_single_method_bundles and has_method):
+        if len(names) < 2 and (not (allow_single_method_bundles and has_method)):
             continue
-        bundles.append(
-            ProductCapabilityBundle(
-                classes=tuple(sorted(extent)),
-                members=tuple(sorted(names)),
-                has_method=has_method,
-            )
-        )
+        bundles.append(ProductCapabilityBundle(classes=tuple(sorted(extent)), members=tuple(sorted(names)), has_method=has_method))
     bundles.sort(key=lambda b: (-len(b.classes), -len(b.members), b.members, b.classes))
     return tuple(bundles)
 
 
-def _find_cartesian_grid(
-    bundles: Sequence[ProductCapabilityBundle],
-) -> tuple[int, int]:
+def _find_cartesian_grid(bundles: Sequence[ProductCapabilityBundle]) -> tuple[int, int]:
     """Find the largest `(p, q)` (`p >= 2, q >= 2`) manual Cartesian product where `p`
     pairwise-disjoint row bundles and `q` pairwise-disjoint column bundles intersect
     at every `(row, col)` cell."""
-
     extents = [frozenset(b.classes) for b in bundles]
-    n = len(extents)
-    if n < 4:
+    if (n := len(extents)) < 4:
         return (0, 0)
     disjoint_groups: list[tuple[int, ...]] = []
     for i in range(n):
         group = [i]
         union = set(extents[i])
         for j in range(i + 1, n):
-            if not (union & extents[j]):
+            if not union & extents[j]:
                 group.append(j)
                 union.update(extents[j])
         if len(group) >= 2:
@@ -234,28 +212,17 @@ def _find_cartesian_grid(
     for row_group in disjoint_groups:
         row_set = set(row_group)
         row_extents = [extents[idx] for idx in row_group]
-        compatible_cols = [
-            idx
-            for idx in range(n)
-            if idx not in row_set
-            and all(bool(extents[idx] & row_ext) for row_ext in row_extents)
-        ]
-        if len(compatible_cols) < 2:
+        if len((compatible_cols := [idx for idx in range(n) if idx not in row_set and all((bool(extents[idx] & row_ext) for row_ext in row_extents))])) < 2:
             continue
         col_group: list[int] = []
         col_union: set[str] = set()
         for idx in compatible_cols:
-            if not (col_union & extents[idx]):
+            if not col_union & extents[idx]:
                 col_group.append(idx)
                 col_union.update(extents[idx])
-        if len(col_group) >= 2:
-            area = len(row_group) * len(col_group)
-            if area > best_area:
-                best_area = area
-                best_dims = (
-                    min(len(row_group), len(col_group)),
-                    max(len(row_group), len(col_group)),
-                )
+        if len(col_group) >= 2 and (area := (len(row_group) * len(col_group))) > best_area:
+            best_area = area
+            best_dims = (min(len(row_group), len(col_group)), max(len(row_group), len(col_group)))
     return best_dims
 
 
@@ -271,38 +238,14 @@ def _single_parent_gap(bundles: Sequence[ProductCapabilityBundle], crossing_exte
     return (max((min(len(left - right), len(right - left), len(left & right)) for left, right in crossing_extents)), False)
 
 
-def certify_crossing_gap(
-    axis_extents: Mapping[str, frozenset[str]],
-) -> CrossingGapCertificate:
+def certify_crossing_gap(axis_extents: Mapping[str, frozenset[str]]) -> CrossingGapCertificate:
     """Compute the certified single-parent ancestry gap for orthogonal axes."""
-
     ordered_keys = tuple(sorted(axis_extents))
-    extents = tuple(axis_extents[key] for key in ordered_keys)
-    crossing_extents: list[tuple[frozenset[str], frozenset[str]]] = []
-    for i, first in enumerate(extents):
-        for second in extents[i + 1 :]:
-            if (first & second) and not (first <= second) and not (second <= first):
-                crossing_extents.append((first, second))
-    if not crossing_extents:
-        return CrossingGapCertificate(
-            crossing_pair_count=0,
-            single_parent_gap=0,
-            gap_is_exact=True,
-        )
-    bundles = tuple(
-        ProductCapabilityBundle(
-            classes=tuple(sorted(axis_extents[key])),
-            members=(key,),
-            has_method=True,
-        )
-        for key in ordered_keys
-    )
-    gap, gap_is_exact = _single_parent_gap(bundles, crossing_extents)
-    return CrossingGapCertificate(
-        crossing_pair_count=len(crossing_extents),
-        single_parent_gap=gap,
-        gap_is_exact=gap_is_exact,
-    )
+    extents = tuple((axis_extents[key] for key in ordered_keys))
+    if not (crossing_extents := [(first, second) for i, first in enumerate(extents) for second in extents[i + 1:] if first & second and (not first <= second) and (not second <= first)]):
+        return CrossingGapCertificate(crossing_pair_count=0, single_parent_gap=0, gap_is_exact=True)
+    gap, gap_is_exact = _single_parent_gap(tuple((ProductCapabilityBundle(classes=tuple(sorted(axis_extents[key])), members=(key,), has_method=True) for key in ordered_keys)), crossing_extents)
+    return CrossingGapCertificate(crossing_pair_count=len(crossing_extents), single_parent_gap=gap, gap_is_exact=gap_is_exact)
 
 
 def _shared_domain_ancestors(
@@ -320,75 +263,32 @@ def _shared_domain_ancestors(
     return tuple(sorted(common))
 
 
-def _append_candidate_for_component(
-    verdicts: ClassOverlapVerdicts,
-    component_symbols: Sequence[str],
-    *,
-    allow_single_method: bool,
-    framework_roots: frozenset[str],
-    out: list[ProductFactorizationCandidate],
-) -> None:
+def _append_candidate_for_component(verdicts: ClassOverlapVerdicts, component_symbols: Sequence[str], *, allow_single_method: bool, framework_roots: frozenset[str], out: list[ProductFactorizationCandidate]) -> None:
     classes_by_symbol = verdicts.bodies.classes_by_symbol
-    bundles = _extract_bundles(
-        verdicts,
-        frozenset(component_symbols),
-        allow_single_method_bundles=allow_single_method,
-    )
-    if len(bundles) < 2:
+    if len((bundles := _extract_bundles(verdicts, frozenset(component_symbols), allow_single_method_bundles=allow_single_method))) < 2:
         return
     extents = [frozenset(bundle.classes) for bundle in bundles]
     crossing_indices: set[int] = set()
     crossing_extents: list[tuple[frozenset[str], frozenset[str]]] = []
     for i in range(len(bundles)):
         for j in range(i + 1, len(bundles)):
-            left_ext, right_ext = extents[i], extents[j]
-            if (
-                (left_ext & right_ext)
-                and not (left_ext <= right_ext)
-                and not (right_ext <= left_ext)
-            ):
+            left_ext, right_ext = (extents[i], extents[j])
+            if left_ext & right_ext and (not left_ext <= right_ext) and (not right_ext <= left_ext):
                 crossing_indices.add(i)
                 crossing_indices.add(j)
                 crossing_extents.append((left_ext, right_ext))
     if not crossing_extents:
         return
-    active_bundles = tuple(bundles[idx] for idx in sorted(crossing_indices))
-    active_symbols = sorted(
-        {sym for bundle in active_bundles for sym in bundle.classes}
-    )
-    if len(active_symbols) < 3:
-        return
-    indexed_classes = tuple(
-        classes_by_symbol[sym]
-        for sym in active_symbols
-        if sym in classes_by_symbol
-    )
-    if len(indexed_classes) < 3:
+    active_bundles = tuple((bundles[idx] for idx in sorted(crossing_indices)))
+    if len((active_symbols := sorted({sym for bundle in active_bundles for sym in bundle.classes}))) < 3 or len((indexed_classes := tuple((classes_by_symbol[sym] for sym in active_symbols if sym in classes_by_symbol)))) < 3:
         return
     gap, gap_is_exact = _single_parent_gap(active_bundles, crossing_extents)
     if gap < 1:
         return
     product_rows, product_cols = _find_cartesian_grid(active_bundles)
-    restated_pairs = sum(bundle.restated_pairs for bundle in active_bundles)
-    shared_bases = _shared_domain_ancestors(
-        verdicts, active_symbols, framework_roots
-    )
-    out.append(
-        ProductFactorizationCandidate(
-            classes=indexed_classes,
-            factorization=ProductFactorizationMetrics(
-                classes=tuple(cls.symbol for cls in indexed_classes),
-                bundles=active_bundles,
-                crossing_pair_count=len(crossing_extents),
-                single_parent_gap=gap,
-                gap_is_exact=gap_is_exact,
-                product_rows=product_rows,
-                product_cols=product_cols,
-                restated_declaration_pairs=restated_pairs,
-                shared_base_symbols=shared_bases,
-            ),
-        )
-    )
+    restated_pairs = sum((bundle.restated_pairs for bundle in active_bundles))
+    shared_bases = _shared_domain_ancestors(verdicts, active_symbols, framework_roots)
+    out.append(ProductFactorizationCandidate(classes=indexed_classes, factorization=ProductFactorizationMetrics(classes=tuple((cls.symbol for cls in indexed_classes)), bundles=active_bundles, crossing_pair_count=len(crossing_extents), single_parent_gap=gap, gap_is_exact=gap_is_exact, product_rows=product_rows, product_cols=product_cols, restated_declaration_pairs=restated_pairs, shared_base_symbols=shared_bases)))
 
 
 def _deduplicate_subsumed(
@@ -414,26 +314,15 @@ def _deduplicate_subsumed(
     return tuple(kept)
 
 
-def focused_product_factorization_seed_symbols(
-    verdicts: ClassOverlapVerdicts,
-    target_symbols: frozenset[str],
-) -> tuple[frozenset[str], frozenset[str]]:
+def focused_product_factorization_seed_symbols(verdicts: ClassOverlapVerdicts, target_symbols: frozenset[str]) -> tuple[frozenset[str], frozenset[str]]:
     """Derive `(pass1_seed, pass2_seed)`: Pass-1 domain-family symbols (which only
     read `bodies` + `class_index`, needing zero reference hydration) and Pass-2
     uninherited/sibling overlap symbols touching `target_symbols`."""
-
     if not target_symbols:
         return (frozenset(), frozenset())
     classes_by_symbol = verdicts.bodies.classes_by_symbol
     framework_roots = _framework_root_ancestors(verdicts)
-
-    # Pass 1: non-framework domain families with >= 3 descendants touching target_symbols.
-    target_domain_ancestors: set[str] = set()
-    for sym in target_symbols:
-        if sym in classes_by_symbol:
-            for anc in verdicts.class_index.ancestor_symbols(sym):
-                if anc not in framework_roots:
-                    target_domain_ancestors.add(anc)
+    target_domain_ancestors: set[str] = {anc for sym in target_symbols if sym in classes_by_symbol for anc in verdicts.class_index.ancestor_symbols(sym) if anc not in framework_roots}
     pass1_descendants: dict[str, set[str]] = defaultdict(set)
     if target_domain_ancestors:
         for symbol in classes_by_symbol:
@@ -444,70 +333,42 @@ def focused_product_factorization_seed_symbols(
     for raw_descendants in pass1_descendants.values():
         if len(raw_descendants) >= 3:
             pass1_seed.update(raw_descendants)
-
-    # Also seed bounded compound-name Cartesian clusters intersecting target_symbols.
-    for cluster in find_cartesian_seed_clusters(
-        verdicts.class_index,
-        max_cluster_size=_EXACT_GAP_MAX_CLASSES,
-    ):
+    for cluster in find_cartesian_seed_clusters(verdicts.class_index, max_cluster_size=_EXACT_GAP_MAX_CLASSES):
         if cluster & target_symbols:
             pass1_seed.update(cluster)
-
-    # Pass 2: BFS outward from target_symbols via judged light-overlap candidates
-    # (`candidates_touching`) plus exact concrete non-dunder method holders.
     method_adj: dict[str, set[str]] = defaultdict(set)
     method_identities = _non_dunder_method_identities(verdicts)
     for identity, raw_holders in verdicts.bodies.holders.items():
-        if (
-            identity not in method_identities
-            or len(raw_holders) < 2
-            or len(raw_holders) > _MAX_METHOD_HOLDERS
-        ):
+        if identity not in method_identities or len(raw_holders) < 2 or len(raw_holders) > _MAX_METHOD_HOLDERS:
             continue
         unique_holders = tuple(dict.fromkeys(raw_holders))
         for i, left_sym in enumerate(unique_holders):
-            left_cls = classes_by_symbol.get(left_sym)
-            if left_cls is None:
+            if (left_cls := classes_by_symbol.get(left_sym)) is None:
                 continue
             left_ancestors = frozenset(verdicts.class_index.ancestor_symbols(left_sym))
             left_domain_ancestors = left_ancestors - framework_roots
-            for right_sym in unique_holders[i + 1 :]:
-                right_cls = classes_by_symbol.get(right_sym)
-                if right_cls is None:
-                    continue
-                right_ancestors = frozenset(
-                    verdicts.class_index.ancestor_symbols(right_sym)
-                )
-                if left_sym in right_ancestors or right_sym in left_ancestors:
-                    continue
-                if (
-                    left_cls.module_name != right_cls.module_name
-                    and not (left_domain_ancestors & right_ancestors)
-                ):
+            for right_sym in unique_holders[i + 1:]:
+                if (right_cls := classes_by_symbol.get(right_sym)) is None or left_sym in (right_ancestors := frozenset(verdicts.class_index.ancestor_symbols(right_sym))) or right_sym in left_ancestors or (left_cls.module_name != right_cls.module_name and (not left_domain_ancestors & right_ancestors)):
                     continue
                 method_adj[left_sym].add(right_sym)
                 method_adj[right_sym].add(left_sym)
-
     reachable: set[str] = set()
     queried: set[str] = set()
     frontier: set[str] = set(target_symbols)
     while frontier:
-        batch = frozenset(frontier - queried)
-        if not batch:
+        if not (batch := frozenset(frontier - queried)):
             break
         queried.update(batch)
         next_frontier: set[str] = set()
         for candidate in verdicts.candidates_touching(batch):
             left = candidate.owner.symbol
-            rights = candidate.restating_symbols
-            if rights and (left in batch or any(r in batch for r in rights)):
+            if (rights := candidate.restating_symbols) and (left in batch or any((r in batch for r in rights))):
                 reachable.add(left)
                 reachable.update(rights)
                 next_frontier.add(left)
                 next_frontier.update(rights)
         for sym in batch:
-            neighbors = method_adj.get(sym)
-            if neighbors:
+            if (neighbors := method_adj.get(sym)):
                 reachable.add(sym)
                 reachable.update(neighbors)
                 next_frontier.update(neighbors)
@@ -516,159 +377,64 @@ def focused_product_factorization_seed_symbols(
     return (frozenset(pass1_seed), pass2_seed)
 
 
-def product_factorization_candidates(
-    verdicts: ClassOverlapVerdicts,
-    *,
-    reportable_candidates: Sequence[ClassOverlapCandidate] | None = None,
-    seed_symbols: frozenset[str] | None = None,
-    pass2_symbols: frozenset[str] | None = None,
-) -> tuple[ProductFactorizationCandidate, ...]:
+def product_factorization_candidates(verdicts: ClassOverlapVerdicts, *, reportable_candidates: Sequence[ClassOverlapCandidate] | None=None, seed_symbols: frozenset[str] | None=None, pass2_symbols: frozenset[str] | None=None) -> tuple[ProductFactorizationCandidate, ...]:
     """Compute crossing capability-product candidates across one scan's classes."""
-
     classes_by_symbol = verdicts.bodies.classes_by_symbol
     edges = verdicts.subpackage_edges
     framework_roots = _framework_root_ancestors(verdicts)
     results: list[ProductFactorizationCandidate] = []
-
-    # Pass 1: O(N) per-cohesive-domain-family pass. Scans each domain ancestor's
-    # descendants directly without hitting ClassBodyIndex's pairwise holder_limit
-    # or letting unrelated overlaps blob distinct families together.
     descendants_by_ancestor: dict[str, set[str]] = defaultdict(set)
     for symbol in classes_by_symbol:
         for ancestor in verdicts.class_index.ancestor_symbols(symbol):
             if ancestor not in framework_roots:
                 descendants_by_ancestor[ancestor].add(symbol)
     seen_family_sets: set[frozenset[str]] = set()
-    for ancestor, raw_descendants in sorted(
-        descendants_by_ancestor.items(),
-        key=lambda item: (len(item[1]), item[0]),
-    ):
+    for ancestor, raw_descendants in sorted(descendants_by_ancestor.items(), key=lambda item: (len(item[1]), item[0])):
         del ancestor
         if len(raw_descendants) < 3:
             continue
         family_set = frozenset(raw_descendants)
-        if seed_symbols is not None and not (family_set & seed_symbols):
-            continue
-        if family_set in seen_family_sets:
+        if seed_symbols is not None and (not family_set & seed_symbols) or family_set in seen_family_sets:
             continue
         seen_family_sets.add(family_set)
-        _append_candidate_for_component(
-            verdicts,
-            tuple(sorted(family_set)),
-            allow_single_method=True,
-            framework_roots=framework_roots,
-            out=results,
-        )
-
-    if pass2_symbols is not None and not pass2_symbols:
+        _append_candidate_for_component(verdicts, tuple(sorted(family_set)), allow_single_method=True, framework_roots=framework_roots, out=results)
+    if pass2_symbols is not None and (not pass2_symbols):
         return _deduplicate_subsumed(results)
-
-    # Pass 2: uninherited / sibling crossing pass over ClassOverlapVerdicts +
-    # proved same-module / same-family concrete methods for classes not already
-    # covered by a Pass 1 cohesive domain-family finding (catches uninherited
-    # AnyIO-style crossings and 1-method-per-axis manual Cartesian products).
-    covered_by_family: frozenset[str] = frozenset(
-        sym for cand in results for sym in cand.class_symbols
-    )
+    covered_by_family: frozenset[str] = frozenset((sym for cand in results for sym in cand.class_symbols))
     adjacency: dict[str, set[str]] = defaultdict(set)
-    candidates_for_pass2 = (
-        verdicts.reportable_candidates
-        if reportable_candidates is None
-        else reportable_candidates
-    )
-    for candidate in candidates_for_pass2:
+    for candidate in verdicts.reportable_candidates if reportable_candidates is None else reportable_candidates:
         left_sym = candidate.overlap.first.symbol
         right_sym = candidate.overlap.second.symbol
-        if left_sym in covered_by_family or right_sym in covered_by_family:
+        if left_sym in covered_by_family or right_sym in covered_by_family or (pass2_symbols is not None and (left_sym not in pass2_symbols or right_sym not in pass2_symbols)):
             continue
-        if pass2_symbols is not None and (
-            left_sym not in pass2_symbols or right_sym not in pass2_symbols
-        ):
-            continue
-        has_unrelated = any(
-            receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES
-            for receipt in candidate.refusals
-        )
-        has_method = any(
-            shared.kind.is_concrete_method
-            for shared in candidate.overlap.shared
-        )
-        if has_unrelated and not has_method:
+        has_unrelated = any((receipt.kind is OverlapReceiptKind.UNRELATED_PACKAGES for receipt in candidate.refusals))
+        has_method = any((shared.kind.is_concrete_method for shared in candidate.overlap.shared))
+        if has_unrelated and (not has_method):
             continue
         adjacency[left_sym].add(right_sym)
         adjacency[right_sym].add(left_sym)
-
     method_identities = _non_dunder_method_identities(verdicts)
     for identity, raw_holders in verdicts.bodies.holders.items():
-        if (
-            identity not in method_identities
-            or len(raw_holders) < 2
-            or len(raw_holders) > _MAX_METHOD_HOLDERS
-        ):
+        if identity not in method_identities or len(raw_holders) < 2 or len(raw_holders) > _MAX_METHOD_HOLDERS:
             continue
-        unique_holders = tuple(
-            sym
-            for sym in dict.fromkeys(raw_holders)
-            if sym not in covered_by_family
-            and (pass2_symbols is None or sym in pass2_symbols)
-        )
+        unique_holders = tuple((sym for sym in dict.fromkeys(raw_holders) if sym not in covered_by_family and (pass2_symbols is None or sym in pass2_symbols)))
         for i, left_sym in enumerate(unique_holders):
-            left_cls = classes_by_symbol.get(left_sym)
-            if left_cls is None:
+            if (left_cls := classes_by_symbol.get(left_sym)) is None:
                 continue
             left_ancestors = frozenset(verdicts.class_index.ancestor_symbols(left_sym))
             left_domain_ancestors = left_ancestors - framework_roots
-            for right_sym in unique_holders[i + 1 :]:
-                right_cls = classes_by_symbol.get(right_sym)
-                if right_cls is None:
-                    continue
-                right_ancestors = frozenset(
-                    verdicts.class_index.ancestor_symbols(right_sym)
-                )
-                if left_sym in right_ancestors or right_sym in left_ancestors:
-                    continue
-                if (
-                    left_cls.module_name != right_cls.module_name
-                    and not (left_domain_ancestors & right_ancestors)
-                ):
-                    continue
-                if not _packages_connected(left_cls, right_cls, edges):
-                    continue
-                if verdicts.python_forbids_pair(left_cls, right_cls):
+            for right_sym in unique_holders[i + 1:]:
+                if (right_cls := classes_by_symbol.get(right_sym)) is None or left_sym in (right_ancestors := frozenset(verdicts.class_index.ancestor_symbols(right_sym))) or right_sym in left_ancestors or (left_cls.module_name != right_cls.module_name and (not left_domain_ancestors & right_ancestors)) or (not _packages_connected(left_cls, right_cls, edges)) or verdicts.python_forbids_pair(left_cls, right_cls):
                     continue
                 adjacency[left_sym].add(right_sym)
                 adjacency[right_sym].add(left_sym)
-
     for component_symbols in _connected_components(adjacency):
-        if seed_symbols is not None and not (
-            frozenset(component_symbols) & seed_symbols
-        ):
+        if seed_symbols is not None and (not frozenset(component_symbols) & seed_symbols):
             continue
-        comp_modules = {
-            classes_by_symbol[sym].module_name
-            for sym in component_symbols
-            if sym in classes_by_symbol
-        }
-        comp_shared_bases = _shared_domain_ancestors(
-            verdicts, component_symbols, framework_roots
-        )
-        _append_candidate_for_component(
-            verdicts,
-            component_symbols,
-            allow_single_method=len(comp_modules) == 1 or bool(comp_shared_bases),
-            framework_roots=framework_roots,
-            out=results,
-        )
-
+        comp_modules = {classes_by_symbol[sym].module_name for sym in component_symbols if sym in classes_by_symbol}
+        comp_shared_bases = _shared_domain_ancestors(verdicts, component_symbols, framework_roots)
+        _append_candidate_for_component(verdicts, component_symbols, allow_single_method=len(comp_modules) == 1 or bool(comp_shared_bases), framework_roots=framework_roots, out=results)
     return _deduplicate_subsumed(results)
 
 
-__all__ = (
-    "CrossingGapCertificate",
-    "ProductCapabilityBundle",
-    "ProductFactorizationCandidate",
-    "ProductFactorizationMetrics",
-    "certify_crossing_gap",
-    "focused_product_factorization_seed_symbols",
-    "product_factorization_candidates",
-)
+__all__ = ('CrossingGapCertificate', 'ProductCapabilityBundle', 'ProductFactorizationCandidate', 'ProductFactorizationMetrics', 'certify_crossing_gap', 'focused_product_factorization_seed_symbols', 'product_factorization_candidates')

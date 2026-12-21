@@ -92,10 +92,6 @@ def _scope_for_target(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarg
     return (file_path, module_node, source_text, enclosing_func, walk_function_body_nodes(enclosing_func.body) if enclosing_func is not None else ast.walk(module_node))
 
 
-def _is_pure_import_try_body(try_node: ast.Try) -> bool:
-    return bool(try_node.body) and all(
-        isinstance(stmt, (ast.Import, ast.ImportFrom)) for stmt in try_node.body
-    )
 
 
 def _single_attribute_read_hops(
@@ -143,77 +139,36 @@ class NarrowImportExceptionProof(_SingleSpanTryProof):
     handler_line: int
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        handler_line: int,
-    ) -> NarrowImportExceptionProof:
-        file_path, module_node, source_text, enclosing_func, scope_nodes = (
-            _scope_for_target(snapshot, target)
-        )
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> NarrowImportExceptionProof:
+        file_path, module_node, source_text, enclosing_func, scope_nodes = _scope_for_target(snapshot, target)
         try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
-        names = caught_exception_names(handler)
-        if not ("bare except" in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)):
-            raise NeedsInput(
-                f"handler at {file_path}:{handler_line} is no longer a broad exception handler",
-                NeededInput.PROOF,
-            )
-        if not _is_pure_import_try_body(try_node):
-            raise NeedsInput(
-                f"`try` block at {file_path}:{try_node.lineno} executes non-import runtime logic; "
-                "narrow to the exact failure mode or let the error fail loud",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if not ('bare except' in (names := caught_exception_names(handler)) or bool(set(names) & _BROAD_EXCEPTION_NAMES)):
+            raise NeedsInput(f'handler at {file_path}:{handler_line} is no longer a broad exception handler', NeededInput.PROOF)
+        if not (bool(try_node.body) and all((isinstance(stmt, (ast.Import, ast.ImportFrom)) for stmt in try_node.body))):
+            raise NeedsInput(f'`try` block at {file_path}:{try_node.lineno} executes non-import runtime logic; narrow to the exact failure mode or let the error fail loud', NeededInput.SOURCE_CHANGE)
         for other in try_node.handlers:
             if other is handler:
                 continue
             if set(caught_exception_names(other)) & _IMPORT_EXCEPTION_NAMES:
-                raise NeedsInput(
-                    f"`try` block at {file_path}:{try_node.lineno} already handles ImportError separately",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        if name_is_shadowed_in_scope(module_node, enclosing_func, "ImportError"):
-            raise NeedsInput(
-                f"`ImportError` is shadowed in scope at {file_path}:{handler_line}",
-                NeededInput.SOURCE_CHANGE,
-            )
+                raise NeedsInput(f'`try` block at {file_path}:{try_node.lineno} already handles ImportError separately', NeededInput.SOURCE_CHANGE)
+        if name_is_shadowed_in_scope(module_node, enclosing_func, 'ImportError'):
+            raise NeedsInput(f'`ImportError` is shadowed in scope at {file_path}:{handler_line}', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(source_text)
         if handler.type is not None:
             start, end = geometry.required_node_offsets(handler.type)
-            replacement = SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source="ImportError",
-            )
+            replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='ImportError')
         else:
             start, _ = geometry.required_node_offsets(handler)
-            line_end = source_text.find("\n", start)
-            if line_end == -1:
+            if (line_end := source_text.find('\n', start)) == -1:
                 line_end = len(source_text)
             header_slice = source_text[start:line_end]
-            colon_rel = header_slice.find(":")
-            if colon_rel == -1 or header_slice[:colon_rel].strip() != "except":
-                raise NeedsInput(
-                    f"could not locate bare `except:` header at {file_path}:{handler_line}",
-                    NeededInput.PROOF,
-                )
-            replacement = SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=start + colon_rel + 1,
-                replacement_source="except ImportError:",
-            )
-        return cls(
-            file_path=file_path,
-            handler_line=handler_line,
-            replacement=replacement,
-        )
+            if (colon_rel := header_slice.find(':')) == -1 or header_slice[:colon_rel].strip() != 'except':
+                raise NeedsInput(f'could not locate bare `except:` header at {file_path}:{handler_line}', NeededInput.PROOF)
+            replacement = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=start + colon_rel + 1, replacement_source='except ImportError:')
+        return cls(file_path=file_path, handler_line=handler_line, replacement=replacement)
 
     def rationale(self) -> str:
-        return (
-            f"Narrow broad `except` on pure-import `try` block at line "
-            f"{self.handler_line} to `except ImportError:` so runtime bugs fail loud."
-        )
+        return f'Narrow broad `except` on pure-import `try` block at line {self.handler_line} to `except ImportError:` so runtime bugs fail loud.'
 
 
 @dataclass(frozen=True)
@@ -227,16 +182,14 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
     def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> UnwrapProvedAttributeTryProof:
         file_path, _module_node, source_text, _enclosing_func, scope_nodes = _scope_for_target(snapshot, target)
         try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
-        names = caught_exception_names(handler)
-        if names != ('AttributeError',):
+        if (names := caught_exception_names(handler)) != ('AttributeError',):
             raise NeedsInput(f'EAFP handler at {file_path}:{handler_line} catches {names}; declare the boundary capability or remove the silent fallback', NeededInput.SOURCE_CHANGE)
         if len(try_node.handlers) != 1 or try_node.orelse or try_node.finalbody:
             raise NeedsInput(f'`try` statement at {file_path}:{try_node.lineno} has extra handlers or else/finally; refactor its failure contract explicitly', NeededInput.SOURCE_CHANGE)
         if len(try_node.body) != 1:
             raise NeedsInput(f'`try` statement at {file_path}:{try_node.lineno} has {len(try_node.body)} statements; declare the capability on the receiver or let missing attributes fail loud', NeededInput.SOURCE_CHANGE)
         stmt = try_node.body[0]
-        hops = _single_attribute_read_hops(stmt)
-        if hops is None:
+        if (hops := _single_attribute_read_hops(stmt)) is None:
             raise NeedsInput(f'`try` body at {file_path}:{try_node.lineno} is not a simple direct attribute read; wrap foreign objects in a ForeignAdapter or declare the capability', NeededInput.SOURCE_CHANGE)
         for _recv, attr_name in hops:
             if not attr_name.isidentifier() or keyword.iskeyword(attr_name) or is_dunder(attr_name):
@@ -250,8 +203,7 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
         try_start, try_end = geometry.required_node_offsets(try_node)
         stmt_start, stmt_end = geometry.required_node_offsets(stmt)
         try_line_start = source_text.rfind('\n', 0, try_start) + 1
-        try_indent = source_text[try_line_start:try_start]
-        if try_indent.strip():
+        if (try_indent := source_text[try_line_start:try_start]).strip():
             raise NeedsInput(f'`try` at {file_path}:{try_node.lineno} does not start its own line', NeededInput.SOURCE_CHANGE)
         stmt_line_start = source_text.rfind('\n', 0, stmt_start) + 1
         dedented_stmt = textwrap.dedent(source_text[stmt_line_start:stmt_end])
@@ -264,18 +216,14 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
         replace_end = try_end
         next_newline = source_text.find('\n', try_end)
         end_of_last_line = len(source_text) if next_newline == -1 else next_newline
-        trailing = source_text[try_end:end_of_last_line]
-        if not trailing.strip() or trailing.lstrip().startswith('#'):
+        if not (trailing := source_text[try_end:end_of_last_line]).strip() or trailing.lstrip().startswith('#'):
             replace_end = end_of_last_line
         replacement = SourceTextSpanReplacement.from_offsets(start_offset=try_start, end_offset=replace_end, replacement_source=replacement_source)
         root_expr = ast.unparse(hops[0][0])
         return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source='.'.join((root_expr, *(attr for _, attr in hops))), replacement=replacement)
 
     def rationale(self) -> str:
-        return (
-            f"Unwrap provably-present `try`/`except AttributeError` around "
-            f"`{self.attr_chain_source}` at line {self.try_line}."
-        )
+        return f'Unwrap provably-present `try`/`except AttributeError` around `{self.attr_chain_source}` at line {self.try_line}.'
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -354,11 +302,4 @@ class SilentExceptionFallbackFindingRecipeSynthesizer(
             return self.stopped_evaluation(error)
 
 
-__all__ = (
-    "NarrowImportExceptionOperation",
-    "NarrowImportExceptionProof",
-    "SilentExceptionFallbackFindingRecipeSynthesizer",
-    "UnwrapProvedAttributeTryOperation",
-    "UnwrapProvedAttributeTryProof",
-    "caught_exception_names",
-)
+__all__ = ('NarrowImportExceptionOperation', 'NarrowImportExceptionProof', 'SilentExceptionFallbackFindingRecipeSynthesizer', 'UnwrapProvedAttributeTryOperation', 'UnwrapProvedAttributeTryProof', 'caught_exception_names')

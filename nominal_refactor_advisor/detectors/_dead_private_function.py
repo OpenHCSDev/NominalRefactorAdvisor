@@ -43,22 +43,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
 
-_TRIVIAL_BASE_NAMES: frozenset[str] = frozenset(
-    {
-        "object",
-        "ABC",
-        "Generic",
-        "NamedTuple",
-        "TypedDict",
-        "Enum",
-        "IntEnum",
-        "StrEnum",
-        "Flag",
-        "IntFlag",
-        "Exception",
-        "BaseException",
-    }
-)
+_TRIVIAL_BASE_NAMES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'NamedTuple', 'TypedDict', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException'})
 
 
 def _base_class_simple_name(expr: ast.AST) -> str:
@@ -97,8 +82,7 @@ def _private_name_reference_probe(_root):
         match _node:
             case ast.ClassDef() as node:
                 defined_classes.add(node.name)
-                bases = _non_trivial_base_names(node.bases)
-                if bases:
+                if (bases := _non_trivial_base_names(node.bases)):
                     class_bases.append((node.name, bases))
                 visit_children(node, _visit)
             case ast.Name() as node:
@@ -125,14 +109,9 @@ def _private_name_reference_probe(_root):
 
 
 def _has_only_safe_method_decorators(decorators: Sequence[ast.expr]) -> bool:
-    allowed = frozenset(
-        sub.decorator_name
-        for sub in MethodBindingKind.__subclasses__()
-        if sub.decorator_name
-    )
+    allowed = frozenset((sub.decorator_name for sub in MethodBindingKind.__subclasses__() if sub.decorator_name))
     for dec in decorators:
-        names = tuple(NameExpression.within((dec,)))
-        if len(names) != 1 or names[0].id not in allowed:
+        if len((names := tuple(NameExpression.within((dec,))))) != 1 or names[0].id not in allowed:
             return False
     return True
 
@@ -190,12 +169,7 @@ class DeadPrivateFunctionSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameRea
         if is_test_module_path(parsed_module.file_path):
             return
         for node in FunctionDefinition.within(parsed_module.module.body):
-            name = node.name
-            if (
-                not name.startswith("_")
-                or (name.startswith("__") and name.endswith("__"))
-                or node.decorator_list
-            ):
+            if not (name := node.name).startswith('_') or (name.startswith('__') and name.endswith('__')) or node.decorator_list:
                 continue
             yield cls.site(parsed_module, node, name, name, (name,))
 
@@ -247,8 +221,7 @@ class DeadPrivateFunctionDetector(
                 declared.add(site.group)
             if isinstance(item.facts, PrivateNameReads):
                 target_reads.update(item.facts.names)
-        remaining = declared - target_reads
-        if not remaining:
+        if not (remaining := (declared - target_reads)):
             return {}
         search = re.compile('|'.join((*sorted(map(re.escape, remaining)), '\\\\x', '\\\\u', '\\\\N\\{'))).search
         return {family: frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if search(src) is not None))}
@@ -267,19 +240,8 @@ class DeadPrivateFunctionDetector(
 
     module_projection_family = DeadPrivateFunctionSiteFamily
 
-    restated = RestatedFact(
-        fact="The undecorated top-level private function has zero references (name loads, attribute reads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.",
-        owner="Live helper logic is owned by its callers or by a class in the domain family; unreferenced private helpers belong in git history, not in the module.",
-        factoring="Delete the unreferenced private function (and any imports that become unused once it is removed).",
-    )
-    finding_spec = restated.spec(
-        PatternId.DEAD_PRIVATE_FUNCTION,
-        "Unreferenced private top-level function",
-        "live callers or deletion of dead private helpers",
-        "an undecorated non-dunder top-level `def _*` / `async def _*` in a non-test module whose name is never loaded, imported, accessed as an attribute, or named in a string literal anywhere in the scanned modules",
-        (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='The undecorated top-level private function has zero references (name loads, attribute reads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.', owner='Live helper logic is owned by its callers or by a class in the domain family; unreferenced private helpers belong in git history, not in the module.', factoring='Delete the unreferenced private function (and any imports that become unused once it is removed).')
+    finding_spec = restated.spec(PatternId.DEAD_PRIVATE_FUNCTION, 'Unreferenced private top-level function', 'live callers or deletion of dead private helpers', 'an undecorated non-dunder top-level `def _*` / `async def _*` in a non-test module whose name is never loaded, imported, accessed as an attribute, or named in a string literal anywhere in the scanned modules', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
         listed = _listed((f'`{site.group}`' for site in sites))
@@ -294,16 +256,13 @@ class DeadPrivateFunctionDetector(
         candidates: list[tuple[str, str]] = []
         seen_keys: set[tuple[str, str]] = set()
         for evidence in finding.evidence:
-            name = evidence.symbol
-            if not name.startswith('_') or (name.startswith('__') and name.endswith('__')):
+            if not (name := evidence.symbol).startswith('_') or (name.startswith('__') and name.endswith('__')):
                 return self.rejected_evaluation(f'target `{name}` is not a private top-level helper', (NeededInput.PROOF,))
-            key = (evidence.file_path, name)
-            if key in seen_keys:
+            if (key := (evidence.file_path, name)) in seen_keys:
                 continue
             seen_keys.add(key)
             candidates.append((evidence.file_path, name))
-        candidate_names = frozenset((name for _, name in candidates))
-        probe = _PrivateHelperReferenceProbe(candidate_names)
+        probe = _PrivateHelperReferenceProbe(frozenset((name for _, name in candidates)))
         for module in snapshot.module_nodes_by_file_path.values():
             probe.visit(module)
         if probe.referenced:
@@ -358,20 +317,8 @@ class DeadPrivateMethodDetector(
     def restates(self, site: RestatingSite, context: _PrivateMethodScanContext) -> bool:
         return False if site.group in context.referenced_names else all((not (base_name not in context.defined_classes or base_name in context.classes_with_external_base) for base_name in site.detail[2:]))
 
-    restated = RestatedFact(
-        fact="The private method has zero references (attribute reads, name loads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.",
-        owner="Live helper behavior is owned by its callers or by a class in the domain family; unreferenced private methods belong in git history, not in the class body.",
-        factoring="Delete the unreferenced private method via `DeleteClassMemberOperation` (`nra codemod delete-member`).",
-        operations=(DeleteClassMemberOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.DEAD_PRIVATE_METHOD,
-        "Unreferenced private method",
-        "live callers or deletion of dead private methods (`nra codemod delete-member`)",
-        "an undecorated or `@staticmethod`/`@classmethod` non-dunder private method (`def _*`) on a non-Protocol class in a non-test module whose name is never loaded, imported, accessed as an attribute, or named in a string literal anywhere in the scanned modules",
-        (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='The private method has zero references (attribute reads, name loads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.', owner='Live helper behavior is owned by its callers or by a class in the domain family; unreferenced private methods belong in git history, not in the class body.', factoring='Delete the unreferenced private method via `DeleteClassMemberOperation` (`nra codemod delete-member`).', operations=(DeleteClassMemberOperation,))
+    finding_spec = restated.spec(PatternId.DEAD_PRIVATE_METHOD, 'Unreferenced private method', 'live callers or deletion of dead private methods (`nra codemod delete-member`)', 'an undecorated or `@staticmethod`/`@classmethod` non-dunder private method (`def _*`) on a non-Protocol class in a non-test module whose name is never loaded, imported, accessed as an attribute, or named in a string literal anywhere in the scanned modules', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: _PrivateMethodScanContext) -> str:
         listed = _listed((f'`{site.symbol}`' for site in sites))
@@ -391,21 +338,18 @@ class DeadPrivateMethodDetector(
             class_qualname, method_name = evidence.symbol.rsplit('.', 1)
             if not method_name.startswith('_') or method_name.startswith('__'):
                 return self.rejected_evaluation(f'target `{evidence.symbol}` is not a non-dunder private method', (NeededInput.PROOF,))
-            key = (evidence.file_path, class_qualname, method_name)
-            if key in seen_keys:
+            if (key := (evidence.file_path, class_qualname, method_name)) in seen_keys:
                 continue
             seen_keys.add(key)
             candidates.append(key)
-        candidate_names = frozenset((method_name for _, _, method_name in candidates))
-        probe = _PrivateHelperReferenceProbe(candidate_names)
+        probe = _PrivateHelperReferenceProbe(frozenset((method_name for _, _, method_name in candidates)))
         for module in snapshot.module_nodes_by_file_path.values():
             probe.visit(module)
         if probe.referenced:
             return self.rejected_evaluation(f"private method(s) still referenced across full snapshot context: {', '.join(sorted(probe.referenced))}", (NeededInput.PROOF,))
         recipe = RefactorRecipe(recipe_id=f'delete-dead-private-method-{finding.stable_id}', reason=f'Delete unreferenced private method(s) in {finding.evidence[0].file_path}')
         for file_path, class_qualname, method_name in candidates:
-            target_ids = SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(file_path,), qualnames=(class_qualname,)).target_ids(context)
-            if len(target_ids) != 1:
+            if len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(file_path,), qualnames=(class_qualname,)).target_ids(context))) != 1:
                 return self.rejected_evaluation(f'`{class_qualname}` is not one class in {file_path}', (NeededInput.PROOF,))
             operation = DeleteClassMemberOperation(target=SourceRewriteTarget(target_id=target_ids[0], file_path=file_path, qualname=class_qualname), member_name=method_name, rationale=f'Delete unreferenced private method `{class_qualname}.{method_name}`.')
             try:
@@ -415,10 +359,4 @@ class DeadPrivateMethodDetector(
         return self.executable_evaluation(recipe)
 
 
-__all__ = (
-    "DeadPrivateFunctionDetector",
-    "DeadPrivateFunctionSiteFamily",
-    "DeadPrivateMethodDetector",
-    "DeadPrivateMethodSiteFamily",
-    "PrivateNameReads",
-)
+__all__ = ('DeadPrivateFunctionDetector', 'DeadPrivateFunctionSiteFamily', 'DeadPrivateMethodDetector', 'DeadPrivateMethodSiteFamily', 'PrivateNameReads')

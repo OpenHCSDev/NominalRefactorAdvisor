@@ -54,11 +54,7 @@ class MappingKeyResolverABC(ABC, Generic[ResolutionContextT]):
     """Resolve nonliteral mapping keys through their nominal declaration owner."""
 
     @abstractmethod
-    def _lexical_mapping_key(
-        self,
-        reference: LexicalValueReference,
-        context: ResolutionContextT,
-    ) -> Hashable:
+    def _lexical_mapping_key(self, reference: LexicalValueReference, context: ResolutionContextT) -> Hashable:
         raise NotImplementedError
 
 
@@ -66,30 +62,18 @@ class ValueExpressionResolverABC(ABC, Generic[ResolutionContextT, TargetResoluti
     """Resolve lexical and opaque expressions without depending on source flow."""
 
     @abstractmethod
-    def _lexical_value_resolution(
-        self,
-        reference: LexicalValueReference,
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
+    def _lexical_value_resolution(self, reference: LexicalValueReference, context: ResolutionContextT) -> TargetResolutionT:
         raise NotImplementedError
 
     @abstractmethod
-    def _unproved_value_resolution(
-        self, context: ResolutionContextT
-    ) -> TargetResolutionT:
+    def _unproved_value_resolution(self, context: ResolutionContextT) -> TargetResolutionT:
         raise NotImplementedError
 
-    def _function_expression_resolution(
-        self,
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
+    def _function_expression_resolution(self, context: ResolutionContextT) -> TargetResolutionT:
         """A function expression needs its original creation and activation proof."""
         return self._unproved_value_resolution(context)
 
-    def _empty_dictionary_resolution(
-        self,
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
+    def _empty_dictionary_resolution(self, context: ResolutionContextT) -> TargetResolutionT:
         """Source shape alone proves no dictionary creation or object identity."""
         return self._unproved_value_resolution(context)
 
@@ -142,17 +126,12 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
     @property
     def constant_strings(self) -> tuple[str, ...]:
         """The string this expression is, or none."""
-
-        return tuple(string for string in (self.constant_string,) if string is not None)
+        return tuple((string for string in (self.constant_string,) if string is not None))
 
     value_is_none_literal = ConstantProperty[bool](False)
 
     @abstractmethod
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
+    def resolve_value(self, resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT:
         """Project this retained expression through the complete compact value family."""
         raise NotImplementedError
 
@@ -191,28 +170,16 @@ class LexicalValueReference(CompactValueExpression):
     root_name: str
     attribute_path: tuple[str, ...] = ()
 
-    def __new__(
-        cls,
-        root_name: str,
-        attribute_path: tuple[str, ...] = (),
-    ) -> LexicalValueReference:
+    def __new__(cls, root_name: str, attribute_path: tuple[str, ...]=()) -> LexicalValueReference:
         return _intern_lexical_value_reference(root_name, attribute_path)
 
     def __reduce__(self) -> tuple[object, tuple[str, tuple[str, ...]]]:
         return (_intern_lexical_value_reference, (self.root_name, self.attribute_path))
 
-    def resolve_mapping_key(
-        self,
-        resolver: MappingKeyResolverABC[ResolutionContextT],
-        context: ResolutionContextT,
-    ) -> Hashable:
+    def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable:
         return resolver._lexical_mapping_key(self, context)
 
-    def resolve_value(
-        self,
-        resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT],
-        context: ResolutionContextT,
-    ) -> TargetResolutionT:
+    def resolve_value(self, resolver: ValueExpressionResolverABC[ResolutionContextT, TargetResolutionT], context: ResolutionContextT) -> TargetResolutionT:
         return resolver._lexical_value_resolution(self, context)
 
     def names_attribute(self, name: str) -> bool:
@@ -221,27 +188,15 @@ class LexicalValueReference(CompactValueExpression):
 
     def is_prefix_of(self, other: LexicalValueReference) -> bool:
         """Whether replacing this reference can replace the other's value."""
-        return (
-            self.root_name == other.root_name
-            and other.attribute_path[: len(self.attribute_path)] == self.attribute_path
-        )
+        return self.root_name == other.root_name and other.attribute_path[:len(self.attribute_path)] == self.attribute_path
 
-    def select_expression(
-        self,
-        root: ast.Name,
-        parent_by_node: Mapping[ast.AST, ast.AST],
-    ) -> ast.expr | None:
+    def select_expression(self, root: ast.Name, parent_by_node: Mapping[ast.AST, ast.AST]) -> ast.expr | None:
         """Select this exact access prefix from an already-owned root."""
         if root.id != self.root_name:
             return None
         expression: ast.expr = root
         for attribute_name in self.attribute_path:
-            parent = parent_by_node[expression]
-            if not (
-                isinstance(parent, ast.Attribute)
-                and parent.value is expression
-                and parent.attr == attribute_name
-            ):
+            if not (isinstance((parent := parent_by_node[expression]), ast.Attribute) and parent.value is expression and (parent.attr == attribute_name)):
                 return None
             expression = parent
         return expression
@@ -291,12 +246,8 @@ class UnassignedValueExpression(OpaqueValueExpression):
     def require_mapping_key(self) -> Hashable:
         raise ValueError("Class member has no assigned key value")
 
-    def resolve_mapping_key(
-        self,
-        resolver: MappingKeyResolverABC[ResolutionContextT],
-        context: ResolutionContextT,
-    ) -> Hashable:
-        raise ValueError("Class member has no assigned key value")
+    def resolve_mapping_key(self, resolver: MappingKeyResolverABC[ResolutionContextT], context: ResolutionContextT) -> Hashable:
+        raise ValueError('Class member has no assigned key value')
 
     def record_write(self, writes: dict[str, WriteT], name: str, row: WriteT) -> None:
         return None

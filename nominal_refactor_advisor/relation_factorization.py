@@ -38,9 +38,8 @@ def _validated_name(value: str, field_name: str) -> str:
 
 def _canonical_names(values: Iterable[str], field_name: str) -> tuple[str, ...]:
     raw = tuple(values)
-    normalized = tuple(_validated_name(value, field_name) for value in raw)
-    if len(set(normalized)) != len(normalized):
-        raise ValueError(f"{field_name} contains duplicate values")
+    if len(set((normalized := tuple((_validated_name(value, field_name) for value in raw))))) != len(normalized):
+        raise ValueError(f'{field_name} contains duplicate values')
     return sorted_tuple(normalized)
 
 
@@ -93,22 +92,8 @@ class RequiredRelation(DataclassJsonReport):
         object.__setattr__(self, "pairs", sorted_tuple(raw_pairs))
 
     @classmethod
-    def from_pairs(
-        cls,
-        implementation_keys: Iterable[str],
-        consumers: Iterable[str],
-        pairs: Iterable[tuple[str, str] | RequiredRelationPair],
-    ) -> RequiredRelation:
-        return cls(
-            implementation_keys,
-            consumers,
-            (
-                pair
-                if isinstance(pair, RequiredRelationPair)
-                else RequiredRelationPair(*pair)
-                for pair in pairs
-            ),
-        )
+    def from_pairs(cls, implementation_keys: Iterable[str], consumers: Iterable[str], pairs: Iterable[tuple[str, str] | RequiredRelationPair]) -> RequiredRelation:
+        return cls(implementation_keys, consumers, (pair if isinstance(pair, RequiredRelationPair) else RequiredRelationPair(*pair) for pair in pairs))
 
     def consumers_for(self, implementation_key: str) -> frozenset[str]:
         if implementation_key not in self.implementation_keys:
@@ -191,36 +176,12 @@ def _is_laminar(relation: RequiredRelation) -> bool:
     return all((not (left & right and (not (left <= right or right <= left))) for left, right in combinations(scopes, 2)))
 
 
-def _expected_parent_maps(
-    retained: RequiredRelation,
-) -> tuple[tuple[tuple[str, str | None], ...], tuple[tuple[str, str | None], ...]]:
+def _expected_parent_maps(retained: RequiredRelation) -> tuple[tuple[tuple[str, str | None], ...], tuple[tuple[str, str | None], ...]]:
     scopes = {key: retained.consumers_for(key) for key in retained.implementation_keys}
-    ordered_keys = sorted_tuple(
-        retained.implementation_keys,
-        key=lambda key: (len(scopes[key]), sorted_tuple(scopes[key]), key),
-    )
-    implementation_parents: list[tuple[str, str | None]] = []
-    for index, child in enumerate(ordered_keys):
-        parent = next(
-            (
-                candidate
-                for candidate in ordered_keys[index + 1 :]
-                if scopes[child] <= scopes[candidate]
-            ),
-            None,
-        )
-        implementation_parents.append((child, parent))
-    consumer_parents = tuple(
-        (
-            consumer,
-            next((key for key in ordered_keys if consumer in scopes[key]), None),
-        )
-        for consumer in retained.consumers
-    )
-    return (
-        sorted_tuple(implementation_parents),
-        sorted_tuple(consumer_parents),
-    )
+    ordered_keys = sorted_tuple(retained.implementation_keys, key=lambda key: (len(scopes[key]), sorted_tuple(scopes[key]), key))
+    implementation_parents: list[tuple[str, str | None]] = [(child, next((candidate for candidate in ordered_keys[index + 1:] if scopes[child] <= scopes[candidate]), None)) for index, child in enumerate(ordered_keys)]
+    consumer_parents = tuple(((consumer, next((key for key in ordered_keys if consumer in scopes[key]), None)) for consumer in retained.consumers))
+    return (sorted_tuple(implementation_parents), sorted_tuple(consumer_parents))
 
 
 def _descendant_consumers(
@@ -334,22 +295,16 @@ class SingleParentArrangement(DataclassJsonReport):
         )
 
     def descendants_for(self, implementation_key: str) -> frozenset[str]:
-        implementation_map = dict(self.implementation_parents)
-        if implementation_key not in implementation_map:
+        if implementation_key not in (implementation_map := dict(self.implementation_parents)):
             raise KeyError(implementation_key)
-        return _descendant_consumers(
-            implementation_key,
-            implementation_map,
-            dict(self.consumer_parents),
-        )
+        return _descendant_consumers(implementation_key, implementation_map, dict(self.consumer_parents))
 
 
 def _validate_exact_count(value: int, field_name: str, *, positive: bool) -> None:
     if type(value) is not int:
         raise TypeError(f'{field_name} must be an exact integer')
     if value < (1 if positive else 0):
-        bound = 'positive' if positive else 'nonnegative'
-        raise ValueError(f'{field_name} must be {bound}')
+        raise ValueError(f"{field_name} must be {('positive' if positive else 'nonnegative')}")
 
 
 @dataclass(frozen=True)
@@ -390,53 +345,27 @@ class LaminarRepairCertificate(DataclassJsonReport):
             raise ValueError('laminar repair certificate does not recompute exactly')
 
 
-def factor_laminar_relation(
-    relation: RequiredRelation,
-    *,
-    limits: ExactSearchLimits = _DEFAULT_EXACT_SEARCH_LIMITS,
-) -> LaminarRepairCertificate:
+def factor_laminar_relation(relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> LaminarRepairCertificate:
     """Return the exact maximum-cardinality deletion-only laminar repair."""
-
     _validate_relation_limits(relation, limits)
     state_count = 1 << len(relation.pairs)
-    _bounded("laminar_subsets", state_count, limits.max_laminar_subsets)
+    _bounded('laminar_subsets', state_count, limits.max_laminar_subsets)
     feasible: list[RequiredRelation] = []
     best_size = -1
     optimal: list[RequiredRelation] = []
     for mask in range(state_count):
-        candidate = relation.with_pairs(
-            pair for index, pair in enumerate(relation.pairs) if mask & (1 << index)
-        )
-        if not _is_laminar(candidate):
+        if not _is_laminar((candidate := relation.with_pairs((pair for index, pair in enumerate(relation.pairs) if mask & 1 << index)))):
             continue
         feasible.append(candidate)
-        candidate_size = len(candidate.pairs)
-        if candidate_size > best_size:
+        if (candidate_size := len(candidate.pairs)) > best_size:
             best_size = candidate_size
             optimal = [candidate]
         elif candidate_size == best_size:
             optimal.append(candidate)
-    optimal = sorted(
-        optimal,
-        key=lambda candidate: tuple(
-            (pair.implementation_key, pair.consumer) for pair in candidate.pairs
-        ),
-    )
+    optimal = sorted(optimal, key=lambda candidate: tuple(((pair.implementation_key, pair.consumer) for pair in candidate.pairs)))
     retained = optimal[0]
     residual = relation.difference(retained)
-    return LaminarRepairCertificate(
-        required=relation,
-        retained=retained,
-        residual=residual,
-        ancestry_gap=residual.pairs,
-        arrangement=SingleParentArrangement.from_relation(retained),
-        statistics=LaminarSearchStatistics(
-            subsets_examined=state_count,
-            feasible_laminar_subsets=len(feasible),
-            optimal_subsets=len(optimal),
-        ),
-        search_limits=limits,
-    )
+    return LaminarRepairCertificate(required=relation, retained=retained, residual=residual, ancestry_gap=residual.pairs, arrangement=SingleParentArrangement.from_relation(retained), statistics=LaminarSearchStatistics(subsets_examined=state_count, feasible_laminar_subsets=len(feasible), optimal_subsets=len(optimal)), search_limits=limits)
 
 
 @dataclass(frozen=True, order=True)
@@ -458,11 +387,7 @@ class ProviderRectangle(DataclassJsonRow):
 
     @property
     def pairs(self) -> frozenset[RequiredRelationPair]:
-        return frozenset(
-            RequiredRelationPair(implementation_key, consumer)
-            for implementation_key in self.implementation_keys
-            for consumer in self.consumers
-        )
+        return frozenset((RequiredRelationPair(implementation_key, consumer) for implementation_key in self.implementation_keys for consumer in self.consumers))
 
 
 @dataclass(frozen=True)
@@ -523,55 +448,21 @@ class ProviderCoverCertificate(DataclassJsonReport):
             raise ValueError('provider cover certificate does not recompute exactly')
 
 
-def _provider_candidates(
-    relation: RequiredRelation, limits: ExactSearchLimits
-) -> tuple[tuple[ProviderRectangle, ...], FormalConceptSearchStatistics]:
-    observed_consumers = sorted_tuple(
-        frozenset(pair.consumer for pair in relation.pairs)
-    )
-    intent_count = 1 << len(observed_consumers)
-    _bounded("fca_intent_subsets", intent_count, limits.max_fca_intent_subsets)
-    rows = tuple(
-        FactorizationRow.from_mapping(
-            implementation_key,
-            {consumer: True for consumer in relation.consumers_for(implementation_key)},
-        )
-        for implementation_key in relation.implementation_keys
-    )
-    lattice = FormalConceptLattice.from_rows(rows)
-    candidates = {
-        ProviderRectangle(
-            implementation_keys=sorted_tuple(concept.extent),
-            consumers=sorted_tuple(
-                attribute_name
-                for attribute_name, attribute_value in concept.intent
-                if attribute_value is True
-            ),
-        )
-        for concept in lattice.concepts
-        if concept.extent
-        and any(attribute_value is True for _, attribute_value in concept.intent)
-    }
-    exact_candidates = tuple(
-        rectangle
-        for rectangle in sorted_tuple(candidates)
-        if rectangle.pairs <= frozenset(relation.pairs)
-    )
-    _bounded(
-        "provider_candidates", len(exact_candidates), limits.max_provider_candidates
-    )
-    return exact_candidates, FormalConceptSearchStatistics(
-        intent_subsets_examined=intent_count,
-        maximal_biclique_candidates=len(exact_candidates),
-    )
+def _provider_candidates(relation: RequiredRelation, limits: ExactSearchLimits) -> tuple[tuple[ProviderRectangle, ...], FormalConceptSearchStatistics]:
+    intent_count = 1 << len(sorted_tuple(frozenset((pair.consumer for pair in relation.pairs))))
+    _bounded('fca_intent_subsets', intent_count, limits.max_fca_intent_subsets)
+    lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, {consumer: True for consumer in relation.consumers_for(implementation_key)}) for implementation_key in relation.implementation_keys)))
+    candidates = {ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}
+    exact_candidates = tuple((rectangle for rectangle in sorted_tuple(candidates) if rectangle.pairs <= frozenset(relation.pairs)))
+    _bounded('provider_candidates', len(exact_candidates), limits.max_provider_candidates)
+    return (exact_candidates, FormalConceptSearchStatistics(intent_subsets_examined=intent_count, maximal_biclique_candidates=len(exact_candidates)))
 
 
 def factor_provider_cover(relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> ProviderCoverCertificate:
     """Return the exact minimum cover by maximal residual bicliques."""
     _validate_relation_limits(relation, limits)
     candidates, formal_statistics = _provider_candidates(relation, limits)
-    target = frozenset(relation.pairs)
-    if not target:
+    if not (target := frozenset(relation.pairs)):
         return ProviderCoverCertificate(relation=relation, rectangles=(), candidate_rectangles=candidates, formal_concept_statistics=formal_statistics, cover_statistics=ProviderCoverSearchStatistics(0, 1), search_limits=limits)
     examined = 0
     optimum: list[tuple[ProviderRectangle, ...]] = []
@@ -637,9 +528,7 @@ class RelationFactorizationCertificate(DataclassJsonReport):
             raise ValueError('relation factorization certificate does not recompute')
 
     def canonical_json(self) -> str:
-        return json.dumps(
-            json_report_object(self), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        )
+        return json.dumps(json_report_object(self), sort_keys=True, separators=(',', ':'), ensure_ascii=False)
 
     def content_digest(self) -> str:
         return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()

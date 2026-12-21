@@ -69,10 +69,7 @@ class GitBindingWitnessFamily(CodemodPayloadRecord):
         return ()
 
     def sources(self, namespace: GitModuleSource, producer: GitModuleSource) -> tuple[GitModuleSource, ...]:
-        return (
-            namespace, self.generator.module, producer, *self.additional_modules(),
-            *self.support_modules, *(item.declaration.module for item in self.initializers),
-        )
+        return (namespace, self.generator.module, producer, *self.additional_modules(), *self.support_modules, *(item.declaration.module for item in self.initializers))
 
     @abstractmethod
     def request(self, inputs: BindingProbeInputs, paths: Mapping[GitModuleSource, Path], producer: GitModuleSource) -> BindingProbeRequest: ...
@@ -135,13 +132,11 @@ class RecordedFunctionSource(CodemodPayloadRecord):
 
     def __post_init__(self) -> None:
         path = Path(self.path).resolve()
-        source = path.read_bytes()
-        if hashlib.sha256(source).hexdigest() != self.sha256:
-            raise ValueError("Recorded function source differs from its captured content")
-        bindings = ModuleSymbolTable.from_source(str(path), source.decode("utf-8")).binding_statements(self.name)
-        if len(bindings) != 1 or not isinstance(bindings[0], FunctionDefinition):
-            raise ValueError("Captured function must have one owned source declaration, not an alias")
-        object.__setattr__(self, "path", str(path))
+        if hashlib.sha256((source := path.read_bytes())).hexdigest() != self.sha256:
+            raise ValueError('Recorded function source differs from its captured content')
+        if len((bindings := ModuleSymbolTable.from_source(str(path), source.decode('utf-8')).binding_statements(self.name))) != 1 or not isinstance(bindings[0], FunctionDefinition):
+            raise ValueError('Captured function must have one owned source declaration, not an alias')
+        object.__setattr__(self, 'path', str(path))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -195,30 +190,26 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
                 raise ValueError("Generated binding workspace must be outside caller/provider trees")
 
     @cached_property
-    def observations_by_family(self) -> dict[
-        tuple[GitModuleSource, GitBindingWitnessFamily, GitModuleSource], tuple[GeneratedBindingObservation, ...]
-    ]:
+    def observations_by_family(self) -> dict[tuple[GitModuleSource, GitBindingWitnessFamily, GitModuleSource], tuple[GeneratedBindingObservation, ...]]:
         return {}
 
     def observe(self, namespace: GitModuleSource, family: GitBindingWitnessFamily, producer: GitModuleSource) -> tuple[GeneratedBindingObservation, ...]:
-        key = (namespace, family, producer)
-        if key not in self.observations_by_family:
+        if (key := (namespace, family, producer)) not in self.observations_by_family:
             self.observations_by_family[key] = self.observe_uncached(namespace, family, producer)
         return self.observations_by_family[key]
 
     def observe_uncached(self, namespace: GitModuleSource, family: GitBindingWitnessFamily, producer: GitModuleSource) -> tuple[GeneratedBindingObservation, ...]:
         sources = family.sources(namespace, producer)
-        self.require_private_workspace(tuple(source.repository for source in sources))
+        self.require_private_workspace(tuple((source.repository for source in sources)))
         workspace = Path(self.workspace).resolve()
         workspace.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix="generated-bindings-", dir=workspace) as temporary:
+        with TemporaryDirectory(prefix='generated-bindings-', dir=workspace) as temporary:
             root = Path(temporary)
             trees: dict[str, tuple[str, Path]] = {}
             import_roots: dict[str, None] = {}
             materialized: dict[GitModuleSource, Path] = {}
             for source in sources:
-                previous = trees.get(source.repository)
-                if previous is None:
+                if (previous := trees.get(source.repository)) is None:
                     tree = root / str(len(trees))
                     tree.mkdir()
                     Repository(Path(source.repository)).extract(source.revision, tree)
@@ -226,33 +217,18 @@ class GitGeneratedBindingRuntime(CodemodPayloadRecord):
                 else:
                     revision, tree = previous
                     if revision != source.revision:
-                        raise ValueError("One binding witness cannot load two revisions of a repository")
+                        raise ValueError('One binding witness cannot load two revisions of a repository')
                 import_roots[str(tree / source.import_root_relative())] = None
                 materialized[source] = tree / source.path
-            support = tuple(
-                _imported_source(source, materialized[source]).argument()
-                for source in family.support_modules
-            ) + tuple(
-                _imported_source(item.declaration.module, materialized[item.declaration.module], (item.qualname,)).argument()
-                for item in family.initializers
-            )
+            support = tuple((_imported_source(source, materialized[source]).argument() for source in family.support_modules)) + tuple((_imported_source(item.declaration.module, materialized[item.declaration.module], (item.qualname,)).argument() for item in family.initializers))
             target = _imported_source(namespace, materialized[namespace])
             generator = _imported_source(family.generator.module, materialized[family.generator.module])
-            request = family.request(BindingProbeInputs(
-                module_name=target.module_name, module_source=target.source, module_sha256=target.sha256,
-                generator_module=generator.module_name, generator_qualname=family.generator.qualname,
-                generator_source=generator.source, generator_sha256=generator.sha256,
-                output_path=str(root / "observed-exports.csv"),
-                import_roots=tuple(import_roots), support_sources=support,
-            ), materialized, producer)
-            command = (self.python_executable, "-B", inspect.getfile(generated_binding_probe), *request.arguments())
+            request = family.request(BindingProbeInputs(module_name=target.module_name, module_source=target.source, module_sha256=target.sha256, generator_module=generator.module_name, generator_qualname=family.generator.qualname, generator_source=generator.source, generator_sha256=generator.sha256, output_path=str(root / 'observed-exports.csv'), import_roots=tuple(import_roots), support_sources=support), materialized, producer)
+            command = (self.python_executable, '-B', inspect.getfile(generated_binding_probe), *request.arguments())
             try:
                 RuntimeBuildSettings(command_timeout=self.timeout_seconds).run(command, cwd=root)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-                raise NeedsInput(
-                    f"Generated binding observation needs a runnable recorded environment: {error}",
-                    NeededInput.PROOF,
-                ) from error
+                raise NeedsInput(f'Generated binding observation needs a runnable recorded environment: {error}', NeededInput.PROOF) from error
             return GeneratedBindingObservation.read(Path(request.output_path))
 
 

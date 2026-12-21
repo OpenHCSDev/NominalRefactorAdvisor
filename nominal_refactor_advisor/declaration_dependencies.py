@@ -23,15 +23,7 @@ from nominal_refactor_advisor.lexical_bindings import DictionaryEvaluationVisito
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
-MovableDeclaration: TypeAlias = (
-    ast.ClassDef
-    | ast.FunctionDef
-    | ast.AsyncFunctionDef
-    | ast.Assign
-    | ast.AnnAssign
-    | ast.TypeAlias
-    | ast.If
-)
+MovableDeclaration: TypeAlias = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign | ast.TypeAlias | ast.If
 
 
 def _has_private_identifiers(nodes: tuple[ast.AST, ...]) -> bool:
@@ -48,48 +40,14 @@ def _has_private_identifiers(nodes: tuple[ast.AST, ...]) -> bool:
     return any(name.startswith("__") and not name.endswith("__") for name in names)
 
 
-def _has_non_cooperative_super_reference(nodes: tuple[ast.AST, ...]) -> bool:
-    """True when `nodes` contains a `super` reference other than zero-arg `super().<attr>`."""
-
-    zero_arg_super_name_ids: set[int] = set()
-    for node in nodes:
-        match node:
-            case ast.Attribute(
-                value=ast.Call(func=ast.Name(id="super") as super_name, args=[], keywords=[])
-            ):
-                zero_arg_super_name_ids.add(id(super_name))
-    return any(
-        isinstance(node, ast.Name)
-        and node.id == "super"
-        and id(node) not in zero_arg_super_name_ids
-        for node in nodes
-    )
 
 
 class ClassScopeDependency(AttributedStrEnum):
     """Python syntax whose meaning can depend on its enclosing class owner."""
 
-    SUPER_REFERENCE = (
-        "super_reference",
-        lambda nodes: any(
-            isinstance(node, ast.Name) and node.id == "super" for node in nodes
-        ),
-        "preserve the super binding, current class cell, and receiver/MRO lookup; "
-        "source-level composed ancestry alone is not a runtime certificate",
-    )
-    CLASS_CELL_REFERENCE = (
-        "class_cell_reference",
-        lambda nodes: any(
-            isinstance(node, ast.Name) and node.id == "__class__" for node in nodes
-        ),
-        "preserve class-cell identity and current contents",
-    )
-    PRIVATE_NAME_MANGLING = (
-        "private_name_mangling",
-        _has_private_identifiers,
-        "preserve the identifiers Python compiles under the original class name",
-    )
-
+    SUPER_REFERENCE = ('super_reference', lambda nodes: any((isinstance(node, ast.Name) and node.id == 'super' for node in nodes)), 'preserve the super binding, current class cell, and receiver/MRO lookup; source-level composed ancestry alone is not a runtime certificate')
+    CLASS_CELL_REFERENCE = ('class_cell_reference', lambda nodes: any((isinstance(node, ast.Name) and node.id == '__class__' for node in nodes)), 'preserve class-cell identity and current contents')
+    PRIVATE_NAME_MANGLING = ('private_name_mangling', _has_private_identifiers, 'preserve the identifiers Python compiles under the original class name')
     predicate: Callable[[tuple[ast.AST, ...]], bool]
     promotion_requirement: str
 
@@ -201,30 +159,12 @@ class DeclarationDependencyUse(AttributedStrEnum):
     """Execution context and evaluation policy of an external reference."""
 
     EXECUTION = "execution", True, False, lambda phase, _eager: phase
-    EVALUATED_ANNOTATION = (
-        "evaluated_annotation",
-        True,
-        True,
-        lambda phase, eager: (
-            phase if eager else ModuleBindingResolutionPhase.FINAL_MODULE
-        ),
-    )
-    DEFERRED_ANNOTATION = (
-        "deferred_annotation",
-        False,
-        False,
-        lambda _phase, _eager: ModuleBindingResolutionPhase.FINAL_MODULE,
-    )
-
+    EVALUATED_ANNOTATION = ('evaluated_annotation', True, True, lambda phase, eager: phase if eager else ModuleBindingResolutionPhase.FINAL_MODULE)
+    DEFERRED_ANNOTATION = ('deferred_annotation', False, False, lambda _phase, _eager: ModuleBindingResolutionPhase.FINAL_MODULE)
     is_direct_source: bool
     is_direct_annotation: bool
-    phase_resolver: Callable[
-        [ModuleBindingResolutionPhase, bool], ModuleBindingResolutionPhase
-    ]
-
-    def binding_phase(
-        self, phase: ModuleBindingResolutionPhase, *, eager_annotations: bool
-    ) -> ModuleBindingResolutionPhase:
+    phase_resolver: Callable[[ModuleBindingResolutionPhase, bool], ModuleBindingResolutionPhase]
+    def binding_phase(self, phase: ModuleBindingResolutionPhase, *, eager_annotations: bool) -> ModuleBindingResolutionPhase:
         return self.phase_resolver(phase, eager_annotations)
 
 
@@ -305,58 +245,36 @@ class ModuleLexicalDependencyProjection:
     stringized_stmt_indices: tuple[int, ...] = ()
 
     def names_for_use(self, use: DeclarationDependencyUse) -> frozenset[str]:
-        return frozenset(
-            surface.reference.id for surface in self.name_surfaces if surface.use is use
-        )
+        return frozenset((surface.reference.id for surface in self.name_surfaces if surface.use is use))
 
     @cached_property
     def direct_external_bindings(self) -> tuple[ModuleNameReferenceSurface, ...]:
         """Direct-source reads that no enclosing function or class scope binds:
-        the module, a builtin, or nothing must answer them."""
-
-        return tuple(
-            surface
-            for surface in self.name_bindings
-            if surface.use.is_direct_source
-            and surface.resolution is LexicalNameResolution.EXTERNAL
-        )
+            the module, a builtin, or nothing must answer them."""
+        return tuple((surface for surface in self.name_bindings if surface.use.is_direct_source and surface.resolution is LexicalNameResolution.EXTERNAL))
 
     @cached_property
     def direct_name_surfaces(self) -> tuple[ModuleNameReferenceSurface, ...]:
-        return tuple(
-            surface for surface in self.name_surfaces if surface.use.is_direct_source
-        )
+        return tuple((surface for surface in self.name_surfaces if surface.use.is_direct_source))
 
     @classmethod
     def require_class_body_independence(cls, node: ast.ClassDef) -> None:
         """Check direct lexical dependencies before removing a class scope.
 
-        Compare references by AST identity, not just name: a lambda's parameter
-        may shadow a class field with exactly the same spelling.
-        """
-
+            Compare references by AST identity, not just name: a lambda's parameter
+            may shadow a class field with exactly the same spelling.
+            """
         if node.decorator_list or node.keywords or _type_parameter_names(node):
-            raise ValueError("class scope header contains unrepresented declarations")
-        if any(isinstance(statement, ast.AnnAssign) for statement in node.body):
-            raise ValueError(
-                "class scope contains annotations not carried by the declaration"
-            )
-        dependencies = ClassScopeDependency.from_node(node)
-        if dependencies:
+            raise ValueError('class scope header contains unrepresented declarations')
+        if any((isinstance(statement, ast.AnnAssign) for statement in node.body)):
+            raise ValueError('class scope contains annotations not carried by the declaration')
+        if (dependencies := ClassScopeDependency.from_node(node)):
             raise ValueError(f"class scope dependencies: {', '.join(dependencies)}")
         original = cls.from_module(ast.Module(body=[node], type_ignores=[]))
         flattened = cls.from_module(ast.Module(body=node.body, type_ignores=[]))
         original_references = frozenset(original.external_name_references)
-        exposed = tuple(
-            reference
-            for reference in flattened.external_name_references
-            if reference not in original_references
-        )
-        if exposed:
-            raise ValueError(
-                "class scope binds moved references: "
-                + ", ".join(sorted({reference.id for reference in exposed}))
-            )
+        if (exposed := tuple((reference for reference in flattened.external_name_references if reference not in original_references))):
+            raise ValueError('class scope binds moved references: ' + ', '.join(sorted({reference.id for reference in exposed})))
 
     @classmethod
     def external_name_ids_for_statement(
@@ -549,56 +467,28 @@ class ModuleLexicalDependencyProjection:
         )
 
     @classmethod
-    def from_module(
-        cls,
-        module: ast.Module,
-    ) -> ModuleLexicalDependencyProjection:
-        cached = _MODULE_LEXICAL_DEPENDENCY_CACHE.get(module)
-        if cached is not None:
+    def from_module(cls, module: ast.Module) -> ModuleLexicalDependencyProjection:
+        if (cached := _MODULE_LEXICAL_DEPENDENCY_CACHE.get(module)) is not None:
             return cached
         collector = _DeclarationDependencyCollector()
         collector.visit(module)
-        projection = cls(
-            name_surfaces=tuple(collector.name_surfaces),
-            stringized_annotations=tuple(collector.stringized_annotation_surfaces),
-            annotation_count=collector.annotation_count,
-            name_bindings=tuple(collector.name_bindings),
-            name_surface_stmt_indices=tuple(collector.name_surface_stmt_indices),
-            stringized_stmt_indices=tuple(collector.stringized_stmt_indices),
-        )
+        projection = cls(name_surfaces=tuple(collector.name_surfaces), stringized_annotations=tuple(collector.stringized_annotation_surfaces), annotation_count=collector.annotation_count, name_bindings=tuple(collector.name_bindings), name_surface_stmt_indices=tuple(collector.name_surface_stmt_indices), stringized_stmt_indices=tuple(collector.stringized_stmt_indices))
         _MODULE_LEXICAL_DEPENDENCY_CACHE[module] = projection
         return projection
 
     @property
     def external_name_references(self) -> tuple[ast.Name, ...]:
-        return tuple(
-            surface.required_reference for surface in self.direct_name_surfaces
-        )
+        return tuple((surface.required_reference for surface in self.direct_name_surfaces))
 
     @property
-    def direct_annotation_name_surfaces(
-        self,
-    ) -> tuple[ModuleNameReferenceSurface, ...]:
-        return tuple(
-            surface
-            for surface in self.direct_name_surfaces
-            if surface.use.is_direct_annotation
-        )
+    def direct_annotation_name_surfaces(self) -> tuple[ModuleNameReferenceSurface, ...]:
+        return tuple((surface for surface in self.direct_name_surfaces if surface.use.is_direct_annotation))
 
-    def external_surfaces_named(
-        self,
-        name: str,
-    ) -> tuple[ModuleNameReferenceSurface, ...]:
-        return tuple(
-            surface
-            for surface in self.direct_name_surfaces
-            if surface.reference.id == name
-        )
+    def external_surfaces_named(self, name: str) -> tuple[ModuleNameReferenceSurface, ...]:
+        return tuple((surface for surface in self.direct_name_surfaces if surface.reference.id == name))
 
     def external_references_named(self, name: str) -> tuple[ast.Name, ...]:
-        return tuple(
-            surface.required_reference for surface in self.external_surfaces_named(name)
-        )
+        return tuple((surface.required_reference for surface in self.external_surfaces_named(name)))
 
     def referenced_names_among(self, names: Iterable[str]) -> frozenset[str]:
         """Project candidate module references from retained source evidence."""
@@ -609,20 +499,16 @@ class ModuleLexicalDependencyProjection:
         """Project candidate module references outside excluded top-level statements."""
         if not excluded_stmt_indices:
             return self.referenced_names_among(names)
-        candidates = frozenset(names)
-        if not candidates:
+        if not (candidates := frozenset(names)):
             return frozenset()
         direct_names = frozenset((surface.reference.id for surface, stmt_idx in zip(self.name_surfaces, self.name_surface_stmt_indices) if stmt_idx not in excluded_stmt_indices and surface.use.is_direct_source and (surface.reference.id in candidates)))
-        remaining = candidates - direct_names
-        if not remaining or not self.stringized_annotations:
+        if not (remaining := (candidates - direct_names)) or not self.stringized_annotations:
             return direct_names
         retained_stringized = tuple((surface for surface, stmt_idx in zip(self.stringized_annotations, self.stringized_stmt_indices) if stmt_idx not in excluded_stmt_indices))
         return direct_names if not retained_stringized else direct_names | frozenset((name for name in remaining if any((surface.reference_count(name) and surface.resolves_module_name(name, None) for surface in retained_stringized))))
 
 
-_MODULE_LEXICAL_DEPENDENCY_CACHE: weakref.WeakKeyDictionary[
-    ast.Module, ModuleLexicalDependencyProjection
-] = weakref.WeakKeyDictionary()
+_MODULE_LEXICAL_DEPENDENCY_CACHE: weakref.WeakKeyDictionary[ast.Module, ModuleLexicalDependencyProjection] = weakref.WeakKeyDictionary()
 
 
 @dataclass(frozen=True)
@@ -644,20 +530,10 @@ class FunctionBindingsABC(ABC):
     def required_references(self) -> tuple[ast.Name, ...]:
         without_binding = self.without_binding()
         bindings = FunctionBindingProjection.from_function(without_binding)
-        names = self.selected_names()
-        if names & (
-            bindings.local_names | bindings.global_names | bindings.nonlocal_names
-        ) or any(
-            isinstance(child, ast.Nonlocal) and names.intersection(child.names)
-            for child in ast.walk(self.node)
-        ):
-            raise ValueError(f"Bindings {sorted(names)!r} have additional bindings")
+        if (names := self.selected_names()) & (bindings.local_names | bindings.global_names | bindings.nonlocal_names) or any((isinstance(child, ast.Nonlocal) and names.intersection(child.names) for child in ast.walk(self.node))):
+            raise ValueError(f'Bindings {sorted(names)!r} have additional bindings')
         original_external = frozenset(self.external_references(self.node))
-        references = tuple(
-            reference
-            for reference in self.external_references(without_binding)
-            if reference not in original_external
-        )
+        references = tuple((reference for reference in self.external_references(without_binding) if reference not in original_external))
         self.require_reference_order(references)
         return references
 
@@ -697,21 +573,12 @@ class ParameterBindingSelection(FunctionBindingsABC):
 
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
         names = self.selected_names()
-        missing = names - LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node)
-        if missing:
-            raise ValueError(f"No parameters {sorted(missing)!r} on {self.node.name!r}")
+        if (missing := (names - LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))):
+            raise ValueError(f'No parameters {sorted(missing)!r} on {self.node.name!r}')
         arguments = copy.copy(self.node.args)
         for field_name, value in ast.iter_fields(arguments):
             if isinstance(value, list):
-                setattr(
-                    arguments,
-                    field_name,
-                    [
-                        item
-                        for item in value
-                        if not isinstance(item, ast.arg) or item.arg not in names
-                    ],
-                )
+                setattr(arguments, field_name, [item for item in value if not isinstance(item, ast.arg) or item.arg not in names])
             elif isinstance(value, ast.arg) and value.arg in names:
                 setattr(arguments, field_name, None)
         without_binding = copy.copy(self.node)
@@ -732,12 +599,7 @@ class LocalBindingSelection(FunctionBindingsABC):
 
     @cached_property
     def assignments_by_name(self) -> dict[str, ast.stmt]:
-        return {
-            SingleAssignmentAndValueNameProjection(statement).required_name: statement
-            for statement in NamedAssignmentSelection(
-                tuple(sorted(self.selected_names()))
-            ).statements(self.node.body)
-        }
+        return {SingleAssignmentAndValueNameProjection(statement).required_name: statement for statement in NamedAssignmentSelection(tuple(sorted(self.selected_names()))).statements(self.node.body)}
 
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
         selected = frozenset(self.assignments_by_name.values())
@@ -746,11 +608,8 @@ class LocalBindingSelection(FunctionBindingsABC):
             if statement not in selected:
                 body.append(statement)
                 continue
-            value = SingleAssignmentAndValueNameProjection(statement).value
-            if value is None:
-                raise ValueError(
-                    "Local projection requires a single-name assignment with a value"
-                )
+            if (value := SingleAssignmentAndValueNameProjection(statement).value) is None:
+                raise ValueError('Local projection requires a single-name assignment with a value')
             body.append(ast.Expr(value=value))
         without_binding = copy.copy(self.node)
         without_binding.body = body
@@ -787,9 +646,7 @@ class FunctionBindingSelections(FunctionBindingsABC):
     selections: tuple[FunctionBindingsABC, ...]
 
     def selected_names(self) -> frozenset[str]:
-        return frozenset().union(
-            *(selection.selected_names() for selection in self.selections)
-        )
+        return frozenset().union(*(selection.selected_names() for selection in self.selections))
 
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
         node = self.node
@@ -800,9 +657,7 @@ class FunctionBindingSelections(FunctionBindingsABC):
     def require_reference_order(self, references: tuple[ast.Name, ...]) -> None:
         for selection in self.selections:
             names = selection.selected_names()
-            selection.require_reference_order(
-                tuple(read for read in references if read.id in names)
-            )
+            selection.require_reference_order(tuple((read for read in references if read.id in names)))
 
 
 @dataclass(frozen=True)
@@ -840,8 +695,7 @@ class _DeclarationDependencyCollector(
 
     def visit_unordered_annotations(self, roots: tuple[ast.expr, ...]) -> None:
         """Inventory cannot choose class bindings from an unknown root order."""
-        scope = self._active_class_scope
-        if scope is None:
+        if (scope := self._active_class_scope) is None:
             super().visit_unordered_annotations(roots)
             return
         bindings = ScopeBindingCollector()
@@ -956,9 +810,7 @@ class _DeclarationDependencyCollector(
         )
 
     def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None:
-        self._record_class_binding(
-            ImportBoundNameProjection(node).names(), LexicalNameResolution.INTERNAL
-        )
+        self._record_class_binding(ImportBoundNameProjection(node).names(), LexicalNameResolution.INTERNAL)
 
     visit_ImportFrom = visit_Import
 
@@ -1010,10 +862,7 @@ class _DeclarationDependencyCollector(
                 self._visit_nodes(node.body)
         self._record_class_binding((node.name,), LexicalNameResolution.INTERNAL)
 
-    def _visit_type_parameters(
-        self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
-    ) -> None:
+    def _visit_type_parameters(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> None:
         for expression in TYPE_PARAMETERS.expressions(node):
             self._visit_annotation(expression)
 
@@ -1044,7 +893,6 @@ class _DeclarationDependencyCollector(
 
     def _visit_deferred_annotation(self, expression: ast.expr) -> None:
         """Visit names recursively encoded by one annotation string."""
-
         with self._dependency_use(DeclarationDependencyUse.DEFERRED_ANNOTATION):
             self.visit(expression)
             for surface in StringizedAnnotationSurface.from_annotation(expression):
@@ -1052,24 +900,9 @@ class _DeclarationDependencyCollector(
                     self._visit_deferred_annotation(surface.expression)
 
     @contextmanager
-    def _type_parameter_scope(
-        self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
-    ) -> Iterator[None]:
+    def _type_parameter_scope(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> Iterator[None]:
         parameter_names = _type_parameter_names(node)
-        context = (
-            self._scope(
-                TypeParameterScope(
-                    node=node,
-                    local_names=parameter_names,
-                    global_names=frozenset(),
-                    nonlocal_names=frozenset(),
-                )
-            )
-            if parameter_names
-            else nullcontext()
-        )
-        with context:
+        with self._scope(TypeParameterScope(node=node, local_names=parameter_names, global_names=frozenset(), nonlocal_names=frozenset())) if parameter_names else nullcontext():
             yield
 
     def _visit_comprehension(
@@ -1086,15 +919,8 @@ class _DeclarationDependencyCollector(
             result_expressions,
         )
 
-    def _visit_comprehension_tail(
-        self,
-        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
-        first: ast.comprehension,
-        remaining: list[ast.comprehension],
-        result_expressions: tuple[ast.expr, ...],
-    ) -> None:
-        scope = FunctionBindingProjection.from_comprehension(node)
-        with self._scope(scope):
+    def _visit_comprehension_tail(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, first: ast.comprehension, remaining: list[ast.comprehension], result_expressions: tuple[ast.expr, ...]) -> None:
+        with self._scope(FunctionBindingProjection.from_comprehension(node)):
             for condition in first.ifs:
                 self.visit(condition)
             for generator in remaining:
@@ -1103,13 +929,8 @@ class _DeclarationDependencyCollector(
                     self.visit(condition)
             self._visit_nodes(result_expressions)
 
-    def _record_class_binding(
-        self,
-        names: Iterable[str],
-        resolution: LexicalNameResolution,
-    ) -> None:
-        scope = self._active_class_scope
-        if scope is not None:
+    def _record_class_binding(self, names: Iterable[str], resolution: LexicalNameResolution) -> None:
+        if (scope := self._active_class_scope) is not None:
             scope.record(names, resolution)
 
     def _visit_nodes(self, nodes: Iterable[ast.AST]) -> None:
@@ -1117,8 +938,7 @@ class _DeclarationDependencyCollector(
             self.visit(node)
 
     def _visit_alternatives(self, branches: Iterable[Iterable[ast.AST]]) -> None:
-        scope = self._active_class_scope
-        if scope is None:
+        if (scope := self._active_class_scope) is None:
             for branch in branches:
                 self._visit_nodes(branch)
             return
@@ -1157,9 +977,7 @@ class _DeclarationDependencyCollector(
 
     def _visit_unproved_control_flow(self, node: ast.AST) -> None:
         """Retain uncertainty for effects needing loop or exception path proofs."""
-
-        scope = self._active_class_scope
-        if scope is None:
+        if (scope := self._active_class_scope) is None:
             self.generic_visit(node)
             return
         bindings = ScopeBindingCollector()
@@ -1201,7 +1019,5 @@ class _DeclarationDependencyCollector(
             self.binding_phase = previous
 
 
-def _type_parameter_names(
-    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias,
-) -> frozenset[str]:
+def _type_parameter_names(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> frozenset[str]:
     return frozenset(TYPE_PARAMETERS.names(node))

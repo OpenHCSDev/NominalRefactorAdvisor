@@ -25,21 +25,14 @@ from nominal_refactor_advisor.semantic_description_length import CompressionCert
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
-_ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
-    PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT,
-    PatternId.SIBLING_OVERRIDE_STEP,
-    PatternId.SINGLE_CONSUMER_MIXIN,
-    PatternId.OWN_STATE_BRANCH_ANSWER,
-    PatternId.CONSTANT_SUBTYPE_ANSWER,
-})
+_ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT, PatternId.SIBLING_OVERRIDE_STEP, PatternId.SINGLE_CONSUMER_MIXIN, PatternId.OWN_STATE_BRANCH_ANSWER, PatternId.CONSTANT_SUBTYPE_ANSWER})
 
 
 def _logical_loc(source: str) -> int:
     """Count non-blank, non-comment Python lines."""
     count = 0
     for line in source.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#"):
+        if (stripped := line.strip()) and (not stripped.startswith('#')):
             count += 1
     return count
 
@@ -70,30 +63,19 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
 
     added_classes: tuple[tuple[str, str, int], ...] = ()
 
-    def detect_thin_leaf_creation(
-        self,
-        *,
-        repo_root: Path,
-        head_modules: Sequence[ParsedModule],
-    ) -> tuple[ThinLeafCreationRecord, ...]:
+    def detect_thin_leaf_creation(self, *, repo_root: Path, head_modules: Sequence[ParsedModule]) -> tuple[ThinLeafCreationRecord, ...]:
         """Flag newly minted thin leaf subclasses/DTOs added to an already-dense family."""
         if self.class_delta <= 0 or not self.added_classes:
             return ()
-
-        added_keys: frozenset[tuple[str, str]] = frozenset(
-            (rel, name) for rel, name, _ in self.added_classes
-        )
-        added_rels: frozenset[str] = frozenset(rel for rel, _ in added_keys)
+        added_keys: frozenset[tuple[str, str]] = frozenset(((rel, name) for rel, name, _ in self.added_classes))
+        added_rels: frozenset[str] = frozenset((rel for rel, _ in added_keys))
         non_test_modules: list[tuple[int, str, ParsedModule]] = []
         for idx, mod in enumerate(head_modules):
-            rel = relative_posix_path(mod.resolved_file_path, repo_root)
-            if not _is_test_relpath(rel):
+            if not _is_test_relpath((rel := relative_posix_path(mod.resolved_file_path, repo_root))):
                 non_test_modules.append((idx, rel, mod))
-
         shapes_by_idx: dict[int, list[_ClassShape]] = {}
         subclassed_names: set[str] = set()
         added_shapes: list[_ClassShape] = []
-
         for idx, rel, mod in non_test_modules:
             if rel not in added_rels:
                 continue
@@ -105,117 +87,59 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
                 loc = shape.location
                 if (loc.file_path, loc.symbol) in added_keys:
                     added_shapes.append(shape)
-
-        thin_added = [
-            shape
-            for shape in added_shapes
-            if shape.is_thin_candidate and shape.location.symbol not in subclassed_names
-        ]
-        if not thin_added:
+        if not (thin_added := [shape for shape in added_shapes if shape.is_thin_candidate and shape.location.symbol not in subclassed_names]):
             return ()
-
-        needed_bases: frozenset[str] = frozenset(
-            base for shape in thin_added for base in shape.non_excluded_bases
-        )
-        pass2_tokens: frozenset[str] = needed_bases | frozenset(
-            shape.location.symbol for shape in thin_added
-        )
+        needed_bases: frozenset[str] = frozenset((base for shape in thin_added for base in shape.non_excluded_bases))
+        pass2_tokens: frozenset[str] = needed_bases | frozenset((shape.location.symbol for shape in thin_added))
         for idx, rel, mod in non_test_modules:
             if idx in shapes_by_idx:
                 continue
             source = mod.source
-            if not any(token in source for token in pass2_tokens):
+            if not any((token in source for token in pass2_tokens)):
                 continue
             collector = _ClassShapeCollector(rel)
             collector.visit(mod.module)
             shapes_by_idx[idx] = collector.shapes
             for shape in collector.shapes:
                 subclassed_names.update(shape.bases)
-
-        if needed_bases:
-            candidate_sibling_names: set[str] = set()
-            for shapes in shapes_by_idx.values():
-                for shape in shapes:
-                    if shape.is_unsubclassed_candidate_sibling(
-                        added_keys=added_keys,
-                        subclassed_names=subclassed_names,
-                        needed_bases=needed_bases,
-                    ):
-                        candidate_sibling_names.add(shape.location.symbol)
-            if candidate_sibling_names:
-                for idx, rel, mod in non_test_modules:
-                    if idx in shapes_by_idx:
-                        continue
-                    source = mod.source
-                    if not any(name in source for name in candidate_sibling_names):
-                        continue
-                    collector = _ClassShapeCollector(rel, bases_only=True)
-                    collector.visit(mod.module)
-                    subclassed_names.update(collector.bases_seen)
-
+        if needed_bases and (candidate_sibling_names := {shape.location.symbol for shapes in shapes_by_idx.values() for shape in shapes if shape.is_unsubclassed_candidate_sibling(added_keys=added_keys, subclassed_names=subclassed_names, needed_bases=needed_bases)}):
+            for idx, rel, mod in non_test_modules:
+                if idx in shapes_by_idx:
+                    continue
+                source = mod.source
+                if not any((name in source for name in candidate_sibling_names)):
+                    continue
+                collector = _ClassShapeCollector(rel, bases_only=True)
+                collector.visit(mod.module)
+                subclassed_names.update(collector.bases_seen)
         existing_by_base: dict[str, list[_ClassShape]] = {}
         existing_thin_dc_by_rel: dict[str, list[_ClassShape]] = {}
         shapes_by_symbol: dict[str, _ClassShape] = {}
-
         for idx in sorted(shapes_by_idx):
             for shape in shapes_by_idx[idx]:
                 loc = shape.location
                 sym = loc.symbol
                 shapes_by_symbol.setdefault(sym, shape)
-                if (loc.file_path, sym) in added_keys:
-                    continue
-                if sym in subclassed_names:
+                if (loc.file_path, sym) in added_keys or sym in subclassed_names:
                     continue
                 for base in shape.non_excluded_bases:
                     existing_by_base.setdefault(base, []).append(shape)
                 if shape.is_standalone_thin_dataclass:
                     existing_thin_dc_by_rel.setdefault(loc.file_path, []).append(shape)
-
         records: list[ThinLeafCreationRecord] = []
         for shape in added_shapes:
-            if shape.location.symbol in subclassed_names or not shape.is_thin_candidate:
-                continue
-            match = _match_dense_family(
-                shape,
-                existing_by_base,
-                existing_thin_dc_by_rel,
-                shapes_by_symbol,
-            )
-            if match is None:
+            if shape.location.symbol in subclassed_names or not shape.is_thin_candidate or (match := _match_dense_family(shape, existing_by_base, existing_thin_dc_by_rel, shapes_by_symbol)) is None:
                 continue
             family_owner, family_kind, sib_count, thin_count = match
-            records.append(
-                ThinLeafCreationRecord(
-                    rel_path=shape.location.file_path,
-                    line=shape.location.line,
-                    symbol=shape.location.symbol,
-                    family_owner=family_owner,
-                    family_kind=family_kind,
-                    existing_sibling_count=sib_count,
-                    thin_sibling_count=thin_count,
-                    data_field_count=shape.data_field_count,
-                    class_delta=self.class_delta,
-                )
-            )
+            records.append(ThinLeafCreationRecord(rel_path=shape.location.file_path, line=shape.location.line, symbol=shape.location.symbol, family_owner=family_owner, family_kind=family_kind, existing_sibling_count=sib_count, thin_sibling_count=thin_count, data_field_count=shape.data_field_count, class_delta=self.class_delta))
         return tuple(records)
 
 
-def compute_changed_code_size_delta(
-    *,
-    repo_root: Path,
-    head_modules: Iterable[ParsedModule],
-    base_modules: Iterable[ParsedModule],
-    changed_files: Sequence[str],
-) -> ChangedCodeSizeDelta:
+def compute_changed_code_size_delta(*, repo_root: Path, head_modules: Iterable[ParsedModule], base_modules: Iterable[ParsedModule], changed_files: Sequence[str]) -> ChangedCodeSizeDelta:
     """Compute net LOC, AST node count, class count, and newly added classes."""
-
     resolved_root = repo_root.resolve()
-    target_paths = frozenset(
-        str((resolved_root / rel_path).resolve()) for rel_path in changed_files
-    )
-    if not target_paths:
+    if not (target_paths := frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files))):
         return ChangedCodeSizeDelta()
-
     head_loc = 0
     head_ast = 0
     head_classes: dict[tuple[str, str], int] = {}
@@ -228,8 +152,7 @@ def compute_changed_code_size_delta(
         head_ast += visitor.node_count
         rel = relative_posix_path(mod.resolved_file_path, repo_root)
         for cls_name, lineno in visitor.classes.items():
-            head_classes[(rel, cls_name)] = lineno
-
+            head_classes[rel, cls_name] = lineno
     base_loc = 0
     base_ast = 0
     base_class_names: set[str] = set()
@@ -243,38 +166,12 @@ def compute_changed_code_size_delta(
         base_ast += visitor.node_count
         base_class_count += len(visitor.classes)
         base_class_names.update(visitor.classes.keys())
-
-    added_classes = tuple(
-        sorted(
-            (rel, cls_name, lineno)
-            for (rel, cls_name), lineno in head_classes.items()
-            if cls_name not in base_class_names
-        )
-    )
-    return ChangedCodeSizeDelta(
-        loc_delta=head_loc - base_loc,
-        ast_node_delta=head_ast - base_ast,
-        class_delta=len(head_classes) - base_class_count,
-        added_classes=added_classes,
-    )
+    added_classes = tuple(sorted(((rel, cls_name, lineno) for (rel, cls_name), lineno in head_classes.items() if cls_name not in base_class_names)))
+    return ChangedCodeSizeDelta(loc_delta=head_loc - base_loc, ast_node_delta=head_ast - base_ast, class_delta=len(head_classes) - base_class_count, added_classes=added_classes)
 
 
-_MIXIN_COLLAPSE_DETECTORS: frozenset[str] = frozenset(
-    {
-        "single_consumer_mixin",
-        "unnecessary_mixin",
-    }
-)
-_TOUCHED_COLLAPSE_DETECTORS: frozenset[str] = _MIXIN_COLLAPSE_DETECTORS | frozenset(
-    {
-        "single_subclass_hierarchy",
-        "trivial_subclass",
-        "dead_subclass",
-        "empty_subclass",
-        "redundant_wrapper_class",
-        "single_impl_base_class",
-    }
-)
+_MIXIN_COLLAPSE_DETECTORS: frozenset[str] = frozenset({'single_consumer_mixin', 'unnecessary_mixin'})
+_TOUCHED_COLLAPSE_DETECTORS: frozenset[str] = _MIXIN_COLLAPSE_DETECTORS | frozenset({'single_subclass_hierarchy', 'trivial_subclass', 'dead_subclass', 'empty_subclass', 'redundant_wrapper_class', 'single_impl_base_class'})
 
 
 def _normalize_rel_posix(path: str) -> str:
@@ -289,23 +186,15 @@ def touched_file_collapse_commands(head_findings: Sequence[RefactorFinding], cha
     commands: list[str] = []
     seen_keys: set[tuple[str, str, str]] = set()
     for finding in head_findings:
-        primary = finding.primary_evidence
-        if primary is None:
-            continue
-        rel = _normalize_rel_posix(primary.file_path)
-        if rel not in changed_norm:
-            continue
-        if not finding.detector_id in _TOUCHED_COLLAPSE_DETECTORS:
+        if (primary := finding.primary_evidence) is None or (rel := _normalize_rel_posix(primary.file_path)) not in changed_norm or (not finding.detector_id in _TOUCHED_COLLAPSE_DETECTORS):
             continue
         symbol = primary.symbol or ''
         line = primary.line
-        dedup_key = (rel, finding.detector_id, symbol)
-        if dedup_key in seen_keys:
+        if (dedup_key := (rel, finding.detector_id, symbol)) in seen_keys:
             continue
         seen_keys.add(dedup_key)
         target_label = f'{symbol} ({rel}:{line})' if symbol else f'{rel}:{line}'
-        cmd = f'`nra codemod collapse-mixin {rel} --class {symbol} --apply` (or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) for `{target_label}`' if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol else f'`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` for `{target_label}`'
-        commands.append(cmd)
+        commands.append(f'`nra codemod collapse-mixin {rel} --class {symbol} --apply` (or `nra fix {rel} --detector {finding.detector_id} --apply --drop-failing`) for `{target_label}`' if finding.detector_id in _MIXIN_COLLAPSE_DETECTORS and symbol else f'`nra fix {rel} --detector {finding.detector_id} --apply --drop-failing` for `{target_label}`')
         if len(commands) >= limit:
             break
     return tuple(commands)
@@ -321,16 +210,14 @@ def _symbol_class_tokens(symbol: str) -> tuple[str, ...]:
     if not symbol:
         return ()
     tokens = [symbol]
-    parts = symbol.split(".")
-    if len(parts) >= 2:
+    if len((parts := symbol.split('.'))) >= 2:
         tokens.append(parts[-1])
         tokens.append(parts[-2])
     return tuple(tokens)
 
 
 def _rel_posix(path: str | Path, repo_root: Path) -> str:
-    candidate = Path(path)
-    if candidate.is_absolute():
+    if (candidate := Path(path)).is_absolute():
         try:
             candidate = candidate.resolve().relative_to(repo_root.resolve())
         except ValueError:
@@ -338,55 +225,22 @@ def _rel_posix(path: str | Path, repo_root: Path) -> str:
     return candidate.as_posix()
 
 
-def _filter_related_cleared_findings(
-    added_classes: Sequence[tuple[str, str, int]],
-    low_mdl_cleared: Sequence[RefactorFinding],
-    class_index: CompactClassFamilyIndex,
-    repo_root: Path,
-) -> list[RefactorFinding]:
+def _filter_related_cleared_findings(added_classes: Sequence[tuple[str, str, int]], low_mdl_cleared: Sequence[RefactorFinding], class_index: CompactClassFamilyIndex, repo_root: Path) -> list[RefactorFinding]:
     added_pairs = {(_rel_posix(rel, repo_root), cls_name) for rel, cls_name, _ln in added_classes}
-    # A shared file or short name alone does not establish shared class ownership.
     related_owners = set(added_pairs)
-
-    matched_syms = [
-        sym
-        for sym, decl in class_index.classes_by_symbol.items()
-        if (_rel_posix(decl.file_path, repo_root), decl.simple_name) in added_pairs
-    ]
-    for sym in matched_syms:
-        family_syms = (
-            sym,
-            *class_index.ancestor_symbols(sym),
-            *class_index.descendant_symbols(sym),
-        )
-        for fam_sym in family_syms:
-            fam_decl = class_index.classes_by_symbol.get(fam_sym)
-            if fam_decl is not None:
+    for sym in [sym for sym, decl in class_index.classes_by_symbol.items() if (_rel_posix(decl.file_path, repo_root), decl.simple_name) in added_pairs]:
+        for fam_sym in (sym, *class_index.ancestor_symbols(sym), *class_index.descendant_symbols(sym)):
+            if (fam_decl := class_index.classes_by_symbol.get(fam_sym)) is not None:
                 path = _rel_posix(fam_decl.file_path, repo_root)
                 related_owners.add((path, fam_sym))
                 related_owners.add((path, fam_decl.simple_name))
-
-    return [
-        finding
-        for finding in low_mdl_cleared
-        if any(
-            (_rel_posix(loc.file_path, repo_root), token) in related_owners
-            for loc in finding.evidence
-            for token in _symbol_class_tokens(loc.symbol)
-        )
-    ]
+    return [finding for finding in low_mdl_cleared if any(((_rel_posix(loc.file_path, repo_root), token) in related_owners for loc in finding.evidence for token in _symbol_class_tokens(loc.symbol)))]
 
 
 
 def detect_uncompressed_hierarchy_split(size_delta: ChangedCodeSizeDelta, gone_findings: Sequence[RefactorFinding], *, head_findings: Sequence[RefactorFinding]=(), changed_files: Sequence[str]=(), provenance: tuple[CompactClassFamilyIndex, Path] | None=None) -> UncompressedHierarchySplitRecord | None:
     """Detect when a diff clears a minor/no-op finding by adding a class that inflates LOC & AST."""
-    if not gone_findings or not (size_delta.class_delta > 0 and size_delta.loc_delta > 0 and (size_delta.ast_node_delta > 0) and bool(size_delta.added_classes)):
-        return None
-    low_mdl_cleared = [finding for finding in gone_findings if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS or finding.metrics.estimated_removable_loc() <= 4]
-    if not low_mdl_cleared:
-        return None
-    related_cleared = _filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1]) if provenance is not None else low_mdl_cleared
-    if not related_cleared:
+    if not gone_findings or not (size_delta.class_delta > 0 and size_delta.loc_delta > 0 and (size_delta.ast_node_delta > 0) and bool(size_delta.added_classes)) or (not (low_mdl_cleared := [finding for finding in gone_findings if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS or finding.metrics.estimated_removable_loc() <= 4])) or (not (related_cleared := (_filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1]) if provenance is not None else low_mdl_cleared))):
         return None
     rel_path, first_cls, first_line = size_delta.added_classes[0]
     return UncompressedHierarchySplitRecord(rel_path=rel_path, line=first_line, symbol=first_cls, added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in size_delta.added_classes))), cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in related_cleared))), size_delta=size_delta, suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files))
@@ -435,17 +289,16 @@ def _parse_git_numstat_prod_py(stdout: str) -> tuple[int, int]:
     added_total = 0
     deleted_total = 0
     for line in stdout.splitlines():
-        cols = line.split("\t")
-        if len(cols) < 3:
+        if len((cols := line.split('\t'))) < 3:
             continue
-        add_s, del_s, rel = cols[0], cols[1], cols[2]
-        if not rel.endswith(".py") or _is_test_relpath(rel):
+        add_s, del_s, rel = (cols[0], cols[1], cols[2])
+        if not rel.endswith('.py') or _is_test_relpath(rel):
             continue
         if add_s.isdigit():
             added_total += int(add_s)
         if del_s.isdigit():
             deleted_total += int(del_s)
-    return added_total, deleted_total
+    return (added_total, deleted_total)
 
 
 def _git_numstat(root: Path, args: tuple[str, ...]) -> tuple[int, int] | None:
@@ -474,14 +327,11 @@ def _git_toplevel(path: Path) -> Path | None:
 
 
 def _git_repo_prod_loc_delta(root: Path) -> RepoProdLocDelta:
-    added, deleted = 0, 0
-    working = _git_numstat(root, ("HEAD",))
-    if working is not None and (working[0] > 0 or working[1] > 0):
+    added, deleted = (0, 0)
+    if (working := _git_numstat(root, ('HEAD',))) is not None and (working[0] > 0 or working[1] > 0):
         added, deleted = working
-    else:
-        branch = _git_numstat(root, ("origin/main...HEAD",))
-        if branch is not None:
-            added, deleted = branch
+    elif (branch := _git_numstat(root, ('origin/main...HEAD',))) is not None:
+        added, deleted = branch
     return RepoProdLocDelta(repo_name=root.name, added_lines=added, deleted_lines=deleted)
 
 
@@ -501,8 +351,7 @@ def compute_cross_repo_prod_net_loc(primary_loc_delta: int, context_roots: Seque
     distinct_siblings: list[Path] = []
     for root in context_roots:
         top = _git_toplevel(root)
-        canonical = top if top is not None else root.resolve()
-        if canonical in seen_roots:
+        if (canonical := (top if top is not None else root.resolve())) in seen_roots:
             continue
         seen_roots.add(canonical)
         distinct_siblings.append(canonical)
@@ -523,24 +372,11 @@ class CompressionGateVerdict(DataclassJsonReport, LineReport):
     cross_repo_net_loc: CrossRepoProdNetLoc | None = None
 
     def format_lines(self) -> tuple[str, ...]:
-        status = "PASSED" if self.passed else "FAILED"
         d = self.size_delta
-        lines = [
-            "",
-            f"## COMPRESSION GATE {status}",
-            (
-                f"- Net delta: LOC {d.loc_delta:+d} | AST nodes {d.ast_node_delta:+d} | "
-                f"classes {d.class_delta:+d} | GONE {self.gone_finding_count} | "
-                f"certified MDL savings {self.certified_mdl_savings:.1f} bits"
-            ),
-        ]
-        cross = self.cross_repo_net_loc
-        if cross:
-            lines.append(
-                f"- Cross-repo combined prod net LOC: {cross.combined_net_loc:+d} "
-                f"({1 + len(cross.sibling_deltas)} repo(s))"
-            )
-        lines.append(f"- Verdict: {self.reason}")
+        lines = ['', f"## COMPRESSION GATE {('PASSED' if self.passed else 'FAILED')}", f'- Net delta: LOC {d.loc_delta:+d} | AST nodes {d.ast_node_delta:+d} | classes {d.class_delta:+d} | GONE {self.gone_finding_count} | certified MDL savings {self.certified_mdl_savings:.1f} bits']
+        if (cross := self.cross_repo_net_loc):
+            lines.append(f'- Cross-repo combined prod net LOC: {cross.combined_net_loc:+d} ({1 + len(cross.sibling_deltas)} repo(s))')
+        lines.append(f'- Verdict: {self.reason}')
         return tuple(lines)
 
 
@@ -558,18 +394,11 @@ def certify_nominal_composition_compression(*, base_modules: Sequence[ParsedModu
         return None
     original = base.classes_by_symbol
     current = head.classes_by_symbol
-    if original.keys() - current.keys():
-        return None
-    added = current.keys() - original.keys()
-    if not added:
+    if original.keys() - current.keys() or not (added := (current.keys() - original.keys())):
         return None
     expansions: dict[str, tuple[str, ...]] = {}
     for symbol in added:
-        declaration = current[symbol]
-        if declaration.direct_member_declarations or declaration.body_declarations or (not declaration.base_references_are_complete) or (not declaration.class_decorators_are_promotion_safe):
-            return None
-        bases = declaration.resolved_base_symbols
-        if len(bases) < 2 or added.intersection(bases):
+        if (declaration := current[symbol]).direct_member_declarations or declaration.body_declarations or (not declaration.base_references_are_complete) or (not declaration.class_decorators_are_promotion_safe) or (len((bases := declaration.resolved_base_symbols)) < 2) or added.intersection(bases):
             return None
         expansions[symbol] = bases
     consumers: Counter[str] = Counter()
@@ -615,7 +444,6 @@ def evaluate_compression_gate(size_delta: ChangedCodeSizeDelta, *, min_net_reduc
 
 def is_low_leverage_micro_finding(finding: RefactorFinding) -> bool:
     """Return True for 1-line no-op opt-outs or tiny 2-sibling 1-line steps demoted below the frontier."""
-
     return finding.pattern_id.is_micro_split or finding.metrics.is_micro_split_candidate()
 
 
@@ -628,35 +456,22 @@ def _parse_nonneg_int_setting(raw: object) -> int:
 
 def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
     """Walk up from start_path to the nearest pyproject.toml and read gate defaults."""
-
-    current = start_path.resolve()
-    if current.is_file():
+    if (current := start_path.resolve()).is_file():
         current = current.parent
     for directory in (current, *current.parents):
-        pyproject = directory / "pyproject.toml"
-        if not pyproject.is_file():
+        if not (pyproject := (directory / 'pyproject.toml')).is_file():
             continue
         try:
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-            nra_cfg = data["tool"]["nominal-refactor-advisor"]
-            require_compression = nra_cfg.get("require-compression", False) is True
-            min_net_reduction = _parse_nonneg_int_setting(
-                nra_cfg.get("min-net-reduction", 0)
-            )
-            min_gone = _parse_nonneg_int_setting(nra_cfg.get("min-gone", 0))
-            drain_plan = nra_cfg.get("drain-plan", False) is True
-            fail_on_new = nra_cfg.get("fail-on-new", False) is True
-            fail_on_partial_sweep = nra_cfg.get("fail-on-partial-sweep", False) is True
+            nra_cfg = tomllib.loads(pyproject.read_text(encoding='utf-8'))['tool']['nominal-refactor-advisor']
+            require_compression = nra_cfg.get('require-compression', False) is True
+            min_net_reduction = _parse_nonneg_int_setting(nra_cfg.get('min-net-reduction', 0))
+            min_gone = _parse_nonneg_int_setting(nra_cfg.get('min-gone', 0))
+            drain_plan = nra_cfg.get('drain-plan', False) is True
+            fail_on_new = nra_cfg.get('fail-on-new', False) is True
+            fail_on_partial_sweep = nra_cfg.get('fail-on-partial-sweep', False) is True
         except (OSError, tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError):
             return RepoCompressionDefaults()
-        return RepoCompressionDefaults(
-            require_compression=require_compression,
-            min_net_reduction=min_net_reduction,
-            min_gone=min_gone,
-            drain_plan=drain_plan,
-            fail_on_new=fail_on_new,
-            fail_on_partial_sweep=fail_on_partial_sweep,
-        )
+        return RepoCompressionDefaults(require_compression=require_compression, min_net_reduction=min_net_reduction, min_gone=min_gone, drain_plan=drain_plan, fail_on_new=fail_on_new, fail_on_partial_sweep=fail_on_partial_sweep)
     return RepoCompressionDefaults()
 
 
@@ -706,11 +521,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
         return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply --drop-failing"
 
     def coverage_line(self) -> str:
-        return (
-            f"Auto-fixable plan coverage: {self.gone_autofix_count} / "
-            f"{self.total_autofix_count} ({self.coverage_percent():.1f}%) — "
-            f"{self.remaining_autofix_count} 1-command ops remaining"
-        )
+        return f'Auto-fixable plan coverage: {self.gone_autofix_count} / {self.total_autofix_count} ({self.coverage_percent():.1f}%) — {self.remaining_autofix_count} 1-command ops remaining'
 
     def promoted_bulk_plan_line(self) -> str | None:
         if self.remaining_autofix_count <= 0:
@@ -816,11 +627,9 @@ def _classify_added_abstraction(cls_node: ast.ClassDef) -> str:
 def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:
     _result: list[tuple[str, int, str, int]] = []
     for node in iter_ast_nodes(root, ast.ClassDef):
-        if node.name in target_names:
-            kind = _classify_added_abstraction(node)
-            if kind:
-                cls_loc = max(1, (node.end_lineno or node.lineno) - node.lineno + 1)
-                _result.append((node.name, node.lineno, kind, cls_loc))
+        if node.name in target_names and (kind := _classify_added_abstraction(node)):
+            cls_loc = max(1, (node.end_lineno or node.lineno) - node.lineno + 1)
+            _result.append((node.name, node.lineno, kind, cls_loc))
     return _result
 
 
@@ -837,9 +646,8 @@ class _ConsumerCounterVisitor(ast.NodeVisitor):
         prev = self._current_class
         self._current_class = node.name
         for base in node.bases:
-            bname = _expr_tail_name(base)
-            if bname in self._tracked and node.name != bname:
-                self.consumers[bname].add(f"{self._module_key}:{node.name}")
+            if (bname := _expr_tail_name(base)) in self._tracked and node.name != bname:
+                self.consumers[bname].add(f'{self._module_key}:{node.name}')
         for stmt in node.body:
             self.visit(stmt)
         self._current_class = prev
@@ -859,87 +667,49 @@ def _iter_sibling_py_trees(context_roots: Sequence[Path]) -> list[tuple[str, ast
     for root in context_roots:
         if not root.exists():
             continue
-        for py_path in root.rglob("*.py"):
-            rel = str(py_path.relative_to(root))
-            if _is_test_relpath(rel):
+        for py_path in root.rglob('*.py'):
+            if _is_test_relpath((rel := str(py_path.relative_to(root)))):
                 continue
             try:
-                tree = ast.parse(py_path.read_text(encoding="utf-8", errors="ignore"))
+                tree = ast.parse(py_path.read_text(encoding='utf-8', errors='ignore'))
             except SyntaxError:
                 continue
-            trees.append((f"{root.name}/{rel}", tree))
+            trees.append((f'{root.name}/{rel}', tree))
     return trees
 
 
-def detect_generalization_tax(
-    size_delta: ChangedCodeSizeDelta,
-    *,
-    repo_root: Path,
-    head_modules: Iterable[ParsedModule],
-    changed_files: Sequence[str],
-    context_roots: Sequence[Path] = (),
-    cross_repo_net_loc: CrossRepoProdNetLoc | None = None,
-) -> tuple[GeneralizationTaxRecord, ...]:
+def detect_generalization_tax(size_delta: ChangedCodeSizeDelta, *, repo_root: Path, head_modules: Iterable[ParsedModule], changed_files: Sequence[str], context_roots: Sequence[Path]=(), cross_repo_net_loc: CrossRepoProdNetLoc | None=None) -> tuple[GeneralizationTaxRecord, ...]:
     """Flag newly added Protocol/generic bases or adapter wrappers with <=1 consumer when net LOC grew."""
-
-    effective_loc_delta = (
-        cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta
-    )
-    if effective_loc_delta <= 0 or not size_delta.added_classes:
+    if (effective_loc_delta := (cross_repo_net_loc.combined_net_loc if cross_repo_net_loc else size_delta.loc_delta)) <= 0 or not size_delta.added_classes:
         return ()
-
     changed_set = set(changed_files)
     added_by_rel: dict[str, set[str]] = {}
     for rel_path, cls_name, _line in size_delta.added_classes:
         added_by_rel.setdefault(rel_path, set()).add(cls_name)
-
     modules_list = list(head_modules)
     candidates: list[tuple[str, str, int, str, int]] = []
     for mod in modules_list:
-        rel = relative_posix_path(mod.resolved_file_path, repo_root)
-        if rel not in changed_set or rel not in added_by_rel:
+        if (rel := relative_posix_path(mod.resolved_file_path, repo_root)) not in changed_set or rel not in added_by_rel:
             continue
-        collector = _added_abstraction_collector(mod.module, frozenset(added_by_rel[rel]))
-        for cls_name, lineno, kind, cls_loc in collector:
+        for cls_name, lineno, kind, cls_loc in _added_abstraction_collector(mod.module, frozenset(added_by_rel[rel])):
             candidates.append((rel, cls_name, lineno, kind, cls_loc))
-
     if not candidates:
         return ()
-
-    tracked = frozenset(item[1] for item in candidates)
+    tracked = frozenset((item[1] for item in candidates))
     consumers_by_name: dict[str, set[str]] = {name: set() for name in tracked}
-
     for mod in modules_list:
-        rel = relative_posix_path(mod.resolved_file_path, repo_root)
-        if _is_test_relpath(rel):
+        if _is_test_relpath((rel := relative_posix_path(mod.resolved_file_path, repo_root))):
             continue
         counter = _ConsumerCounterVisitor(tracked, rel)
         counter.visit(mod.module)
         for name, sites in counter.consumers.items():
             consumers_by_name[name].update(sites)
-
     for sib_key, sib_tree in _iter_sibling_py_trees(context_roots):
         counter = _ConsumerCounterVisitor(tracked, sib_key)
         counter.visit(sib_tree)
         for name, sites in counter.consumers.items():
             consumers_by_name[name].update(sites)
-
-    records: list[GeneralizationTaxRecord] = []
-    for rel, cls_name, lineno, kind, cls_loc in candidates:
-        consumer_count = len(consumers_by_name[cls_name])
-        if consumer_count <= 1:
-            records.append(
-                GeneralizationTaxRecord(
-                    rel_path=rel,
-                    line=lineno,
-                    symbol=cls_name,
-                    abstraction_kind=kind,
-                    class_loc=cls_loc,
-                    consumer_count=consumer_count,
-                    effective_loc_delta=effective_loc_delta,
-                )
-            )
-    return tuple(records)
+    return tuple((GeneralizationTaxRecord(rel_path=rel, line=lineno, symbol=cls_name, abstraction_kind=kind, class_loc=cls_loc, consumer_count=consumer_count, effective_loc_delta=effective_loc_delta) for rel, cls_name, lineno, kind, cls_loc in candidates if (consumer_count := len(consumers_by_name[cls_name])) <= 1))
 
 
 _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS = 4
@@ -948,23 +718,7 @@ _THIN_LEAF_DENSE_MODULE_DATACLASS_MIN = 6
 _THIN_LEAF_MAX_DATA_FIELDS = 2
 _THIN_LEAF_MAX_COLLAPSIBLE_UNION_FIELDS = 4
 _NON_DATA_ANNOTATION_NAMES: frozenset[str] = frozenset({"ClassVar", "Literal"})
-_THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset(
-    {
-        "object",
-        "ABC",
-        "Generic",
-        "Protocol",
-        "Enum",
-        "IntEnum",
-        "StrEnum",
-        "Flag",
-        "IntFlag",
-        "Exception",
-        "BaseException",
-        "TypedDict",
-        "NamedTuple",
-    }
-)
+_THIN_LEAF_EXCLUDED_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'TypedDict', 'NamedTuple'})
 
 
 ThinLeafCreationRecord = declare_record('ThinLeafCreationRecord', [('family_owner', 'str'), ('family_kind', 'str'), ('existing_sibling_count', 'int'), ('thin_sibling_count', 'int'), ('data_field_count', 'int'), ('class_delta', 'int')], _bases=(_LocatedGateRecord,))
@@ -1009,13 +763,11 @@ def _trivial_stmt_visitor_fn(_target: ast.AST):
         case ast.Pass() as node:
             trivial = True
         case ast.Expr() as node:
-            _probe_trivial = _trivial_return_expr_visitor_fn(node.value)
-            if _probe_trivial:
+            if (_probe_trivial := _trivial_return_expr_visitor_fn(node.value)):
                 trivial = True
                 is_docstring = True
         case ast.Return() as node:
-            children = list(ast.iter_child_nodes(node))
-            if not children:
+            if not (children := list(ast.iter_child_nodes(node))):
                 trivial = True
                 return (trivial, is_docstring)
             _probe_trivial = _trivial_return_expr_visitor_fn(children[0])
@@ -1050,8 +802,7 @@ class _ClassBodyShapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         if _expr_tail_name(node.annotation) in _NON_DATA_ANNOTATION_NAMES:
             return
         self.data_field_count += 1
-        field_name = _expr_tail_name(node.target)
-        if field_name:
+        if (field_name := _expr_tail_name(node.target)):
             self.field_names.append(field_name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -1211,19 +962,9 @@ def _match_dense_family(shape: _ClassShape, existing_by_base: Mapping[str, Seque
     if shape.non_excluded_bases:
         best: tuple[str, str, int, int] | None = None
         for base in shape.non_excluded_bases:
-            siblings = existing_by_base.get(base, ())
-            if len(siblings) < _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS:
-                continue
-            thin_count = sum((1 for sib in siblings if sib.is_thin))
-            if thin_count < _THIN_LEAF_MIN_THIN_SIBLINGS:
-                continue
-            if _is_heterogeneous_sum_family(shape, base in shapes_by_symbol and shapes_by_symbol[base].is_behavioral, siblings):
+            if len((siblings := existing_by_base.get(base, ()))) < _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS or (thin_count := sum((1 for sib in siblings if sib.is_thin))) < _THIN_LEAF_MIN_THIN_SIBLINGS or _is_heterogeneous_sum_family(shape, base in shapes_by_symbol and shapes_by_symbol[base].is_behavioral, siblings):
                 continue
             if best is None or len(siblings) > best[2]:
                 best = (base, 'dense_subclass_family', len(siblings), thin_count)
         return best
-    if shape.is_standalone_thin_dataclass:
-        existing_dc = existing_thin_dc_by_rel.get(shape.location.file_path, ())
-        if len(existing_dc) >= _THIN_LEAF_DENSE_MODULE_DATACLASS_MIN:
-            return (shape.location.file_path, 'dense_module_dataclass_family', len(existing_dc), len(existing_dc))
-    return None
+    return (shape.location.file_path, 'dense_module_dataclass_family', len(existing_dc), len(existing_dc)) if shape.is_standalone_thin_dataclass and len((existing_dc := existing_thin_dc_by_rel.get(shape.location.file_path, ()))) >= _THIN_LEAF_DENSE_MODULE_DATACLASS_MIN else None

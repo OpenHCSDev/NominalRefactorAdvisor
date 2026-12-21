@@ -28,13 +28,7 @@ class ResultLimit(ABC):
     @classmethod
     def add_argument(cls, parser: argparse.ArgumentParser, *, default: int, what: str) -> None:
         """Declare `--limit` on a verb: `what` names the rows it bounds."""
-        parser.add_argument(
-            "--limit",
-            type=cls.parse,
-            default=cls.parse(str(default)),
-            metavar="N",
-            help=f"{what} to print (default: {default}; 0 = all)",
-        )
+        parser.add_argument('--limit', type=cls.parse, default=cls.parse(str(default)), metavar='N', help=f'{what} to print (default: {default}; 0 = all)')
 
     @abstractmethod
     def take[Row](self, rows: Sequence[Row]) -> Sequence[Row]:

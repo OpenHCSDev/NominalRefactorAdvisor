@@ -62,18 +62,11 @@ def _is_test_file_path(file_path: str) -> bool:
 
 
 def _is_test_only_finding(finding: RefactorFinding) -> bool:
-    return bool(finding.evidence) and all(
-        (_is_test_file_path(item.file_path) for item in finding.evidence)
-    )
+    return bool(finding.evidence) and all((_is_test_file_path(item.file_path) for item in finding.evidence))
 
 
 def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(start_path), *arguments],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    return subprocess.run(['git', '-C', str(start_path), *arguments], check=False, capture_output=True, text=True)
 
 
 def _git_root(start_path: Path) -> Path:
@@ -261,11 +254,7 @@ class ScanEconomicsProof(TimedScan, DataclassJsonReport):
 
     @json_report_property()
     def proof_passes(self) -> bool:
-        return (
-            self.production_scan_clean
-            and self.scan_budget_passes
-            and self.evidence_guard_passes
-        )
+        return self.production_scan_clean and self.scan_budget_passes and self.evidence_guard_passes
 
     @json_report_property()
     def regression_reasons(self) -> tuple[str, ...]:
@@ -288,11 +277,7 @@ class EconomicsProofReport(DataclassJsonReport):
 
     @json_report_property()
     def proof_passes(self) -> bool:
-        return (
-            self.package_scan.proof_passes
-            and self.repository_scan.proof_passes
-            and self.change_budget.unavailable_reason is None
-        )
+        return self.package_scan.proof_passes and self.repository_scan.proof_passes and (self.change_budget.unavailable_reason is None)
 
     @json_report_property()
     def regression_reasons(self) -> tuple[str, ...]:
@@ -303,19 +288,7 @@ class EconomicsProofReport(DataclassJsonReport):
         self.change_budget.record_regression_reasons(reasons)
         return tuple(reasons)
 
-@dataclass(frozen=True)
-class LineChangeBudget(DataclassJsonReport):
-    """Added/deleted line budget for one repository category."""
-
-    added: int = 0
-    deleted: int = 0
-
-    @json_report_property()
-    def net_added(self) -> int:
-        return self.added - self.deleted
-
-    def formatted(self, name: str) -> str:
-        return f"{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})"
+LineChangeBudget = declare_record('LineChangeBudget', [('added', 'int', 0), ('deleted', 'int', 0)], _bases=(DataclassJsonReport,), namespace={'net_added': json_report_property()(lambda self: self.added - self.deleted), 'formatted': lambda self, name: f'{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})'})
 
 
 @dataclass(frozen=True)
@@ -339,17 +312,14 @@ class RepositoryChangeBudget(DataclassJsonReport):
         return f'   - Working-tree change budget unavailable: {self.unavailable_reason}' if self.unavailable_reason is not None else '   - Working-tree change budget: ' + '; '.join((self.advisor_backend.formatted('advisor backend'), self.detectors.formatted('detectors'), self.tests.formatted('tests'), self.docs.formatted('docs'), self.generated.formatted('generated'), self.other.formatted('other')))
 
     @classmethod
-    def unavailable(
-        cls, reason: str, *, compare_ref: str = "HEAD"
-    ) -> RepositoryChangeBudget:
+    def unavailable(cls, reason: str, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
         return cls(compare_ref=compare_ref, unavailable_reason=reason)
 
     @classmethod
     def from_numstat_rows(cls, rows: Iterable[str], *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
         budgets = {'advisor_backend': LineChangeBudget(), 'detectors': LineChangeBudget(), 'tests': LineChangeBudget(), 'docs': LineChangeBudget(), 'generated': LineChangeBudget(), 'other': LineChangeBudget()}
         for row in rows:
-            parts = row.rstrip('\n').split('\t')
-            if len(parts) < 3 or '-' in parts[:2]:
+            if len((parts := row.rstrip('\n').split('\t'))) < 3 or '-' in parts[:2]:
                 continue
             added = int(parts[0])
             deleted = int(parts[1])
@@ -360,11 +330,9 @@ class RepositoryChangeBudget(DataclassJsonReport):
 
     @classmethod
     def from_git_diff(cls, start_path: Path, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
-        repo_result = _run_git_command(start_path, 'rev-parse', '--show-toplevel')
-        if repo_result.returncode != 0:
+        if (repo_result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0:
             return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
-        repo_root = repo_result.stdout.strip()
-        diff_result = _run_git_command(Path(repo_root), 'diff', '--numstat', compare_ref)
+        diff_result = _run_git_command(Path(repo_result.stdout.strip()), 'diff', '--numstat', compare_ref)
         return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if diff_result.returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
 
     @staticmethod
@@ -388,12 +356,10 @@ def build_economics_proof_report(root: Path, *, config: DetectorConfig | None=No
         scan_budget_seconds = _DEFAULT_SCAN_BUDGET_SECONDS
     config = config or DetectorConfig()
     repo_root = _git_root(root)
-    package_path = repo_root / 'nominal_refactor_advisor'
-    if not package_path.exists():
+    if not (package_path := (repo_root / 'nominal_refactor_advisor')).exists():
         package_path = root
         parsed_modules = parse_python_modules(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     else:
         parsed_modules = parse_python_modules(repo_root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     package_root = package_path.resolve()
-    package_modules = ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root)))
-    return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, package_modules, config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))
+    return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root))), config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))

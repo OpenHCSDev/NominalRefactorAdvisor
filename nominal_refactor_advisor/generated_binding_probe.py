@@ -28,12 +28,10 @@ from typing import cast
 
 def require_source(module: ModuleType, source: str, sha256: str) -> None:
     """Check an actual imported module against the supplied immutable source."""
-
-    path = Path(inspect.getfile(module)).resolve()
-    if path != Path(source).resolve():
-        raise ValueError(f"Module imported from a different source: {path}")
+    if (path := Path(inspect.getfile(module)).resolve()) != Path(source).resolve():
+        raise ValueError(f'Module imported from a different source: {path}')
     if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
-        raise ValueError("Imported module differs from its immutable Git source")
+        raise ValueError('Imported module differs from its immutable Git source')
 
 
 @dataclass(frozen=True)
@@ -166,15 +164,10 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
 
     def compiled_generator(self) -> CodeType:
         path = Path(self.request.generator_source).resolve()
-        source = path.read_bytes()
-        if hashlib.sha256(source).hexdigest() != self.request.generator_sha256:
-            raise ValueError("Generator source differs from its immutable Git record")
-        matches = tuple(
-            code for code in self.code_scopes(compile(source, str(path), "exec", dont_inherit=True))
-            if code.co_qualname.replace(".<locals>", "") == self.request.generator_qualname
-        )
-        if len(matches) != 1:
-            raise ValueError("Generator scope has no unique code object")
+        if hashlib.sha256((source := path.read_bytes())).hexdigest() != self.request.generator_sha256:
+            raise ValueError('Generator source differs from its immutable Git record')
+        if len((matches := tuple((code for code in self.code_scopes(compile(source, str(path), 'exec', dont_inherit=True)) if code.co_qualname.replace('.<locals>', '') == self.request.generator_qualname)))) != 1:
+            raise ValueError('Generator scope has no unique code object')
         return matches[0]
 
     def observe(self, frame: FrameType, event: str, value: object) -> None:
@@ -191,10 +184,7 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
         return importlib.import_module(self.request.module_name)
 
     def require_inputs(self) -> None:
-        require_source(
-            sys.modules[self.request.generator_module],
-            self.request.generator_source, self.request.generator_sha256,
-        )
+        require_source(sys.modules[self.request.generator_module], self.request.generator_source, self.request.generator_sha256)
 
     @abstractmethod
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]: ...
@@ -212,16 +202,15 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
         importlib.invalidate_caches()
         self.generator_code = self.compiled_generator()
         if self.request.module_name in sys.modules or sys.getprofile() is not None:
-            raise ValueError("Generation observation requires a fresh isolated runtime")
+            raise ValueError('Generation observation requires a fresh isolated runtime')
         with self.observed():
             for support in self.request.support_sources:
                 ImportedModuleSource.from_argument(support).load()
             module = self.load_namespace()
         require_source(module, self.request.module_source, self.request.module_sha256)
         self.require_inputs()
-        observations = self.observations(module)
-        if not observations:
-            raise ValueError("No final namespace exports have the recorded generation witness")
+        if not (observations := self.observations(module)):
+            raise ValueError('No final namespace exports have the recorded generation witness')
         return observations
 
 @dataclass(frozen=True)
@@ -288,11 +277,7 @@ class CapturedFunctionProbe[RequestT: BindingProbeRequest](BindingProbe[RequestT
     captured: dict[int, FunctionType] = field(default_factory=dict)
 
     def observations(self, module: ModuleType) -> tuple[GeneratedBindingObservation, ...]:
-        return tuple(
-            GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname)
-            for name, value in sorted(vars(module).items())
-            if id(value) in self.captured
-        )
+        return tuple((GeneratedBindingObservation.from_request(self.request, name, self.request.generator_qualname) for name, value in sorted(vars(module).items()) if id(value) in self.captured))
 
 
 @dataclass(kw_only=True)
@@ -303,10 +288,9 @@ class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
 
     def capture(self, frame: FrameType, value: object) -> None:
         if not inspect.isfunction(value):
-            raise ValueError("Recorded factory must return a Python function")
-        function = cast(FunctionType, value)
-        if function.__code__ not in self.nested_codes or function.__globals__ is not frame.f_globals:
-            raise ValueError("Factory return is not backed by its immutable nested source")
+            raise ValueError('Recorded factory must return a Python function')
+        if (function := cast(FunctionType, value)).__code__ not in self.nested_codes or function.__globals__ is not frame.f_globals:
+            raise ValueError('Factory return is not backed by its immutable nested source')
         self.captured[id(function)] = function
 
 
@@ -325,21 +309,18 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
     compiled_sources: dict[str, CodeType] = field(default_factory=dict)
 
     def _completed(self, code: CodeType, offset: int, value: object) -> None:
-        if code.co_name != "<module>" and code != self.generator_code:
+        if code.co_name != '<module>' and code != self.generator_code:
             return
-        frame = sys._getframe(1)
-        if frame.f_code is not code:
-            raise ValueError("Completion callback did not identify its actual source frame")
-        self.observe(frame, "return", value)
+        if (frame := sys._getframe(1)).f_code is not code:
+            raise ValueError('Completion callback did not identify its actual source frame')
+        self.observe(frame, 'return', value)
 
     @contextmanager
     def observed(self) -> Iterator[None]:
         """Observe normal returns, never exception unwinds posing as returns."""
-        monitoring = sys.monitoring
-        tool = monitoring.PROFILER_ID
-        if monitoring.get_tool(tool) is not None:
-            raise ValueError("Loaded-source observation needs a fresh monitoring tool")
-        monitoring.use_tool_id(tool, "nra-loaded-source")
+        if (monitoring := sys.monitoring).get_tool((tool := monitoring.PROFILER_ID)) is not None:
+            raise ValueError('Loaded-source observation needs a fresh monitoring tool')
+        monitoring.use_tool_id(tool, 'nra-loaded-source')
         try:
             monitoring.register_callback(tool, monitoring.events.PY_RETURN, self._completed)
             monitoring.set_events(tool, monitoring.events.PY_RETURN)
@@ -351,11 +332,8 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
 
     @cached_property
     def source_bytes(self) -> bytes:
-        source = Path(self.request.source_file).read_bytes()
-        if hashlib.sha256(source).hexdigest() != self.request.source_sha256:
-            raise ValueError("Loaded source differs from its captured content")
-        # RecordedFunctionSource admitted the unique declaration. Rechecking
-        # the retained digest here binds that admission to these executed bytes.
+        if hashlib.sha256((source := Path(self.request.source_file).read_bytes())).hexdigest() != self.request.source_sha256:
+            raise ValueError('Loaded source differs from its captured content')
         return source
 
     @cached_property
@@ -392,34 +370,20 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
             if self._matches_source_input(frame):
                 super().observe(frame, event, value)
             return
-        if event != "return" or frame.f_code.co_name != "<module>":
-            return
-        loader = self._loader_frame(frame)
-        if loader is None or not self._matches_source_input(loader):
-            return
-        if self.request.namespace_local not in loader.f_locals:
-            return
-        if frame.f_globals is not loader.f_locals[self.request.namespace_local]:
-            return
-        # Annotation eval can use these same globals. Only the complete pinned
-        # compilation supplies source provenance; other frames supply none.
-        if frame.f_code != self._compiled_source(frame.f_code.co_filename):
+        if event != 'return' or frame.f_code.co_name != '<module>' or (loader := self._loader_frame(frame)) is None or (not self._matches_source_input(loader)) or (self.request.namespace_local not in loader.f_locals) or (frame.f_globals is not loader.f_locals[self.request.namespace_local]) or (frame.f_code != self._compiled_source(frame.f_code.co_filename)):
             return
         namespace = frame.f_globals
-        function = namespace[self.request.source_name]
-        if not inspect.isfunction(function):
-            raise ValueError("Captured source did not produce a Python function")
+        if not inspect.isfunction((function := namespace[self.request.source_name])):
+            raise ValueError('Captured source did not produce a Python function')
         self.executions[id(namespace)] = (namespace, function)
 
     def capture(self, frame: FrameType, value: object) -> None:
         namespace = frame.f_locals[self.request.namespace_local]
-        execution = self.executions.get(id(namespace))
-        if execution is None or execution[0] is not namespace:
+        if (execution := self.executions.get(id(namespace))) is None or execution[0] is not namespace:
             raise ValueError('Loader namespace has no captured module execution')
         if namespace[self.request.source_name] is not execution[1]:
             raise ValueError('Loader replaced the function after captured source execution')
-        exported = getattr(value, self.request.return_attribute)
-        if not inspect.isfunction(exported):
+        if not inspect.isfunction((exported := getattr(value, self.request.return_attribute))):
             raise ValueError("Loader's returned projection does not identify a Python function")
         self.captured[id(exported)] = exported
 
@@ -432,15 +396,13 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         if not callable(factory):
             raise ValueError('Recorded source directory factory is not callable')
         inspect.signature(factory).bind()
-        directory = Path(getattr(factory(), self.request.directory_attribute)).resolve()
-        if not directory.is_relative_to(Path(os.environ['HOME']).resolve()):
+        if not (directory := Path(getattr(factory(), self.request.directory_attribute)).resolve()).is_relative_to(Path(os.environ['HOME']).resolve()):
             raise ValueError('Source directory factory escaped the private input home')
         target = directory / Path(self.request.source_file).name
         directory.mkdir(parents=True, exist_ok=True)
         with target.open('xb') as stream:
             stream.write(self.source_bytes)
-        module = super().load_namespace()
-        if id(getattr(module, self.request.source_name)) not in self.captured:
+        if id(getattr((module := super().load_namespace()), self.request.source_name)) not in self.captured:
             raise ValueError('Lazy namespace did not return the captured loader projection')
         return module
 

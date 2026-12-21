@@ -31,11 +31,7 @@ class FieldOrderReads:
 
     @cached_property
     def by_symbol(self) -> Mapping[str, FunctionOrderSummary]:
-        return {
-            summary.symbol: summary
-            for projection in self.projections
-            for summary in projection.field_order_summaries
-        }
+        return {summary.symbol: summary for projection in self.projections for summary in projection.field_order_summaries}
 
     @cached_property
     def by_class(self) -> Mapping[str, tuple[FunctionOrderSummary, ...]]:
@@ -51,7 +47,7 @@ class FieldOrderReads:
 
     def read_of(self, reordered: Iterable[str]) -> str | None:
         """Where class code reads the order of a class in `reordered`, or of a
-            descendant, with the move's consequence; none when nothing reads it."""
+                descendant, with the move's consequence; none when nothing reads it."""
         family = dict.fromkeys((member for symbol in reordered for member in (symbol, *self.class_index.descendant_symbols(symbol))))
         seen: set[str] = set()
         for member in family:
@@ -59,15 +55,13 @@ class FieldOrderReads:
                 if symbol in seen or self.class_index.class_for(symbol) is None:
                     continue
                 seen.add(symbol)
-                read = self.first_read(symbol)
-                if read is not None:
+                if (read := self.first_read(symbol)) is not None:
                     reordered_class = self.class_index.class_for(member)
                     return f'{read}: the move reorders the fields of `{(member if reordered_class is None else reordered_class.qualname)}`, which changes what it builds'
         return None
 
     def require_unread(self, reordered: Iterable[str]) -> None:
-        read = self.read_of(reordered)
-        if read is not None:
+        if (read := self.read_of(reordered)) is not None:
             raise NeedsInput(read, NeededInput.SOURCE_CHANGE)
 
     def first_read(self, symbol: str) -> str | None:
@@ -75,24 +69,15 @@ class FieldOrderReads:
         indexed_class = self.class_index.class_for(symbol)
         qualname = symbol if indexed_class is None else indexed_class.qualname
         for summary in self.by_class.get(symbol, ()):
-            receiver = summary.receiver
-            if receiver is None:
+            if (receiver := summary.receiver) is None:
                 continue
-            path = self.reads(summary, receiver, 0, frozenset())
-            if path is not None:
+            if (path := self.reads(summary, receiver, 0, frozenset())) is not None:
                 module = symbol.rsplit('.', 1)[0] if indexed_class is None else indexed_class.module_name
                 return f"`{qualname}.{summary.name}` ({self.file_by_module.get(module, module)}:{summary.line}) reads its class's dataclass fields in order through " + ' -> '.join((f'`{step}`' for step in path))
         return None
 
-    def reads(
-        self,
-        summary: FunctionOrderSummary,
-        parameter: str,
-        depth: int,
-        visited: frozenset[tuple[str, str]],
-    ) -> tuple[str, ...] | None:
+    def reads(self, summary: FunctionOrderSummary, parameter: str, depth: int, visited: frozenset[tuple[str, str]]) -> tuple[str, ...] | None:
         """The calls through which `parameter` reaches an ordered read, ending at the read."""
-
         key = (summary.symbol, parameter)
         if depth > self.DEPTH or key in visited:
             return None
@@ -101,17 +86,12 @@ class FieldOrderReads:
             if read_parameter == parameter:
                 return (read,)
         for handed in summary.handed:
-            if handed.parameter != parameter:
-                continue
-            callee = self.callee(summary, handed)
-            if callee is None:
+            if handed.parameter != parameter or (callee := self.callee(summary, handed)) is None:
                 continue
             target, label, bound_method = callee
-            bound = target.bound(handed, bound_method)
-            if bound is None:
+            if (bound := target.bound(handed, bound_method)) is None:
                 continue
-            rest = self.reads(target, bound, depth + 1, visited)
-            if rest is not None:
+            if (rest := self.reads(target, bound, depth + 1, visited)) is not None:
                 return (label, *rest)
         return None
 
@@ -133,8 +113,7 @@ class FieldOrderReads:
 
     def method(self, owner_symbol: str, name: str) -> tuple[FunctionOrderSummary, str, bool] | None:
         for symbol in self.class_index.declared_member(owner_symbol, name).answer(DeclaringClass()):
-            target = self.by_symbol.get(f'{symbol}.{name}')
-            if target is not None:
+            if (target := self.by_symbol.get(f'{symbol}.{name}')) is not None:
                 indexed_class = self.class_index.class_for(symbol)
                 return (target, f'{(symbol if indexed_class is None else indexed_class.qualname)}.{name}', True)
         return None

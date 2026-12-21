@@ -29,31 +29,24 @@ class ExactDataclassDecorator:
 
     @classmethod
     def from_class(cls, indexed_class: IndexedClass, binding_snapshot: ModuleNominalBindingSnapshot, source_segments: SourceLineSegmentAuthority, comment_lines: SourceCommentLineIndex) -> ExactDataclassDecorator:
-        decorators = indexed_class.node.decorator_list
-        if len(decorators) != 1:
+        if len((decorators := indexed_class.node.decorator_list)) != 1:
             raise ValueError('Field authority factoring requires one dataclass decorator')
         decorator = decorators[0]
-        target = decorator.func if isinstance(decorator, ast.Call) else decorator
-        parts = ExpressionReference.decoded(target).attribute_chain
-        if parts is None:
+        if (parts := ExpressionReference.decoded(decorator.func if isinstance(decorator, ast.Call) else decorator).attribute_chain) is None:
             raise ValueError('Dataclass decorator has no nominal reference')
         binding = binding_snapshot.binding_for(parts[0])
-        qualified_name = None if binding is None else '.'.join((binding.qualified_name, *parts[1:]))
-        if DataclassRuntimeDeclaration.dataclass_decorator_for_name(qualified_name) is None:
+        if DataclassRuntimeDeclaration.dataclass_decorator_for_name(None if binding is None else '.'.join((binding.qualified_name, *parts[1:]))) is None:
             raise ValueError('Dataclass decorator is not the standard declaration')
         frozen = False
         if isinstance(decorator, ast.Call):
             if decorator.args or CallKeywords.of(decorator.keywords).splats:
                 raise ValueError('Dataclass decorator options must be explicit keywords')
-            unsupported = tuple((keyword.arg for keyword in decorator.keywords if keyword.arg != 'frozen'))
-            if unsupported:
+            if (unsupported := tuple((keyword.arg for keyword in decorator.keywords if keyword.arg != 'frozen'))):
                 raise ValueError(f'Field authority factoring does not yet prove dataclass options {unsupported!r}')
-            frozen_values = tuple((keyword.value for keyword in decorator.keywords if keyword.arg == 'frozen'))
-            if len(frozen_values) > 1 or (frozen_values and (not (isinstance(frozen_values[0], ast.Constant) and isinstance(frozen_values[0].value, bool)))):
+            if len((frozen_values := tuple((keyword.value for keyword in decorator.keywords if keyword.arg == 'frozen')))) > 1 or (frozen_values and (not (isinstance(frozen_values[0], ast.Constant) and isinstance(frozen_values[0].value, bool)))):
                 raise ValueError('Dataclass frozen option must be one boolean literal')
             frozen = bool(frozen_values and frozen_values[0].value)
-        source = source_segments.segment_for_node(decorator)
-        if source is None or '\n' in source or comment_lines.intersects(decorator):
+        if (source := source_segments.segment_for_node(decorator)) is None or '\n' in source or comment_lines.intersects(decorator):
             raise ValueError('Dataclass decorator source is not losslessly reusable')
         return cls(frozen, source)
 
@@ -80,42 +73,19 @@ class ExactDataclassFieldSemantics:
     normal_form: ClassBodyNormalForm = field(compare=False)
 
     @classmethod
-    def from_statement(
-        cls,
-        statement: ast.AnnAssign,
-        scope: ClassBodyModuleScope,
-        class_bound_names: frozenset[str],
-        comment_lines: SourceCommentLineIndex,
-        annotation_mode: type[ModuleAnnotationEvaluationMode],
-    ) -> ExactDataclassFieldSemantics:
+    def from_statement(cls, statement: ast.AnnAssign, scope: ClassBodyModuleScope, class_bound_names: frozenset[str], comment_lines: SourceCommentLineIndex, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> ExactDataclassFieldSemantics:
         if not isinstance(statement.target, ast.Name):
-            raise ValueError("Promoted dataclass fields must be default-free names")
+            raise ValueError('Promoted dataclass fields must be default-free names')
         StatementValue.of(statement).answer(DEFAULT_FREE_FIELD)
-        if comment_lines.intersects(statement) or (
-            statement.lineno > 1 and statement.lineno - 1 in comment_lines.comment_lines
-        ):
-            raise ValueError("Promoted dataclass fields must not carry comments")
+        if comment_lines.intersects(statement) or (statement.lineno > 1 and statement.lineno - 1 in comment_lines.comment_lines):
+            raise ValueError('Promoted dataclass fields must not carry comments')
         if annotation_mode.annotations_execute_at_declaration:
-            raise ValueError(
-                "Field authority factoring requires postponed annotation evaluation"
-            )
-        (normal_form,) = ClassBodyNormalForm.of_assignment(
-            statement, scope, class_bound_names
-        )
+            raise ValueError('Field authority factoring requires postponed annotation evaluation')
+        normal_form, = ClassBodyNormalForm.of_assignment(statement, scope, class_bound_names)
         if normal_form.class_scope_names:
-            raise ValueError(
-                f"Field {statement.target.id!r} depends on class-local binding "
-                f"{normal_form.class_scope_names[0]!r}"
-            )
-        unbound = (
-            *normal_form.unresolved_names,
-            *(deferred.name for deferred in normal_form.deferred_names),
-        )
-        if unbound:
-            raise ValueError(
-                f"Field {statement.target.id!r} has unresolved annotation "
-                f"binding {unbound[0]!r}"
-            )
+            raise ValueError(f'Field {statement.target.id!r} depends on class-local binding {normal_form.class_scope_names[0]!r}')
+        if (unbound := (*normal_form.unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
+            raise ValueError(f'Field {statement.target.id!r} has unresolved annotation binding {unbound[0]!r}')
         return cls(statement.target.id, normal_form.digest, normal_form)
 
 
@@ -166,20 +136,8 @@ class ExactDataclassFieldAuthorityComponentBuilder:
     class_index: ClassFamilyIndex
 
     @classmethod
-    def from_modules(
-        cls,
-        parsed_modules: tuple[ParsedModule, ...],
-        *,
-        class_index: ClassFamilyIndex | None = None,
-    ) -> ExactDataclassFieldAuthorityComponentBuilder:
-        return cls(
-            parsed_modules=parsed_modules,
-            class_index=(
-                build_class_family_index(list(parsed_modules))
-                if class_index is None
-                else class_index
-            ),
-        )
+    def from_modules(cls, parsed_modules: tuple[ParsedModule, ...], *, class_index: ClassFamilyIndex | None=None) -> ExactDataclassFieldAuthorityComponentBuilder:
+        return cls(parsed_modules=parsed_modules, class_index=build_class_family_index(list(parsed_modules)) if class_index is None else class_index)
 
     @cached_property
     def participants(self) -> tuple[ExactDataclassFieldParticipant, ...]:
@@ -222,79 +180,13 @@ class ExactDataclassFieldAuthorityComponentBuilder:
 
     @cached_property
     def proven_components(self) -> tuple[ExactDataclassFieldAuthorityComponent, ...]:
-        candidate_keys: set[
-            tuple[
-                str,
-                bool,
-                tuple[ExactDataclassFieldSemantics, ...],
-            ]
-        ] = set()
-        for left, right in combinations(self.participants, 2):
-            if (
-                left.indexed_class.file_path != right.indexed_class.file_path
-                or left.decorator.frozen != right.decorator.frozen
-            ):
-                continue
-            common_prefix = _common_prefix(
-                left.fields,
-                right.fields,
-            )
-            if len(common_prefix) < 2:
-                continue
-            candidate_keys.add(
-                (
-                    left.indexed_class.file_path,
-                    left.decorator.frozen,
-                    common_prefix,
-                )
-            )
+        candidate_keys: set[tuple[str, bool, tuple[ExactDataclassFieldSemantics, ...]]] = {(left.indexed_class.file_path, left.decorator.frozen, common_prefix) for left, right in combinations(self.participants, 2) if left.indexed_class.file_path == right.indexed_class.file_path if left.decorator.frozen == right.decorator.frozen if not len((common_prefix := _common_prefix(left.fields, right.fields))) < 2}
+        components = [ExactDataclassFieldAuthorityComponent(participants=participants, fields=participants[0].fields[:len(prefix)]) for file_path, frozen, prefix in candidate_keys if not len((participants := tuple((participant for participant in self.participants if participant.indexed_class.file_path == file_path and participant.decorator.frozen == frozen and (participant.fields[:len(prefix)] == prefix))))) < 2]
+        return sorted_tuple(components, key=lambda component: (component.file_path, component.participants[0].indexed_class.line, component.field_names, component.participant_class_names))
 
-        components = []
-        for file_path, frozen, prefix in candidate_keys:
-            participants = tuple(
-                participant
-                for participant in self.participants
-                if participant.indexed_class.file_path == file_path
-                and participant.decorator.frozen == frozen
-                and participant.fields[: len(prefix)] == prefix
-            )
-            if len(participants) < 2:
-                continue
-            components.append(
-                ExactDataclassFieldAuthorityComponent(
-                    participants=participants,
-                    fields=participants[0].fields[: len(prefix)],
-                )
-            )
-        return sorted_tuple(
-            components,
-            key=lambda component: (
-                component.file_path,
-                component.participants[0].indexed_class.line,
-                component.field_names,
-                component.participant_class_names,
-            ),
-        )
-
-    def required_component_for_field(
-        self,
-        *,
-        file_path: str,
-        class_qualname: str,
-        field_name: str,
-    ) -> ExactDataclassFieldAuthorityComponent:
-        components = tuple(
-            component
-            for component in self.proven_components
-            if component.file_path == file_path
-            and class_qualname in component.participant_class_names
-            and component.evidence_field_name == field_name
-        )
-        if len(components) != 1:
-            raise ValueError(
-                f"Field {class_qualname}.{field_name} belongs to {len(components)} "
-                "current exact dataclass field authority components"
-            )
+    def required_component_for_field(self, *, file_path: str, class_qualname: str, field_name: str) -> ExactDataclassFieldAuthorityComponent:
+        if len((components := tuple((component for component in self.proven_components if component.file_path == file_path and class_qualname in component.participant_class_names and (component.evidence_field_name == field_name))))) != 1:
+            raise ValueError(f'Field {class_qualname}.{field_name} belongs to {len(components)} current exact dataclass field authority components')
         return components[0]
 
     def _participant(self, indexed_class: IndexedClass, scope: ClassBodyModuleScope, source_segments: SourceLineSegmentAuthority, comment_lines: SourceCommentLineIndex, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> ExactDataclassFieldParticipant:

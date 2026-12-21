@@ -88,10 +88,7 @@ class ImportClosure:
 
 class ClosureQueryVerb(_FileTargetQueryVerb):
     verb_name = "closure"
-    help_text = (
-        "In-repo transitive import closure of modules, with line counts, package `__init__` "
-        "modules and the hub modules that pull each extra module in"
-    )
+    help_text = 'In-repo transitive import closure of modules, with line counts, package `__init__` modules and the hub modules that pull each extra module in'
     target_help = "Module(s) whose closure to compute (dotted or path)"
 
     @classmethod
@@ -113,95 +110,37 @@ class ClosureQueryVerb(_FileTargetQueryVerb):
         )
 
     @classmethod
-    def execute_one(
-        cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace
-    ) -> QueryResult:
+    def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult:
         return cls.closure_result(index, (target,), args)
 
     @classmethod
-    def execute_targets(
-        cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace
-    ) -> QueryResult:
+    def execute_targets(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult:
         return cls.closure_result(index, targets, args)
 
     @classmethod
-    def closure_result(
-        cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace
-    ) -> QueryResult:
+    def closure_result(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult:
         starts = []
         for target in targets:
-            record = index.find_module(target)
-            if record is None:
-                return QueryResult.not_found(
-                    "module", target, index.root, suggestions=index.suggest_modules(target)
-                )
+            if (record := index.find_module(target)) is None:
+                return QueryResult.not_found('module', target, index.root, suggestions=index.suggest_modules(target))
             starts.append(record.import_name)
-        closure = ImportClosure.of(
-            index, starts, tuple(args.stop_at), include_local=bool(args.include_local)
-        )
+        closure = ImportClosure.of(index, starts, tuple(args.stop_at), include_local=bool(args.include_local))
         extra = [module for module in closure.importer if module not in closure.starts]
         by_package: dict[str, list[str]] = defaultdict(list)
-        own = {start.split(".")[0] for start in closure.starts}
+        own = {start.split('.')[0] for start in closure.starts}
         for module in closure.importer:
-            top = module.split(".")[0]
-            by_package[".".join(module.split(".")[: 2 if top in own else 1])].append(module)
+            top = module.split('.')[0]
+            by_package['.'.join(module.split('.')[:2 if top in own else 1])].append(module)
         pulled = closure.pulled_by()
-        hubs = sorted(
-            (hub for hub in pulled if hub not in closure.starts),
-            key=lambda hub: sum(closure.lines[m] for m in pulled[hub]),
-            reverse=True,
-        )[: args.hubs]
+        hubs = sorted((hub for hub in pulled if hub not in closure.starts), key=lambda hub: sum((closure.lines[m] for m in pulled[hub])), reverse=True)[:args.hubs]
         total = sum(closure.lines.values())
-        lines = [
-            f"CLOSURE of {', '.join(closure.starts)}: {len(closure.importer)} modules, "
-            f"{total} lines ({len(extra)} modules beyond the start)",
-            "  by package:",
-            *(
-                f"    {package}: {len(modules)} modules, "
-                f"{sum(closure.lines[m] for m in modules)} lines"
-                for package, modules in sorted(
-                    by_package.items(), key=lambda item: -sum(closure.lines[m] for m in item[1])
-                )
-            ),
-            "  hubs (modules pulling the most code in through themselves):",
-            *(
-                f"    {hub}: pulls {len(pulled[hub])} modules, "
-                f"{sum(closure.lines[m] for m in pulled[hub])} lines; via "
-                f"{' -> '.join(closure.chain(hub))}"
-                for hub in hubs
-            ),
-        ]
+        lines = [f"CLOSURE of {', '.join(closure.starts)}: {len(closure.importer)} modules, {total} lines ({len(extra)} modules beyond the start)", '  by package:', *(f'    {package}: {len(modules)} modules, {sum((closure.lines[m] for m in modules))} lines' for package, modules in sorted(by_package.items(), key=lambda item: -sum((closure.lines[m] for m in item[1])))), '  hubs (modules pulling the most code in through themselves):', *(f"    {hub}: pulls {len(pulled[hub])} modules, {sum((closure.lines[m] for m in pulled[hub]))} lines; via {' -> '.join(closure.chain(hub))}" for hub in hubs)]
         if closure.boundary:
             crossing: dict[str, set[str]] = defaultdict(set)
             for module, by in closure.boundary.items():
-                crossing[module.split(".")[0]] |= by
-            lines.append(
-                f"  boundary ({', '.join(args.stop_at)}): {len(closure.boundary)} modules used "
-                f"(full list in --json)"
-            )
-            lines.extend(
-                f"    {package}: imported by {len(by)} closure module(s)"
-                for package, by in sorted(crossing.items())
-            )
-        lines.append("  modules:")
-        lines.extend(
-            f"    {module} ({closure.lines[module]} lines)"
-            + (f" <- {closure.importer[module]}" if closure.importer[module] else " [start]")
-            for module in closure.importer
-        )
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "starts": list(closure.starts),
-                "modules": {
-                    module: {"lines": closure.lines[module], "imported_by": closure.importer[module]}
-                    for module in closure.importer
-                },
-                "boundary": {module: sorted(by) for module, by in closure.boundary.items()},
-                "hubs": [
-                    {"module": hub, "pulls": sorted(pulled[hub]), "chain": closure.chain(hub)}
-                    for hub in hubs
-                ],
-            },
-        )
+                crossing[module.split('.')[0]] |= by
+            lines.append(f"  boundary ({', '.join(args.stop_at)}): {len(closure.boundary)} modules used (full list in --json)")
+            lines.extend((f'    {package}: imported by {len(by)} closure module(s)' for package, by in sorted(crossing.items())))
+        lines.append('  modules:')
+        lines.extend((f'    {module} ({closure.lines[module]} lines)' + (f' <- {closure.importer[module]}' if closure.importer[module] else ' [start]') for module in closure.importer))
+        return QueryResult.from_lines(lines, {'root': str(index.root), 'starts': list(closure.starts), 'modules': {module: {'lines': closure.lines[module], 'imported_by': closure.importer[module]} for module in closure.importer}, 'boundary': {module: sorted(by) for module, by in closure.boundary.items()}, 'hubs': [{'module': hub, 'pulls': sorted(pulled[hub]), 'chain': closure.chain(hub)} for hub in hubs]})

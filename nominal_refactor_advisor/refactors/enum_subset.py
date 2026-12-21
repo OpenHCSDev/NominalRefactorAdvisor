@@ -36,8 +36,7 @@ class EnumStringMemberDeclaration:
 
     @classmethod
     def from_statement(cls, statement: ast.stmt) -> EnumStringMemberDeclaration | None:
-        pair = SingleAssignmentAndValueNameProjection(statement).pair
-        if pair is None:
+        if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None:
             return None
         name, value = pair
         return None if name.startswith('_') or not isinstance(value, ast.Constant) or (not isinstance(value.value, str)) else cls(name=name, value=value.value)
@@ -53,18 +52,12 @@ class EnumStringAuthority:
     @classmethod
     def from_target(cls, target: ResolvedClassTarget) -> EnumStringAuthority:
         if not ClassDeclarationPromotionClass(target.node).is_enum_class:
-            raise ValueError("Enum subset authority must be an enum class")
-        members = tuple(
-            member
-            for statement in target.node.body
-            if (member := EnumStringMemberDeclaration.from_statement(statement))
-            is not None
-        )
+            raise ValueError('Enum subset authority must be an enum class')
+        members = tuple((member for statement in target.node.body if (member := EnumStringMemberDeclaration.from_statement(statement)) is not None))
         if not members:
-            raise ValueError("Enum subset authority has no string-valued members")
-        member_values = tuple(member.value for member in members)
-        if len(frozenset(member_values)) != len(member_values):
-            raise ValueError("Enum subset authority has aliased string values")
+            raise ValueError('Enum subset authority has no string-valued members')
+        if len(frozenset((member_values := tuple((member.value for member in members))))) != len(member_values):
+            raise ValueError('Enum subset authority has aliased string values')
         return cls(target=target, members=members)
 
     def members_for_values(self, values: frozenset[str]) -> tuple[EnumStringMemberDeclaration, ...] | None:
@@ -89,20 +82,17 @@ class EnumSubsetProjection:
 
     @classmethod
     def from_statement(cls, statement: ast.stmt, authority: EnumStringAuthority, reference: ClassAuthorityReferenceProof) -> EnumSubsetProjection | None:
-        pair = SingleAssignmentAndValueNameProjection(statement).pair
-        if pair is None or pair[0] == '__all__':
+        if (pair := SingleAssignmentAndValueNameProjection(statement).pair) is None or pair[0] == '__all__':
             return None
         _assignment_name, value = pair
-        values = cls.frozenset_values(value, reference.unavailable_builtin_names)
-        if values is None:
+        if (values := cls.frozenset_values(value, reference.unavailable_builtin_names)) is None:
             return None
         members = authority.members_for_values(values)
         return None if members is None else cls(statement=cast(ast.Assign | ast.AnnAssign, statement), members=members)
 
     @staticmethod
     def frozenset_values(value: ast.AST, unavailable_builtin_names: frozenset[str]) -> frozenset[str] | None:
-        elements = ClassFamilyCollectionFactory.FROZENSET.elements(value, unavailable_builtin_names)
-        if elements is None:
+        if (elements := ClassFamilyCollectionFactory.FROZENSET.elements(value, unavailable_builtin_names)) is None:
             return None
         values = frozenset((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)))
         return None if not values or len(values) != len(elements) else values
@@ -124,72 +114,28 @@ class EnumSubsetDerivation:
     import_source: str | None
 
     @classmethod
-    def from_context(
-        cls,
-        context: CodemodSelectorContext,
-        authority_reference: SourceRewriteTarget,
-        projection_reference: SourceRewriteTarget,
-    ) -> EnumSubsetDerivation:
-        _authority_id, authority_digest, authority_node = (
-            context.target_node_for_rewrite_target(authority_reference)
-        )
-        if not authority_digest.node_kind.is_class or not isinstance(
-            authority_node, ast.ClassDef
-        ):
-            raise ValueError("Enum subset authority must target a class")
-        if "." in authority_digest.qualname:
-            raise ValueError("Enum subset authority must be top level")
+    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> EnumSubsetDerivation:
+        _authority_id, authority_digest, authority_node = context.target_node_for_rewrite_target(authority_reference)
+        if not authority_digest.node_kind.is_class or not isinstance(authority_node, ast.ClassDef):
+            raise ValueError('Enum subset authority must target a class')
+        if '.' in authority_digest.qualname:
+            raise ValueError('Enum subset authority must be top level')
         projection_id = projection_reference.required_target_id(context.source_index)
-        projection_module = context.source_index.target_by_id[projection_id]
-        if not projection_module.node_kind.is_module:
-            raise ValueError("Enum subset projection must target a module")
+        if not (projection_module := context.source_index.target_by_id[projection_id]).node_kind.is_module:
+            raise ValueError('Enum subset projection must target a module')
         resolved_authority = ResolvedClassTarget.from_digest(authority_digest, authority_node)
         authority = EnumStringAuthority.from_target(resolved_authority)
-        authority_reference_proof = ClassAuthorityReferenceProof.from_context(
-            context,
-            resolved_authority,
-            resolved_authority.file_path,
-        )
+        authority_reference_proof = ClassAuthorityReferenceProof.from_context(context, resolved_authority, resolved_authority.file_path)
         authority_reference_proof.required_import_source(context)
-        if ClassFamilyCollectionFactory.FROZENSET.is_shadowed(
-            authority_reference_proof.unavailable_builtin_names
-        ):
-            raise ValueError("Enum authority shadows the frozenset constructor")
-        projection_reference_proof = ClassAuthorityReferenceProof.from_context(
-            context,
-            resolved_authority,
-            projection_module.file_path,
-        )
-        projections = tuple(
-            projection
-            for statement in projection_reference_proof.projection_module.module.body
-            if (
-                projection := EnumSubsetProjection.from_statement(
-                    statement,
-                    authority,
-                    projection_reference_proof,
-                )
-            )
-            is not None
-        )
+        if ClassFamilyCollectionFactory.FROZENSET.is_shadowed(authority_reference_proof.unavailable_builtin_names):
+            raise ValueError('Enum authority shadows the frozenset constructor')
+        projection_reference_proof = ClassAuthorityReferenceProof.from_context(context, resolved_authority, projection_module.file_path)
+        projections = tuple((projection for statement in projection_reference_proof.projection_module.module.body if (projection := EnumSubsetProjection.from_statement(statement, authority, projection_reference_proof)) is not None))
         if len(projections) != 1:
-            raise ValueError(
-                "Enum authority and projection module must expose exactly one "
-                f"literal frozenset subset; found {len(projections)}"
-            )
-        projection = projections[0]
-        if projection.accessor_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            authority_node.body
-        ):
-            raise ValueError(
-                f"Enum authority already binds {projection.accessor_name!r}"
-            )
-        return cls(
-            authority=authority,
-            projection_module=projection_module,
-            projection=projection,
-            import_source=projection_reference_proof.required_import_source(context),
-        )
+            raise ValueError(f'Enum authority and projection module must expose exactly one literal frozenset subset; found {len(projections)}')
+        if (projection := projections[0]).accessor_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(authority_node.body):
+            raise ValueError(f'Enum authority already binds {projection.accessor_name!r}')
+        return cls(authority=authority, projection_module=projection_module, projection=projection, import_source=projection_reference_proof.required_import_source(context))
 
     projection_path = AliasProperty[str]('projection_module.file_path')
 
@@ -251,15 +197,8 @@ class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
         )
         return tuple(edits)
 
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> EnumSubsetDerivation:
-        return EnumSubsetDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+    def required_derivation(self, context: CodemodSelectorContext) -> EnumSubsetDerivation:
+        return EnumSubsetDerivation.from_context(context, self.target, self.projection_target)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -287,8 +226,7 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
 
     @cached_property
     def proven_operation(self) -> DeriveEnumSubsetOperation | None:
-        operation = self.candidate_operation
-        if operation is None:
+        if (operation := self.candidate_operation) is None:
             return None
         try:
             operation.required_derivation(self)
@@ -301,14 +239,10 @@ class EnumSubsetSemanticMirrorRecipeBuilder(
         return None if operation is None or self.targets is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-enum-subset-mapping', reason='Move enum subset projection behind the enum authority.').with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.ENUM)).with_operation(operation)
 
     def rejection_reason(self) -> str:
-        operation = self.candidate_operation
-        if operation is None:
-            return (
-                "semantic mirror finding does not resolve one enum authority and "
-                "one projection module"
-            )
+        if (operation := self.candidate_operation) is None:
+            return 'semantic mirror finding does not resolve one enum authority and one projection module'
         try:
             operation.required_derivation(self)
         except ValueError as error:
             return str(error)
-        return "enum subset projection has an executable authority recipe"
+        return 'enum subset projection has an executable authority recipe'

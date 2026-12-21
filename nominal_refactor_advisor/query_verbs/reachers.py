@@ -56,20 +56,13 @@ class _MainGuardEntry(_EntryPointKind):
     label = "main-guard"
 
     @classmethod
-    def found_among(
-        cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]
-    ) -> Iterator[_EntryPoint]:
+    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
         for import_name, path in own_modules:
-            source = path.read_text(encoding="utf-8", errors="replace")
-            if "__main__" not in source:
+            if '__main__' not in (source := path.read_text(encoding='utf-8', errors='replace')):
                 continue
             for statement in ast.parse(source).body:
                 if ModuleReferenceFamily.is_main_guard(statement):
-                    yield _EntryPoint(
-                        import_name,
-                        'if __name__ == "__main__"',
-                        f"{index.relpath(str(path))}:{statement.lineno}",
-                    )
+                    yield _EntryPoint(import_name, 'if __name__ == "__main__"', f'{index.relpath(str(path))}:{statement.lineno}')
 
 
 class _PackageMainEntry(_EntryPointKind):
@@ -78,12 +71,10 @@ class _PackageMainEntry(_EntryPointKind):
     label = "package-main"
 
     @classmethod
-    def found_among(
-        cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]
-    ) -> Iterator[_EntryPoint]:
+    def found_among(cls, index: RepositoryQueryIndex, own_modules: Sequence[tuple[str, Path]]) -> Iterator[_EntryPoint]:
         for import_name, path in own_modules:
-            if path.name == "__main__.py":
-                yield _EntryPoint(import_name, "__main__.py", f"{index.relpath(str(path))}:1")
+            if path.name == '__main__.py':
+                yield _EntryPoint(import_name, '__main__.py', f'{index.relpath(str(path))}:1')
 
 
 class _ProjectScriptEntry(_EntryPointKind):
@@ -123,12 +114,7 @@ class _ProjectScriptEntry(_EntryPointKind):
 
 def _string_argument(call: ast.Call, position: int) -> str:
     """The string literal `call` passes at `position`, or '' for any other argument."""
-
-    return "".join(
-        text
-        for argument in ExpressionReference.decoded(call).arguments[position : position + 1]
-        for text in _constant_str_values(argument)
-    )
+    return ''.join((text for argument in ExpressionReference.decoded(call).arguments[position:position + 1] for text in _constant_str_values(argument)))
 
 
 @dataclass(frozen=True)
@@ -154,11 +140,7 @@ class _SiteSyntax:
 
     def called_on_the_spot(self, src_path: str, call: ast.Call) -> bool:
         """Whether the value `call` returns is itself called where it is fetched."""
-
-        return any(
-            other.func is call
-            for other in self.calls_by_line[src_path].get(call.lineno, ())
-        )
+        return any((other.func is call for other in self.calls_by_line[src_path].get(call.lineno, ())))
 
 
 @dataclass(frozen=True)
@@ -234,10 +216,7 @@ _SubprocessOpen = declare_member('_SubprocessOpen', (_OpenEdgeKind,), label='sub
 
 class _CallableValueOpen(_OpenEdgeKind):
     label = "callable-value"
-    meaning = (
-        "a call of a parameter, local or data member holding a callable; open only when a def "
-        "that reaches the target is itself used as a value somewhere"
-    )
+    meaning = 'a call of a parameter, local or data member holding a callable; open only when a def that reaches the target is itself used as a value somewhere'
 
     @classmethod
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
@@ -252,9 +231,7 @@ class _CallableValueOpen(_OpenEdgeKind):
 
 class _UntypedReceiverOpen(_OpenEdgeKind):
     label = "untyped-receiver"
-    meaning = (
-        "a method call on a receiver of unknown class, named like a method that reaches the target"
-    )
+    meaning = 'a method call on a receiver of unknown class, named like a method that reaches the target'
 
     @classmethod
     def matches(cls, src_path: str, site: CallSiteTuple, probe: _OpenProbe) -> bool:
@@ -324,25 +301,8 @@ class _EntryReach:
             hops.append(cursor)
         return tuple(reversed(hops))
 
-    def open_sites(
-        self, index: RepositoryQueryIndex, view: _TargetView, probe: _OpenProbe
-    ) -> tuple[_OpenSite, ...]:
-        return tuple(
-            sorted(
-                (
-                    _OpenSite(
-                        kind=kind.label,
-                        location=f"{index.relpath(src_path)}:{site[2]}",
-                        scope=site[3],
-                        expr=site[5],
-                        via=self.via(site[3]),
-                    )
-                    for kind, src_path, site in self.unresolved
-                    if kind.applies(src_path, site, view, probe)
-                ),
-                key=lambda row: (len(row.via), row.location, row.kind),
-            )
-        )
+    def open_sites(self, index: RepositoryQueryIndex, view: _TargetView, probe: _OpenProbe) -> tuple[_OpenSite, ...]:
+        return tuple(sorted((_OpenSite(kind=kind.label, location=f'{index.relpath(src_path)}:{site[2]}', scope=site[3], expr=site[5], via=self.via(site[3])) for kind, src_path, site in self.unresolved if kind.applies(src_path, site, view, probe)), key=lambda row: (len(row.via), row.location, row.kind)))
 
 
 @dataclass(frozen=True)
@@ -382,21 +342,12 @@ class _ValueUses:
         return cls({callee: tuple(locs) for callee, locs in grouped.items()})
 
     def of_defs(self, scopes: Sequence[str], defs: frozenset[str]) -> tuple[str, ...]:
-        return tuple(
-            f"{scope} at {location}"
-            for scope in scopes
-            if scope in defs
-            for location in self.locations.get(scope, ())
-        )
+        return tuple((f'{scope} at {location}' for scope in scopes if scope in defs for location in self.locations.get(scope, ())))
 
 
 class ReachersQueryVerb(_BatchTargetQueryVerb):
     verb_name = "reachers"
-    help_text = (
-        "Scopes, and with --entry-points the process entry points (`__main__` guards, "
-        "`__main__.py`, pyproject scripts), whose static call graph reaches a callable, "
-        "each with its shortest call chain"
-    )
+    help_text = 'Scopes, and with --entry-points the process entry points (`__main__` guards, `__main__.py`, pyproject scripts), whose static call graph reaches a callable, each with its shortest call chain'
     target_help = "Target callable(s) (`Class.method`, `module.function`, bare name, or a class)"
 
     @classmethod
@@ -418,28 +369,17 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         scopes, error = _resolve_entrypoint_scopes(index, target)
         if scopes:
             return (scopes, QueryResult.from_lines((), {}))
-        classes = index.find_classes(target)
-        if len(classes) == 1:
+        if len((classes := index.find_classes(target))) == 1:
             found = classes[0]
             return (((found.fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {}))
         return ((), error or QueryResult.not_found('callable', target, index.root))
 
     @classmethod
-    def execute_one(
-        cls,
-        index: RepositoryQueryIndex,
-        target: str,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult:
         return cls._report(index, (target,), args)
 
     @classmethod
-    def execute_targets(
-        cls,
-        index: RepositoryQueryIndex,
-        targets: Sequence[str],
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute_targets(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult:
         return cls._report(index, targets, args)
 
     @classmethod
@@ -638,29 +578,19 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         return QueryResult.from_lines(lines, payload)
 
     @staticmethod
-    def _append_verdicts(
-        index: RepositoryQueryIndex,
-        verdicts: Sequence[_EntryVerdict],
-        limit: ResultLimit,
-        lines: list[str],
-    ) -> None:
+    def _append_verdicts(index: RepositoryQueryIndex, verdicts: Sequence[_EntryVerdict], limit: ResultLimit, lines: list[str]) -> None:
         by_status: dict[str, list[_EntryVerdict]] = defaultdict(list)
         for verdict in verdicts:
             by_status[verdict.status.label].append(verdict)
         for label, rows in by_status.items():
             for verdict in limit.take(rows):
                 entry = verdict.entry
-                lines.append(f"  [{label}] {entry.scope}  ({entry.how}; {entry.location})")
+                lines.append(f'  [{label}] {entry.scope}  ({entry.how}; {entry.location})')
                 if verdict.chain:
-                    lines.append(f"    chain ({len(verdict.chain)} hops):")
-                    lines.extend(f"      {edge.report_line(index)}" for edge in verdict.chain)
-                sites = verdict.open_sites
-                if sites:
-                    lines.append(f"    open sites in its static reach ({len(sites)}):")
-                lines.extend(
-                    f"      [{site.kind}] {site.location} in {site.scope} :: {site.expr}"
-                    f"  (via {' -> '.join(site.via)})"
-                    for site in limit.take(sites)
-                )
-                lines.extend(limit.more(len(sites), "      "))
-            lines.extend(limit.more(len(rows), "  "))
+                    lines.append(f'    chain ({len(verdict.chain)} hops):')
+                    lines.extend((f'      {edge.report_line(index)}' for edge in verdict.chain))
+                if (sites := verdict.open_sites):
+                    lines.append(f'    open sites in its static reach ({len(sites)}):')
+                lines.extend((f"      [{site.kind}] {site.location} in {site.scope} :: {site.expr}  (via {' -> '.join(site.via)})" for site in limit.take(sites)))
+                lines.extend(limit.more(len(sites), '      '))
+            lines.extend(limit.more(len(rows), '  '))

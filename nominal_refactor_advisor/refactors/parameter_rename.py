@@ -43,10 +43,7 @@ class ParameterMethodCalls(AnsweredMethod):
     Other member operations retain AnsweredMethod's existing super policy.
     """
 
-    def collect_super_references(
-        self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST],
-        receivers: list[TypedReceiver],
-    ) -> None:
+    def collect_super_references(self, receiver: TypedReceiver, parents: Mapping[ast.AST, ast.AST], receivers: list[TypedReceiver]) -> None:
         receivers.append(receiver)
 
     @cached_property
@@ -58,9 +55,7 @@ class ParameterMethodCalls(AnsweredMethod):
         return {file_path: tuple(owners) for file_path, owners in modules.items()}
 
     @cached_property
-    def _call_sites_by_file(
-        self,
-    ) -> dict[str, dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]]:
+    def _call_sites_by_file(self) -> dict[str, dict[SourceByteSpan, tuple[tuple[CompactFlowContext, CompactFunctionCall], ...]]]:
         return {}
 
     def call_sites_for_file(
@@ -117,67 +112,40 @@ class ParameterMethodCalls(AnsweredMethod):
             lambda declaration: (declaration.execution.compilation.file_path, declaration.source_span),
         )
 
-    def answering_parameter_calls(
-        self, keyword: str, targets: frozenset[tuple[str, SourceByteSpan]],
-    ) -> tuple[AnsweredUse, ...]:
+    def answering_parameter_calls(self, keyword: str, targets: frozenset[tuple[str, SourceByteSpan]]) -> tuple[AnsweredUse, ...]:
         repository = self.snapshot.product_flow_repository
         declarations = self.declarations_for_targets(targets)
         for target in targets:
             if target not in declarations:
-                raise NeedsInput("Parameter target needs one exact native declaration", NeededInput.PROOF)
-        executions = tuple(
-            (declaration.execution.compilation, declaration.source_span)
-            for declaration in declarations.values()
-        )
+                raise NeedsInput('Parameter target needs one exact native declaration', NeededInput.PROOF)
+        executions = tuple(((declaration.execution.compilation, declaration.source_span) for declaration in declarations.values()))
         ordinary: list[TypedReceiver] = []
         native: list[AnsweredUse] = []
         for receiver in self.references():
             if not receiver.may_pass_keyword(keyword):
                 continue
-            if ExpressionReference.decoded(receiver.expression).callee.attribute_chain != ("super",):
+            if ExpressionReference.decoded(receiver.expression).callee.attribute_chain != ('super',):
                 ordinary.append(receiver)
                 continue
-            site = receiver.site
-            if site is None:
-                raise NeedsInput(f"{receiver.where} needs original super invocation binding", NeededInput.PROOF)
+            if (site := receiver.site) is None:
+                raise NeedsInput(f'{receiver.where} needs original super invocation binding', NeededInput.PROOF)
             call = site.require_parameter_invocation(receiver.where)
-            resolutions = self.call_resolutions_for_target(
-                site.file_path, SourceByteSpan.require_node(site.attribute),
-            )
-            if len(resolutions) != 1:
-                raise NeedsInput(f"{receiver.where} needs one exact super call flow", NeededInput.PROOF)
+            if len((resolutions := self.call_resolutions_for_target(site.file_path, SourceByteSpan.require_node(site.attribute)))) != 1:
+                raise NeedsInput(f'{receiver.where} needs one exact super call flow', NeededInput.PROOF)
             resolution = resolutions[0]
             try:
-                bound = resolution.target_resolution.require_signature_binding(
-                    repository.native_reference_environment(receiver.parsed),
-                    resolution.context, resolution.call,
-                )
+                bound = resolution.target_resolution.require_signature_binding(repository.native_reference_environment(receiver.parsed), resolution.context, resolution.call)
             except (TypeError, ValueError) as error:
-                raise NeedsInput(
-                    f"{receiver.where} super destination needs native binding: {error}",
-                    NeededInput.PROOF,
-                ) from error
-            selected = tuple(
-                declaration for declaration in bound
-                if (declaration.execution.compilation, declaration.source_span) in executions
-            )
-            if selected and len(selected) != len(bound):
-                raise NeedsInput(f"{receiver.where} super destination has mixed declarations", NeededInput.PROOF)
+                raise NeedsInput(f'{receiver.where} super destination needs native binding: {error}', NeededInput.PROOF) from error
+            if (selected := tuple((declaration for declaration in bound if (declaration.execution.compilation, declaration.source_span) in executions))) and len(selected) != len(bound):
+                raise NeedsInput(f'{receiver.where} super destination has mixed declarations', NeededInput.PROOF)
             if selected:
                 native.append(MethodCall(site.file_path, site.attribute, call))
         return self.answered_uses(self.reaching(ordinary), additional=native)
 
 
 def all_parameter_names(args: ast.arguments) -> frozenset[str]:
-    return frozenset(
-        arg.arg
-        for arg in (
-            *args.posonlyargs,
-            *args.args,
-            *args.kwonlyargs,
-            *variadic_parameters(args),
-        )
-    )
+    return frozenset((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args))))
 
 
 def _locate_parameter(fn: FunctionNode, parameter_name: str) -> ast.arg | None:
@@ -185,13 +153,7 @@ def _locate_parameter(fn: FunctionNode, parameter_name: str) -> ast.arg | None:
 
 
 def _comprehension_bound_names(generators: list[ast.comprehension]) -> frozenset[str]:
-    names: set[str] = set()
-    for generator in generators:
-        for sub in ast.walk(generator.target):
-            ident = ExpressionReference.decoded(sub).identifier
-            if ident is not None:
-                names.add(ident)
-    return frozenset(names)
+    return frozenset((ident for generator in generators for sub in ast.walk(generator.target) if (ident := ExpressionReference.decoded(sub).identifier) is not None))
 
 
 def _parameter_body_name_visitor(_roots: Iterable[ast.AST], parameter_name: str):
@@ -214,8 +176,7 @@ def _parameter_body_name_visitor(_roots: Iterable[ast.AST], parameter_name: str)
                 _visit(stmt)
 
     def _visit_sequence_comp(node: ast.ListComp | ast.SetComp | ast.GeneratorExp) -> None:
-        gens = node.generators
-        if gens:
+        if (gens := node.generators):
             _visit(gens[0].iter)
         if parameter_name not in _comprehension_bound_names(gens):
             _visit(node.elt)
@@ -250,8 +211,7 @@ def _parameter_body_name_visitor(_roots: Iterable[ast.AST], parameter_name: str)
                 for kw in _node.keywords:
                     _visit(kw)
             case ast.DictComp():
-                gens = _node.generators
-                if gens:
+                if (gens := _node.generators):
                     _visit(gens[0].iter)
                 if parameter_name not in _comprehension_bound_names(gens):
                     _visit(_node.key)
@@ -319,13 +279,9 @@ def as_function_node(node: ast.AST) -> FunctionNode | None:
     return _function_def_probe(node)
 
 
-def _method_in_class_body(
-    class_node: ast.ClassDef,
-    method_name: str,
-) -> FunctionNode | None:
+def _method_in_class_body(class_node: ast.ClassDef, method_name: str) -> FunctionNode | None:
     for stmt in class_node.body:
-        fn = as_function_node(stmt)
-        if fn is not None and fn.name == method_name:
+        if (fn := as_function_node(stmt)) is not None and fn.name == method_name:
             return fn
     return None
 
@@ -346,23 +302,11 @@ def declaring_class(
     )
 
 
-def overriding_declarations(
-    answered: AnsweredMethod,
-    method_name: str,
-) -> tuple[tuple[str, FunctionNode], ...]:
+def overriding_declarations(answered: AnsweredMethod, method_name: str) -> tuple[tuple[str, FunctionNode], ...]:
     """Each family class below the method's class that declares `method_name` again in
     its own body, with the file declaring it."""
-
     class_index = answered.snapshot.required_class_family_index
-    found: list[tuple[str, FunctionNode]] = []
-    for desc_sym in sorted(answered.descendants):
-        desc_cls = class_index.class_for(desc_sym)
-        if desc_cls is None:
-            continue
-        override_fn = _method_in_class_body(desc_cls.node, method_name)
-        if override_fn is not None:
-            found.append((desc_cls.file_path, override_fn))
-    return tuple(found)
+    return tuple(((desc_cls.file_path, override_fn) for desc_sym in sorted(answered.descendants) if (desc_cls := class_index.class_for(desc_sym)) is not None if (override_fn := _method_in_class_body(desc_cls.node, method_name)) is not None))
 
 
 class DirectCallProbe(ShallowAstNodeProbe):
@@ -383,41 +327,17 @@ class DirectCallProbe(ShallowAstNodeProbe):
         return probe.calls
 
 
-def _collect_call_keyword_replacements(
-    file_path: str,
-    geometry: SourceTextGeometry,
-    call: ast.Call,
-    qualname: str,
-    parameter_name: str,
-    new_name: str,
-    out: dict[str, list[SourceTextSpanReplacement]],
-) -> None:
-    keywords = CallKeywords.of(call.keywords)
-    if keywords.splats:
-        raise NeedsInput(
-            f"{file_path}:{call.lineno} passes `**` keyword splat to `{qualname}`; "
-            f"prove keys do not include {parameter_name!r} before renaming",
-            NeededInput.PROOF,
-        )
+def _collect_call_keyword_replacements(file_path: str, geometry: SourceTextGeometry, call: ast.Call, qualname: str, parameter_name: str, new_name: str, out: dict[str, list[SourceTextSpanReplacement]]) -> None:
+    if (keywords := CallKeywords.of(call.keywords)).splats:
+        raise NeedsInput(f'{file_path}:{call.lineno} passes `**` keyword splat to `{qualname}`; prove keys do not include {parameter_name!r} before renaming', NeededInput.PROOF)
     for named in keywords.named:
         if named.name == parameter_name:
             kw_start, _ = geometry.required_node_offsets(named.node)
-            out.setdefault(file_path, []).append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=kw_start,
-                    end_offset=kw_start + len(parameter_name),
-                    replacement_source=new_name,
-                )
-            )
+            out.setdefault(file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=kw_start, end_offset=kw_start + len(parameter_name), replacement_source=new_name))
 
 
-def geometry_for(
-    snapshot: CodemodSourceSnapshot,
-    geometries: dict[str, SourceTextGeometry],
-    file_path: str,
-) -> SourceTextGeometry:
-    geometry = geometries.get(file_path)
-    if geometry is None:
+def geometry_for(snapshot: CodemodSourceSnapshot, geometries: dict[str, SourceTextGeometry], file_path: str) -> SourceTextGeometry:
+    if (geometry := geometries.get(file_path)) is None:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
         geometries[file_path] = geometry
     return geometry
@@ -436,116 +356,63 @@ def _top_level_function_call_replacements(snapshot: CodemodSourceSnapshot, targe
 
 
 
-def _proved_member_call_targets(
-    snapshot: CodemodSourceSnapshot,
-    uses: tuple[AnsweredUse, ...],
-) -> dict[tuple[str, SourceByteSpan], ast.Call]:
+def _proved_member_call_targets(snapshot: CodemodSourceSnapshot, uses: tuple[AnsweredUse, ...]) -> dict[tuple[str, SourceByteSpan], ast.Call]:
     calls_by_file: dict[str, dict[int, tuple[ast.Call, ...]]] = {}
     targets: dict[tuple[str, SourceByteSpan], ast.Call] = {}
     for use in uses:
-        by_line = calls_by_file.get(use.file_path)
-        if by_line is None:
-            by_line = _module_calls_by_line(
-                snapshot.parsed_module_for_source_path(use.file_path).module
-            )
+        if (by_line := calls_by_file.get(use.file_path)) is None:
+            by_line = _module_calls_by_line(snapshot.parsed_module_for_source_path(use.file_path).module)
             calls_by_file[use.file_path] = by_line
         for call_node in by_line.get(use.attribute.lineno, ()):
             if call_node.func is use.attribute:
-                targets[(use.file_path, SourceByteSpan.require_node(use.attribute))] = call_node
+                targets[use.file_path, SourceByteSpan.require_node(use.attribute)] = call_node
                 break
     return targets
 
 
-def _method_call_keyword_replacements(
-    answered: AnsweredMethod,
-    initializer_declarations: frozenset[FunctionNode],
-    member_receivers: frozenset[tuple[str, SourceByteSpan]],
-    member_targets: Mapping[tuple[str, SourceByteSpan], ast.Call],
-    target_qualname: str,
-    parameter_name: str,
-    new_name: str,
-    geometries: dict[str, SourceTextGeometry],
-    out: dict[str, list[SourceTextSpanReplacement]],
-) -> None:
+def _method_call_keyword_replacements(answered: AnsweredMethod, initializer_declarations: frozenset[FunctionNode], member_receivers: frozenset[tuple[str, SourceByteSpan]], member_targets: Mapping[tuple[str, SourceByteSpan], ast.Call], target_qualname: str, parameter_name: str, new_name: str, geometries: dict[str, SourceTextGeometry], out: dict[str, list[SourceTextSpanReplacement]]) -> None:
     snapshot = answered.snapshot
     repository = snapshot.product_flow_repository
     if initializer_declarations:
         class_symbols = frozenset((answered.symbol, *answered.descendants))
         try:
-            repository.require_tracked_class_uses(
-                class_symbols, member_receivers=member_receivers
-            )
+            repository.require_tracked_class_uses(class_symbols, member_receivers=member_receivers)
         except ValueError as error:
-            raise NeedsInput(
-                f"Initializer caller coverage needs {error}", NeededInput.PROOF
-            ) from error
+            raise NeedsInput(f'Initializer caller coverage needs {error}', NeededInput.PROOF) from error
     for resolution in repository.function_call_resolutions:
-        if not any(
-            argument.is_unpacked or argument.name == parameter_name
-            for argument in resolution.call.arguments.keywords
-        ):
+        if not any((argument.is_unpacked or argument.name == parameter_name for argument in resolution.call.arguments.keywords)):
             continue
         parsed = snapshot.parsed_module_for_source_path(resolution.context.file_path)
         try:
             authority: CallAuthority
             environment = repository.native_reference_environment(parsed)
-            proved_member_call = member_targets.get(
-                (
-                    resolution.context.file_path,
-                    resolution.call.target_use.source_span,
-                )
-            )
+            proved_member_call = member_targets.get((resolution.context.file_path, resolution.call.target_use.source_span))
             call_node: ast.Call
             if proved_member_call is not None:
                 try:
-                    authority = environment.call_authority(
-                        resolution.context, resolution.call
-                    )
+                    authority = environment.call_authority(resolution.context, resolution.call)
                     bound_declarations = authority.require_signature_binding()
                 except ValueError:
                     call_node = proved_member_call
                     call_target_qualname = target_qualname
                 else:
-                    if not any(
-                        name == parameter_name
-                        for declaration in bound_declarations
-                        for _, name, _ in declaration.call_signature.binding_interface
-                    ):
+                    if not any((name == parameter_name for declaration in bound_declarations for _, name, _ in declaration.call_signature.binding_interface)):
                         continue
                     call_node = authority.node
                     call_target_qualname = bound_declarations[0].identity.qualname
             elif initializer_declarations:
-                initializer = resolution.target_resolution.initializer_signature_call(
-                    environment, resolution.context, resolution.call
-                )
-                if initializer is None or initializer.initializer.node not in initializer_declarations:
+                if (initializer := resolution.target_resolution.initializer_signature_call(environment, resolution.context, resolution.call)) is None or initializer.initializer.node not in initializer_declarations:
                     continue
                 bound_declarations = initializer.require_signature_binding()
-                if not any(
-                    name == parameter_name
-                    for declaration in bound_declarations
-                    for _, name, _ in declaration.call_signature.binding_interface
-                ):
+                if not any((name == parameter_name for declaration in bound_declarations for _, name, _ in declaration.call_signature.binding_interface)):
                     continue
                 call_node = initializer.node
                 call_target_qualname = bound_declarations[0].identity.qualname
             else:
                 continue
         except ValueError as error:
-            raise NeedsInput(
-                f"{parsed.file_path}:{resolution.call.line} call keyword "
-                f"{parameter_name!r} needs {error}",
-                NeededInput.PROOF,
-            ) from error
-        _collect_call_keyword_replacements(
-            parsed.file_path,
-            geometry_for(snapshot, geometries, parsed.file_path),
-            call_node,
-            call_target_qualname,
-            parameter_name,
-            new_name,
-            out,
-        )
+            raise NeedsInput(f'{parsed.file_path}:{resolution.call.line} call keyword {parameter_name!r} needs {error}', NeededInput.PROOF) from error
+        _collect_call_keyword_replacements(parsed.file_path, geometry_for(snapshot, geometries, parsed.file_path), call_node, call_target_qualname, parameter_name, new_name, out)
 
 
 def _declaration_and_body_replacements(
@@ -580,57 +447,22 @@ def _declaration_and_body_replacements(
         )
 
 
-def _annotated_declaration_replacements(
-    snapshot: CodemodSourceSnapshot,
-    file_path: str,
-    fn: FunctionNode,
-    arg: ast.arg,
-    parameter_name: str,
-    new_name: str,
-    annotation_source: str,
-    geometries: dict[str, SourceTextGeometry],
-    out: dict[str, list[SourceTextSpanReplacement]],
-) -> None:
+def _annotated_declaration_replacements(snapshot: CodemodSourceSnapshot, file_path: str, fn: FunctionNode, arg: ast.arg, parameter_name: str, new_name: str, annotation_source: str, geometries: dict[str, SourceTextGeometry], out: dict[str, list[SourceTextSpanReplacement]]) -> None:
     geometry = geometry_for(snapshot, geometries, file_path)
     arg_start, _ = geometry.required_node_offsets(arg)
     name_end = arg_start + len(parameter_name)
     file_reps = out.setdefault(file_path, [])
-    existing_annotations = declared_annotations(arg)
-    if existing_annotations:
+    if (existing_annotations := declared_annotations(arg)):
         if new_name != parameter_name:
-            file_reps.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=arg_start,
-                    end_offset=name_end,
-                    replacement_source=new_name,
-                )
-            )
+            file_reps.append(SourceTextSpanReplacement.from_offsets(start_offset=arg_start, end_offset=name_end, replacement_source=new_name))
         ann_start, ann_end = geometry.required_node_offsets(existing_annotations[0])
-        file_reps.append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=ann_start,
-                end_offset=ann_end,
-                replacement_source=annotation_source,
-            )
-        )
+        file_reps.append(SourceTextSpanReplacement.from_offsets(start_offset=ann_start, end_offset=ann_end, replacement_source=annotation_source))
     else:
-        file_reps.append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=arg_start,
-                end_offset=name_end,
-                replacement_source=f"{new_name}: {annotation_source}",
-            )
-        )
+        file_reps.append(SourceTextSpanReplacement.from_offsets(start_offset=arg_start, end_offset=name_end, replacement_source=f'{new_name}: {annotation_source}'))
     if new_name != parameter_name:
         for name_node in parameter_body_names(fn, parameter_name):
             start, end = geometry.required_node_offsets(name_node)
-            file_reps.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=new_name,
-                )
-            )
+            file_reps.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=new_name))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -652,11 +484,9 @@ class RenameFunctionParameterOperation(
         if self.new_name == self.parameter_name and annotation_source is None:
             raise NeedsInput(f'renaming parameter {self.parameter_name!r} needs a different new_name or a new_annotation', NeededInput.SOURCE_CHANGE)
         _target_id, target, target_node = self.target_node_from_context(snapshot)
-        fn_node = as_function_node(target_node)
-        if fn_node is None:
+        if (fn_node := as_function_node(target_node)) is None:
             raise NeedsInput(f'{self.operation_key()} requires a function or method target, got {type(target_node).__name__}', NeededInput.SOURCE_CHANGE)
-        primary_arg = _locate_parameter(fn_node, self.parameter_name)
-        if primary_arg is None:
+        if (primary_arg := _locate_parameter(fn_node, self.parameter_name)) is None:
             raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{target.qualname}` declares no parameter {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
         geometries: dict[str, SourceTextGeometry] = {}
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
@@ -672,8 +502,7 @@ class RenameFunctionParameterOperation(
             if source_class is not None:
                 answered = ParameterMethodCalls(snapshot, source_class, fn_node)
                 for override_path, override_fn in overriding_declarations(answered, method_name):
-                    override_arg = _locate_parameter(override_fn, self.parameter_name)
-                    if override_arg is not None:
+                    if (override_arg := _locate_parameter(override_fn, self.parameter_name)) is not None:
                         method_targets.append((override_path, override_fn, override_arg))
         if self.new_name != self.parameter_name:
             for decl_path, decl_fn, _ in method_targets:
@@ -695,8 +524,7 @@ class RenameFunctionParameterOperation(
                     raise NeedsInput(f'renaming parameter `{target.qualname}({self.parameter_name})` needs {error}', NeededInput.SOURCE_CHANGE) from error
                 _method_call_keyword_replacements(answered, frozenset((decl_fn for _, decl_fn, _ in method_targets)) if fn_node.name == SourceInitializerSignatureCall.initializer_name else frozenset(), frozenset(((use.file_path, SourceByteSpan.require_node(use.attribute.value)) for use in uses)), _proved_member_call_targets(snapshot, uses), target.qualname, self.parameter_name, self.new_name, geometries, replacements_by_file)
             else:
-                decl_module = snapshot.parsed_module_for_source_path(target.file_path)
-                _top_level_function_call_replacements(snapshot, f'{decl_module.module_name}.{fn_node.name}', target.qualname, self.parameter_name, self.new_name, geometries, replacements_by_file)
+                _top_level_function_call_replacements(snapshot, f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', target.qualname, self.parameter_name, self.new_name, geometries, replacements_by_file)
         rationale = self.rationale or f'Rename parameter {self.parameter_name!r} to {self.new_name!r} on `{target.qualname}`.'
         edits: list[NominalSourceEdit] = []
         for file_path, file_reps in sorted(replacements_by_file.items()):

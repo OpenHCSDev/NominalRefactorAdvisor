@@ -24,17 +24,11 @@ class NativeReferenceEnvironment(ABC):
     object identity. Consumers keep their separate operation obligations.
     """
 
-    context_for_owner = AliasProperty[Callable[[CompactFlowOwner], CompactFlowContext]](
-        "source.context_for_owner"
-    )
+    context_for_owner = AliasProperty[Callable[[CompactFlowOwner], CompactFlowContext]]('source.context_for_owner')
 
-    source_operation = AliasProperty[
-        Callable[[CompactFlowContext, object], SourceFlowOperation]
-    ]("source.source_operation")
+    source_operation = AliasProperty[Callable[[CompactFlowContext, object], SourceFlowOperation]]('source.source_operation')
 
-    definition_operation = AliasProperty[Callable[[ast.AST], SourceFlowOperation]](
-        "source.definition_operation"
-    )
+    definition_operation = AliasProperty[Callable[[ast.AST], SourceFlowOperation]]('source.definition_operation')
 
     def require_subscription(self, node: ast.Subscript) -> None:
         operation = self.source.node_operation(node, CompactSubscription)
@@ -42,16 +36,10 @@ class NativeReferenceEnvironment(ABC):
             self.context_for_owner(operation.owner), operation.event
         ).require_closed()
 
-    def subscription_authority(
-        self,
-        context: CompactFlowContext,
-        invocation: CompactSubscription,
-    ) -> NativeSubscriptionAuthority:
+    def subscription_authority(self, context: CompactFlowContext, invocation: CompactSubscription) -> NativeSubscriptionAuthority:
         return NativeSubscriptionAuthority.for_subscription(self, context, invocation)
 
-    def native_call_authority(
-        self, context: CompactFlowContext, call: CompactFunctionCall
-    ) -> NativeCallAuthority:
+    def native_call_authority(self, context: CompactFlowContext, call: CompactFunctionCall) -> NativeCallAuthority:
         return NativeCallAuthority.for_call(self, context, call)
 
     @cached_property
@@ -59,14 +47,9 @@ class NativeReferenceEnvironment(ABC):
         """Original invocations belong to this execution, not their source coordinates."""
         return {}
 
-    def call_authority(
-        self, context: CompactFlowContext, call: CompactFunctionCall
-    ) -> CallAuthority:
-        operation = self.source_operation(context, call)
-        if operation not in self._call_authorities:
-            self._call_authorities[operation] = self.kernel._read_use(
-                call.target_use, context, frozenset()
-            ).call_authority(self, context, call)
+    def call_authority(self, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority:
+        if (operation := self.source_operation(context, call)) not in self._call_authorities:
+            self._call_authorities[operation] = self.kernel._read_use(call.target_use, context, frozenset()).call_authority(self, context, call)
         return self._call_authorities[operation]
 
     @abstractmethod
@@ -153,9 +136,5 @@ class NativeReferenceEnvironment(ABC):
     def capture(self, node: ast.expr) -> CapturedReferenceResolution:
         return self.kernel.read_source(self.source, node)
 
-    def require_native(
-        self,
-        node: ast.expr,
-        declarations: tuple[NativeDeclaration, ...],
-    ) -> NativeDeclaration:
+    def require_native(self, node: ast.expr, declarations: tuple[NativeDeclaration, ...]) -> NativeDeclaration:
         return self.capture(node).require_native(declarations)

@@ -44,31 +44,10 @@ _BUILD_ARTIFACT_GLOBS = ("*.so", "*.pyd")
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
-        ("git", "-C", str(root), *args), capture_output=True, text=True, check=True
-    ).stdout.strip()
+    return subprocess.run(('git', '-C', str(root), *args), capture_output=True, text=True, check=True).stdout.strip()
 
 
-_ORIGIN_HOOK_SOURCE = """import atexit, json, os, sys
-from pathlib import Path
-
-def _record_origins() -> None:
-    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")
-    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")
-    if not out_path or not tracked_raw:
-        return
-    tracked = set(json.loads(tracked_raw))
-    origins: dict[str, str] = {}
-    for name, module in list(sys.modules.items()):
-        if name not in tracked or module is None:
-            continue
-        mod_file = module.__dict__.get("__file__")
-        if mod_file and str(mod_file):
-            origins[name] = str(Path(str(mod_file)).resolve())
-    Path(out_path).write_text(json.dumps(origins), encoding="utf-8")
-
-atexit.register(_record_origins)
-"""
+_ORIGIN_HOOK_SOURCE = 'import atexit, json, os, sys\nfrom pathlib import Path\n\ndef _record_origins() -> None:\n    out_path = os.environ.get("NRA_VERIFY_ORIGINS_FILE", "")\n    tracked_raw = os.environ.get("NRA_VERIFY_TRACKED_MODULES", "")\n    if not out_path or not tracked_raw:\n        return\n    tracked = set(json.loads(tracked_raw))\n    origins: dict[str, str] = {}\n    for name, module in list(sys.modules.items()):\n        if name not in tracked or module is None:\n            continue\n        mod_file = module.__dict__.get("__file__")\n        if mod_file and str(mod_file):\n            origins[name] = str(Path(str(mod_file)).resolve())\n    Path(out_path).write_text(json.dumps(origins), encoding="utf-8")\n\natexit.register(_record_origins)\n'
 
 
 ImportedModuleOrigin = declare_record('ImportedModuleOrigin', [('module_name', 'str'), ('origin', 'Path')])
@@ -76,10 +55,9 @@ ImportedModuleOrigin = declare_record('ImportedModuleOrigin', [('module_name', '
 
 def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
     """Return dotted module names for Python files changed since `base_commit`."""
-    diff_out = _git(repo_root, "diff", "--name-only", base_commit, "--", "*.py")
-    if not diff_out:
+    if not (diff_out := _git(repo_root, 'diff', '--name-only', base_commit, '--', '*.py')):
         return frozenset()
-    source_bases = tuple(base.resolve() for base in DeclaredRoot.source_bases(repo_root))
+    source_bases = tuple((base.resolve() for base in DeclaredRoot.source_bases(repo_root)))
     names: set[str] = set()
     for rel in diff_out.splitlines():
         if not rel.strip():
@@ -87,12 +65,10 @@ def _edited_module_names(repo_root: Path, base_commit: str) -> frozenset[str]:
         full = (repo_root / rel).resolve()
         for source_base in source_bases:
             if full.is_relative_to(source_base):
-                rel_mod = full.relative_to(source_base)
-                parts = list(rel_mod.with_suffix("").parts)
-                if parts and parts[-1] == "__init__":
+                if (parts := list(full.relative_to(source_base).with_suffix('').parts)) and parts[-1] == '__init__':
                     parts = parts[:-1]
                 if parts:
-                    names.add(".".join(parts))
+                    names.add('.'.join(parts))
     return frozenset(names)
 
 
@@ -163,11 +139,8 @@ class ProbeRun:
 
     def observed(self, tree_root: Path, shown_as: Path) -> list[str]:
         """Stdout and exit status, with `tree_root` written as `shown_as`: the base tree's path is
-        not a difference the change made."""
-        return [
-            *self.stdout.replace(str(tree_root), str(shown_as)).splitlines(),
-            f"[exit status {self.returncode}]",
-        ]
+            not a difference the change made."""
+        return [*self.stdout.replace(str(tree_root), str(shown_as)).splitlines(), f'[exit status {self.returncode}]']
 
 
 @dataclass(frozen=True)
@@ -226,61 +199,44 @@ def probe_command(probe: str, command: Sequence[str]) -> list[str]:
 
 
 def run_verify_argv(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="nra verify", description=__doc__.splitlines()[0])
-    parser.add_argument("--diff-base", required=True, metavar="REF")
-    parser.add_argument("--probe", default="", help="probe.py or path::test node id")
-    parser.add_argument("--root", default=".", help="Working tree to compare (default: .)")
-    parser.add_argument(
-        "--copy",
-        action="append",
-        default=[],
-        metavar="GLOB",
-        help="Untracked files to copy into the base tree, besides *.so and *.pyd (repeatable)",
-    )
-    parser.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND to run instead")
+    parser = argparse.ArgumentParser(prog='nra verify', description=__doc__.splitlines()[0])
+    parser.add_argument('--diff-base', required=True, metavar='REF')
+    parser.add_argument('--probe', default='', help='probe.py or path::test node id')
+    parser.add_argument('--root', default='.', help='Working tree to compare (default: .)')
+    parser.add_argument('--copy', action='append', default=[], metavar='GLOB', help='Untracked files to copy into the base tree, besides *.so and *.pyd (repeatable)')
+    parser.add_argument('command', nargs=argparse.REMAINDER, help='-- COMMAND to run instead')
     args = parser.parse_args(list(argv))
-    command = [part for part in args.command if part != "--"]
-    if not args.probe and not command:
-        parser.error("give --probe FILE|path::test or -- COMMAND")
+    command = [part for part in args.command if part != '--']
+    if not args.probe and (not command):
+        parser.error('give --probe FILE|path::test or -- COMMAND')
     head = Path(args.root).resolve()
     base = BaseTree.for_ref(head, args.diff_base)
     copied = base.copy_untracked((*_BUILD_ARTIFACT_GLOBS, *args.copy))
     relative = head.relative_to(base.root)
     to_run = probe_command(args.probe, command)
     tracked_modules = _edited_module_names(base.root, base.commit)
-    base_run = ProbeRun.of(
-        base.path / relative, to_run, other_tree=base.root, tracked_modules=tracked_modules
-    )
-    head_run = ProbeRun.of(
-        head, to_run, other_tree=base.path, tracked_modules=tracked_modules
-    )
-    print(f"nra verify: {shlex.join(to_run)}")
-    print(f"  base {args.diff_base} = {base.commit[:12]} at {base.path}")
+    base_run = ProbeRun.of(base.path / relative, to_run, other_tree=base.root, tracked_modules=tracked_modules)
+    head_run = ProbeRun.of(head, to_run, other_tree=base.path, tracked_modules=tracked_modules)
+    print(f'nra verify: {shlex.join(to_run)}')
+    print(f'  base {args.diff_base} = {base.commit[:12]} at {base.path}')
     if copied:
-        print(f"  copied {len(copied)} untracked build artifact(s) into the base tree")
+        print(f'  copied {len(copied)} untracked build artifact(s) into the base tree')
     base_mismatches = base_run.outside_tree_origins(base.path)
     head_mismatches = head_run.outside_tree_origins(base.root)
     if base_mismatches or head_mismatches:
-        print("  origin mismatch (probe imported edited module(s) outside expected tree):")
+        print('  origin mismatch (probe imported edited module(s) outside expected tree):')
         for item in base_mismatches:
-            print(f"    base: {item.module_name} -> {item.origin} (expected under {base.path})")
+            print(f'    base: {item.module_name} -> {item.origin} (expected under {base.path})')
         for item in head_mismatches:
-            print(f"    head: {item.module_name} -> {item.origin} (expected under {base.root})")
+            print(f'    head: {item.module_name} -> {item.origin} (expected under {base.root})')
         return 1
-    base_observed = base_run.observed(base.path, base.root)
-    head_observed = head_run.observed(base.root, base.root)
-    if base_observed == head_observed:
-        print(f"  identical ({len(head_run.stdout.splitlines())} lines, exit {head_run.returncode})")
+    if (base_observed := base_run.observed(base.path, base.root)) == (head_observed := head_run.observed(base.root, base.root)):
+        print(f'  identical ({len(head_run.stdout.splitlines())} lines, exit {head_run.returncode})')
         return 0
-    print("  differs:")
-    sys.stdout.writelines(
-        f"    {line}\n"
-        for line in difflib.unified_diff(
-            base_observed, head_observed, "base", "head", lineterm=""
-        )
-    )
-    for label, run in (("base", base_run), ("head", head_run)):
+    print('  differs:')
+    sys.stdout.writelines((f'    {line}\n' for line in difflib.unified_diff(base_observed, head_observed, 'base', 'head', lineterm='')))
+    for label, run in (('base', base_run), ('head', head_run)):
         if run.returncode and run.stderr:
-            print(f"  {label} stderr (last 10 lines):")
-            sys.stdout.writelines(f"    {line}\n" for line in run.stderr.splitlines()[-10:])
+            print(f'  {label} stderr (last 10 lines):')
+            sys.stdout.writelines((f'    {line}\n' for line in run.stderr.splitlines()[-10:]))
     return 1

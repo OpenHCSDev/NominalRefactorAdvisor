@@ -70,31 +70,16 @@ class DataclassRuntimeDeclaration(StrEnum):
 
     @classmethod
     def for_qualified_name(cls, qualified_name: str | None) -> Self | None:
-        return next(
-            (member for member in cls if member.matches(qualified_name)),
-            None,
-        )
+        return next((member for member in cls if member.matches(qualified_name)), None)
 
     @classmethod
     def for_reference_name(cls, reference_name: str | None) -> Self | None:
-        return next(
-            (member for member in cls if member.matches_reference_name(reference_name)),
-            None,
-        )
+        return next((member for member in cls if member.matches_reference_name(reference_name)), None)
 
     @classmethod
     def dataclass_decorator_for_name(cls, reference_name: str | None) -> Self | None:
         """Resolve a standard dataclass decorator from either source spelling."""
-
-        return next(
-            (
-                member
-                for member in cls
-                if member.is_dataclass_decorator
-                and member.matches_reference_name(reference_name)
-            ),
-            None,
-        )
+        return next((member for member in cls if member.is_dataclass_decorator and member.matches_reference_name(reference_name)), None)
 
 
 if TYPE_CHECKING:
@@ -107,9 +92,7 @@ NativeConstantAtom: TypeAlias = NativeScalar | types.EllipsisType
 _NATIVE_SCALAR_TYPES: tuple[type, ...] = tuple(get_args(NativeScalar))
 _NATIVE_SCALAR_TYPE_IDS: frozenset[int] = frozenset(map(id, _NATIVE_SCALAR_TYPES))
 _NATIVE_CONSTANT_ATOM_TYPES: tuple[type, ...] = tuple(get_args(NativeConstantAtom))
-_NATIVE_CONSTANT_ATOM_TYPE_IDS: frozenset[int] = frozenset(
-    map(id, _NATIVE_CONSTANT_ATOM_TYPES)
-)
+_NATIVE_CONSTANT_ATOM_TYPE_IDS: frozenset[int] = frozenset(map(id, _NATIVE_CONSTANT_ATOM_TYPES))
 
 
 class NativeConstantContentsABC(ABC):
@@ -130,40 +113,36 @@ class NativeConstantContentsABC(ABC):
 
     @staticmethod
     def _require_same_constant(left: object, right: object) -> None:
-        left_type = type(left)
-        if left_type is not type(right):
-            raise ValueError("Native constant types differ")
+        if (left_type := type(left)) is not type(right):
+            raise ValueError('Native constant types differ')
         if id(left_type) in _NATIVE_CONSTANT_ATOM_TYPE_IDS:
             if left != right:
-                raise ValueError("Native constant contents differ")
+                raise ValueError('Native constant contents differ')
             return
         pending = [(left, right)]
         examined: set[tuple[int, int]] = set()
         while pending:
             actual, expected = pending.pop()
-            pair = id(actual), id(expected)
-            if pair in examined:
+            if (pair := (id(actual), id(expected))) in examined:
                 continue
             examined.add(pair)
-            actual_type = type(actual)
-            if actual_type is not type(expected):
-                raise ValueError("Native constant types differ")
+            if (actual_type := type(actual)) is not type(expected):
+                raise ValueError('Native constant types differ')
             if actual_type is tuple:
                 actual_tuple = cast(tuple[object, ...], actual)
                 expected_tuple = cast(tuple[object, ...], expected)
                 if len(actual_tuple) != len(expected_tuple):
-                    raise ValueError("Native constant tuple lengths differ")
+                    raise ValueError('Native constant tuple lengths differ')
                 pending.extend(zip(actual_tuple, expected_tuple, strict=True))
                 continue
             if id(actual_type) not in _NATIVE_CONSTANT_ATOM_TYPE_IDS:
-                raise ValueError("Native constant requires admitted exact contents")
+                raise ValueError('Native constant requires admitted exact contents')
             if actual != expected:
-                raise ValueError("Native constant contents differ")
+                raise ValueError('Native constant contents differ')
 
     @classmethod
     def supports_constant(cls, value: object) -> bool:
-        value_type = type(value)
-        if id(value_type) in _NATIVE_CONSTANT_ATOM_TYPE_IDS:
+        if id((value_type := type(value))) in _NATIVE_CONSTANT_ATOM_TYPE_IDS:
             return True
         if value_type is not tuple:
             return False
@@ -171,13 +150,11 @@ class NativeConstantContentsABC(ABC):
         examined: set[int] = {id(value)}
         while pending:
             item = pending.pop()
-            item_type = type(item)
-            if id(item_type) in _NATIVE_CONSTANT_ATOM_TYPE_IDS:
+            if id((item_type := type(item))) in _NATIVE_CONSTANT_ATOM_TYPE_IDS:
                 continue
             if item_type is not tuple:
                 return False
-            item_id = id(item)
-            if item_id in examined:
+            if (item_id := id(item)) in examined:
                 continue
             examined.add(item_id)
             pending.extend(cast(tuple[object, ...], item))
@@ -258,15 +235,13 @@ class NativeScalarValueABC(NativeConstantContentsABC):
         raise ValueError("Native scalar contents remain unproved")
 
     def require_native_scalar(self) -> NativeScalar:
-        value = self._native_scalar_value()
-        if not self.supports_scalar(value):
-            raise ValueError("Native scalar requires an admitted exact primitive")
+        if not self.supports_scalar((value := self._native_scalar_value())):
+            raise ValueError('Native scalar requires an admitted exact primitive')
         return cast(NativeScalar, value)
 
     def require_native_text(self) -> str:
-        value = self.require_native_scalar()
-        if type(value) is not str:
-            raise ValueError("Native text requires an exact Unicode value")
+        if type((value := self.require_native_scalar())) is not str:
+            raise ValueError('Native text requires an exact Unicode value')
         return cast(str, value)
 
 
@@ -302,13 +277,8 @@ class NativeLanguageFeature(QualifiedDeclaration):
     @cached_property
     def export_name(self) -> str:
         namespace = vars(self.module)
-        matches = tuple(
-            name
-            for name in self.module.all_feature_names
-            if namespace[name] is self.declaration
-        )
-        if len(matches) != 1:
-            raise ValueError("Native language feature has no unique declared export")
+        if len((matches := tuple((name for name in self.module.all_feature_names if namespace[name] is self.declaration)))) != 1:
+            raise ValueError('Native language feature has no unique declared export')
         return matches[0]
 
     @property
@@ -321,13 +291,7 @@ class NativeLanguageFeature(QualifiedDeclaration):
 
     def imported_by(self, module: ast.Module) -> bool:
         """Select syntax policy only; runtime import still requires source admission."""
-        return any(
-            isinstance(statement, ast.ImportFrom)
-            and statement.level == 0
-            and statement.module == self.module.__name__
-            and any(alias.name == self.export_name for alias in statement.names)
-            for statement in module.body
-        )
+        return any((isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == self.module.__name__) and any((alias.name == self.export_name for alias in statement.names)) for statement in module.body))
 
 
 @dataclass(frozen=True, eq=False)
@@ -356,26 +320,18 @@ class NativeDeclaration(QualifiedDeclaration):
         try:
             source = inspect.getsource(self.declaration)
         except (OSError, TypeError) as error:
-            raise ValueError("Native declaration has no inspectable source") from error
-        statements = ast.parse(dedent(source)).body
-        if len(statements) != 1 or not isinstance(
-            statements[0], (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-        ):
-            raise ValueError("Native source does not identify one declaration")
+            raise ValueError('Native declaration has no inspectable source') from error
+        if len((statements := ast.parse(dedent(source)).body)) != 1 or not isinstance(statements[0], (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            raise ValueError('Native source does not identify one declaration')
         return statements[0]
 
     def source_matches(self, node: ast.AST) -> bool:
         """Whether ``node`` is this declaration's own source, positions aside."""
-
-        return ast.dump(self.node, include_attributes=False) == ast.dump(
-            node, include_attributes=False
-        )
+        return ast.dump(self.node, include_attributes=False) == ast.dump(node, include_attributes=False)
 
     def require_source_matches(self, node: ast.AST) -> None:
         if not self.source_matches(node):
-            raise ValueError(
-                f"Source does not match native declaration {self.qualified_name!r}"
-            )
+            raise ValueError(f'Source does not match native declaration {self.qualified_name!r}')
 
 
 class NativeDeclarationFamily(ABC):
@@ -388,11 +344,7 @@ class NativeDeclarationFamily(ABC):
     @classmethod
     def admitted_native_declarations(cls) -> tuple[NativeDeclaration, ...]:
         """Every native some loaded concrete member owns."""
-        return tuple(
-            declaration
-            for authority in loaded_concrete_nominal_descendants(cls)
-            for declaration in authority.native_declarations
-        )
+        return tuple((declaration for authority in loaded_concrete_nominal_descendants(cls) for declaration in authority.native_declarations))
 
     @classmethod
     def select_from_capture(cls, captured: CapturedReferenceResolution) -> type[Self]:
@@ -401,20 +353,9 @@ class NativeDeclarationFamily(ABC):
     @classmethod
     def select(cls, native: NativeDeclaration) -> type[Self]:
         """The unique most-specific loaded member owning this native."""
-        matches = tuple(
-            authority
-            for authority in loaded_concrete_nominal_descendants(cls)
-            if native in authority.native_declarations
-        )
-        refinements = tuple(
-            authority
-            for authority in matches
-            if not any(authority in other.__mro__[1:] for other in matches)
-        )
-        if len(refinements) != 1:
-            raise ValueError(
-                "Native operation has no unique most-specific declaration-owned protocol"
-            )
+        matches = tuple((authority for authority in loaded_concrete_nominal_descendants(cls) if native in authority.native_declarations))
+        if len((refinements := tuple((authority for authority in matches if not any((authority in other.__mro__[1:] for other in matches)))))) != 1:
+            raise ValueError('Native operation has no unique most-specific declaration-owned protocol')
         return refinements[0]
 
 
@@ -426,10 +367,7 @@ class OwnerIndependentMethodDecorator(NativeDeclarationFamily):
     @classmethod
     def modules(cls) -> tuple[ModuleType, ...]:
         """Cached module associations required by the declared decorators."""
-        return tuple(dict.fromkeys(
-            sys.modules[native.declaration.__module__]
-            for native in cls.admitted_native_declarations()
-        ))
+        return tuple(dict.fromkeys((sys.modules[native.declaration.__module__] for native in cls.admitted_native_declarations())))
 
     @classmethod
     @abstractmethod
@@ -459,14 +397,7 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
     """The class the returned wrapper constructs when called; applying the decorator
     references it only inside the unexecuted wrapper body."""
 
-    read_attributes: ClassVar[tuple[str, ...]] = (
-        "__module__",
-        "__name__",
-        "__qualname__",
-        "__doc__",
-        "__annotate__",
-        "__type_params__",
-    )
+    read_attributes: ClassVar[tuple[str, ...]] = ('__module__', '__name__', '__qualname__', '__doc__', '__annotate__', '__type_params__')
     """Reading each of these on an exact function returns a stored slot; none evaluates
     annotations or calls user code. CPython before 3.14 read `__annotations__` instead."""
 
@@ -475,23 +406,13 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
     @classmethod
     def require_current_source(cls) -> None:
         """Check the claim's hypotheses against the running interpreter: the member's own
-        source, `functools.wraps` and `functools.update_wrapper` must have the shapes the
-        claim describes, bound to each other, with the attribute tuples it names."""
-
-        (native,) = cls.native_declarations
-        decorator = native.declaration
-        if type(decorator) is not FunctionType:
-            raise ValueError("Owner-independent wrapper is not an exact Python function")
-        if (
-            functools.WRAPPER_ASSIGNMENTS != cls.read_attributes
-            or functools.WRAPPER_UPDATES != cls.updated_attributes
-            or functools.wraps.__defaults__ != (cls.read_attributes, cls.updated_attributes)
-            or functools.update_wrapper.__defaults__ != (cls.read_attributes, cls.updated_attributes)
-            or decorator.__globals__.get("wraps") is not functools.wraps
-            or functools.wraps.__globals__.get("partial") is not functools.partial
-            or functools.wraps.__globals__.get("update_wrapper") is not functools.update_wrapper
-        ):
-            raise ValueError("Owner-independent wrapper differs from its claimed functools contract")
+            source, `functools.wraps` and `functools.update_wrapper` must have the shapes the
+            claim describes, bound to each other, with the attribute tuples it names."""
+        native, = cls.native_declarations
+        if type((decorator := native.declaration)) is not FunctionType:
+            raise ValueError('Owner-independent wrapper is not an exact Python function')
+        if functools.WRAPPER_ASSIGNMENTS != cls.read_attributes or functools.WRAPPER_UPDATES != cls.updated_attributes or functools.wraps.__defaults__ != (cls.read_attributes, cls.updated_attributes) or (functools.update_wrapper.__defaults__ != (cls.read_attributes, cls.updated_attributes)) or (decorator.__globals__.get('wraps') is not functools.wraps) or (functools.wraps.__globals__.get('partial') is not functools.partial) or (functools.wraps.__globals__.get('update_wrapper') is not functools.update_wrapper):
+            raise ValueError('Owner-independent wrapper differs from its claimed functools contract')
         cls._require_decorator_shape(_docless_body(NativeDeclaration(decorator).node))
         _require_wraps_shape(_docless_body(NativeDeclaration(functools.wraps).node))
         _require_update_wrapper_shape(NativeDeclaration(functools.update_wrapper).node)
@@ -531,12 +452,9 @@ class OwnerIndependentMethodWrapper(Case, OwnerIndependentMethodDecorator):
         raise ValueError("Owner-independent wrapper source differs from its claimed shape")
 
 
-def _docless_body(
-    node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[ast.stmt, ...]:
-    body = tuple(node.body)
-    match body:
-        case (ast.Expr(value=ast.Constant(value=str())), *rest):
+def _docless_body(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.stmt, ...]:
+    match (body := tuple(node.body)):
+        case [ast.Expr(value=ast.Constant(value=str())), *rest]:
             return tuple(rest)
     return body
 
@@ -555,19 +473,16 @@ def _require_wraps_shape(body: tuple[ast.stmt, ...]) -> None:
 def _require_update_wrapper_shape(node: ast.AST) -> None:
     """`update_wrapper` calls only `getattr`, `setattr` and a dict's `update`, and its only
     attribute store is `wrapper.__wrapped__`: no call reaches a user object."""
-
     for child in ast.walk(node):
         match child:
-            case ast.Call(func=ast.Name(id="getattr" | "setattr")) | ast.Call(func=ast.Attribute(attr="update", value=ast.Call(func=ast.Name(id="getattr")))):
+            case ast.Call(func=ast.Name(id='getattr' | 'setattr')) | ast.Call(func=ast.Attribute(attr='update', value=ast.Call(func=ast.Name(id='getattr')))):
                 continue
             case ast.Call():
-                raise ValueError("functools.update_wrapper calls outside its claimed contract")
-            case ast.Attribute(ctx=ast.Store()) if not (
-                child.attr == "__wrapped__" and isinstance(child.value, ast.Name) and child.value.id == "wrapper"
-            ):
-                raise ValueError("functools.update_wrapper stores outside its claimed contract")
+                raise ValueError('functools.update_wrapper calls outside its claimed contract')
+            case ast.Attribute(ctx=ast.Store()) if not (child.attr == '__wrapped__' and isinstance(child.value, ast.Name) and (child.value.id == 'wrapper')):
+                raise ValueError('functools.update_wrapper stores outside its claimed contract')
             case ast.Lambda() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.Yield() | ast.Await() if child is not node:
-                raise ValueError("functools.update_wrapper has code outside its claimed contract")
+                raise ValueError('functools.update_wrapper has code outside its claimed contract')
 
 
 class ContextManagerWrapper(OwnerIndependentMethodWrapper):
@@ -607,25 +522,16 @@ class NativeTypeDeclaration(NativeDeclaration):
     @property
     @lru_cache(maxsize=None)
     def qualified_name(self) -> str:
-        exports = tuple(
-            f"{module.__name__}.{name}"
-            for module in self.native_modules
-            for name, value in vars(module).items()
-            if value is self.declaration
-        )
-        if not exports:
-            raise ValueError("Native type has no proved standard-library export")
+        if not (exports := tuple((f'{module.__name__}.{name}' for module in self.native_modules for name, value in vars(module).items() if value is self.declaration))):
+            raise ValueError('Native type has no proved standard-library export')
         return min(exports)
 
     @classmethod
     def from_qualified_name(cls, qualified_name: str) -> NativeTypeDeclaration:
-        module_name, _, name = qualified_name.rpartition(".")
-        module = next(
-            module for module in cls.native_modules if module.__name__ == module_name
-        )
-        declaration = vars(module)[name]
-        if type(declaration) is not type:
-            raise ValueError("Native export does not identify an exact type")
+        module_name, _, name = qualified_name.rpartition('.')
+        module = next((module for module in cls.native_modules if module.__name__ == module_name))
+        if type((declaration := vars(module)[name])) is not type:
+            raise ValueError('Native export does not identify an exact type')
         return cls(declaration)
 
     def __reduce__(self) -> tuple[Callable[[str], NativeTypeDeclaration], tuple[str]]:

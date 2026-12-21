@@ -65,9 +65,7 @@ from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 
 
-_HEADER_FIELD_NAMES = tuple(
-    declaration.name for declaration in dataclass_fields(CompactModuleClassHeader)
-)
+_HEADER_FIELD_NAMES = tuple((declaration.name for declaration in dataclass_fields(CompactModuleClassHeader)))
 _FIELD_ORDER_TOKENS = ("fields(", "astuple", "asdict", "__dataclass_fields__")
 _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 
@@ -75,12 +73,6 @@ _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 ModuleClassOverlapProjectionFamily = declare_member('ModuleClassOverlapProjectionFamily', (CollectedFamily[CompactModuleClassProjection],), item_type=CompactModuleClassProjection, cache_payload_max_bytes=CompactModuleClassProjectionFamily.cache_payload_max_bytes, collect=classmethod(lambda cls, parsed_module: [parsed_module.fact(ModuleClassOverlapProjection).projection]))
 
 
-def _header_only_projection(
-    header: CompactModuleClassHeader,
-) -> CompactModuleClassProjection:
-    return CompactModuleClassProjection(
-        **{name: getattr(header, name) for name in _HEADER_FIELD_NAMES}
-    )
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
@@ -95,15 +87,14 @@ def _focused_header_overlap_state(modules: ParsedModuleSet) -> tuple[tuple[Compa
             alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassHeader] = light_projections
         else:
             headers = CompactModuleClassHeader.from_modules(module_tuple)
-            light_projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else _header_only_projection(header) for module, header in zip(module_tuple, headers)))
+            light_projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjection(**{name: getattr(header, name) for name in _HEADER_FIELD_NAMES}) for module, header in zip(module_tuple, headers)))
             class_index = CompactClassFamilyIndex.from_modules(module_tuple)
             alias_sources = headers
         bodies = ClassBodyIndex.from_projections(light_projections)
         aliases_by_target: dict[str, set[str]] = {}
         for source in alias_sources:
             for local_name, target in (*source.import_aliases, *source.type_checking_import_aliases):
-                orig = target.rsplit('.', 1)[-1]
-                if local_name != orig:
+                if local_name != (orig := target.rsplit('.', 1)[-1]):
                     aliases_by_target.setdefault(target, set()).add(local_name)
                     aliases_by_target.setdefault(orig, set()).add(local_name)
         return (light_projections, class_index, bodies, {k: tuple(sorted(v)) for k, v in aliases_by_target.items()})
@@ -121,51 +112,36 @@ def _warm_full_overlap_verdicts(
     return verdicts
 
 
-def _hydrate_overlap_verdicts(
-    modules: ParsedModuleSet,
-    seed_symbols: frozenset[str],
-) -> ClassOverlapVerdicts:
+def _hydrate_overlap_verdicts(modules: ParsedModuleSet, seed_symbols: frozenset[str]) -> ClassOverlapVerdicts:
     """Build `ClassOverlapVerdicts` with `ModuleClassOverlapProjection` hydrated
     only on modules that can reference `seed_symbols`, their lineage, or their
     dataclass field-order reads."""
-
-    if all(
-        module.has_family_batch(CompactModuleClassProjectionFamily)
-        for module in modules
-    ):
+    if all((module.has_family_batch(CompactModuleClassProjectionFamily) for module in modules)):
         return _warm_full_overlap_verdicts(modules)
-
-    light_projections, class_index, bodies, aliases_by_target = (
-        _focused_header_overlap_state(modules)
-    )
+    light_projections, class_index, bodies, aliases_by_target = _focused_header_overlap_state(modules)
     relevant_symbols: set[str] = set(seed_symbols)
     for sym in tuple(seed_symbols):
         relevant_symbols.update(class_index.ancestor_symbols(sym))
         relevant_symbols.update(class_index.descendant_symbols(sym))
-
     declaring_modules: set[str] = set()
     needed_names: set[str] = set()
     has_dataclass_candidate = False
     for sym in relevant_symbols:
-        cls_info = class_index.class_for(sym)
-        if cls_info is None:
+        if (cls_info := class_index.class_for(sym)) is None:
             continue
         declaring_modules.add(cls_info.module_name)
         needed_names.add(cls_info.simple_name)
-        if "." in cls_info.qualname:
-            needed_names.add(cls_info.qualname.split(".", 1)[0])
+        if '.' in cls_info.qualname:
+            needed_names.add(cls_info.qualname.split('.', 1)[0])
         if cls_info.dataclass_declaration.declared_by is not None:
             has_dataclass_candidate = True
         for alias in aliases_by_target.get(sym, ()):
             needed_names.add(alias)
         for alias in aliases_by_target.get(cls_info.simple_name, ()):
             needed_names.add(alias)
-
-    # Expand 1-hop transitive aliases (re-exports of re-exports).
     for name in tuple(needed_names):
         for alias in aliases_by_target.get(name, ()):
             needed_names.add(alias)
-
     needs_refs_flags: list[bool] = []
     modules_needing_refs: list[ParsedModule] = []
     for module in modules:
@@ -173,40 +149,21 @@ def _hydrate_overlap_verdicts(
             needs_refs_flags.append(False)
             continue
         source = module.source
-        needs_refs = (
-            module.module_name in declaring_modules
-            or (
-                bool(needed_names)
-                and not needed_names.isdisjoint(_IDENT_RE.findall(source))
-            )
-            or (
-                has_dataclass_candidate
-                and any(tok in source for tok in _FIELD_ORDER_TOKENS)
-            )
-        )
+        needs_refs = module.module_name in declaring_modules or (bool(needed_names) and (not needed_names.isdisjoint(_IDENT_RE.findall(source)))) or (has_dataclass_candidate and any((tok in source for tok in _FIELD_ORDER_TOKENS)))
         needs_refs_flags.append(needs_refs)
         if needs_refs:
             modules_needing_refs.append(module)
-
     with suspend_cyclic_gc():
         if modules_needing_refs:
-            CollectedFamilyCacheContext.preload_family_batches(
-                modules_needing_refs, ModuleClassOverlapProjectionFamily
-            )
-
+            CollectedFamilyCacheContext.preload_family_batches(modules_needing_refs, ModuleClassOverlapProjectionFamily)
         hydrated: list[CompactModuleClassProjection] = []
-        for module, light_proj, needs_refs in zip(
-            modules, light_projections, needs_refs_flags
-        ):
+        for module, light_proj, needs_refs in zip(modules, light_projections, needs_refs_flags):
             if needs_refs:
-                hydrated.append(
-                    module.family_batch(ModuleClassOverlapProjectionFamily).items[0]
-                )
+                hydrated.append(module.family_batch(ModuleClassOverlapProjectionFamily).items[0])
             else:
                 hydrated.append(light_proj)
-
         verdicts = ClassOverlapVerdicts(tuple(hydrated), class_index)
-        verdicts.__dict__["bodies"] = bodies
+        verdicts.__dict__['bodies'] = bodies
         return verdicts
 
 
@@ -244,16 +201,12 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
 
         def _record_existing(sub_ov: ClassBodyOverlap, min_decl: int) -> None:
             sub_first = light_verdicts.resolved(sub_ov.first)
-            sub_second = light_verdicts.resolved(sub_ov.second)
-            if sub_second.symbol in class_index.ancestor_symbols(sub_first.symbol) or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol):
+            if (sub_second := light_verdicts.resolved(sub_ov.second)).symbol in class_index.ancestor_symbols(sub_first.symbol) or sub_first.symbol in class_index.ancestor_symbols(sub_second.symbol):
                 return
             members = frozenset((*sub_first.direct_enum_member_names, *sub_second.direct_enum_member_names))
             axis = light_verdicts.family_axis_names(sub_first, sub_second, sub_ov)
-            extractable = tuple((shared for shared in sub_ov.shared if shared.name not in members and shared.name not in axis))
-            if len(extractable) >= min_decl:
-                existing = light_verdicts.existing_owner(sub_first, sub_second, extractable)
-                if existing is not None:
-                    symbols.add(existing.symbol)
+            if len((extractable := tuple((shared for shared in sub_ov.shared if shared.name not in members and shared.name not in axis)))) >= min_decl and (existing := light_verdicts.existing_owner(sub_first, sub_second, extractable)) is not None:
+                symbols.add(existing.symbol)
         _record_existing(overlap, floor_declarations)
         agreeing = overlap.agreeing_names
         tried: set[frozenset[str]] = {frozenset((shared.name for shared in overlap.shared))}
@@ -269,10 +222,7 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
     surviving_overlaps_list: list[ClassBodyOverlap] = []
     seed_symbols: set[str] = set()
     for overlap in overlaps:
-        if not ((overlap.first_is_contained or overlap.second_is_contained or len(overlap.shared) >= floor_declarations) and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol) and (overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)) and _passes_header_ladder_floor(overlap)):
-            continue
-        possible = _possible_candidate_symbols(overlap)
-        if target_symbols.isdisjoint(possible):
+        if not ((overlap.first_is_contained or overlap.second_is_contained or len(overlap.shared) >= floor_declarations) and overlap.second.symbol not in class_index.ancestor_symbols(overlap.first.symbol) and (overlap.first.symbol not in class_index.ancestor_symbols(overlap.second.symbol)) and _passes_header_ladder_floor(overlap)) or target_symbols.isdisjoint((possible := _possible_candidate_symbols(overlap))):
             continue
         surviving_overlaps_list.append(overlap)
         seed_symbols.update(possible)
@@ -283,8 +233,7 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
     for first, second in sorted(inheriting_pairs):
         first_resolved = light_verdicts.resolved_declarations(first)
         second_resolved = light_verdicts.resolved_declarations(second)
-        shared_names = first_resolved.keys() & second_resolved.keys()
-        if not shared_names:
+        if not (shared_names := (first_resolved.keys() & second_resolved.keys())):
             continue
         first_own = bodies.declarations_of(first)
         second_own = bodies.declarations_of(second)
@@ -296,31 +245,22 @@ def _focused_reportable_candidates(modules: ParsedModuleSet, target_symbols: fro
             continue
         has_candidate_inherited = False
         for name in shared_names:
-            first_owner = first_resolved[name].owner.symbol
-            second_owner = second_resolved[name].owner.symbol
-            if first_owner == second_owner or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second):
-                continue
-            if first_owner in second_ancestors or second_owner in first_ancestors:
+            if (first_owner := first_resolved[name].owner.symbol) == (second_owner := second_resolved[name].owner.symbol) or (first_owner != first and second_owner != second) or (first_owner == first and second_owner == second) or (first_owner in second_ancestors) or (second_owner in first_ancestors):
                 continue
             has_candidate_inherited = True
             break
         if not has_candidate_inherited:
             continue
-        inherited_overlap = bodies.overlap(first, second).with_inherited(first_resolved, second_resolved, first_ancestors=first_ancestors, second_ancestors=second_ancestors)
-        if inherited_overlap.inherited and (inherited_overlap.first_is_contained or inherited_overlap.second_is_contained or len(inherited_overlap.shared) >= floor_declarations) and (not light_verdicts._restated_through_an_ancestor(inherited_overlap)) and _passes_header_ladder_floor(inherited_overlap):
-            possible = _possible_candidate_symbols(inherited_overlap)
-            if target_symbols.isdisjoint(possible):
+        if (inherited_overlap := bodies.overlap(first, second).with_inherited(first_resolved, second_resolved, first_ancestors=first_ancestors, second_ancestors=second_ancestors)).inherited and (inherited_overlap.first_is_contained or inherited_overlap.second_is_contained or len(inherited_overlap.shared) >= floor_declarations) and (not light_verdicts._restated_through_an_ancestor(inherited_overlap)) and _passes_header_ladder_floor(inherited_overlap):
+            if target_symbols.isdisjoint((possible := _possible_candidate_symbols(inherited_overlap))):
                 continue
             surviving_inheriting_pairs.append((first, second))
             surviving_inheriting_overlaps.append(inherited_overlap)
             seed_symbols.update(possible)
     if not surviving_overlaps and (not surviving_inheriting_overlaps):
         return ()
-    verdicts = _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))
-    if 'candidates' not in verdicts.__dict__:
-        touching = verdicts.__dict__.setdefault('_candidates_touching', {})
-        if target_symbols not in touching:
-            touching[target_symbols] = verdicts.judged(surviving_overlaps, frozenset(surviving_inheriting_pairs))
+    if 'candidates' not in (verdicts := _hydrate_overlap_verdicts(modules, frozenset(seed_symbols))).__dict__ and target_symbols not in (touching := verdicts.__dict__.setdefault('_candidates_touching', {})):
+        touching[target_symbols] = verdicts.judged(surviving_overlaps, frozenset(surviving_inheriting_pairs))
     return verdicts.reportable_candidates_touching(target_symbols)
 
 
@@ -336,54 +276,21 @@ class FocusedClassOverlapDetectorBase(
     supports_focused_report_scope = True
 
     @classmethod
-    def prebuild_in_memory_shared_context(
-        cls,
-        projections_by_family: Mapping[type[CollectedFamily], Sequence[object]],
-        shared_contexts: MutableMapping[Hashable, object],
-        config: DetectorConfig,
-    ) -> None:
-        super().prebuild_in_memory_shared_context(
-            projections_by_family, shared_contexts, config
-        )
+    def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None:
+        super().prebuild_in_memory_shared_context(projections_by_family, shared_contexts, config)
         builder = cls.compact_shared_context_builder
         family = cls.module_projection_family
-        if builder is None or family not in projections_by_family:
+        if builder is None or family not in projections_by_family or (context := cast(CompactClassRepositoryContext, shared_contexts[CompactProjectionContextCacheKey(family, builder)])).focused_class_symbols is not None:
             return
-        context = cast(
-            CompactClassRepositoryContext,
-            shared_contexts[CompactProjectionContextCacheKey(family, builder)],
-        )
-        if context.focused_class_symbols is not None:
-            return
-        verdicts = cls._verdicts_for_compact_context(context)
-        _ = verdicts.candidates
+        _ = cls._verdicts_for_compact_context(context).candidates
 
     @staticmethod
-    def _verdicts_for_compact_context(
-        context: CompactClassRepositoryContext,
-    ) -> ClassOverlapVerdicts:
-        return context.cached(
-            ClassOverlapVerdicts,
-            lambda: ClassOverlapVerdicts(
-                tuple(context.projections), context.class_index
-            ),
-        )
+    def _verdicts_for_compact_context(context: CompactClassRepositoryContext) -> ClassOverlapVerdicts:
+        return context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
 
     @staticmethod
-    def _focused_target_symbols(
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-    ) -> frozenset[str]:
-        return frozenset(
-            cls_info.symbol
-            for module in modules
-            if includes_path(module.path)
-            for cls_info in (
-                CompactModuleClassProjectionFamily._required_module_projection(module)
-                if module.has_family_batch(CompactModuleClassProjectionFamily)
-                else CompactModuleClassHeader.from_module(module)
-            ).classes
-        )
+    def _focused_target_symbols(modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> frozenset[str]:
+        return frozenset((cls_info.symbol for module in modules if includes_path(module.path) for cls_info in (CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassHeader.from_module(module)).classes))
 
 
 class ClassOverlapDetectorABC(
@@ -398,8 +305,7 @@ class ClassOverlapDetectorABC(
     shape: ClassVar[ClassOverlapShape]
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_symbols = self._focused_target_symbols(modules, includes_path)
-        if not target_symbols:
+        if not (target_symbols := self._focused_target_symbols(modules, includes_path)):
             return []
         candidates = tuple((candidate for candidate in _focused_reportable_candidates(modules, target_symbols) if candidate.shape is type(self).shape))
         return [self._finding_for_candidate(candidate) for candidate in candidates]
@@ -413,8 +319,7 @@ class ClassOverlapDetectorABC(
         concept = '; '.join((f'{receipt.weight:+.1f} {receipt.detail}' for receipt in candidate.receipts if not receipt.kind.guards))
         refusals = '; '.join((receipt.detail for receipt in candidate.refusals))
         restating = ', '.join((f'`{indexed_class.qualname}`' for indexed_class in candidate.restating_classes))
-        inherited = tuple((name for name in candidate.shared_names if name in candidate.inherited_names))
-        if inherited:
+        if (inherited := tuple((name for name in candidate.shared_names if name in candidate.inherited_names))):
             owned = candidate.owned_shared_names
             declarations_summary = f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` ({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})" if owned else f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` ({', '.join(inherited)})"
         else:
@@ -474,27 +379,14 @@ class ClassOverlapDetectorABC(
         )
 
     @classmethod
-    def parallel_synthesis_priority(
-        cls,
-        finding: RefactorFinding,
-        snapshot: CodemodSourceSnapshot | None = None,
-    ) -> int:
-        metrics = finding.metrics
-        if isinstance(metrics, ClassOverlapMetrics) and metrics.permitted:
+    def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:
+        if isinstance((metrics := finding.metrics), ClassOverlapMetrics) and metrics.permitted:
             if metrics.move is ComposeExisting:
                 if snapshot is not None:
                     class_index = snapshot.class_overlap_verdicts.class_index
-                    owner = class_index.class_for(metrics.owner_symbol)
-                    if owner is not None:
+                    if (owner := class_index.class_for(metrics.owner_symbol)) is not None:
                         graph = snapshot.module_import_graph
-                        if any(
-                            (composer := class_index.class_for(symbol)) is not None
-                            and graph.import_would_create_cycle(
-                                importing_file_path=composer.file_path,
-                                imported_file_path=owner.file_path,
-                            )
-                            for symbol in metrics.restating_symbols
-                        ):
+                        if any(((composer := class_index.class_for(symbol)) is not None and graph.import_would_create_cycle(importing_file_path=composer.file_path, imported_file_path=owner.file_path) for symbol in metrics.restating_symbols)):
                             return 3
                 return 2
             return 1
@@ -503,18 +395,16 @@ class ClassOverlapDetectorABC(
     @staticmethod
     def picked_operations(finding: RefactorFinding, metrics: ClassOverlapMetrics, snapshot: CodemodSourceSnapshot) -> tuple[RepositorySourceReprovedOperation, ...]:
         """The operations the picker's owner calls for; `NeedsInput` names what a
-                pick still needs when there are none.
+                        pick still needs when there are none.
 
-                A new mixin is declared before a composing class in its module; an
-                existing class first gains the block declarations it lacks; a shared
-                base takes the block as a fold. Each restating class then composes the
-                owner through its own compose-existing verdict at the next stage. A
-                verdict covered by a pick on another finding adds nothing itself.
-                """
-        pick = metrics.owner_pick
-        if pick is None:
-            auto_pick = _auto_pick_existing_owner(metrics.owner_candidates)
-            if auto_pick is not None:
+                        A new mixin is declared before a composing class in its module; an
+                        existing class first gains the block declarations it lacks; a shared
+                        base takes the block as a fold. Each restating class then composes the
+                        owner through its own compose-existing verdict at the next stage. A
+                        verdict covered by a pick on another finding adds nothing itself.
+                        """
+        if (pick := metrics.owner_pick) is None:
+            if (auto_pick := _auto_pick_existing_owner(metrics.owner_candidates)) is not None:
                 pick = auto_pick
             else:
                 if not any((owner.permitted or owner.keyword_cure for owner in metrics.owner_candidates)):
@@ -554,169 +444,70 @@ class ClassOverlapDetectorABC(
                     raise NeedsInput('the picked owners left the source', NeededInput.OWNER_PICK)
                 return (ComposeExistingClassesOperation(target=source_rewrite_target(composers[0]), owners=tuple((source_rewrite_target(item) for item in owners)), composers=tuple((source_rewrite_target(item) for item in composers[1:]))),)
             case SharedBaseOwner():
-                base = verdicts.class_index.class_for(owner.symbol)
-                if base is None:
+                if (base := verdicts.class_index.class_for(owner.symbol)) is None:
                     raise NeedsInput('the picked base left the source', NeededInput.OWNER_PICK)
                 return (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=owner.block),)
             case HoldSourceOwner():
-                source = verdicts.class_index.class_for(owner.symbol)
-                if source is None or not composers:
+                if (source := verdicts.class_index.class_for(owner.symbol)) is None or not composers:
                     raise NeedsInput('the picked source left the source', NeededInput.OWNER_PICK)
                 if not (pick.name or '').isidentifier():
                     raise NeedsInput("a hold-source pick needs the held field's `name`", NeededInput.OWNER_PICK)
                 for copier in composers:
-                    if source.file_path != copier.file_path:
-                        shadowing = next((cls.symbol for cls in verdicts.class_index.classes_by_symbol.values() if cls.file_path == copier.file_path and cls.qualname == source.qualname and (cls.symbol != source.symbol)), None)
-                        if shadowing is not None:
-                            raise NeedsInput(f'carrier `{source.symbol}` shares local name `{source.qualname}` with `{shadowing}` in `{copier.file_path}`', NeededInput.SOURCE_CHANGE)
+                    if source.file_path != copier.file_path and (shadowing := next((cls.symbol for cls in verdicts.class_index.classes_by_symbol.values() if cls.file_path == copier.file_path and cls.qualname == source.qualname and (cls.symbol != source.symbol)), None)) is not None:
+                        raise NeedsInput(f'carrier `{source.symbol}` shares local name `{source.qualname}` with `{shadowing}` in `{copier.file_path}`', NeededInput.SOURCE_CHANGE)
                 return tuple((ReplaceFieldsWithCarrierOperation(target=source_rewrite_target(copier), field_projections=tuple((CarrierFieldProjection(source_field=name, carrier_attribute=name) for name in owner.block)), carrier_field_declaration=f'{pick.name}: {source.qualname}') for copier in composers))
         raise NeedsInput(f'`{owner.kind}` owners have no move', NeededInput.OPERATION)
 
     @staticmethod
-    def new_mixin(
-        owner: NewMixinOwner,
-        pick: PickedOwner,
-        composers: tuple[CompactIndexedClass, ...],
-        verdicts: ClassOverlapVerdicts,
-    ) -> tuple[CreateMixinOperation, ...]:
+    def new_mixin(owner: NewMixinOwner, pick: PickedOwner, composers: tuple[CompactIndexedClass, ...], verdicts: ClassOverlapVerdicts) -> tuple[CreateMixinOperation, ...]:
         """The new mixin of the names both composers declare themselves, declared
-        before the anchor in its module, then moved to the owner's module when
-        that is another one, a new module included."""
-
-        anchor = next(
-            (indexed_class for indexed_class in composers if indexed_class.symbol == owner.anchor),
-            None,
-        )
-        if anchor is None or pick.name is None:
-            raise NeedsInput(f"the anchor `{owner.anchor}` left the source", NeededInput.OWNER_PICK)
-        home_module = (
-            f"{owner.module_name}.{snake_case(pick.name)}"
-            if isinstance(owner, NewModuleMixinOwner)
-            else None
-            if owner.module_name == anchor.module_name
-            else owner.module_name
-        )
+            before the anchor in its module, then moved to the owner's module when
+            that is another one, a new module included."""
+        if (anchor := next((indexed_class for indexed_class in composers if indexed_class.symbol == owner.anchor), None)) is None or pick.name is None:
+            raise NeedsInput(f'the anchor `{owner.anchor}` left the source', NeededInput.OWNER_PICK)
+        home_module = f'{owner.module_name}.{snake_case(pick.name)}' if isinstance(owner, NewModuleMixinOwner) else None if owner.module_name == anchor.module_name else owner.module_name
         if isinstance(owner, NewModuleMixinOwner) and home_module in verdicts.module_imports.imports:
-            raise NeedsInput(
-                f"`{home_module}` already exists and does not avoid the cycle: the new "
-                "module needs another mixin name", NeededInput.OWNER_PICK,
-            )
+            raise NeedsInput(f'`{home_module}` already exists and does not avoid the cycle: the new module needs another mixin name', NeededInput.OWNER_PICK)
         if pick.judgement is None:
             raise NeedsInput("a new mixin needs the pick's judgement for its docstring", NeededInput.OWNER_PICK)
         pair = frozenset(owner.composers[:2])
-        verdict_match = next(
-            (
-                v for v in verdicts.candidates_touching(pair)
-                if v.move is ExtractMixin
-                and frozenset((v.owner.symbol, *v.restating_symbols)) == pair
-                and frozenset(owner.block) <= frozenset(v.shared_names)
-            ),
-            None,
-        )
+        verdict_match = next((v for v in verdicts.candidates_touching(pair) if v.move is ExtractMixin and frozenset((v.owner.symbol, *v.restating_symbols)) == pair and (frozenset(owner.block) <= frozenset(v.shared_names))), None)
         inherited = verdict_match.inherited_names if verdict_match else frozenset()
-        block = tuple(
-            name for name in owner.block if name not in inherited
-        )
-        if not block:
-            raise NeedsInput("every shared declaration is inherited; nothing to extract", NeededInput.OWNER_PICK)
-        return (
-            CreateMixinOperation(
-                target=source_rewrite_target(anchor),
-                member_names=block,
-                mixin_name=pick.name,
-                docstring=pick.judgement[:1].upper() + pick.judgement[1:].rstrip(".") + ".",
-                composers=tuple(
-                    source_rewrite_target(indexed_class)
-                    for indexed_class in composers
-                ),
-                home_module=home_module,
-                partial=len(composers) >= 3,
-            ),
-        )
+        if not (block := tuple((name for name in owner.block if name not in inherited))):
+            raise NeedsInput('every shared declaration is inherited; nothing to extract', NeededInput.OWNER_PICK)
+        return (CreateMixinOperation(target=source_rewrite_target(anchor), member_names=block, mixin_name=pick.name, docstring=pick.judgement[:1].upper() + pick.judgement[1:].rstrip('.') + '.', composers=tuple((source_rewrite_target(indexed_class) for indexed_class in composers)), home_module=home_module, partial=len(composers) >= 3),)
 
     @staticmethod
-    def owner_home(
-        snapshot: CodemodSourceSnapshot,
-        owner: CompactIndexedClass,
-        composers: tuple[CompactIndexedClass, ...],
-    ) -> str | None:
+    def owner_home(snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass, composers: tuple[CompactIndexedClass, ...]) -> str | None:
         """Where an existing owner moves before its composers compose it: None
-        when none of them importing it where it is closes a cycle. Otherwise a
-        module the owner's and every composer's module already import and that
-        imports none of them; failing that, a new module of their lowest common
-        package named for the owner. Refuses, naming why, when there is neither."""
-
+                when none of them importing it where it is closes a cycle. Otherwise a
+                module the owner's and every composer's module already import and that
+                imports none of them; failing that, a new module of their lowest common
+                package named for the owner. Refuses, naming why, when there is neither."""
         graph = snapshot.module_import_graph
-        closing = tuple(
-            composer.module_name
-            for composer in composers
-            if graph.import_would_create_cycle(
-                importing_file_path=composer.file_path, imported_file_path=owner.file_path
-            )
-        )
-        if not closing:
+        if not (closing := tuple((composer.module_name for composer in composers if graph.import_would_create_cycle(importing_file_path=composer.file_path, imported_file_path=owner.file_path)))):
             return None
         users = tuple(dict.fromkeys((owner.module_name, *(c.module_name for c in composers))))
         imports = ModuleImportGraph(graph.import_edges_by_module)
         closure = MovedClosure.of(snapshot, source_rewrite_target(owner))
-        lower = imports.shared_lower_module(
-            users,
-            closure.reads,
-            homes_among_users=users[1:],
-            modes=annotation_modes(snapshot),
-            source=owner.module_name,
-        )
-        if lower is not None:
+        if (lower := imports.shared_lower_module(users, closure.reads, homes_among_users=users[1:], modes=annotation_modes(snapshot), source=owner.module_name)) is not None:
             return lower.module
-        pinned = imports.pinning_reads(users, closure.reads)
-        if pinned:
-            raise NeedsInput(
-                f"`{owner.module_name}` already imports, directly or not, "
-                + ", ".join(f"`{module}`" for module in closing)
-                + f", so `{owner.qualname}` moves first; but "
-                + " and ".join(f"`{name}`" for name in closure.qualnames)
-                + " read names from "
-                + ", ".join(f"`{module}`" for module in pinned)
-                + ", which no module below "
-                + ", ".join(f"`{module}`" for module in users)
-                + " can import without a cycle",
-                NeededInput.SOURCE_CHANGE,
-            )
-        package = common_package(users)
-        if not package:
-            raise NeedsInput(
-                f"`{owner.module_name}` already imports, directly or not, "
-                + ", ".join(f"`{module}`" for module in closing)
-                + f", so `{owner.qualname}` moves first; but no module that "
-                + ", ".join(f"`{module}`" for module in users)
-                + " all import avoids the cycle, and they share no package to hold "
-                "a new one",
-                NeededInput.SOURCE_CHANGE,
-            )
-        home_module = f"{package}.{snake_case(owner.qualname)}"
-        if graph.unique_source_file_for_module_name(home_module) is not None:
-            raise NeedsInput(
-                f"`{owner.qualname}` moves first to avoid a cycle, but `{home_module}` "
-                "already exists and does not avoid it", NeededInput.SOURCE_CHANGE,
-            )
+        if (pinned := imports.pinning_reads(users, closure.reads)):
+            raise NeedsInput(f'`{owner.module_name}` already imports, directly or not, ' + ', '.join((f'`{module}`' for module in closing)) + f', so `{owner.qualname}` moves first; but ' + ' and '.join((f'`{name}`' for name in closure.qualnames)) + ' read names from ' + ', '.join((f'`{module}`' for module in pinned)) + ', which no module below ' + ', '.join((f'`{module}`' for module in users)) + ' can import without a cycle', NeededInput.SOURCE_CHANGE)
+        if not (package := common_package(users)):
+            raise NeedsInput(f'`{owner.module_name}` already imports, directly or not, ' + ', '.join((f'`{module}`' for module in closing)) + f', so `{owner.qualname}` moves first; but no module that ' + ', '.join((f'`{module}`' for module in users)) + ' all import avoids the cycle, and they share no package to hold a new one', NeededInput.SOURCE_CHANGE)
+        if graph.unique_source_file_for_module_name((home_module := f'{package}.{snake_case(owner.qualname)}')) is not None:
+            raise NeedsInput(f'`{owner.qualname}` moves first to avoid a cycle, but `{home_module}` already exists and does not avoid it', NeededInput.SOURCE_CHANGE)
         return home_module
 
     @staticmethod
-    def keywordings(
-        symbols: tuple[str, ...], verdicts: ClassOverlapVerdicts
-    ) -> tuple[RepositorySourceReprovedOperation, ...]:
+    def keywordings(symbols: tuple[str, ...], verdicts: ClassOverlapVerdicts) -> tuple[RepositorySourceReprovedOperation, ...]:
         """The stage that clears a positional-construction guard: every construction
-        of these classes bound by keyword. The move itself is proved at the next
-        stage, on the source this one leaves, where the guard no longer fires."""
-
-        classes = tuple(verdicts.class_index.class_for(symbol) for symbol in symbols)
-        if None in classes:
-            raise NeedsInput("a class built by position left the source", NeededInput.SOURCE_CHANGE)
-        return tuple(
-            KeywordizeConstructionOperation(target=source_rewrite_target(indexed_class))
-            for indexed_class in classes
-            if indexed_class is not None
-        )
+            of these classes bound by keyword. The move itself is proved at the next
+            stage, on the source this one leaves, where the guard no longer fires."""
+        if None in (classes := tuple((verdicts.class_index.class_for(symbol) for symbol in symbols))):
+            raise NeedsInput('a class built by position left the source', NeededInput.SOURCE_CHANGE)
+        return tuple((KeywordizeConstructionOperation(target=source_rewrite_target(indexed_class)) for indexed_class in classes if indexed_class is not None))
 
     def keywording_evaluation(
         self,
@@ -746,8 +537,7 @@ class ClassOverlapDetectorABC(
             return self.rejected_evaluation('a class overlap needs its verdict and source', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         verdicts = snapshot.class_overlap_verdicts
-        preferred = tuple(self.preferred_operations(metrics, context))
-        if preferred:
+        if (preferred := tuple(self.preferred_operations(metrics, context))):
             return self.proved_evaluation(finding, preferred, context)
         if not metrics.permitted:
             return self.rejected_evaluation('the move needs: ' + '; '.join((receipt.detail for receipt in metrics.refusals)), tuple((receipt.kind.needs for receipt in metrics.refusals))) if not metrics.keyword_cure else self.keywording_evaluation(finding, metrics.keyword_cure, verdicts, context)
@@ -764,13 +554,11 @@ class ClassOverlapDetectorABC(
             operations: tuple[RepositorySourceReprovedOperation, ...] = tuple((ComposeExistingClassOperation(target=source_rewrite_target(indexed_class), owner=source_rewrite_target(owner)) for indexed_class in composers)) if home_module is None else (ComposeMovedOwnerOperation(target=source_rewrite_target(composers[0]), owner=source_rewrite_target(owner), home_module=home_module, composers=tuple((source_rewrite_target(item) for item in composers[1:]))),)
         elif metrics.move is PromoteToSharedBase:
             first, second = (verdicts.class_index.class_for(symbol) for symbol in (metrics.owner_symbol, *metrics.restating_symbols))
-            base = None if first is None or second is None else verdicts.sole_shared_base(first, second, metrics.shared_declaration_names)
-            if base is None:
+            if (base := (None if first is None or second is None else verdicts.sole_shared_base(first, second, metrics.shared_declaration_names))) is None:
                 return self.rejected_evaluation('the two classes share no sole base', (NeededInput.SOURCE_CHANGE,))
             operations = (FoldSharedDeclarationsIntoBaseOperation(target=source_rewrite_target(base), member_names=metrics.shared_declaration_names),)
         elif metrics.move is ExtractMixin:
-            pick = metrics.owner_pick
-            if pick is not None and pick.finding != finding.stable_id:
+            if (pick := metrics.owner_pick) is not None and pick.finding != finding.stable_id:
                 return self.covered_evaluation(f'the owner pick on {pick.finding}', covering_finding_id=pick.finding)
             try:
                 operations = self.picked_operations(finding, metrics, snapshot)
@@ -804,15 +592,7 @@ class DuplicateClassDetector(ClassOverlapDetectorABC):
     into one when no use tells them apart beyond a subclass test."""
 
     shape = ClassOverlapShape.DUPLICATE_CLASS
-    finding_spec = finding_spec_template(
-        PatternId.DUPLICATE_CLASS,
-        "A class restates a class that already exists",
-        "Every declaration of this class is one another class already makes, with the same syntax and bindings. Either it is that class, or it composes it; keeping both bodies keeps two copies that drift apart.",
-        "one declaration of the body, composed or referenced by every class that needs it",
-        "a class body contained in another class's body, after normalizing positions and docstrings and resolving every free name",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
-        (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST),
-    )
+    finding_spec = finding_spec_template(PatternId.DUPLICATE_CLASS, 'A class restates a class that already exists', 'Every declaration of this class is one another class already makes, with the same syntax and bindings. Either it is that class, or it composes it; keeping both bodies keeps two copies that drift apart.', 'one declaration of the body, composed or referenced by every class that needs it', "a class body contained in another class's body, after normalizing positions and docstrings and resolving every free name", (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST))
 
     @staticmethod
     def preferred_operations(
@@ -847,9 +627,4 @@ class DuplicateClassDetector(ClassOverlapDetectorABC):
 MissingMixinDetector = declare_member('MissingMixinDetector', (ClassOverlapDetectorABC,), shape=ClassOverlapShape.MISSING_MIXIN, finding_spec=finding_spec_template(PatternId.MISSING_MIXIN, 'Two classes declare the same block', 'Two classes make the same block of declarations and each keeps declarations of its own. The block is one capability declared twice; it belongs in a mixin, or in the base the two alone share.', 'one mixin or shared base declaring the block, composed by both classes', 'three or more identical declarations shared by two classes that each keep differences', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST)))
 
 
-__all__ = (
-    "ClassOverlapDetectorABC",
-    "DuplicateClassDetector",
-    "FocusedClassOverlapDetectorBase",
-    "MissingMixinDetector",
-)
+__all__ = ('ClassOverlapDetectorABC', 'DuplicateClassDetector', 'FocusedClassOverlapDetectorBase', 'MissingMixinDetector')

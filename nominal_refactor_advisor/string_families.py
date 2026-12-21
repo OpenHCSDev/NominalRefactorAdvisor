@@ -45,36 +45,12 @@ EXACT_COLOURING_LIMIT = 12
 """Families up to this many literals are coloured exactly; larger ones greedily."""
 DECODER_NAMES = frozenset({"decode", "parse", "from_wire", "from_json", "from_dict", "load", "loads", "member_named"})
 """Function names whose string tests read a foreign value: the one place strings belong."""
-_AST_CLASS_NAMES: frozenset[str] = frozenset(
-    name
-    for name, value in vars(ast).items()
-    if value.__class__ is type and issubclass(value, ast.AST)
-)
+_AST_CLASS_NAMES: frozenset[str] = frozenset((name for name, value in vars(ast).items() if value.__class__ is type and issubclass(value, ast.AST)))
 _AST_NODE_PRODUCERS: frozenset[str] = frozenset({"ast.parse"})
 _AST_NODE_ITERATORS: frozenset[str] = frozenset({"ast.walk", "ast.iter_child_nodes"})
-_AST_WRAPPER_TYPES: frozenset[str] = frozenset(
-    {"Optional", "Union", "Annotated", "ClassVar", "Final"}
-)
-_AST_SEQUENCE_TYPES: frozenset[str] = frozenset(
-    {
-        "list",
-        "tuple",
-        "set",
-        "frozenset",
-        "Sequence",
-        "MutableSequence",
-        "Iterable",
-        "Iterator",
-        "Collection",
-        "List",
-        "Tuple",
-        "Set",
-        "FrozenSet",
-    }
-)
-_AST_STRING_FIELDS: frozenset[str] = frozenset(
-    {"name", "id", "attr", "arg", "asname", "module", "rest"}
-)
+_AST_WRAPPER_TYPES: frozenset[str] = frozenset({'Optional', 'Union', 'Annotated', 'ClassVar', 'Final'})
+_AST_SEQUENCE_TYPES: frozenset[str] = frozenset({'list', 'tuple', 'set', 'frozenset', 'Sequence', 'MutableSequence', 'Iterable', 'Iterator', 'Collection', 'List', 'Tuple', 'Set', 'FrozenSet'})
+_AST_STRING_FIELDS: frozenset[str] = frozenset({'name', 'id', 'attr', 'arg', 'asname', 'module', 'rest'})
 
 
 class _StdlibAstModuleContext:
@@ -102,16 +78,14 @@ class _StdlibAstModuleContext:
                                     self._visitor_methods.add(id(stmt))
 
     def _resolves_target(self, expr: ast.expr) -> str | None:
-        dotted = _dotted_name(expr)
-        if dotted is None:
+        if (dotted := _dotted_name(expr)) is None:
             return None
         head, sep, tail = dotted.partition('.')
         imported = self._imports.get(head)
         return None if imported is None else f'{imported}.{tail}' if sep else imported
 
     def is_ast_class_expr(self, expr: ast.expr) -> bool:
-        resolved = _parse_annotation_expr(expr)
-        match resolved:
+        match (resolved := _parse_annotation_expr(expr)):
             case ast.Tuple(elts=elts) if elts:
                 return all((self.is_ast_class_expr(elt) for elt in elts))
             case ast.BinOp(op=ast.BitOr(), left=left, right=right):
@@ -119,8 +93,7 @@ class _StdlibAstModuleContext:
                 right_is_none = self._is_none_expr(right)
                 return self.is_ast_class_expr(right) if left_is_none else self.is_ast_class_expr(left) if right_is_none else self.is_ast_class_expr(left) and self.is_ast_class_expr(right)
             case ast.Subscript(value=base, slice=inner):
-                leaf = (_dotted_name(base) or '').rpartition('.')[2]
-                if leaf in _AST_WRAPPER_TYPES:
+                if (leaf := (_dotted_name(base) or '').rpartition('.')[2]) in _AST_WRAPPER_TYPES:
                     match inner:
                         case ast.Tuple(elts=elts):
                             arms = [e for e in elts if not self._is_none_expr(e)]
@@ -131,8 +104,7 @@ class _StdlibAstModuleContext:
         return False if target is None or not target.startswith('ast.') else target.partition('.')[2] in _AST_CLASS_NAMES
 
     def is_ast_sequence_annotation(self, expr: ast.expr) -> bool:
-        resolved = _parse_annotation_expr(expr)
-        match resolved:
+        match (resolved := _parse_annotation_expr(expr)):
             case ast.Subscript(value=base, slice=inner):
                 if (_dotted_name(base) or '').rpartition('.')[2] in _AST_SEQUENCE_TYPES:
                     match inner:
@@ -150,19 +122,12 @@ class _StdlibAstModuleContext:
                 return True
         return False
 
-    def initial_scope(
-        self, function: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> tuple[frozenset[str], frozenset[str]]:
+    def initial_scope(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], frozenset[str]]:
         if not self.imports_ast:
-            return frozenset(), frozenset()
+            return (frozenset(), frozenset())
         ast_vars: set[str] = set()
         ast_seqs: set[str] = set()
-        all_args = (
-            *function.args.posonlyargs,
-            *function.args.args,
-            *function.args.kwonlyargs,
-        )
-        for arg in all_args:
+        for arg in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs):
             match arg:
                 case ast.arg(annotation=None):
                     continue
@@ -171,11 +136,9 @@ class _StdlibAstModuleContext:
                         ast_vars.add(arg.arg)
                     elif self.is_ast_sequence_annotation(ann):
                         ast_seqs.add(arg.arg)
-        if id(function) in self._visitor_methods:
-            positional = (*function.args.posonlyargs, *function.args.args)
-            if len(positional) >= 2:
-                ast_vars.add(positional[1].arg)
-        return frozenset(ast_vars), frozenset(ast_seqs)
+        if id(function) in self._visitor_methods and len((positional := (*function.args.posonlyargs, *function.args.args))) >= 2:
+            ast_vars.add(positional[1].arg)
+        return (frozenset(ast_vars), frozenset(ast_seqs))
 
     def expr_is_ast_node(self, expr: ast.expr, ast_vars: frozenset[str]) -> bool:
         match expr:
@@ -203,26 +166,18 @@ class _StdlibAstModuleContext:
         found: set[str] = set()
         stack = [test]
         while stack:
-            item = stack.pop()
-            match item:
+            match (item := stack.pop()):
                 case ast.BoolOp(op=ast.And(), values=values):
                     stack.extend(values)
-                case ast.Call(
-                    func=ast.Name(id="isinstance"),
-                    args=[ast.Name(id=var_name), type_expr],
-                    keywords=[],
-                ) if self.is_ast_class_expr(type_expr):
+                case ast.Call(func=ast.Name(id='isinstance'), args=[ast.Name(id=var_name), type_expr], keywords=[]) if self.is_ast_class_expr(type_expr):
                     found.add(var_name)
         return frozenset(found)
 
-    def match_case_ast_vars(
-        self, subject: ast.expr, pattern: ast.pattern
-    ) -> frozenset[str]:
+    def match_case_ast_vars(self, subject: ast.expr, pattern: ast.pattern) -> frozenset[str]:
         found: set[str] = set()
         stack = [pattern]
         while stack:
-            pat = stack.pop()
-            match pat:
+            match (pat := stack.pop()):
                 case ast.MatchClass(cls=cls_expr):
                     if self.is_ast_class_expr(cls_expr):
                         match subject:
@@ -238,7 +193,7 @@ class _StdlibAstModuleContext:
                                     found.add(subj_name)
                     stack.append(inner)
                 case ast.MatchOr(patterns=alts) if alts:
-                    if all(self._pattern_matches_ast_class(alt) for alt in alts):
+                    if all((self._pattern_matches_ast_class(alt) for alt in alts)):
                         match subject:
                             case ast.Name(id=subj_name) if pat is pattern:
                                 found.add(subj_name)
@@ -269,8 +224,6 @@ def _behaviour(body: list[ast.stmt]) -> str:
     return FALLS_THROUGH if not body else ast.dump(ast.Module(body=body, type_ignores=[]), annotate_fields=False)
 
 
-def _refuses(body: list[ast.stmt]) -> bool:
-    return len(body) == 1 and isinstance(body[0], ast.Raise)
 
 
 def _key(subject: ast.expr) -> str:
@@ -312,18 +265,16 @@ def _literals(test: ast.expr) -> tuple[ast.expr, tuple[str, ...], bool] | None:
     """`x == "a"`, `"a" == x`, `x in ("a", "b")`, `x.startswith("a")`: the subject,
     its literals, and whether the test is negated (`!=`, `not in`), so that its
     literals take the else branch and every other value the body."""
-
     match test:
         case ast.Compare(left=left, ops=[ast.Eq() | ast.NotEq() as op], comparators=[ast.Constant(value=str() as literal)]):
-            return left, (literal,), isinstance(op, ast.NotEq)
+            return (left, (literal,), isinstance(op, ast.NotEq))
         case ast.Compare(left=ast.Constant(value=str() as literal), ops=[ast.Eq() | ast.NotEq() as op], comparators=[right]):
-            return right, (literal,), isinstance(op, ast.NotEq)
+            return (right, (literal,), isinstance(op, ast.NotEq))
         case ast.Compare(left=left, ops=[ast.In() | ast.NotIn() as op], comparators=[ast.Tuple(elts=elements) | ast.Set(elts=elements) | ast.List(elts=elements)]):
-            values = tuple(e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str))
-            if values and len(values) == len(elements):
-                return left, values, isinstance(op, ast.NotIn)
-        case ast.Call(func=ast.Attribute(value=subject, attr="startswith"), args=[ast.Constant(value=str() as prefix)]):
-            return subject, (prefix + "*",), False
+            if (values := tuple((e.value for e in elements if isinstance(e, ast.Constant) and isinstance(e.value, str)))) and len(values) == len(elements):
+                return (left, values, isinstance(op, ast.NotIn))
+        case ast.Call(func=ast.Attribute(value=subject, attr='startswith'), args=[ast.Constant(value=str() as prefix)]):
+            return (subject, (prefix + '*',), False)
     return None
 
 
@@ -333,15 +284,11 @@ StringKeySite = declare_record('StringKeySite', [('file_path', 'str'), ('lineno'
 StringKeySiteModule = declare_record('StringKeySiteModule', [('module_name', 'str'), ('sites', 'tuple[StringKeySite, ...]')])
 
 
-def _iter_module_functions(
-    stmts: list[ast.stmt],
-) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+def _iter_module_functions(stmts: list[ast.stmt]) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
     """Yield every FunctionDef/AsyncFunctionDef in `stmts` without walking expressions."""
-
     stack: list[list[ast.stmt]] = [stmts]
     while stack:
-        block = stack.pop()
-        for stmt in block:
+        for stmt in stack.pop():
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 yield stmt
                 stack.append(stmt.body)
@@ -477,23 +424,22 @@ class StringKeySiteFamily(
     def _site(parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.stmt, subject: ast.expr, arms: list[tuple[str, list[ast.stmt]]], default: list[ast.stmt] | None, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
         if not arms or not _key(subject) or ast_ctx.is_ast_attribute_subject(subject, ast_vars):
             return None
-        default_branch = FALLS_THROUGH if default is None else REFUSES if _refuses(default) else _behaviour(default)
+        default_branch = FALLS_THROUGH if default is None else REFUSES if len(default) == 1 and isinstance(default[0], ast.Raise) else _behaviour(default)
         return StringKeySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{parsed_module.module_name}.{function.name}', key=_key(subject), subject=ast.unparse(subject), arms=tuple(sorted(((literal, _behaviour(body)) for literal, body in arms))), default=default_branch, boundary=decoder or _raw_read(subject) or all((_builds_a_class(body) for _literal, body in arms)))
 
     @classmethod
     def chain(cls, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.If, nested: set[int], decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
         """An if/elif chain testing one subject: each `elif` is the next arm, the last `else` the default.
 
-            A negated first test is a site of its own: its literals take the else, and
-            everything else the body; a negated test later in a chain ends it."""
+                A negated first test is a site of its own: its literals take the else, and
+                everything else the body; a negated test later in a chain ends it."""
         arms: list[tuple[str, list[ast.stmt]]] = []
         subject_text: str | None = None
         subject: ast.expr | None = None
         current: ast.If | None = node
         default: list[ast.stmt] | None = None
         while current is not None:
-            found = _literals(current.test)
-            if found is None or (found[2] and arms):
+            if (found := _literals(current.test)) is None or (found[2] and arms):
                 default = [current]
                 break
             tested, literals, negated = found
@@ -518,28 +464,15 @@ class StringKeySiteFamily(
         return None if subject is None else cls._site(parsed_module, function, node, subject, arms, default, decoder, ast_ctx, ast_vars)
 
     @classmethod
-    def matched(
-        cls,
-        parsed_module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        node: ast.Match,
-        decoder: bool,
-        ast_ctx: _StdlibAstModuleContext,
-        ast_vars: frozenset[str],
-    ) -> StringKeySite | None:
+    def matched(cls, parsed_module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.Match, decoder: bool, ast_ctx: _StdlibAstModuleContext, ast_vars: frozenset[str]) -> StringKeySite | None:
         arms: list[tuple[str, list[ast.stmt]]] = []
         default: list[ast.stmt] | None = None
         for case in node.cases:
-            literals = cls.pattern_literals(case.pattern)
-            if literals:
-                arms.extend((literal, case.body) for literal in literals)
-            elif isinstance(case.pattern, ast.MatchAs) and not match_patterns(
-                case.pattern
-            ) and not match_guards(case):
+            if (literals := cls.pattern_literals(case.pattern)):
+                arms.extend(((literal, case.body) for literal in literals))
+            elif isinstance(case.pattern, ast.MatchAs) and (not match_patterns(case.pattern)) and (not match_guards(case)):
                 default = case.body
-        return cls._site(
-            parsed_module, function, node, node.subject, arms, default, decoder, ast_ctx, ast_vars
-        )
+        return cls._site(parsed_module, function, node, node.subject, arms, default, decoder, ast_ctx, ast_vars)
 
     @staticmethod
     def pattern_literals(pattern: ast.pattern) -> tuple[str, ...]:
@@ -607,13 +540,7 @@ class StringFamily:
     @cached_property
     def edges(self) -> frozenset[tuple[str, str]]:
         """Literal pairs some site sends to different branches: they cannot share a member."""
-
-        found = set()
-        for index, first in enumerate(self.literals):
-            for second in self.literals[index + 1 :]:
-                if any(site.branch(first) != site.branch(second) for site in self.sites):
-                    found.add((first, second))
-        return frozenset(found)
+        return frozenset(((first, second) for index, first in enumerate(self.literals) for second in self.literals[index + 1:] if any((site.branch(first) != site.branch(second) for site in self.sites))))
 
     @cached_property
     def members(self) -> tuple[tuple[str, ...], ...]:
@@ -628,7 +555,6 @@ class StringFamily:
     @property
     def exact(self) -> bool:
         """Whether `members` is the minimum (paper1 Thm 3.2's chromatic number) or a greedy bound."""
-
         return len(self.literals) <= EXACT_COLOURING_LIMIT
 
     @cached_property
@@ -658,19 +584,16 @@ class StringFamily:
         greedy: dict[str, int] = {}
         for literal in order:
             used = {greedy[other] for other in neighbours[literal] if other in greedy}
-            greedy[literal] = next(colour for colour in range(len(order) + 1) if colour not in used)
+            greedy[literal] = next((colour for colour in range(len(order) + 1) if colour not in used))
         if not self.exact:
             return greedy
         bound = max(greedy.values(), default=-1) + 1
         for count in range(self.clique, bound):
-            found = self._colour_with(order, neighbours, count, {})
-            if found is not None:
+            if (found := self._colour_with(order, neighbours, count, {})) is not None:
                 return found
         return greedy
 
-    def _colour_with(
-        self, order: list[str], neighbours: dict[str, set[str]], count: int, given: dict[str, int]
-    ) -> dict[str, int] | None:
+    def _colour_with(self, order: list[str], neighbours: dict[str, set[str]], count: int, given: dict[str, int]) -> dict[str, int] | None:
         if len(given) == len(order):
             return dict(given)
         literal = order[len(given)]
@@ -679,8 +602,7 @@ class StringFamily:
             if colour in used:
                 continue
             given[literal] = colour
-            found = self._colour_with(order, neighbours, count, given)
-            if found is not None:
+            if (found := self._colour_with(order, neighbours, count, given)) is not None:
                 return found
             del given[literal]
         return None
@@ -688,8 +610,7 @@ class StringFamily:
     @property
     def merges(self) -> tuple[tuple[str, ...], ...]:
         """Members spelled by more than one literal: one member, many spellings."""
-
-        return tuple(member for member in self.members if len(member) > 1)
+        return tuple((member for member in self.members if len(member) > 1))
 
     @property
     def boundary_share(self) -> float:
@@ -704,13 +625,7 @@ class StringFamily:
     @property
     def weight(self) -> int:
         """Sites times literals: how much hand-kept identity the family carries."""
-
         return len(self.sites) * len(self.literals)
 
 
-__all__ = (
-    "StringFamily",
-    "StringKeySite",
-    "StringKeySiteFamily",
-    "StringKeySiteModule",
-)
+__all__ = ('StringFamily', 'StringKeySite', 'StringKeySiteFamily', 'StringKeySiteModule')

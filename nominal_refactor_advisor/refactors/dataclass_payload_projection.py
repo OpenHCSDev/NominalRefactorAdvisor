@@ -79,8 +79,7 @@ class DataclassPayloadProjectionDerivation(
 
     @classmethod
     def candidate_from_statement(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, function: ResolvedFunctionProjectionTarget, statement: ast.Return | ast.Assign | ast.AnnAssign, authority_import_source: str | None) -> DataclassPayloadProjectionCandidate | None:
-        projection = from_statement_node(function, statement, authority.field_names)
-        if projection is None:
+        if (projection := from_statement_node(function, statement, authority.field_names)) is None:
             return None
         field_run = DataclassInstanceFieldRunProjection.from_targets(authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
@@ -118,46 +117,22 @@ class DataclassPayloadProjectionMappingRecipeBuilder(
     finding: RefactorFinding
     projection_label = "dataclass payload projection"
     executable_recipe_label = "executable instance-field recipe"
-    rejection_requirement = (
-        "one contiguous, exhaustive, declaration-ordered run with at least one "
-        "direct field read from a nominally typed authority instance"
-    )
+    rejection_requirement = 'one contiguous, exhaustive, declaration-ordered run with at least one direct field read from a nominally typed authority instance'
     operation_cls = DeriveDataclassPayloadProjectionOperation
 
     def rejection_reason(self) -> str:
         if not isinstance(self.finding.metrics, MappingMetrics):
             return 'dataclass payload projection requires mapping metrics'
-        seed = SemanticMirrorRecipeSeedLocations.from_finding(self.finding)
-        if seed is None:
+        if (seed := SemanticMirrorRecipeSeedLocations.from_finding(self.finding)) is None:
             return 'dataclass payload projection requires projection and authority locations'
         import_boundary = SemanticMirrorImportBoundary.from_seed(seed, self)
         return 'dataclass payload projection requires source-index-resolved files' if import_boundary is None else 'dataclass payload projection import would create a module cycle' if import_boundary.import_would_create_cycle(self) else super().rejection_reason()
 
-    def projection_shape_is_applicable(
-        self,
-        seed: SemanticMirrorRecipeSeedLocations,
-        source_path: str,
-    ) -> bool:
-        function_return = FunctionReturnProjectionTarget.from_return_location(
-            self,
-            source_path=source_path,
-            function_qualname=seed.projection.subject_symbol,
-            line=seed.projection.line,
-        )
-        if function_return is not None and isinstance(
-            function_return.return_node.value,
-            ast.Dict,
-        ):
+    def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
+        if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is not None and isinstance(function_return.return_node.value, ast.Dict):
             return True
-        function = ResolvedFunctionProjectionTarget.from_source_line(
-            self,
-            source_path=source_path,
-            line=seed.projection.line,
-        )
-        return (
-            function is not None
-            and assigned_dict_statement_at_line(function, seed.projection.line) is not None
-        )
+        function = ResolvedFunctionProjectionTarget.from_source_line(self, source_path=source_path, line=seed.projection.line)
+        return function is not None and assigned_dict_statement_at_line(function, seed.projection.line) is not None
 
     def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DictProjectionTarget | None:
         return_target = return_dict_projection_target_authority_from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)

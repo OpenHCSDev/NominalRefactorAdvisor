@@ -41,19 +41,11 @@ def _function_erased_parameters(function: FunctionNode) -> dict[str, ast.arg]:
 
 
 def _is_docstring_expr(stmt: ast.stmt) -> bool:
-    return (
-        isinstance(stmt, ast.Expr)
-        and isinstance(stmt.value, ast.Constant)
-        and isinstance(stmt.value.value, str)
-    )
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
 
 
-def _leading_narrowing_asserts(
-    function: FunctionNode,
-    erased_params: dict[str, ast.arg],
-) -> list[tuple[ast.arg, ast.Assert, ast.expr]]:
+def _leading_narrowing_asserts(function: FunctionNode, erased_params: dict[str, ast.arg]) -> list[tuple[ast.arg, ast.Assert, ast.expr]]:
     """Find unconditional entry `assert isinstance(p_or_alias, ClassExpr)` statements."""
-
     aliases: dict[str, str] = {name: name for name in erased_params}
     rebound: set[str] = set()
     hits: list[tuple[ast.arg, ast.Assert, ast.expr]] = []
@@ -64,25 +56,12 @@ def _leading_narrowing_asserts(
         match stmt:
             case ast.Delete():
                 continue
-            case ast.Assign(
-                targets=[ast.Name(id=target_name)],
-                value=ast.Name(id=source_name),
-            ) if source_name in erased_params and source_name not in rebound:
+            case ast.Assign(targets=[ast.Name(id=target_name)], value=ast.Name(id=source_name)) if source_name in erased_params and source_name not in rebound:
                 if target_name not in erased_params:
                     aliases[target_name] = source_name
                 continue
-            case ast.Assert(
-                test=ast.Call(
-                    func=ast.Name(id="isinstance"),
-                    args=[
-                        ast.Name(id=tested),
-                        (ast.Name() | ast.Attribute()) as class_expr,
-                    ],
-                    keywords=[],
-                )
-            ) if tested in aliases:
-                origin = aliases[tested]
-                if origin not in rebound and origin not in seen_params:
+            case ast.Assert(test=ast.Call(func=ast.Name(id='isinstance'), args=[ast.Name(id=tested), ast.Name() | ast.Attribute() as class_expr], keywords=[])) if tested in aliases:
+                if (origin := aliases[tested]) not in rebound and origin not in seen_params:
                     seen_params.add(origin)
                     hits.append((erased_params[origin], stmt, class_expr))
                 continue
@@ -93,87 +72,40 @@ def _leading_narrowing_asserts(
     return hits
 
 
-def _ancestor_declares_method(
-    class_index: CompactClassFamilyIndex,
-    enclosing_class_symbol: str,
-    method_name: str,
-) -> bool:
+def _ancestor_declares_method(class_index: CompactClassFamilyIndex, enclosing_class_symbol: str, method_name: str) -> bool:
     """Whether any scanned ancestor class declares `method_name` (so overriding its param type could break LSP)."""
-
     for ancestor_symbol in class_index.ancestor_symbols(enclosing_class_symbol):
-        ancestor = class_index.classes_by_symbol.get(ancestor_symbol)
-        if ancestor is not None and method_name in ancestor.method_names:
+        if (ancestor := class_index.classes_by_symbol.get(ancestor_symbol)) is not None and method_name in ancestor.method_names:
             return True
     return False
 
 
-def find_type_erased_parameters_in_module(
-    module: ParsedModule,
-    class_index: CompactClassFamilyIndex,
-    class_resolver: CompactClassReferenceResolver,
-) -> list[TypeErasedParameterSite]:
+def find_type_erased_parameters_in_module(module: ParsedModule, class_index: CompactClassFamilyIndex, class_resolver: CompactClassReferenceResolver) -> list[TypeErasedParameterSite]:
     """Return every provably type-erased parameter narrowed by an own-class `assert isinstance`."""
-
     sites: list[TypeErasedParameterSite] = []
 
-    def visit_block(
-        statements: Sequence[ast.stmt],
-        class_stack: tuple[str, ...],
-        prefix: str,
-    ) -> None:
-        enclosing_class_symbol = (
-            f"{module.module_name}.{'.'.join(class_stack)}" if class_stack else None
-        )
+    def visit_block(statements: Sequence[ast.stmt], class_stack: tuple[str, ...], prefix: str) -> None:
+        enclosing_class_symbol = f"{module.module_name}.{'.'.join(class_stack)}" if class_stack else None
         for stmt in statements:
             if isinstance(stmt, ast.ClassDef):
-                visit_block(
-                    stmt.body,
-                    (*class_stack, stmt.name),
-                    f"{prefix}{stmt.name}.",
-                )
+                visit_block(stmt.body, (*class_stack, stmt.name), f'{prefix}{stmt.name}.')
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if not _is_dunder_name(stmt.name):
-                    erased = _function_erased_parameters(stmt)
-                    if erased:
-                        for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(
-                            stmt, erased
-                        ):
-                            assert param_arg.annotation is not None
-                            expr_source = ast.unparse(class_expr)
-                            resolved = class_resolver.symbol_for(
-                                module_name=module.module_name,
-                                reference_parts=tuple(expr_source.split(".")),
-                            )
-                            if (
-                                resolved is None
-                                or resolved not in class_index.classes_by_symbol
-                            ):
-                                continue
-                            sites.append(
-                                TypeErasedParameterSite(
-                                    file_path=module.file_path,
-                                    function_symbol=f"{prefix}{stmt.name}",
-                                    function=stmt,
-                                    param_name=param_arg.arg,
-                                    annotation=param_arg.annotation,
-                                    assert_stmt=assert_stmt,
-                                    asserted_type_expr=class_expr,
-                                    asserted_type_source=expr_source,
-                                    resolved_class_symbol=resolved,
-                                    enclosing_class_symbol=enclosing_class_symbol,
-                                )
-                            )
-                visit_block(stmt.body, class_stack, f"{prefix}{stmt.name}.")
-
-    visit_block(module.module.body, (), "")
+                if not _is_dunder_name(stmt.name) and (erased := _function_erased_parameters(stmt)):
+                    for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(stmt, erased):
+                        assert param_arg.annotation is not None
+                        expr_source = ast.unparse(class_expr)
+                        if (resolved := class_resolver.symbol_for(module_name=module.module_name, reference_parts=tuple(expr_source.split('.')))) is None or resolved not in class_index.classes_by_symbol:
+                            continue
+                        sites.append(TypeErasedParameterSite(file_path=module.file_path, function_symbol=f'{prefix}{stmt.name}', function=stmt, param_name=param_arg.arg, annotation=param_arg.annotation, assert_stmt=assert_stmt, asserted_type_expr=class_expr, asserted_type_source=expr_source, resolved_class_symbol=resolved, enclosing_class_symbol=enclosing_class_symbol))
+                visit_block(stmt.body, class_stack, f'{prefix}{stmt.name}.')
+    visit_block(module.module.body, (), '')
     return sites
 
 
 def _full_line_delete_replacement(geometry: SourceTextGeometry, assert_stmt: ast.Assert, function: FunctionNode) -> SourceTextSpanReplacement:
     start, end = geometry.required_node_offsets(assert_stmt)
     line_start = geometry.source.rfind('\n', 0, start) + 1
-    non_doc_stmts = [s for idx, s in enumerate(function.body) if not (idx == 0 and _is_docstring_expr(s))]
-    if len(non_doc_stmts) == 1 and non_doc_stmts[0] is assert_stmt:
+    if len((non_doc_stmts := [s for idx, s in enumerate(function.body) if not (idx == 0 and _is_docstring_expr(s))])) == 1 and non_doc_stmts[0] is assert_stmt:
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='pass')
     line_end = geometry.source.find('\n', end)
     return SourceTextSpanReplacement.from_offsets(start_offset=line_start, end_offset=line_end + 1 if line_end != -1 else end, replacement_source='')
@@ -193,11 +125,9 @@ class TightenTypeErasedParameterProof:
         parsed = snapshot.parsed_module_for_source_path(file_path)
         class_index = snapshot.compact_class_index
         class_resolver = CompactClassReferenceResolver.from_index(snapshot.compact_class_projections, class_index)
-        matches = [site for site in find_type_erased_parameters_in_module(parsed, class_index, class_resolver) if site.param_name == param_name and site.assert_stmt.lineno == assert_line and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.function.lineno == target_node.lineno)]
-        if len(matches) != 1:
+        if len((matches := [site for site in find_type_erased_parameters_in_module(parsed, class_index, class_resolver) if site.param_name == param_name and site.assert_stmt.lineno == assert_line and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.function.lineno == target_node.lineno)])) != 1:
             raise NeedsInput(f'expected one type-erased parameter `{param_name}` asserted at {file_path}:{assert_line}, found {len(matches)}', NeededInput.PROOF)
-        site = matches[0]
-        if site.enclosing_class_symbol is not None and _ancestor_declares_method(class_index, site.enclosing_class_symbol, site.function.name):
+        if (site := matches[0]).enclosing_class_symbol is not None and _ancestor_declares_method(class_index, site.enclosing_class_symbol, site.function.name):
             raise NeedsInput(f'`{site.function_symbol}` overrides a base method declaring `{param_name}`; tighten the base and override signatures together to `{site.asserted_type_source}`', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
         ann_start, ann_end = geometry.required_node_offsets(site.annotation)
@@ -207,10 +137,7 @@ class TightenTypeErasedParameterProof:
         return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.file_path]).nominal_edit(file_path=self.site.file_path, replacements=self.span_replacements, rationale=rationale),)
 
     def rationale(self) -> str:
-        return (
-            f"Tighten `{self.site.function_symbol}` parameter `{self.site.param_name}` to "
-            f"`{self.site.asserted_type_source}` and remove redundant `assert isinstance`."
-        )
+        return f'Tighten `{self.site.function_symbol}` parameter `{self.site.param_name}` to `{self.site.asserted_type_source}` and remove redundant `assert isinstance`.'
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -236,10 +163,4 @@ class TightenTypeErasedParameterOperation(RepositorySourceReprovedOperation):
 
 
 
-__all__ = (
-    "TightenTypeErasedParameterOperation",
-    "TightenTypeErasedParameterProof",
-    "TypeErasedParameterFindingRecipeSynthesizer",
-    "TypeErasedParameterSite",
-    "find_type_erased_parameters_in_module",
-)
+__all__ = ('TightenTypeErasedParameterOperation', 'TightenTypeErasedParameterProof', 'TypeErasedParameterFindingRecipeSynthesizer', 'TypeErasedParameterSite', 'find_type_erased_parameters_in_module')

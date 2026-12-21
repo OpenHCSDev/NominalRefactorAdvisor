@@ -25,21 +25,9 @@ from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.submission_inputs import DiffInvocation, SubmittedDiffInputs
 
 
-_VALUELESS_ARGUMENT_ACTIONS = frozenset(
-    {
-        "store_true",
-        "store_false",
-        "store_const",
-        "append_const",
-        "count",
-        "help",
-        "version",
-    }
-)
+_VALUELESS_ARGUMENT_ACTIONS = frozenset({'store_true', 'store_false', 'store_const', 'append_const', 'count', 'help', 'version'})
 CliArgumentDefault: TypeAlias = JsonValue | Path
-CliArgumentValueType: TypeAlias = (
-    type[str] | type[int] | type[float] | type[Path] | Callable[[str], str]
-)
+CliArgumentValueType: TypeAlias = type[str] | type[int] | type[float] | type[Path] | Callable[[str], str]
 
 
 @dataclass(frozen=True)
@@ -336,11 +324,7 @@ class DiffRequestInvocation(ParsedAnalysisInvocation):
 
     @cached_property
     def requested_paths(self) -> tuple[Path, ...]:
-        return (
-            tuple(ExecutionWorkingDirectory.resolve(path) for path in self.args.paths)
-            if self.args.paths
-            else (ExecutionWorkingDirectory.current(),)
-        )
+        return tuple((ExecutionWorkingDirectory.resolve(path) for path in self.args.paths)) if self.args.paths else (ExecutionWorkingDirectory.current(),)
 
     @property
     def configured_parse_cache_dir(self) -> Path | None:
@@ -348,18 +332,11 @@ class DiffRequestInvocation(ParsedAnalysisInvocation):
 
     @cached_property
     def source_policy(self) -> PythonSourcePathPolicy:
-        return PythonSourcePathPolicy.for_roots(
-            (*self.requested_paths, *self.args.context_roots),
-            include_tests=self.args.include_tests,
-        )
+        return PythonSourcePathPolicy.for_roots((*self.requested_paths, *self.args.context_roots), include_tests=self.args.include_tests)
 
     @cached_property
     def path_scope(self) -> AnalysisPathScope:
-        return AnalysisPathScope.from_requested_roots(
-            self.requested_paths,
-            tuple(ExecutionWorkingDirectory.resolve(path) for path in self.args.context_roots),
-            auto_context=True,
-        )
+        return AnalysisPathScope.from_requested_roots(self.requested_paths, tuple((ExecutionWorkingDirectory.resolve(path) for path in self.args.context_roots)), auto_context=True)
 
     @property
     def execution_options(self) -> ExecutionOptions:

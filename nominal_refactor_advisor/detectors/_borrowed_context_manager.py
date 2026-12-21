@@ -6,6 +6,7 @@ the caller's open resource handle (Paper 1 §2; IDEN-1 / lifecycle ownership).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 
 import ast
 from collections.abc import Iterator, Sequence
@@ -21,39 +22,8 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import is_ast
 
-_REUSABLE_CONTEXT_ANNOTATIONS = frozenset(
-    {
-        "Lock",
-        "RLock",
-        "Semaphore",
-        "BoundedSemaphore",
-        "Condition",
-        "Barrier",
-        "ExitStack",
-        "AsyncExitStack",
-        "AbstractContextManager",
-        "AbstractAsyncContextManager",
-        "ContextManager",
-        "AsyncContextManager",
-        "nullcontext",
-    }
-)
-_REUSABLE_CONTEXT_NAMES = frozenset(
-    {
-        "lock",
-        "mutex",
-        "semaphore",
-        "guard",
-        "stack",
-        "exit_stack",
-        "cm",
-        "ctx",
-        "context",
-        "context_manager",
-        "manager",
-        "scope",
-    }
-)
+_REUSABLE_CONTEXT_ANNOTATIONS = frozenset({'Lock', 'RLock', 'Semaphore', 'BoundedSemaphore', 'Condition', 'Barrier', 'ExitStack', 'AsyncExitStack', 'AbstractContextManager', 'AbstractAsyncContextManager', 'ContextManager', 'AsyncContextManager', 'nullcontext'})
+_REUSABLE_CONTEXT_NAMES = frozenset({'lock', 'mutex', 'semaphore', 'guard', 'stack', 'exit_stack', 'cm', 'ctx', 'context', 'context_manager', 'manager', 'scope'})
 _CM_DECORATOR_NAMES = frozenset({"contextmanager", "asynccontextmanager"})
 
 
@@ -63,49 +33,45 @@ def _decorator_leaf_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> f
 
 
 
-class _ShallowBorrowedWithCollector(NonNestedScopeVisitor):
-    """Collect `with <name>:` entries and local rebindings within one function body."""
+def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
+    _param_names = param_names
+    (rebound_names): set[str] = set()
+    (entered): list[tuple[ast.With | ast.AsyncWith, str]] = []
 
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.rebound_names: set[str] = set()
-        self.entered: list[tuple[ast.With | ast.AsyncWith, str]] = []
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets:
-            name = ExpressionReference.decoded(target).identifier
-            if name in self._param_names:
-                self.rebound_names.add(name)
-        self.generic_visit(node)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value:
-            name = ExpressionReference.decoded(node.target).identifier
-            if name in self._param_names:
-                self.rebound_names.add(name)
-        self.generic_visit(node)
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if name in self._param_names:
-            self.rebound_names.add(name)
-        self.generic_visit(node)
-
-    def _record_with(self, node: ast.With | ast.AsyncWith) -> None:
+    def _record_with(node: ast.With | ast.AsyncWith) -> None:
         for item in node.items:
-            name = ExpressionReference.decoded(item.context_expr).identifier
-            if name in self._param_names:
-                self.entered.append((node, name))
-        self.generic_visit(node)
+            if (name := ExpressionReference.decoded(item.context_expr).identifier) in _param_names:
+                entered.append((node, name))
+        visit_children(node, _visit)
 
-    def visit_With(self, node: ast.With) -> None:
-        self._record_with(node)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self._record_with(node)
+    def _visit(_node):
+        match _node:
+            case ast.Lambda():
+                pass
+            case ast.Assign() as node:
+                for target in node.targets:
+                    if (name := ExpressionReference.decoded(target).identifier) in _param_names:
+                        rebound_names.add(name)
+                visit_children(node, _visit)
+            case ast.AnnAssign() as node:
+                if node.value and (name := ExpressionReference.decoded(node.target).identifier) in _param_names:
+                    rebound_names.add(name)
+                visit_children(node, _visit)
+            case ast.NamedExpr() as node:
+                if (name := ExpressionReference.decoded(node.target).identifier) in _param_names:
+                    rebound_names.add(name)
+                visit_children(node, _visit)
+            case ast.With() as node:
+                _record_with(node)
+            case ast.AsyncWith() as node:
+                _record_with(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                return
+            case _:
+                visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
+    return (entered, rebound_names)
 
 
 class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -115,75 +81,34 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if "with " not in parsed_module.source:
+        if 'with ' not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
             node = definition.node
             decorators = _decorator_leaf_names(node)
-            if node.name.startswith("test_") or (decorators & _CM_DECORATOR_NAMES):
+            if node.name.startswith('test_') or decorators & _CM_DECORATOR_NAMES:
                 continue
-            has_receiver = (
-                is_ast(definition.owner, ast.ClassDef)
-                and "staticmethod" not in decorators
-            )
-            parameters = (
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-            )
-            eligible: dict[str, str] = {}
-            for pos, arg in enumerate(parameters):
-                if pos == 0 and has_receiver:
-                    continue
-                if arg.arg in _REUSABLE_CONTEXT_NAMES:
-                    continue
-                ann_leaf = next(
-                    (
-                        ast.unparse(annotation).split("[", 1)[0].rsplit(".", 1)[-1]
-                        for annotation in declared_annotations(arg)
-                    ),
-                    "",
-                )
-                if ann_leaf in _REUSABLE_CONTEXT_ANNOTATIONS:
-                    continue
-                eligible[arg.arg] = ann_leaf
+            has_receiver = is_ast(definition.owner, ast.ClassDef) and 'staticmethod' not in decorators
+            parameters = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+            eligible: dict[str, str] = {arg.arg: ann_leaf for pos, arg in enumerate(parameters) if not (pos == 0 and has_receiver or arg.arg in _REUSABLE_CONTEXT_NAMES) if (ann_leaf := next((ast.unparse(annotation).split('[', 1)[0].rsplit('.', 1)[-1] for annotation in declared_annotations(arg)), '')) not in _REUSABLE_CONTEXT_ANNOTATIONS}
             if not eligible:
                 continue
-            collector = _ShallowBorrowedWithCollector(frozenset(eligible))
-            for stmt in node.body:
-                collector.visit(stmt)
+            _collector_entered, _collector_rebound_names = _shallow_borrowed_with_collector(node.body, frozenset(eligible))
             fn_symbol = definition.qualname
             seen_names: set[str] = set()
-            for with_node, param_name in collector.entered:
-                if param_name in collector.rebound_names or param_name in seen_names:
+            for with_node, param_name in _collector_entered:
+                if param_name in _collector_rebound_names or param_name in seen_names:
                     continue
                 seen_names.add(param_name)
-                yield cls.site(
-                    parsed_module,
-                    with_node,
-                    fn_symbol,
-                    f"{fn_symbol}:{param_name}",
-                    (param_name, eligible[param_name]),
-                )
+                yield cls.site(parsed_module, with_node, fn_symbol, f'{fn_symbol}:{param_name}', (param_name, eligible[param_name]))
 
 
 class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
     """Entering `with param:` on a borrowed parameter closes the caller's resource."""
 
     module_projection_family = BorrowedContextManagerSiteFamily
-    restated = RestatedFact(
-        fact="The function enters `with <param>:` (or `async with <param>:`) on a parameter it did not construct, invoking `__exit__` on return and silently closing or tearing down the caller's open handle.",
-        owner="The owner of a context manager's lifecycle is the scope that constructs it (or an explicit sub-context factory like `param.reading()` / `param.transaction()`), never a callee borrowing an already-open handle.",
-        factoring="Remove the borrowed `with <param>:` wrapper and use the already-open parameter directly (letting the constructing caller own `with`), or acquire a dedicated scoped handle via a method on the parameter.",
-    )
-    finding_spec = restated.spec(
-        PatternId.BORROWED_CONTEXT_MANAGER_ENTRY,
-        "Function enters `with` on a borrowed parameter",
-        "caller-owned resource lifecycle instead of entering `with` on a borrowed parameter",
-        "a non-test, non-@contextmanager function whose body executes `with <param>:` or `async with <param>:` on an un-reassigned non-receiver, non-lock parameter",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact="The function enters `with <param>:` (or `async with <param>:`) on a parameter it did not construct, invoking `__exit__` on return and silently closing or tearing down the caller's open handle.", owner="The owner of a context manager's lifecycle is the scope that constructs it (or an explicit sub-context factory like `param.reading()` / `param.transaction()`), never a callee borrowing an already-open handle.", factoring='Remove the borrowed `with <param>:` wrapper and use the already-open parameter directly (letting the constructing caller own `with`), or acquire a dedicated scoped handle via a method on the parameter.')
+    finding_spec = restated.spec(PatternId.BORROWED_CONTEXT_MANAGER_ENTRY, 'Function enters `with` on a borrowed parameter', 'caller-owned resource lifecycle instead of entering `with` on a borrowed parameter', 'a non-test, non-@contextmanager function whose body executes `with <param>:` or `async with <param>:` on an un-reassigned non-receiver, non-lock parameter', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
@@ -191,7 +116,4 @@ class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
         return f"`{site.symbol}` enters `with {param_name}` on borrowed parameter `{param_name}{(f': {ann_leaf}' if ann_leaf else '')}` without constructing it, invoking `__exit__` on the caller's handle."
 
 
-__all__ = (
-    "BorrowedContextManagerEntryDetector",
-    "BorrowedContextManagerSiteFamily",
-)
+__all__ = ('BorrowedContextManagerEntryDetector', 'BorrowedContextManagerSiteFamily')

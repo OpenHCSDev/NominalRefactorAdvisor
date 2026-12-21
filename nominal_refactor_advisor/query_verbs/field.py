@@ -40,19 +40,8 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         ResultLimit.add_argument(parser, default=30, what="Max sites per category (declare/write/read)")
 
     @classmethod
-    def execute_for_siblings(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-        siblings: Sequence[RepositoryQueryIndex],
-    ) -> QueryResult:
-        return with_sibling_field_uses(
-            cls.execute(index, args),
-            index,
-            siblings,
-            cls.target_tokens(args),
-            receiver=str(args.receiver or ""),
-        )
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult:
+        return with_sibling_field_uses(cls.execute(index, args), index, siblings, cls.target_tokens(args), receiver=str(args.receiver or ''))
 
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, field_name: str, args: argparse.Namespace) -> QueryResult:
@@ -66,18 +55,13 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         other_receiver_counts: Counter[str] = Counter()
         all_receiver_counts: Counter[str] = Counter()
         for src_path, lineno, scope, mode, owner_hint, loop_depth, receiver_type in index.field_accesses_by_name.get(field_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)):
-                continue
-            if in_loop_only and loop_depth <= 0:
-                continue
-            if typed_only and (not receiver_type):
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (in_loop_only and loop_depth <= 0) or (typed_only and (not receiver_type)):
                 continue
             recv_short = receiver_type.rsplit('.', 1)[-1] if receiver_type else '<untyped>'
             all_receiver_counts[recv_short] += 1
             if receiver_filter is not None:
                 _label, target_fqns, target_shorts = receiver_filter
-                bucket = index.classify_receiver(receiver_type, target_fqns, target_shorts)
-                bucket.record_field_site(src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, loop_depth=loop_depth, receiver_type=receiver_type, recv_short=recv_short, by_mode=by_mode, untyped_sites=untyped_sites, other_receiver_counts=other_receiver_counts)
+                index.classify_receiver(receiver_type, target_fqns, target_shorts).record_field_site(src_path=src_path, lineno=lineno, scope=scope, mode=mode, owner_hint=owner_hint, loop_depth=loop_depth, receiver_type=receiver_type, recv_short=recv_short, by_mode=by_mode, untyped_sites=untyped_sites, other_receiver_counts=other_receiver_counts)
                 continue
             by_mode[mode].append((src_path, lineno, scope, owner_hint, loop_depth, receiver_type))
         categories = tuple(((label, sorted(by_mode.get(label, ()), key=lambda s: (s[0], s[1]))) for label in AccessMode.__registry__))
@@ -89,8 +73,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             lines = [f'FIELD {field_name!r} receiver={receiver_filter[0]} in {index.root} ({total} typed match [{summary_counts}], {len(untyped_sites)} untyped / name-only, {other_total} other typed excluded)']
         else:
             lines = [f'FIELD {field_name!r} in {index.root} ({total} indexed attribute sites: {summary_counts})']
-            typed_breakdown = [f'{name} ({cnt})' for name, cnt in sorted(all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
-            if typed_breakdown:
+            if (typed_breakdown := [f'{name} ({cnt})' for name, cnt in sorted(all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]):
                 extra_types = f' (+{len(all_receiver_counts) - 10} more)' if len(all_receiver_counts) > 10 else ''
                 lines.append(f"  receivers: {', '.join(typed_breakdown)}{extra_types}")
         lines.append(f'  constructor-keyword caller coverage: {cls.constructor_keyword_coverage} (attribute sites are not a complete constructor-call search)')
@@ -103,16 +86,14 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             if not sites:
                 continue
             lines.append(f'  [{label}] ({len(sites)}):')
-            shown = limit.take(sites)
-            for s_path, s_line, s_scope, s_owner, s_loop, s_recv in shown:
+            for s_path, s_line, s_scope, s_owner, s_loop, s_recv in limit.take(sites):
                 loop_tag = f' [loop={s_loop}]' if s_loop > 0 else ''
                 recv_tag = f" : {s_recv.rsplit('.', 1)[-1]}" if s_recv else ''
                 lines.append(f'    {index.relpath(s_path)}:{s_line}  in {s_scope}  ({s_owner}.{field_name}{recv_tag}){loop_tag}')
             lines.extend(limit.more(len(sites), '    '))
         if receiver_filter is not None and untyped_sites:
             lines.append(f'  [untyped / name-only] ({len(untyped_sites)}):')
-            shown_u = limit.take(untyped_sites)
-            for u_path, u_line, u_scope, u_mode, u_owner, u_loop in shown_u:
+            for u_path, u_line, u_scope, u_mode, u_owner, u_loop in limit.take(untyped_sites):
                 loop_tag = f' [loop={u_loop}]' if u_loop > 0 else ''
                 lines.append(f'    {index.relpath(u_path)}:{u_line}  in {u_scope}  ({u_owner}.{field_name}) [{u_mode}]{loop_tag}')
             lines.extend(limit.more(len(untyped_sites), '    '))

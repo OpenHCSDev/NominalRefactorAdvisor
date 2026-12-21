@@ -35,16 +35,11 @@ class CarrierCollapseCallEdge(ABC):
     @abstractmethod
     def carrier_source_participant_symbols(self) -> tuple[str, ...]:
         """Return participants whose remaining call arguments use the carrier."""
-
         raise NotImplementedError
 
     @abstractmethod
-    def carrier_value_reference(
-        self,
-        carrier_parameter_names: Mapping[str, str],
-    ) -> LexicalValueReference:
+    def carrier_value_reference(self, carrier_parameter_names: Mapping[str, str]) -> LexicalValueReference:
         """Derive the carrier expression supplied to this edge's callee."""
-
         raise NotImplementedError
 
     callee_symbol = AliasProperty[str]('resolved_call.callee.identity.symbol')
@@ -55,10 +50,7 @@ class CarrierCollapseCallEdge(ABC):
 
     @property
     def field_mapping(self) -> tuple[tuple[str, str], ...]:
-        return tuple(
-            (binding.field_name, binding.parameter_name)
-            for binding in self.field_bindings
-        )
+        return tuple(((binding.field_name, binding.parameter_name) for binding in self.field_bindings))
 
 
 CarrierCollapseParticipant = declare_record('CarrierCollapseParticipant', [('declaration', 'CompactFunctionDeclaration'), ('context', 'CompactFlowContext')], namespace={'symbol': AliasProperty[str]('declaration.identity.symbol')})
@@ -98,15 +90,12 @@ class ClosedCarrierCollapseComponent(ABC):
 
     @property
     @abstractmethod
-    def field_mapping_by_participant(
-        self,
-    ) -> Mapping[str, tuple[tuple[str, str], ...]]:
+    def field_mapping_by_participant(self) -> Mapping[str, tuple[tuple[str, str], ...]]:
         raise NotImplementedError
 
     @abstractmethod
     def require_rewrite_authority(self) -> None:
         """Raise unless the complete current component is proven rewritable."""
-
         raise NotImplementedError
 
 
@@ -120,17 +109,8 @@ class CarrierCollapseBuilder(ABC, Generic[CarrierComponent]):
     repository: ProductFlowRepository
 
     @classmethod
-    def from_projections(
-        cls,
-        product_projections: Sequence[CompactProductFlowModuleProjection],
-        class_projections: Sequence[CompactModuleClassProjection],
-    ) -> Self:
-        return cls(
-            CompactProductFlowRepository(
-                product_projections=product_projections,
-                class_projections=class_projections,
-            )
-        )
+    def from_projections(cls, product_projections: Sequence[CompactProductFlowModuleProjection], class_projections: Sequence[CompactModuleClassProjection]) -> Self:
+        return cls(CompactProductFlowRepository(product_projections=product_projections, class_projections=class_projections))
 
     @classmethod
     def from_modules(cls, modules: tuple[ParsedModule, ...]) -> Self:

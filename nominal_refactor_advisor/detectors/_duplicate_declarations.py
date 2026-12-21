@@ -21,21 +21,17 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
-def _rebound_classes(
-    body: Sequence[ast.stmt], scope: str
-) -> Iterator[tuple[str, ast.ClassDef, ast.ClassDef]]:
+def _rebound_classes(body: Sequence[ast.stmt], scope: str) -> Iterator[tuple[str, ast.ClassDef, ast.ClassDef]]:
     """Each class statement in `body` that rebinds a name an earlier class
     statement of the same body bound, with the one it hides; then the same for
     every class body inside it."""
-
     first_by_name: dict[str, ast.ClassDef] = {}
     for stmt in body:
         if not isinstance(stmt, ast.ClassDef):
             continue
-        first = first_by_name.setdefault(stmt.name, stmt)
-        if first is not stmt:
-            yield scope, first, stmt
-        yield from _rebound_classes(stmt.body, f"{scope}.{stmt.name}")
+        if (first := first_by_name.setdefault(stmt.name, stmt)) is not stmt:
+            yield (scope, first, stmt)
+        yield from _rebound_classes(stmt.body, f'{scope}.{stmt.name}')
 
 
 class DuplicateClassDeclarationSiteFamily(RestatingSiteFamily):
@@ -66,22 +62,8 @@ class DuplicateClassDeclarationDetector(SingleFamilyRestatedFactDetector):
     """Flag a class statement that rebinds a class name declared earlier in the same body."""
 
     module_projection_family = DuplicateClassDeclarationSiteFamily
-    restated = RestatedFact(
-        fact="the class this name binds in this module or class body",
-        owner="one `class` statement per name in a body",
-        factoring=(
-            "Delete the copy the name no longer reaches, merging any difference "
-            "into the one that stays."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.DUPLICATE_CLASS_DECLARATION,
-        "Class name declared twice in one body",
-        "delete the shadowed copy and keep one `class` statement per name",
-        "a `class` statement rebinding a name an earlier `class` statement of the same body bound",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    restated = RestatedFact(fact='the class this name binds in this module or class body', owner='one `class` statement per name in a body', factoring='Delete the copy the name no longer reaches, merging any difference into the one that stays.')
+    finding_spec = restated.spec(PatternId.DUPLICATE_CLASS_DECLARATION, 'Class name declared twice in one body', 'delete the shadowed copy and keep one `class` statement per name', 'a `class` statement rebinding a name an earlier `class` statement of the same body bound', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]

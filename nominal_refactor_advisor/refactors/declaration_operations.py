@@ -23,7 +23,6 @@ class DeclarationMutationOperationABC(SourceReprovedOperation):
     @abstractmethod
     def replacement_source(self) -> str:
         """Project the leaf operation's declared replacement payload."""
-
         raise NotImplementedError
 
     def source_edits_from_snapshot(

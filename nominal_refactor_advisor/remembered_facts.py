@@ -43,10 +43,7 @@ REVISION_NAME = re.compile(r"^_?([A-Z0-9_]*_)?(VERSION|REVISION)$")
 KEY_CALL = re.compile(r"key|digest|encode|hash|fingerprint", re.IGNORECASE)
 """Calls whose arguments become a key: `CacheKeyEncoder(...).encode(...)`, `digest_json(...)`."""
 
-DIAGNOSTIC_CALL = re.compile(
-    r"^(print|pprint|pformat|dumps?|format|write|writelines|log|debug|info|warning|warn|error|exception|critical)$",
-    re.IGNORECASE,
-)
+DIAGNOSTIC_CALL = re.compile('^(print|pprint|pformat|dumps?|format|write|writelines|log|debug|info|warning|warn|error|exception|critical)$', re.IGNORECASE)
 """Calls that serialize or emit diagnostic/provenance output rather than keys."""
 
 
@@ -55,9 +52,6 @@ def _literal_value_probe(node: ast.AST):
     return False if node is None else (_ConstantValueAdapter.decode(node.value).is_revision_literal())
 
 
-def _hand_written_revision(name: str, value: ast.expr) -> bool:
-    """Whether `name = value` writes a revision by hand: a revision's name bound to a literal."""
-    return bool(REVISION_NAME.match(name)) and _literal_value_probe(value)
 
 
 class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -93,11 +87,11 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         return TextSite(self.path, node.lineno, self.lines[node.lineno - 1].strip())
 
     def _revision(self, target: ast.expr, value: ast.expr, node: ast.stmt) -> None:
-        name = ExpressionReference.decoded(target).identifier or ""
-        if not self._depth and _hand_written_revision(name, value):
+        name = ExpressionReference.decoded(target).identifier or ''
+        if not self._depth and (bool(REVISION_NAME.match(name)) and _literal_value_probe(value)):
             self.revisions.append((self.site(node), name))
         prev_target = self._local_target
-        self._local_target = name if self._depth else ""
+        self._local_target = name if self._depth else ''
         self._stored(value)
         self._local_target = prev_target
 
@@ -168,11 +162,10 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._read(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        callee = ExpressionReference.decoded(node.func).terminal_name or ""
-        if KEY_CALL.search(callee):
+        if KEY_CALL.search((callee := (ExpressionReference.decoded(node.func).terminal_name or ''))):
             self.visit(node.func)
             prev_target = self._local_target
-            self._local_target = ""
+            self._local_target = ''
             for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
                 self._stored(argument)
             self._local_target = prev_target
@@ -192,8 +185,7 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        library = self._library_version(node)
-        if library and self._storing:
+        if (library := self._library_version(node)) and self._storing:
             if self._scope_versions:
                 self._scope_versions[-1].append((self.site(node), library, self._local_target))
             else:

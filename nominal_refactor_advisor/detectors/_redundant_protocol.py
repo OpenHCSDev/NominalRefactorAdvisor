@@ -9,6 +9,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`RedundantProtocolMod
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
@@ -46,44 +47,43 @@ ProtocolDeclRecord = declare_record('ProtocolDeclRecord', [('qualname', 'str'), 
 RedundantProtocolModuleProjection = declare_record('RedundantProtocolModuleProjection', [('file_path', 'str'), ('module_name', 'str'), ('is_test', 'bool'), ('imported_modules', 'frozenset[str]'), ('imported_names_by_module', 'tuple[tuple[str, frozenset[str]], ...]'), ('bare_imported_modules', 'frozenset[str]'), ('referenced_names', 'frozenset[str]'), ('protocols', 'tuple[ProtocolDeclRecord, ...]')], _bases=(FastSlottedState,), slots=True)
 
 
-class _ModuleNameAndImportCollector(ast.NodeVisitor):
-    """Collect imported modules, imported symbol names per source module, and referenced names."""
+def _module_name_and_import_collector(_root, module_name: str):
+    _module_name = module_name
+    (imported_modules): set[str] = set()
+    (bare_imported_modules): set[str] = set()
+    (imported_names): dict[str, set[str]] = {}
+    (referenced_names): set[str] = set()
 
-    def __init__(self, module_name: str) -> None:
-        self._module_name = module_name
-        self.imported_modules: set[str] = set()
-        self.bare_imported_modules: set[str] = set()
-        self.imported_names: dict[str, set[str]] = {}
-        self.referenced_names: set[str] = set()
-
-    def _resolve_relative(self, node: ast.ImportFrom) -> str:
+    def _resolve_relative(node: ast.ImportFrom) -> str:
         if node.level == 0:
             return node.module or ''
-        parts = self._module_name.split('.')
+        parts = _module_name.split('.')
         prefix = parts[:-node.level] if node.level <= len(parts) else []
         return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
 
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.imported_modules.add(alias.name)
-            self.bare_imported_modules.add(alias.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        base_mod = self._resolve_relative(node)
-        if not base_mod:
-            return
-        self.imported_modules.add(base_mod)
-        names_bucket = self.imported_names.setdefault(base_mod, set())
-        for alias in node.names:
-            names_bucket.add(alias.name)
-            self.imported_modules.add(f"{base_mod}.{alias.name}")
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.referenced_names.add(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.referenced_names.add(node.attr)
-        self.visit(node.value)
+    def _visit(_node):
+        match _node:
+            case ast.Import() as node:
+                for alias in node.names:
+                    imported_modules.add(alias.name)
+                    bare_imported_modules.add(alias.name)
+            case ast.ImportFrom() as node:
+                if not (base_mod := _resolve_relative(node)):
+                    return
+                imported_modules.add(base_mod)
+                names_bucket = imported_names.setdefault(base_mod, set())
+                for alias in node.names:
+                    names_bucket.add(alias.name)
+                    imported_modules.add(f'{base_mod}.{alias.name}')
+            case ast.Name() as node:
+                referenced_names.add(node.id)
+            case ast.Attribute() as node:
+                referenced_names.add(node.attr)
+                _visit(node.value)
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (imported_modules, imported_names, bare_imported_modules, referenced_names)
 
 
 def _subscript_base_name_probe(_node: ast.AST):
@@ -98,23 +98,13 @@ def _class_is_direct_protocol(node: ast.ClassDef) -> bool:
     return any(_base_simple_name(base) == _PROTOCOL_BASE_NAME for base in node.bases)
 
 
-def _class_is_generic_protocol(node: ast.ClassDef) -> bool:
-    return True if node.type_params else any((_subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, 'Generic'} for base in node.bases))
 
 
 def _module_only_declares_protocols(tree_mod: ast.Module, file_path: str) -> bool:
-    if Path(file_path).name in _PROTECTED_FILENAMES:
+    if Path(file_path).name in _PROTECTED_FILENAMES or not (top_classes := _TopLevelClassCollector.in_module(tree_mod)) or (not all((_class_is_direct_protocol(c) for c in top_classes))):
         return False
-    top_classes = _TopLevelClassCollector.in_module(tree_mod)
-    if not top_classes or not all(_class_is_direct_protocol(c) for c in top_classes):
-        return False
-    class_ids = frozenset(id(c) for c in top_classes)
-    for stmt in tree_mod.body:
-        if id(stmt) in class_ids:
-            continue
-        if not _ThinModuleStatementProbe.is_boilerplate(stmt):
-            return False
-    return True
+    class_ids = frozenset((id(c) for c in top_classes))
+    return all((not not _ThinModuleStatementProbe.is_boilerplate(stmt) for stmt in tree_mod.body if not id(stmt) in class_ids))
 
 
 class RedundantProtocolModuleFamily(
@@ -125,19 +115,12 @@ class RedundantProtocolModuleFamily(
     item_type = RedundantProtocolModuleProjection
 
     @classmethod
-    def collect(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> list[RedundantProtocolModuleProjection]:
-        tree_mod = _CollapseAstProbe().as_module(parsed_module.module)
-        if tree_mod is None:
+    def collect(cls, parsed_module: ParsedModule) -> list[RedundantProtocolModuleProjection]:
+        if (tree_mod := _CollapseAstProbe().as_module(parsed_module.module)) is None:
             return []
-        collector = _ModuleNameAndImportCollector(parsed_module.module_name)
-        collector.visit(tree_mod)
-
+        _collector_imported_modules, _collector_imported_names, _collector_bare_imported_modules, _collector_referenced_names = _module_name_and_import_collector(tree_mod, parsed_module.module_name)
         all_excluded = _AllExportFinder.in_module(tree_mod).excluded_ids()
         thin_module = _module_only_declares_protocols(tree_mod, parsed_module.file_path)
-
         protocols: list[ProtocolDeclRecord] = []
         for cls_node in _TopLevelClassCollector.in_module(tree_mod):
             if not _class_is_direct_protocol(cls_node):
@@ -145,43 +128,13 @@ class RedundantProtocolModuleFamily(
             inspector = _ContractBodyInspector.inspect(cls_node)
             ref_finder = _AnyReferenceFinder(cls_node.name, all_excluded | {id(cls_node)})
             ref_finder.visit(tree_mod)
-            protocols.append(
-                ProtocolDeclRecord(
-                    qualname=cls_node.name,
-                    simple_name=cls_node.name,
-                    line=cls_node.lineno,
-                    required_methods=frozenset(inspector.required_methods),
-                    required_attrs=frozenset(inspector.required_attrs),
-                    is_generic=_class_is_generic_protocol(cls_node),
-                    has_same_module_ref=ref_finder.found,
-                    is_thin_contract_module=thin_module,
-                )
-            )
-
-        return [
-            RedundantProtocolModuleProjection(
-                file_path=parsed_module.file_path,
-                module_name=parsed_module.module_name,
-                is_test=is_test_module_path(parsed_module.file_path),
-                imported_modules=frozenset(collector.imported_modules),
-                imported_names_by_module=tuple(
-                    (mod, frozenset(names))
-                    for mod, names in sorted(collector.imported_names.items())
-                ),
-                bare_imported_modules=frozenset(collector.bare_imported_modules),
-                referenced_names=frozenset(collector.referenced_names),
-                protocols=tuple(protocols),
-            )
-        ]
+            protocols.append(ProtocolDeclRecord(qualname=cls_node.name, simple_name=cls_node.name, line=cls_node.lineno, required_methods=frozenset(inspector.required_methods), required_attrs=frozenset(inspector.required_attrs), is_generic=True if cls_node.type_params else any((_subscript_base_name_probe(base) in {_PROTOCOL_BASE_NAME, 'Generic'} for base in cls_node.bases)), has_same_module_ref=ref_finder.found, is_thin_contract_module=thin_module))
+        return [RedundantProtocolModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, is_test=is_test_module_path(parsed_module.file_path), imported_modules=frozenset(_collector_imported_modules), imported_names_by_module=tuple(((mod, frozenset(names)) for mod, names in sorted(_collector_imported_names.items()))), bare_imported_modules=frozenset(_collector_bare_imported_modules), referenced_names=frozenset(_collector_referenced_names), protocols=tuple(protocols))]
 
 
-def _has_open_extension_lineage(
-    cls: CompactIndexedClass,
-    class_index: CompactClassFamilyIndex,
-) -> bool:
+def _has_open_extension_lineage(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
     for sym in (cls.symbol, *class_index.ancestor_symbols(cls.symbol)):
-        anc = class_index.classes_by_symbol.get(sym)
-        if anc is not None and _declares_open_extension_attr(anc):
+        if (anc := class_index.classes_by_symbol.get(sym)) is not None and _declares_open_extension_attr(anc):
             return True
     return False
 
@@ -193,36 +146,15 @@ class RedundantProtocolDetector(
     """Flag dead unreferenced Protocols and single-owner acyclic Protocols (P165)."""
 
     detector_id = "redundant_protocol"
-    recipe_reason = (
-        "Collapse dead or single-owner Protocol directly onto its real owner."
-    )
+    recipe_reason = 'Collapse dead or single-owner Protocol directly onto its real owner.'
 
     collapse_operation_type = CollapseProtocolOperation
     primary_projection_family = RedundantProtocolModuleFamily
 
-    finding_spec = finding_spec_template(
-        PatternId.REDUNDANT_PROTOCOL,
-        "Dead or single-owner Protocol / thin contract class",
-        "A Protocol with zero references (dead) or exactly one minimal covering concrete/"
-        "parent owner that is acyclically importable adds contract ceremony without polymorphism. "
-        "Rewrite annotations directly to the real owner and delete the Protocol (and its emptied "
-        "thin contract module) via `CollapseProtocolOperation`.",
-        "annotations rewritten to the real owner and ceremony Protocol / thin module deleted",
-        "a dead or single-owner acyclic Protocol class",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.REDUNDANT_PROTOCOL, 'Dead or single-owner Protocol / thin contract class', 'A Protocol with zero references (dead) or exactly one minimal covering concrete/parent owner that is acyclically importable adds contract ceremony without polymorphism. Rewrite annotations directly to the real owner and delete the Protocol (and its emptied thin contract module) via `CollapseProtocolOperation`.', 'annotations rewritten to the real owner and ceremony Protocol / thin module deleted', 'a dead or single-owner acyclic Protocol class', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[RedundantProtocolModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        proto_projs = [
-            proj for proj in projections if not proj.is_test and proj.protocols
-        ]
-        if not proto_projs:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[RedundantProtocolModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        if not (proto_projs := [proj for proj in projections if not proj.is_test and proj.protocols]):
             return []
         candidate_pairs: list[tuple[RedundantProtocolModuleProjection, ProtocolDeclRecord, str]] = []
         if in_scope_paths:
@@ -239,83 +171,58 @@ class RedundantProtocolDetector(
             for proj in proto_projs:
                 proj_in_scope = proj.file_path in in_scope_paths
                 for proto in proj.protocols:
-                    proto_sym = class_index.symbol_for(
-                        file_path=proj.file_path, qualname=proto.qualname
-                    )
-                    if proto_sym is None:
+                    if (proto_sym := class_index.symbol_for(file_path=proj.file_path, qualname=proto.qualname)) is None:
                         continue
                     if proj_in_scope or proto_sym in in_scope_ancestors:
                         candidate_pairs.append((proj, proto, proto_sym))
                         continue
-                    if proto.is_generic or not proto.required_methods:
+                    if proto.is_generic or not proto.required_methods or len((req_all := (proto.required_methods | proto.required_attrs))) < 2:
                         continue
-                    req_all = proto.required_methods | proto.required_attrs
-                    if len(req_all) < 2:
-                        continue
-                    if any(
-                        proto.required_methods.issubset(call_m)
-                        and req_all.issubset(all_m)
-                        for all_m, call_m in in_scope_member_sets
-                    ):
+                    if any((proto.required_methods.issubset(call_m) and req_all.issubset(all_m) for all_m, call_m in in_scope_member_sets)):
                         candidate_pairs.append((proj, proto, proto_sym))
             if not candidate_pairs:
                 return []
         else:
             for proj in proto_projs:
                 for proto in proj.protocols:
-                    proto_sym = class_index.symbol_for(
-                        file_path=proj.file_path, qualname=proto.qualname
-                    )
-                    if proto_sym is not None:
+                    if (proto_sym := class_index.symbol_for(file_path=proj.file_path, qualname=proto.qualname)) is not None:
                         candidate_pairs.append((proj, proto, proto_sym))
             if not candidate_pairs:
                 return []
-
-        known_modules = frozenset(proj.module_name for proj in projections)
+        known_modules = frozenset((proj.module_name for proj in projections))
         match_cache: dict[str, str] = {}
 
         def _match_known_mod(raw: str) -> str:
-            cached = match_cache.get(raw)
-            if cached is not None:
+            if (cached := match_cache.get(raw)) is not None:
                 return cached
             if raw in known_modules:
                 match_cache[raw] = raw
                 return raw
-            dot = raw.find(".")
+            dot = raw.find('.')
             while dot != -1:
-                suffix = raw[dot + 1 :]
-                if suffix in known_modules:
+                if (suffix := raw[dot + 1:]) in known_modules:
                     match_cache[raw] = suffix
                     return suffix
-                dot = raw.find(".", dot + 1)
-            match_cache[raw] = ""
-            return ""
-
-        adjacency: dict[str, frozenset[str]] = {
-            proj.module_name: frozenset(
-                matched for m in proj.imported_modules if (matched := _match_known_mod(m))
-            )
-            for proj in projections
-        }
+                dot = raw.find('.', dot + 1)
+            match_cache[raw] = ''
+            return ''
+        adjacency: dict[str, frozenset[str]] = {proj.module_name: frozenset((matched for m in proj.imported_modules if (matched := _match_known_mod(m)))) for proj in projections}
         reach_cache: dict[str, frozenset[str]] = {}
 
         def _reaches(start: str, target: str) -> bool:
             if start == target:
                 return True
-            reachable = reach_cache.get(start)
-            if reachable is None:
+            if (reachable := reach_cache.get(start)) is None:
                 visited: set[str] = set()
                 stack = list(adjacency.get(start, ()))
                 while stack:
-                    cur = stack.pop()
-                    if cur in visited:
+                    if (cur := stack.pop()) in visited:
                         continue
                     visited.add(cur)
                     stack.extend(adjacency.get(cur, ()))
                 reachable = frozenset(visited)
                 reach_cache[start] = reachable
             return target in reachable
-        # Map (source_module, symbol_name) -> referencing module names (prod and all)
         importers_all: dict[tuple[str, str], set[str]] = {}
         importers_prod: dict[tuple[str, str], set[str]] = {}
         bare_importers: dict[str, set[str]] = {}
@@ -328,9 +235,7 @@ class RedundantProtocolDetector(
                     if not proj.is_test:
                         importers_prod.setdefault(key, set()).add(proj.module_name)
             for bare_mod in proj.bare_imported_modules:
-                resolved_bare = _match_known_mod(bare_mod) or bare_mod
-                bare_importers.setdefault(resolved_bare, set()).add(proj.module_name)
-
+                bare_importers.setdefault(_match_known_mod(bare_mod) or bare_mod, set()).add(proj.module_name)
         proj_by_module = {proj.module_name: proj for proj in projections}
         satisfier_index_box: list[_StructuralSatisfierIndex] = []
 
@@ -338,117 +243,52 @@ class RedundantProtocolDetector(
             if not satisfier_index_box:
                 satisfier_index_box.append(_StructuralSatisfierIndex(class_index))
             return satisfier_index_box[0]
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-
         for proj, proto, proto_sym in candidate_pairs:
-            proto_cls = class_index.classes_by_symbol.get(proto_sym)
-            if proto_cls is None or _has_open_extension_lineage(proto_cls, class_index):
+            if (proto_cls := class_index.classes_by_symbol.get(proto_sym)) is None or _has_open_extension_lineage(proto_cls, class_index):
                 continue
-
-            ref_mods_all: set[str] = set(
-                importers_all.get((proj.module_name, proto.simple_name), ())
-            )
+            ref_mods_all: set[str] = set(importers_all.get((proj.module_name, proto.simple_name), ()))
             for bare_mod_name in bare_importers.get(proj.module_name, ()):
-                bare_proj = proj_by_module.get(bare_mod_name)
-                if bare_proj is not None and proto.simple_name in bare_proj.referenced_names:
+                if (bare_proj := proj_by_module.get(bare_mod_name)) is not None and proto.simple_name in bare_proj.referenced_names:
                     ref_mods_all.add(bare_mod_name)
             if proto.has_same_module_ref:
                 ref_mods_all.add(proj.module_name)
-
-            explicit_descendants = [
-                desc_sym
-                for desc_sym in class_index.descendant_symbols(proto_sym)
-                if (desc_cls := class_index.classes_by_symbol.get(desc_sym)) is not None
-                and not is_test_module_path(desc_cls.file_path)
-            ]
-
-            # Mode 1: Dead unreferenced Protocol (0 refs anywhere, 0 subclasses)
-            if not ref_mods_all and not explicit_descendants:
+            explicit_descendants = [desc_sym for desc_sym in class_index.descendant_symbols(proto_sym) if (desc_cls := class_index.classes_by_symbol.get(desc_sym)) is not None and (not is_test_module_path(desc_cls.file_path))]
+            if not ref_mods_all and (not explicit_descendants):
                 if _path_outside_scope((proj.file_path,), in_scope_paths):
                     continue
-                thin_note = (
-                    " (deletes emptied thin contract module)"
-                    if proto.is_thin_contract_module
-                    else ""
-                )
-                summary = (
-                    f"`{proto.qualname}` is an unreferenced dead Protocol with 0 references "
-                    f"and 0 subclasses across scanned sources; delete it via "
-                    f"`CollapseProtocolOperation`{thin_note}."
-                )
-                matches.append(
-                    (summary, (SourceLocation(proj.file_path, proto.line, proto.qualname),))
-                )
+                thin_note = ' (deletes emptied thin contract module)' if proto.is_thin_contract_module else ''
+                summary = f'`{proto.qualname}` is an unreferenced dead Protocol with 0 references and 0 subclasses across scanned sources; delete it via `CollapseProtocolOperation`{thin_note}.'
+                matches.append((summary, (SourceLocation(proj.file_path, proto.line, proto.qualname),)))
                 continue
-
-            # Mode 2: Single-owner acyclic Protocol
-            if proto.is_generic:
-                continue
-
-            owner_sym = self._unique_owner_symbol(
-                class_index,
-                proto_sym,
-                proto,
-                explicit_descendants,
-                _get_satisfier_index,
-            )
-            if owner_sym is None:
+            if proto.is_generic or (owner_sym := self._unique_owner_symbol(class_index, proto_sym, proto, explicit_descendants, _get_satisfier_index)) is None:
                 continue
             owner_cls = class_index.classes_by_symbol[owner_sym]
             if _path_outside_scope((proj.file_path, owner_cls.file_path), in_scope_paths):
                 continue
-
-            # Acyclicity: owner's module must not transitively import any referencing module
             owner_mod = owner_cls.module_name
-            prod_ref_mods = set(
-                importers_prod.get((proj.module_name, proto.simple_name), ())
-            )
+            prod_ref_mods = set(importers_prod.get((proj.module_name, proto.simple_name), ()))
             if proto.has_same_module_ref:
                 prod_ref_mods.add(proj.module_name)
-            if any(
-                ref_mod != owner_mod and _reaches(owner_mod, ref_mod)
-                for ref_mod in prod_ref_mods
-            ):
+            if any((ref_mod != owner_mod and _reaches(owner_mod, ref_mod) for ref_mod in prod_ref_mods)):
                 continue
-
-            thin_note = (
-                " and deletes the emptied thin contract module"
-                if proto.is_thin_contract_module and not proto.has_same_module_ref
-                else ""
-            )
-            summary = (
-                f"`{proto.qualname}` is a single-owner Protocol whose sole covering owner is "
-                f"`{owner_cls.qualname}` (`{owner_cls.module_name}`); rewrite annotations "
-                f"directly to `{owner_cls.simple_name}` and delete `{proto.qualname}` via "
-                f"`CollapseProtocolOperation`{thin_note}."
-            )
-            evidence = (
-                SourceLocation(proj.file_path, proto.line, proto.qualname),
-                SourceLocation(owner_cls.file_path, owner_cls.line, owner_cls.qualname),
-            )
-            matches.append((summary, evidence))
-
+            thin_note = ' and deletes the emptied thin contract module' if proto.is_thin_contract_module and (not proto.has_same_module_ref) else ''
+            summary = f'`{proto.qualname}` is a single-owner Protocol whose sole covering owner is `{owner_cls.qualname}` (`{owner_cls.module_name}`); rewrite annotations directly to `{owner_cls.simple_name}` and delete `{proto.qualname}` via `CollapseProtocolOperation`{thin_note}.'
+            matches.append((summary, (SourceLocation(proj.file_path, proto.line, proto.qualname), SourceLocation(owner_cls.file_path, owner_cls.line, owner_cls.qualname))))
         return matches
 
     @staticmethod
     def _unique_owner_symbol(class_index: CompactClassFamilyIndex, proto_sym: str, proto: ProtocolDeclRecord, explicit_descendants: Sequence[str], get_satisfier_index: Callable[[], _StructuralSatisfierIndex]) -> str | None:
         if explicit_descendants:
-            roots = _minimal_inheritance_roots(class_index, explicit_descendants)
-            if len(roots) != 1:
+            if len((roots := _minimal_inheritance_roots(class_index, explicit_descendants))) != 1:
                 return None
             owner_sym = roots[0]
             owner_lineage = frozenset((owner_sym, *class_index.descendant_symbols(owner_sym)))
             req_all = proto.required_methods | proto.required_attrs
-            if len(req_all) >= 2 and proto.required_methods:
-                if [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage]:
-                    return None
-            return owner_sym
-        req_all = proto.required_methods | proto.required_attrs
-        if len(req_all) < 2 or not proto.required_methods:
+            return None if len(req_all) >= 2 and proto.required_methods and [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage] else owner_sym
+        if len((req_all := (proto.required_methods | proto.required_attrs))) < 2 or not proto.required_methods:
             return None
-        satisfiers = _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())
-        roots = _minimal_inheritance_roots(class_index, satisfiers)
+        roots = _minimal_inheritance_roots(class_index, _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()))
         return None if len(roots) != 1 else roots[0]
 
 

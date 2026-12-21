@@ -17,11 +17,7 @@ from nominal_refactor_advisor.native_compilation import CPythonContainerConstruc
 from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDeclarationFamily
 from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactFlowValue, CompactSubscription
 
-NATIVE_BUILTIN_DECLARATIONS = tuple(
-    NativeDeclaration(declaration)
-    for declaration in vars(builtins).values()
-    if isinstance(declaration, (type, BuiltinFunctionType))
-)
+NATIVE_BUILTIN_DECLARATIONS = tuple((NativeDeclaration(declaration) for declaration in vars(builtins).values() if isinstance(declaration, (type, BuiltinFunctionType))))
 
 
 if TYPE_CHECKING:
@@ -54,10 +50,7 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
 
     @cached_property
     def inspected_argument(self) -> InertNativeArgumentWitness:
-        return InertNativeArgumentWitness(
-            self.environment,
-            CompactFlowValue(self.context, self.invocation.argument_use),
-        )
+        return InertNativeArgumentWitness(self.environment, CompactFlowValue(self.context, self.invocation.argument_use))
 
     @classmethod
     def for_subscription(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, invocation: CompactSubscription) -> NativeSubscriptionAuthority:
@@ -82,15 +75,11 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
 
     @cached_property
     def receiver(self) -> CapturedReferenceResolution:
-        return self.environment.kernel._read_use(
-            self.invocation.receiver_use, self.context, frozenset()
-        )
+        return self.environment.kernel._read_use(self.invocation.receiver_use, self.context, frozenset())
 
     @cached_property
     def argument(self) -> CapturedReferenceResolution:
-        return self.environment.kernel._read_use(
-            self.invocation.argument_use, self.context, frozenset()
-        )
+        return self.environment.kernel._read_use(self.invocation.argument_use, self.context, frozenset())
 
     @cached_property
     def declaration(self) -> NativeDeclaration:
@@ -121,9 +110,7 @@ class BuiltinGenericAliasSubscription(NativeSubscriptionAuthority):
     native_declarations = CPythonContainerConstruction.generic_alias_origins
 
     def require_invocation(self) -> None:
-        NativeCreationBackend.current().require_generic_alias_construction(
-            self.declaration
-        )
+        NativeCreationBackend.current().require_generic_alias_construction(self.declaration)
 
     def result(self) -> CapturedReferenceResolution:
         self.require_closed()
@@ -177,9 +164,7 @@ class NativeArgumentInspection(ast.NodeVisitor):
         raise ValueError("Native argument has unproved hashing or metadata effects")
 
     def visit_Name(self, node: ast.Name | ast.Attribute) -> object:
-        return self.environment.require_native(
-            node, NATIVE_BUILTIN_DECLARATIONS
-        ).declaration
+        return self.environment.require_native(node, NATIVE_BUILTIN_DECLARATIONS).declaration
 
     visit_Attribute = visit_Name
 

@@ -103,16 +103,10 @@ class ExternalModuleSource:
 
     @cached_property
     def inputs(self) -> ExternalModuleInput:
-        return ExternalModuleInput(
-            identity=self.identity,
-            source_digest=self.source_text.digest,
-            producer_revision=query_cache_revision(__name__),
-            interpreter=query_runtime_identity(),
-        )
+        return ExternalModuleInput(identity=self.identity, source_digest=self.source_text.digest, producer_revision=query_cache_revision(__name__), interpreter=query_runtime_identity())
 
     def compile(self) -> ExternalModuleClasses | None:
-        parsed = parse_external_module_classes(self.identity, self.source_text.text)
-        if parsed is None:
+        if (parsed := parse_external_module_classes(self.identity, self.source_text.text)) is None:
             return None
         classes, top_bindings = parsed
         return ExternalModuleClasses(self.inputs, self.source_text, classes, top_bindings)

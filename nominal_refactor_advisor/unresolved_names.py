@@ -56,19 +56,12 @@ class RuffInvocation:
     root: Path
 
     def run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            (sys.executable, "-I", "-m", "ruff", *arguments),
-            cwd=self.root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        return subprocess.run((sys.executable, '-I', '-m', 'ruff', *arguments), cwd=self.root, capture_output=True, text=True, check=True)
 
     def target_version(self, relative_path: str) -> RuffTargetVersion:
         """Let Ruff interpret the source project's requires-python in an isolated project."""
         requirement: str | None = None
-        project = DeclaredRoot.nearest_pyproject(self.root / relative_path)
-        if project is not None:
+        if (project := DeclaredRoot.nearest_pyproject(self.root / relative_path)) is not None:
             match tomllib.loads(project.read_text()):
                 case {'project': {'requires-python': str(value)}}:
                     requirement = value
@@ -84,8 +77,7 @@ class RuffInvocation:
             (policy_root / 'pyproject.toml').write_text(policy)
             settings = RuffInvocation(policy_root).run('check', '--show-settings', 'pyproject.toml')
         prefix = 'linter.unresolved_target_version = '
-        versions = tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix)))
-        if len(versions) != 1:
+        if len((versions := tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix))))) != 1:
             raise ValueError(f'{self.root}: Ruff did not report one project Python target')
         return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
 
@@ -118,44 +110,31 @@ def ruff_unresolved_names(
 UnresolvedNameWritten = declare_record('UnresolvedNameWritten', [('diagnostic', 'RuffNameSite'), ('pattern_id', 'ClassVar[PatternId]', PatternId.UNRESOLVED_NAME_WRITTEN)], _bases=(DiffGateFinding,), namespace={'detector_id': 'unresolved_name_written', 'title': 'Diff writes a name nothing binds', 'why': 'Python looks a free name up only when the line runs: the module imports and every test that skips the line passes, and the first call raises NameError or UnboundLocalError (Paper1 Cor 4.10; FAIL-LOUD).', 'capability_gap': 'import the name, or rename the local that shadows it', 'capability_tags': (CapabilityTag.FAIL_LOUD_CONTRACTS,), 'observation_tags': (ObservationTag.PARTIAL_VIEW,), 'relation': ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy'), 'summary': property(lambda self: f'{self.diagnostic.message}: `{self.diagnostic.line_text}`. It imports cleanly and fails when this line runs.'), 'evidence': property(lambda self: (SourceLocation(self.diagnostic.path, self.diagnostic.line, self.diagnostic.line_text),))})
 
 
-def unresolved_names_written(
-    repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]
-) -> tuple[UnresolvedNameWritten, ...]:
+def unresolved_names_written(repo_root: Path, changed_files: Sequence[str], base_sources: Mapping[str, str]) -> tuple[UnresolvedNameWritten, ...]:
     """New F821/F823 diagnostics under each source project's current language policy.
 
     The same policy checks head and base text; the base snapshot must not accidentally
     acquire Ruff's default target when it loses its original project directory.
     """
-    head_paths = frozenset(
-        path for path in changed_files if path.endswith(".py") and (repo_root / path).is_file()
-    )
+    head_paths = frozenset((path for path in changed_files if path.endswith('.py') and (repo_root / path).is_file()))
     projects: dict[Path | None, list[str]] = {}
     for path in sorted(head_paths | base_sources.keys()):
-        project = DeclaredRoot.nearest_pyproject(repo_root / path)
-        projects.setdefault(project, []).append(path)
+        projects.setdefault(DeclaredRoot.nearest_pyproject(repo_root / path), []).append(path)
     if not projects:
         return ()
     head: list[RuffNameSite] = []
     base: Counter[tuple[str, str, str]] = Counter()
     cache_home = advisor_cache_layout.persistent_cache_home()
     cache_home.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="nra-base-names-", dir=cache_home) as scratch:
+    with tempfile.TemporaryDirectory(prefix='nra-base-names-', dir=cache_home) as scratch:
         base_root = Path(scratch)
         for path, source in base_sources.items():
             (base_root / path).parent.mkdir(parents=True, exist_ok=True)
             (base_root / path).write_text(source)
         for paths in projects.values():
             target_version = RuffInvocation(repo_root).target_version(paths[0])
-            head.extend(ruff_unresolved_names(
-                repo_root, tuple(path for path in paths if path in head_paths),
-                target_version=target_version,
-            ))
-            base.update(
-                site.key for site in ruff_unresolved_names(
-                    base_root, tuple(path for path in paths if path in base_sources),
-                    target_version=target_version,
-                )
-            )
+            head.extend(ruff_unresolved_names(repo_root, tuple((path for path in paths if path in head_paths)), target_version=target_version))
+            base.update((site.key for site in ruff_unresolved_names(base_root, tuple((path for path in paths if path in base_sources)), target_version=target_version)))
     written = []
     for diagnostic in head:
         if base[diagnostic.key]:

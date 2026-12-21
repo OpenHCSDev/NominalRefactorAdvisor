@@ -58,31 +58,17 @@ class RequalifyModuleImportsOperation(RepositorySourceReprovedOperation):
 
     source_namespace: str
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
-        if not all(part.isidentifier() for part in self.source_namespace.split(".")):
-            raise ValueError("source_namespace must be an absolute Python module name")
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        if not all((part.isidentifier() for part in self.source_namespace.split('.'))):
+            raise ValueError('source_namespace must be an absolute Python module name')
         provider_path = self.required_source_path(snapshot, self.operation_key())
         provider = snapshot.parsed_module_for_source_path(provider_path)
         graph = snapshot.module_import_graph
         canonical = graph.required_module_name_for_file_path(provider_path)
-        # Selecting a file must not hide another owner of its import identity.
         graph.unique_source_file_for_module_name(canonical)
         if self.source_namespace == canonical:
             return ()
-        original = graph.unique_source_file_for_module_name(self.source_namespace)
-        if original is not None and original.file_path != provider_path:
-            raise ValueError(
-                f"Import namespace {self.source_namespace!r} already has a different "
-                f"indexed provider {original.file_path!r}; its binding needs an explicit cutover"
-            )
+        if (original := graph.unique_source_file_for_module_name(self.source_namespace)) is not None and original.file_path != provider_path:
+            raise ValueError(f'Import namespace {self.source_namespace!r} already has a different indexed provider {original.file_path!r}; its binding needs an explicit cutover')
         names = ModuleSymbolTable.from_parsed_module(provider).explicit_names
-        return QualifiedImportNamespaceRedirect(
-            source_path=provider_path,
-            destinations=_MovedProviderBindings(names, names, provider_path),
-            reader_path=provider_path,
-            reader_bindings=names,
-            home=canonical,
-            reference_namespace=self.source_namespace,
-        ).consumer_edits(snapshot, excluded_paths=frozenset((provider_path,)))
+        return QualifiedImportNamespaceRedirect(source_path=provider_path, destinations=_MovedProviderBindings(names, names, provider_path), reader_path=provider_path, reader_bindings=names, home=canonical, reference_namespace=self.source_namespace).consumer_edits(snapshot, excluded_paths=frozenset((provider_path,)))

@@ -17,14 +17,12 @@ class AliasProperty(Generic[ValueT]):
     source_name: str
 
     @overload
-    def __get__(
-        self, instance: None, owner: type[object] | None = None
-    ) -> AliasProperty[ValueT]: ...
+    def __get__(self, instance: None, owner: type[object] | None=None) -> AliasProperty[ValueT]:
+        ...
 
     @overload
-    def __get__(
-        self, instance: object, owner: type[object] | None = None
-    ) -> ValueT: ...
+    def __get__(self, instance: object, owner: type[object] | None=None) -> ValueT:
+        ...
 
     def __get__(self, instance: object | None, owner: type[object] | None=None) -> ValueT | AliasProperty[ValueT]:
         return self if instance is None else attrgetter(self.source_name)(instance)
@@ -51,14 +49,12 @@ class ConstantProperty(Generic[ValueT]):
     value: ValueT
 
     @overload
-    def __get__(
-        self, instance: None, owner: type[object] | None = None
-    ) -> ConstantProperty[ValueT]: ...
+    def __get__(self, instance: None, owner: type[object] | None=None) -> ConstantProperty[ValueT]:
+        ...
 
     @overload
-    def __get__(
-        self, instance: object, owner: type[object] | None = None
-    ) -> ValueT: ...
+    def __get__(self, instance: object, owner: type[object] | None=None) -> ValueT:
+        ...
 
     def __get__(self, instance: object | None, owner: type[object] | None=None) -> ValueT | ConstantProperty[ValueT]:
         return self if instance is None else self.value
@@ -72,14 +68,12 @@ class CollectionAttributeProjection(Generic[MemberValueT]):
     member_attribute_name: str
 
     @overload
-    def __get__(
-        self, instance: None, owner: type[object] | None = None
-    ) -> CollectionAttributeProjection[MemberValueT]: ...
+    def __get__(self, instance: None, owner: type[object] | None=None) -> CollectionAttributeProjection[MemberValueT]:
+        ...
 
     @overload
-    def __get__(
-        self, instance: object, owner: type[object] | None = None
-    ) -> tuple[MemberValueT, ...]: ...
+    def __get__(self, instance: object, owner: type[object] | None=None) -> tuple[MemberValueT, ...]:
+        ...
 
     def __get__(self, instance: object | None, owner: type[object] | None=None) -> tuple[MemberValueT, ...] | CollectionAttributeProjection[MemberValueT]:
         if instance is None:

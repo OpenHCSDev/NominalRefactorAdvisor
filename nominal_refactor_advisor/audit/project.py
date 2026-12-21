@@ -64,11 +64,10 @@ class StoredFormat(DataclassJsonReport):
     extensible: typing.ClassVar[frozenset[str]] = frozenset({"properties", "$defs"})
 
     @classmethod
-    def declared(cls, version: int, fields: dict[object, object],
-                 required: Iterable[str]) -> StoredFormat:
+    def declared(cls, version: int, fields: dict[object, object], required: Iterable[str]) -> StoredFormat:
         """The format a writer declares, and the one decoder of its wire form: every `required`
-        list in it is put in one order and its documentation is dropped, so a field moved into a
-        parent class or a reworded description is the same format."""
+            list in it is put in one order and its documentation is dropped, so a field moved into a
+            parent class or a reworded description is the same format."""
         return cls(version, cls.names(fields), frozenset(required))
 
     @classmethod
@@ -99,10 +98,8 @@ class StoredFormat(DataclassJsonReport):
 
     def narrowed(self, earlier: StoredFormat) -> tuple[str, ...]:
         """What keeps this format from reading every earlier record: `required` when the keys
-        every record carries changed, then each earlier stored key it no longer reads."""
-        return (*(("required",) if self.required != earlier.required else ()),
-                *(str(name) for name, schema in earlier.fields.items()
-                  if name not in self.fields or not self.accepts(self.fields[name], schema)))
+            every record carries changed, then each earlier stored key it no longer reads."""
+        return (*(('required',) if self.required != earlier.required else ()), *(str(name) for name, schema in earlier.fields.items() if name not in self.fields or not self.accepts(self.fields[name], schema)))
 
     @classmethod
     def accepts(cls, later: object, earlier: object) -> bool:
@@ -239,16 +236,14 @@ class Project[Guard](MechanismOwners, Repository, ABC):
         return digest.digest()
 
     def cached(self, *parts: str) -> Path:
-        key = hashlib.sha256(b"\0".join((self.code, *(part.encode() for part in parts))))
-        identity = key.hexdigest()
+        identity = hashlib.sha256(b'\x00'.join((self.code, *(part.encode() for part in parts)))).hexdigest()
         return self.cache_directory() / identity[:2] / identity
 
     def stored(self, *parts: str) -> tuple[object, ...]:
         """The stored result for these parts, as a one-item tuple, or an empty one."""
-        path = self.cached(*parts)
-        if not path.is_file():
+        if not (path := self.cached(*parts)).is_file():
             return ()
-        os.utime(path)  # the mtime records the last use, which is what pruning reads
+        os.utime(path)
         return (pickle.loads(path.read_bytes()),)
 
     def prune(self) -> None:

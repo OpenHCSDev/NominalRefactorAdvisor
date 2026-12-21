@@ -26,19 +26,13 @@ from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import CallableDecl
 from nominal_refactor_advisor.query_verbs.base import SubtreeScopedQueryVerb
 
-_STOP_WORDS = frozenset(
-    {"the", "and", "for", "with", "from", "into", "that", "this", "its", "per", "each", "any"}
-)
+_STOP_WORDS = frozenset({'the', 'and', 'for', 'with', 'from', 'into', 'that', 'this', 'its', 'per', 'each', 'any'})
 _IDENTIFIER_PARTS = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
 
 def terms(text: str) -> frozenset[str]:
     """Lower-case words of identifiers and prose: `_digest_tensors` gives `digest`, `tensor`."""
-    return frozenset(
-        _trimmed(part.lower())
-        for part in _IDENTIFIER_PARTS.findall(text)
-        if len(part) >= 3 and part.lower() not in _STOP_WORDS
-    )
+    return frozenset((_trimmed(part.lower()) for part in _IDENTIFIER_PARTS.findall(text) if len(part) >= 3 and part.lower() not in _STOP_WORDS))
 
 
 def _trimmed(word: str) -> str:
@@ -67,16 +61,11 @@ class OwnerCandidate:
 
     def score(self, words: Iterable[str]) -> None:
         doc_terms = terms(self.doc)
-        call_terms = frozenset(term for call in self.calls for term in terms(call))
+        call_terms = frozenset((term for call in self.calls for term in terms(call)))
         for word in words:
-            for weight, label, vocabulary in (
-                (3, "name", self.name_terms),
-                (2, "docstring", doc_terms),
-                (1, "calls", call_terms),
-            ):
-                hit = _matches(word, vocabulary)
-                if hit:
-                    self.evidence[word] = _Evidence(weight, f"{label} ({hit})")
+            for weight, label, vocabulary in ((3, 'name', self.name_terms), (2, 'docstring', doc_terms), (1, 'calls', call_terms)):
+                if (hit := _matches(word, vocabulary)):
+                    self.evidence[word] = _Evidence(weight, f'{label} ({hit})')
                     break
 
     @property
@@ -130,10 +119,7 @@ def owner_candidates(index: RepositoryQueryIndex) -> list[OwnerCandidate]:
 
 class OwnersQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "owners"
-    help_text = (
-        "Existing functions, methods and classes that already own an intent "
-        "(`owners \"digest of tensors\"`), ranked by name, docstring and the calls they make"
-    )
+    help_text = 'Existing functions, methods and classes that already own an intent (`owners "digest of tensors"`), ranked by name, docstring and the calls they make'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -147,61 +133,20 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        words = sorted(terms(args.intent))
-        if not words:
-            return QueryResult.from_lines(
-                [f"OWNERS: no searchable words in {args.intent!r} (three letters or more)"],
-                {"intent": args.intent, "words": [], "candidates": []},
-            )
-        candidates = [
-            candidate
-            for candidate in owner_candidates(index)
-            if cls.in_scope(args, candidate.location)
-        ]
+        if not (words := sorted(terms(args.intent))):
+            return QueryResult.from_lines([f'OWNERS: no searchable words in {args.intent!r} (three letters or more)'], {'intent': args.intent, 'words': [], 'candidates': []})
+        candidates = [candidate for candidate in owner_candidates(index) if cls.in_scope(args, candidate.location)]
         for candidate in candidates:
             candidate.score(words)
-        ranked = args.limit.take(
-            sorted(
-                (candidate for candidate in candidates if candidate.evidence),
-                key=lambda candidate: (candidate.rank, candidate.fqn),
-                reverse=True,
-            )
-        )
+        ranked = args.limit.take(sorted((candidate for candidate in candidates if candidate.evidence), key=lambda candidate: (candidate.rank, candidate.fqn), reverse=True))
         by_class: dict[str, list[OwnerCandidate]] = defaultdict(list)
         for candidate in ranked:
             if candidate.owner_class:
                 by_class[candidate.owner_class].append(candidate)
-        lines = [
-            cls.heading(index, args) + f": {args.intent!r} (words: {', '.join(words)})",
-            *(
-                f"  {candidate.fqn}  {candidate.location}  "
-                f"[{len(candidate.evidence)}/{len(words)} words] {candidate.explanation()}"
-                for candidate in ranked
-            ),
-        ]
+        lines = [cls.heading(index, args) + f": {args.intent!r} (words: {', '.join(words)})", *(f'  {candidate.fqn}  {candidate.location}  [{len(candidate.evidence)}/{len(words)} words] {candidate.explanation()}' for candidate in ranked)]
         if by_class:
-            lines.append("  classes holding these:")
-            lines.extend(
-                f"    {owner}: {', '.join(c.fqn.rsplit('.', 1)[-1] for c in members)}"
-                for owner, members in by_class.items()
-            )
+            lines.append('  classes holding these:')
+            lines.extend((f"    {owner}: {', '.join((c.fqn.rsplit('.', 1)[-1] for c in members))}" for owner, members in by_class.items()))
         if not ranked:
-            lines.append("  no function or method matches any word; nothing owns this yet")
-        return QueryResult.from_lines(
-            lines,
-            {
-                "intent": args.intent,
-                "words": words,
-                "candidates": [
-                    {
-                        "fqn": candidate.fqn,
-                        "location": candidate.location,
-                        "class": candidate.owner_class,
-                        "matched": {
-                            word: evidence.where for word, evidence in candidate.evidence.items()
-                        },
-                    }
-                    for candidate in ranked
-                ],
-            },
-        )
+            lines.append('  no function or method matches any word; nothing owns this yet')
+        return QueryResult.from_lines(lines, {'intent': args.intent, 'words': words, 'candidates': [{'fqn': candidate.fqn, 'location': candidate.location, 'class': candidate.owner_class, 'matched': {word: evidence.where for word, evidence in candidate.evidence.items()}} for candidate in ranked]})

@@ -43,8 +43,7 @@ BLACK_DEFAULT_LINE_LENGTH = 88
 def _nearest_pyproject_for_parent(parent: Path) -> Path | None:
     resolved = parent.resolve()
     for directory in (resolved, *resolved.parents):
-        candidate = directory / "pyproject.toml"
-        if candidate.is_file():
+        if (candidate := (directory / 'pyproject.toml')).is_file():
             return candidate
     return None
 
@@ -53,20 +52,10 @@ def _nearest_pyproject_for_parent(parent: Path) -> Path | None:
 def _enclosing_repo_root_for_parent(parent: Path) -> Path | None:
     resolved = parent.resolve()
     for directory in (resolved, *resolved.parents):
-        if (directory / "pyproject.toml").is_file():
+        if (directory / 'pyproject.toml').is_file():
             return directory
-        if (directory / ".git").exists():
-            repository = subprocess.run(
-                ["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if (
-                repository.returncode == 0
-                and Path(repository.stdout.rstrip("\n")).resolve() == directory
-            ):
-                return directory
+        if (directory / '.git').exists() and (repository := subprocess.run(['git', '-C', str(directory), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=False)).returncode == 0 and (Path(repository.stdout.rstrip('\n')).resolve() == directory):
+            return directory
     return None
 
 
@@ -149,22 +138,12 @@ class DeclaredRoot:
     @classmethod
     def declared_for(cls, path: Path) -> DeclaredRoot:
         """The declaration in the nearest ``pyproject.toml`` above ``path``."""
-
-        pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            raise NeedsInput(
-                f"handback: {path}: declare a family root: no pyproject.toml"
-                f" above it to hold {TABLE}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        declared = tomllib.loads(pyproject.read_text())
-        match declared:
-            case {"tool": {"nominal-refactor-advisor": {"family-root": dict(table)}}}:
+        if (pyproject := cls.nearest_pyproject(path)) is None:
+            raise NeedsInput(f'handback: {path}: declare a family root: no pyproject.toml above it to hold {TABLE}', NeededInput.SOURCE_CHANGE)
+        match (declared := tomllib.loads(pyproject.read_text())):
+            case {'tool': {'nominal-refactor-advisor': {'family-root': dict(table)}}}:
                 return cls.decoded(pyproject, table, cls.line_length_of(declared))
-        raise NeedsInput(
-            f"handback: {pyproject}: declare a family root in {TABLE}",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'handback: {pyproject}: declare a family root in {TABLE}', NeededInput.SOURCE_CHANGE)
 
     @staticmethod
     def nearest_pyproject(path: Path) -> Path | None:
@@ -174,15 +153,13 @@ class DeclaredRoot:
     @staticmethod
     def project_name(repo_root: Path) -> str:
         """The ``[project] name`` ``repo_root``'s ``pyproject.toml`` declares, or "" when none does:
-        the repository's name as its owner spells it, not as a checkout directory is named."""
-
-        pyproject = repo_root / "pyproject.toml"
-        if not pyproject.is_file():
-            return ""
-        match tomllib.loads(pyproject.read_text(encoding="utf-8")):
-            case {"project": {"name": name}}:
+            the repository's name as its owner spells it, not as a checkout directory is named."""
+        if not (pyproject := (repo_root / 'pyproject.toml')).is_file():
+            return ''
+        match tomllib.loads(pyproject.read_text(encoding='utf-8')):
+            case {'project': {'name': name}}:
                 return str(name)
-        return ""
+        return ''
 
     @staticmethod
     def enclosing_repo_root(path: Path) -> Path | None:
@@ -193,42 +170,27 @@ class DeclaredRoot:
     @cache
     def source_bases(repo_root: Path) -> tuple[Path, ...]:
         """The directories a repository's own modules live under: the root, and every source
-        tree it vendors as a git submodule or a ``[tool.uv.sources]`` path, each flat or with
-        a ``src/`` layout. A vendored tree is the repository's source as much as its own
-        package, whether or not the analysing interpreter has it installed."""
-
+            tree it vendors as a git submodule or a ``[tool.uv.sources]`` path, each flat or with
+            a ``src/`` layout. A vendored tree is the repository's source as much as its own
+            package, whether or not the analysing interpreter has it installed."""
         trees = [repo_root]
-        gitmodules = repo_root / ".gitmodules"
-        if gitmodules.is_file():
-            trees.extend(
-                repo_root / value.strip()
-                for key, _, value in (line.partition("=") for line in gitmodules.read_text().splitlines())
-                if key.strip() == "path"
-            )
-        pyproject = repo_root / "pyproject.toml"
-        if pyproject.is_file():
+        if (gitmodules := (repo_root / '.gitmodules')).is_file():
+            trees.extend((repo_root / value.strip() for key, _, value in (line.partition('=') for line in gitmodules.read_text().splitlines()) if key.strip() == 'path'))
+        if (pyproject := (repo_root / 'pyproject.toml')).is_file():
             match tomllib.loads(pyproject.read_text()):
-                case {"tool": {"uv": {"sources": dict(sources)}}}:
-                    trees.extend(
-                        repo_root / source["path"]
-                        for source in sources.values()
-                        if isinstance(source, dict) and isinstance(source.get("path"), str)
-                    )
-        return tuple(base for tree in trees for base in (tree, tree / "src") if base.is_dir())
+                case {'tool': {'uv': {'sources': dict(sources)}}}:
+                    trees.extend((repo_root / source['path'] for source in sources.values() if isinstance(source, dict) and isinstance(source.get('path'), str)))
+        return tuple((base for tree in trees for base in (tree, tree / 'src') if base.is_dir()))
 
     @staticmethod
     def module_file(repo_root: Path, module_name: str) -> Path | None:
         """Locate ``module_name`` under one of ``repo_root``'s source bases, if present."""
-
-        parts = tuple(part for part in module_name.split(".") if part)
-        if not parts:
+        if not (parts := tuple((part for part in module_name.split('.') if part))):
             return None
         for base in DeclaredRoot.source_bases(repo_root):
-            pkg_init = base.joinpath(*parts, "__init__.py")
-            if pkg_init.is_file():
+            if (pkg_init := base.joinpath(*parts, '__init__.py')).is_file():
                 return pkg_init
-            mod_file = base.joinpath(*parts[:-1], f"{parts[-1]}.py")
-            if mod_file.is_file():
+            if (mod_file := base.joinpath(*parts[:-1], f'{parts[-1]}.py')).is_file():
                 return mod_file
         return None
 
@@ -241,118 +203,85 @@ class DeclaredRoot:
     @classmethod
     def durable_bases_for(cls, path: Path) -> frozenset[str]:
         """The roots of stored state ``path``'s repository declares, as qualified
-        class names: rows of a class below one outlive the code that wrote them, so
-        a move that changes their keys is a data migration::
+            class names: rows of a class below one outlive the code that wrote them, so
+            a move that changes their keys is a data migration::
 
-            [tool.nominal-refactor-advisor]
-            durable-bases = ["package.module:Root", ...]
-        """
-
-        return cls.declared_names_for(path, "durable-bases")
+                [tool.nominal-refactor-advisor]
+                durable-bases = ["package.module:Root", ...]
+            """
+        return cls.declared_names_for(path, 'durable-bases')
 
     @classmethod
     def composition_roots_for(cls, path: Path) -> frozenset[str]:
         """The composition roots ``path``'s repository declares, as qualified
-        class names: each builds its services from the services it hands them,
-        and those constructor arguments are the repository's layering::
+            class names: each builds its services from the services it hands them,
+            and those constructor arguments are the repository's layering::
 
-            [tool.nominal-refactor-advisor]
-            composition-roots = ["package.module:Root", ...]
-        """
-
-        return cls.declared_names_for(path, "composition-roots")
+                [tool.nominal-refactor-advisor]
+                composition-roots = ["package.module:Root", ...]
+            """
+        return cls.declared_names_for(path, 'composition-roots')
 
     @classmethod
     def keyword_binders_for(cls, path: Path) -> frozenset[str]:
         """The functions ``path``'s repository declares build a class handed to
-        them only by field name, or never (an encoder, a decoder, a query that
-        binds its filters), as qualified names::
+            them only by field name, or never (an encoder, a decoder, a query that
+            binds its filters), as qualified names::
 
-            [tool.nominal-refactor-advisor]
-            keyword-binders = ["package.module:Codec.decode", ...]
-        """
-
-        return cls.declared_names_for(path, "keyword-binders")
+                [tool.nominal-refactor-advisor]
+                keyword-binders = ["package.module:Codec.decode", ...]
+            """
+        return cls.declared_names_for(path, 'keyword-binders')
 
     @classmethod
     def public_modules_for(cls, path: Path) -> frozenset[str]:
         """Library modules or package prefixes consumed by external downstream packages::
 
-            [tool.nominal-refactor-advisor]
-            public-modules = ["arraypipe.artifacts.payload_relations", "arraypipe.public_api"]
-        """
-
-        return cls.declared_names_for(path, "public-modules")
+                [tool.nominal-refactor-advisor]
+                public-modules = ["arraypipe.artifacts.payload_relations", "arraypipe.public_api"]
+            """
+        return cls.declared_names_for(path, 'public-modules')
 
     @classmethod
     def stratum_graph_for(cls, path: Path) -> StratumGraph:
         """The architectural stratum DAG ``path``'s repository declares under
-        ``[tool.nominal-refactor-advisor.strata.<name>]``, merged with any
-        ``forbidden-imports`` edges."""
-
-        lookup_path = path / "__init__.py" if path.is_dir() else path
-        pyproject = cls.nearest_pyproject(lookup_path)
-        if pyproject is None:
+            ``[tool.nominal-refactor-advisor.strata.<name>]``, merged with any
+            ``forbidden-imports`` edges."""
+        lookup_path = path / '__init__.py' if path.is_dir() else path
+        if (pyproject := cls.nearest_pyproject(lookup_path)) is None:
             return StratumGraph.empty()
-        table_data = (
-            _pyproject_table(pyproject)
-            if ScanCache.active() is not None
-            else tomllib.loads(pyproject.read_text())
-        )
+        table_data = _pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text())
         forbidden = cls.forbidden_imports_for(lookup_path)
         match table_data:
-            case {"tool": {"nominal-refactor-advisor": {"strata": strata_table}}} if strata_table:
-                return StratumGraph.from_toml_table(
-                    pyproject,
-                    strata_table,
-                    forbidden_imports=forbidden,
-                )
+            case {'tool': {'nominal-refactor-advisor': {'strata': strata_table}}} if strata_table:
+                return StratumGraph.from_toml_table(pyproject, strata_table, forbidden_imports=forbidden)
         return StratumGraph.empty(forbidden_imports=forbidden)
 
     @classmethod
     def forbidden_imports_for(cls, path: Path) -> tuple[ForbiddenImportEdge, ...]:
         """The cross-layer import edges ``path``'s repository forbids at load time::
 
-            [tool.nominal-refactor-advisor]
-            forbidden-imports = [
-                { from = "pkg.client", to = ["textual", "pkg.widgets"] },
-            ]
-        """
-
-        pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
+                    [tool.nominal-refactor-advisor]
+                    forbidden-imports = [
+                        { from = "pkg.client", to = ["textual", "pkg.widgets"] },
+                    ]
+                """
+        if (pyproject := cls.nearest_pyproject(path)) is None:
             return ()
-        table_data = (
-            _pyproject_table(pyproject)
-            if ScanCache.active() is not None
-            else tomllib.loads(pyproject.read_text())
-        )
-        match table_data:
-            case {"tool": {"nominal-refactor-advisor": {"forbidden-imports": list(entries)}}}:
-                return tuple(
-                    edge
-                    for entry in entries
-                    for edge in ForbiddenImportEdge.from_table_entry(pyproject, entry)
-                )
+        match (table_data := (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))):
+            case {'tool': {'nominal-refactor-advisor': {'forbidden-imports': list(entries)}}}:
+                return tuple((edge for entry in entries for edge in ForbiddenImportEdge.from_table_entry(pyproject, entry)))
         return ()
 
     @classmethod
     def declared_names_for(cls, path: Path, key: str) -> frozenset[str]:
         """The qualified names listed under ``key`` in ``path``'s repository's table."""
-
-        pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
+        if (pyproject := cls.nearest_pyproject(path)) is None:
             return frozenset()
-        table_data = (
-            _pyproject_table(pyproject)
-            if ScanCache.active() is not None
-            else tomllib.loads(pyproject.read_text())
-        )
-        match table_data:
-            case {"tool": {"nominal-refactor-advisor": dict(table)}}:
-                names = table.get(key)
-                if isinstance(names, list):
-                    return frozenset(str(name).replace(":", ".") for name in names)
+        match (table_data := (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))):
+            case {'tool': {'nominal-refactor-advisor': dict(table)}}:
+                if isinstance((names := table.get(key)), list):
+                    return frozenset((str(name).replace(':', '.') for name in names))
         return frozenset()
 
     @classmethod
@@ -416,47 +345,22 @@ class DeclaredRoot:
             case None:
                 return AssignedValue()
             case str(reference):
-                found = cls.imported(pyproject, "derived-value", reference)
-                if not callable(found):
-                    raise ValueError(
-                        f"{pyproject}: {TABLE} derived-value {reference!r} is not callable"
-                    )
+                if not callable((found := cls.imported(pyproject, 'derived-value', reference))):
+                    raise ValueError(f'{pyproject}: {TABLE} derived-value {reference!r} is not callable')
                 return DerivedValue(found)
-        raise ValueError(f"{pyproject}: {TABLE} derived-value must be a string")
+        raise ValueError(f'{pyproject}: {TABLE} derived-value must be a string')
 
     @classmethod
-    def require_root(
-        cls, pyproject: Path, reference: str, value: str, decoder: str
-    ) -> None:
+    def require_root(cls, pyproject: Path, reference: str, value: str, decoder: str) -> None:
         """The root is a class carrying ``decoder`` as a classmethod, and ``value``
-        is declared on its MRO or its metaclass's: the two names every rewritten
-        read relies on."""
-
-        root = cls.imported(pyproject, "root", reference)
-        if not isinstance(root, type):
-            raise ValueError(f"{pyproject}: {TABLE} root {reference!r} is not a class")
-        if not any(
-            value in vars(declaring) or value in inspect.get_annotations(declaring)
-            for declaring in (*root.__mro__, *type(root).__mro__)
-        ):
-            raise ValueError(
-                f"{pyproject}: {TABLE} value {value!r} is not declared on {reference}"
-            )
-        if not isinstance(
-            next(
-                (
-                    vars(declaring)[decoder]
-                    for declaring in root.__mro__
-                    if decoder in vars(declaring)
-                ),
-                None,
-            ),
-            classmethod,
-        ):
-            raise ValueError(
-                f"{pyproject}: {TABLE} decoder {decoder!r} is not a classmethod"
-                f" of {reference}"
-            )
+            is declared on its MRO or its metaclass's: the two names every rewritten
+            read relies on."""
+        if not isinstance((root := cls.imported(pyproject, 'root', reference)), type):
+            raise ValueError(f'{pyproject}: {TABLE} root {reference!r} is not a class')
+        if not any((value in vars(declaring) or value in inspect.get_annotations(declaring) for declaring in (*root.__mro__, *type(root).__mro__))):
+            raise ValueError(f'{pyproject}: {TABLE} value {value!r} is not declared on {reference}')
+        if not isinstance(next((vars(declaring)[decoder] for declaring in root.__mro__ if decoder in vars(declaring)), None), classmethod):
+            raise ValueError(f'{pyproject}: {TABLE} decoder {decoder!r} is not a classmethod of {reference}')
 
     @classmethod
     def imported(cls, pyproject: Path, key: str, reference: str) -> object:
@@ -486,17 +390,15 @@ class DeclaredRoot:
 def _repository_importable(pyproject: Path) -> Iterator[None]:
     """The repository's own sources first on the import path: the rule a scanned
     repository declares is its source's, installed or not."""
-
-    repo_root = pyproject.parent
-    if not repo_root.is_dir():
-        raise FileNotFoundError(f"Repository root directory not found: {repo_root}")
-    src_root = repo_root / "src"
+    if not (repo_root := pyproject.parent).is_dir():
+        raise FileNotFoundError(f'Repository root directory not found: {repo_root}')
+    src_root = repo_root / 'src'
     roots = [str(src_root), str(repo_root)] if src_root.is_dir() else [str(repo_root)]
     sys.path[:0] = roots
     try:
         yield
     finally:
-        del sys.path[: len(roots)]
+        del sys.path[:len(roots)]
 
 
 DERIVED_SPELLINGS = "derived-spellings"
@@ -534,19 +436,16 @@ def _derived_spelling(pyproject: Path, entry: object) -> DerivedSpelling:
 
 @cache
 def _first_party_of(pyproject: Path) -> frozenset[str]:
-    declared = tomllib.loads(pyproject.read_text())
-    ruff = declared.get("tool", {}).get("ruff", {})
-    isort = {**ruff.get("isort", {}), **ruff.get("lint", {}).get("isort", {})}
-    names = set(isort.get("known-first-party", ()))
-    for source_dir in ruff.get("src", ["."]):
-        directory = pyproject.parent / source_dir
-        if not directory.is_dir():
+    ruff = tomllib.loads(pyproject.read_text()).get('tool', {}).get('ruff', {})
+    names = set({**ruff.get('isort', {}), **ruff.get('lint', {}).get('isort', {})}.get('known-first-party', ()))
+    for source_dir in ruff.get('src', ['.']):
+        if not (directory := (pyproject.parent / source_dir)).is_dir():
             continue
         for entry in directory.iterdir():
-            if entry.name.startswith("."):
+            if entry.name.startswith('.'):
                 continue
             if entry.is_dir() and entry.name.isidentifier():
                 names.add(entry.name)
-            elif entry.suffix == ".py" and entry.stem.isidentifier():
+            elif entry.suffix == '.py' and entry.stem.isidentifier():
                 names.add(entry.stem)
     return frozenset(names)

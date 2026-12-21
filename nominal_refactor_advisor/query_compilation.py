@@ -24,11 +24,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 @cache
 def query_runtime_identity() -> tuple[str, str, str]:
     """Pin the CPython parser version once; venv/runtime paths do not change `ast.parse`."""
-    return (
-        sys.implementation.name,
-        f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-        sys.version,
-    )
+    return (sys.implementation.name, f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}', sys.version)
 
 
 ModuleCompilationStamp = declare_record('ModuleCompilationStamp', [('source_digest', 'str'), ('producer_revision', 'str'), ('interpreter', 'tuple[str, str, str]')])
@@ -46,18 +42,12 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
     cache_bucket_name: ClassVar[str]
 
     @abstractmethod
-    def recontext_inputs(
-        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
-    ) -> SummaryInput: ...
+    def recontext_inputs(self, identity: PythonImportNamespace, repo_roots: frozenset[str]) -> SummaryInput:
+        ...
 
     @abstractmethod
-    def recontext_request(
-        self,
-        next_inputs: SummaryInput,
-        summary: ModuleSummary,
-        syntax_bytes_for: Callable[[QuerySyntaxInput], bytes],
-        source_path: str,
-    ) -> PendingModuleSummary: ...
+    def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
+        ...
 
     def cache_records(self, summary: ModuleSummary, syntax: bytes) -> tuple[tuple[str, str, object], ...]:
         """Ordered `(bucket, cache_key, payload)` records to publish atomically."""
@@ -79,31 +69,16 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
         return frozenset(self.repository_roots)
 
     def _cache_key_values(self) -> tuple[object, ...]:
-        return (
-            self.source_digest,
-            self.producer_revision,
-            self.interpreter,
-            self.import_name,
-            self.relative_import_package,
-            self.repository_roots,
-        )
+        return (self.source_digest, self.producer_revision, self.interpreter, self.import_name, self.relative_import_package, self.repository_roots)
 
     @cached_property
     def cache_key(self) -> str:
         return hashlib.sha256(json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
 
     @classmethod
-    def bind_source(
-        cls, identity: PythonImportNamespace, repo_roots: frozenset[str], *,
-        source_digest: str, producer_revision: str,
-    ) -> partial[Self]:
+    def bind_source(cls, identity: PythonImportNamespace, repo_roots: frozenset[str], *, source_digest: str, producer_revision: str) -> partial[Self]:
         """Share the declared context constructor with positioned compilation inputs."""
-        return partial(
-            cls, import_name=identity.import_name,
-            relative_import_package=identity.package_name,
-            repository_roots=tuple(sorted(repo_roots)), source_digest=source_digest,
-            producer_revision=producer_revision, interpreter=query_runtime_identity(),
-        )
+        return partial(cls, import_name=identity.import_name, relative_import_package=identity.package_name, repository_roots=tuple(sorted(repo_roots)), source_digest=source_digest, producer_revision=producer_revision, interpreter=query_runtime_identity())
 
 
 @dataclass(frozen=True)
@@ -113,31 +88,16 @@ class SourceSummaryInput(SummaryInput):
     cache_bucket_name = "context-v2"
 
     @classmethod
-    def from_source(
-        cls,
-        identity: PythonImportNamespace,
-        repo_roots: frozenset[str],
-        *,
-        source_digest: str,
-        producer_revision: str,
-    ) -> SourceSummaryInput:
-        return cls.bind_source(
-            identity, repo_roots, source_digest=source_digest,
-            producer_revision=producer_revision,
-        )()
+    def from_source(cls, identity: PythonImportNamespace, repo_roots: frozenset[str], *, source_digest: str, producer_revision: str) -> SourceSummaryInput:
+        return cls.bind_source(identity, repo_roots, source_digest=source_digest, producer_revision=producer_revision)()
 
     def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
         if source_text.digest != self.source_digest:
             raise ValueError(f'Source text digest mismatch for {self.import_name}')
         return source_text.parse(self.import_name)
 
-    def recontext_inputs(
-        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
-    ) -> SourceSummaryInput:
-        return SourceSummaryInput.from_source(
-            identity, repo_roots, source_digest=self.source_digest,
-            producer_revision=self.producer_revision,
-        )
+    def recontext_inputs(self, identity: PythonImportNamespace, repo_roots: frozenset[str]) -> SourceSummaryInput:
+        return SourceSummaryInput.from_source(identity, repo_roots, source_digest=self.source_digest, producer_revision=self.producer_revision)
 
     def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
         assert isinstance(next_inputs, SourceSummaryInput)
@@ -162,34 +122,17 @@ class ModuleSummaryInput(SummaryInput):
         return pickle.dumps(tree, protocol=pickle.HIGHEST_PROTOCOL)
 
     @classmethod
-    def from_digest(
-        cls,
-        identity: PythonImportNamespace,
-        syntax_digest: str,
-        repo_roots: frozenset[str],
-        *,
-        source_digest: str,
-        producer_revision: str,
-    ) -> ModuleSummaryInput:
+    def from_digest(cls, identity: PythonImportNamespace, syntax_digest: str, repo_roots: frozenset[str], *, source_digest: str, producer_revision: str) -> ModuleSummaryInput:
         """Bind checked syntax to the compilation authority's actual producer."""
-        return cls.bind_source(
-            identity, repo_roots, source_digest=source_digest,
-            producer_revision=producer_revision,
-        )(syntax_digest=syntax_digest)
+        return cls.bind_source(identity, repo_roots, source_digest=source_digest, producer_revision=producer_revision)(syntax_digest=syntax_digest)
 
     def recover_tree(self, source_text: QuerySourceText, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes]) -> ast.Module:
-        raw = syntax_bytes_for(self)
-        if hashlib.sha256(raw).hexdigest() != self.syntax_digest:
+        if hashlib.sha256((raw := syntax_bytes_for(self))).hexdigest() != self.syntax_digest:
             raise ValueError(f'Syntax certificate digest mismatch for {self.cache_key}')
         return self.decode_tree(raw)
 
-    def recontext_inputs(
-        self, identity: PythonImportNamespace, repo_roots: frozenset[str]
-    ) -> ModuleSummaryInput:
-        return ModuleSummaryInput.from_digest(
-            identity, self.syntax_digest, repo_roots,
-            source_digest=self.source_digest, producer_revision=self.producer_revision,
-        )
+    def recontext_inputs(self, identity: PythonImportNamespace, repo_roots: frozenset[str]) -> ModuleSummaryInput:
+        return ModuleSummaryInput.from_digest(identity, self.syntax_digest, repo_roots, source_digest=self.source_digest, producer_revision=self.producer_revision)
 
     def recontext_request(self, next_inputs: SummaryInput, summary: ModuleSummary, syntax_bytes_for: Callable[[QuerySyntaxInput], bytes], source_path: str) -> PendingModuleSummary:
         assert isinstance(next_inputs, ModuleSummaryInput)
@@ -220,11 +163,8 @@ class ModuleSummaryPreparation(ABC):
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary: ...
 
     @abstractmethod
-    def deliver_to(
-        self,
-        compiled: Mapping[SummaryInput, ModuleSummary],
-        on_summary: Callable[[ModuleSummary], None],
-    ) -> None: ...
+    def deliver_to(self, compiled: Mapping[SummaryInput, ModuleSummary], on_summary: Callable[[ModuleSummary], None]) -> None:
+        ...
 
 
 PositionedModuleSummary = declare_record('PositionedModuleSummary', [('inputs', 'SummaryInput'), ('source_text', 'QuerySourceText')], _bases=(ModuleSummaryPreparation, QuerySourceSnapshot), namespace={'syntax_input': AliasProperty[QuerySyntaxInput]('inputs')})
@@ -249,13 +189,8 @@ class PendingModuleSummary(PositionedModuleSummary):
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
         return compiled[self.inputs]
 
-    def deliver_to(
-        self,
-        compiled: Mapping[SummaryInput, ModuleSummary],
-        on_summary: Callable[[ModuleSummary], None],
-    ) -> None:
-        summary = compiled.get(self.inputs)
-        if summary is not None:
+    def deliver_to(self, compiled: Mapping[SummaryInput, ModuleSummary], on_summary: Callable[[ModuleSummary], None]) -> None:
+        if (summary := compiled.get(self.inputs)) is not None:
             on_summary(summary)
 
 
@@ -283,13 +218,8 @@ class ModuleCompilationOutcome(ABC):
     """Result of compiling one pending query module summary."""
 
     @abstractmethod
-    def record_into(
-        self,
-        request: PendingModuleSummary,
-        *,
-        on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None],
-        on_skipped: Callable[[ForeignSyntaxSkip], None],
-    ) -> None: ...
+    def record_into(self, request: PendingModuleSummary, *, on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None], on_skipped: Callable[[ForeignSyntaxSkip], None]) -> None:
+        ...
 
 
 @dataclass(frozen=True)
@@ -303,13 +233,7 @@ class ForeignSyntaxSkip(ModuleCompilationOutcome):
     def format_notice(self) -> str:
         return f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})"
 
-    def record_into(
-        self,
-        request: PendingModuleSummary,
-        *,
-        on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None],
-        on_skipped: Callable[[ForeignSyntaxSkip], None],
-    ) -> None:
+    def record_into(self, request: PendingModuleSummary, *, on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None], on_skipped: Callable[[ForeignSyntaxSkip], None]) -> None:
         on_skipped(self)
 
 
@@ -320,13 +244,7 @@ class CompiledModuleSummary(ModuleCompilationOutcome):
     summary: ModuleSummary
     syntax: bytes
 
-    def record_into(
-        self,
-        request: PendingModuleSummary,
-        *,
-        on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None],
-        on_skipped: Callable[[ForeignSyntaxSkip], None],
-    ) -> None:
+    def record_into(self, request: PendingModuleSummary, *, on_compiled: Callable[[PendingModuleSummary, ModuleSummary, bytes], None], on_skipped: Callable[[ForeignSyntaxSkip], None]) -> None:
         on_compiled(request, self.summary, self.syntax)
 
 
@@ -348,11 +266,7 @@ class ModuleSummary(PositionedModuleSummary):
     def finish(self, compiled: Mapping[SummaryInput, ModuleSummary]) -> ModuleSummary:
         return self
 
-    def deliver_to(
-        self,
-        compiled: Mapping[SummaryInput, ModuleSummary],
-        on_summary: Callable[[ModuleSummary], None],
-    ) -> None:
+    def deliver_to(self, compiled: Mapping[SummaryInput, ModuleSummary], on_summary: Callable[[ModuleSummary], None]) -> None:
         on_summary(self)
 
     def at_source(self, source_path: str, *, mtime_ns: int, byte_size: int) -> QueryModuleRecord:

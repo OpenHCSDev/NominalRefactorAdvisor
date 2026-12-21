@@ -20,23 +20,7 @@ def anchor(heading: str) -> str:
 Link = declare_record('Link', [('source', 'str'), ('target', 'str'), ('fragment', 'str')])
 
 
-@dataclass(frozen=True)
-class Document:
-    name: str
-    text: str
-    link_pattern: ClassVar[re.Pattern] = re.compile(r"\]\(([^)#\s]+\.md)(?:#([a-z0-9-]+))?\)")
-
-    @classmethod
-    def claims(cls, name: str) -> bool:
-        return False
-
-    @cached_property
-    def anchors(self) -> frozenset[str]:
-        return frozenset(anchor(h) for h in re.findall(r"^#{1,4} (.+)$", self.text, re.M))
-
-    @cached_property
-    def links(self) -> tuple[Link, ...]:
-        return tuple(Link(self.name, target, fragment) for target, fragment in self.link_pattern.findall(self.text))
+Document = declare_record('Document', [('name', 'str'), ('text', 'str'), ('link_pattern', 'ClassVar[re.Pattern]', re.compile('\\]\\(([^)#\\s]+\\.md)(?:#([a-z0-9-]+))?\\)'))], namespace={'claims': classmethod(lambda cls, name: False), 'anchors': cached_property(lambda self: frozenset((anchor(h) for h in re.findall('^#{1,4} (.+)$', self.text, re.M)))), 'links': cached_property(lambda self: tuple((Link(self.name, target, fragment) for target, fragment in self.link_pattern.findall(self.text))))})
 
 
 @dataclass(frozen=True)
@@ -61,19 +45,7 @@ class SurfaceDocument(Document):
         return None if header is None else frozenset(re.findall(r"\[(A\d+)\]", header))
 
 
-@dataclass(frozen=True)
-class AbstractionsDocument(Document):
-    """The shared-abstractions table: ID, name, builder, wave, users."""
-    row_pattern: ClassVar[re.Pattern] = re.compile(r"^\| \[(A\d+)\]\([^)]*\) \|[^|]*\|([^|]*)\|[^|]*\|([^|]*)\|", re.M)
-
-    @classmethod
-    def claims(cls, name: str) -> bool:
-        return bool(re.search(r"shared.abstractions", name, re.I))
-
-    @cached_property
-    def surfaces_by_abstraction(self) -> dict[str, frozenset[str]]:
-        return {row.group(1): frozenset(re.findall(r"\b([A-Z]+\d+)\b", row.group(2) + " " + row.group(3)))
-                for row in self.row_pattern.finditer(self.text)}
+AbstractionsDocument = declare_record('AbstractionsDocument', [('row_pattern', 'ClassVar[re.Pattern]', re.compile('^\\| \\[(A\\d+)\\]\\([^)]*\\) \\|[^|]*\\|([^|]*)\\|[^|]*\\|([^|]*)\\|', re.M))], _bases=(Document,), namespace={'claims': classmethod(lambda cls, name: bool(re.search('shared.abstractions', name, re.I))), 'surfaces_by_abstraction': cached_property(lambda self: {row.group(1): frozenset(re.findall('\\b([A-Z]+\\d+)\\b', row.group(2) + ' ' + row.group(3))) for row in self.row_pattern.finditer(self.text)})})
 
 
 D = TypeVar("D", bound=Document)
@@ -139,21 +111,16 @@ class LinksCheck(Check):
     def _broken(package: PlanPackage) -> Iterator[str]:
         for document in package.documents:
             for link in document.links:
-                target = package.named(link.target)
-                if target is None:
-                    yield f"{link.source}: missing file {link.target}"
+                if (target := package.named(link.target)) is None:
+                    yield f'{link.source}: missing file {link.target}'
                 elif link.fragment and link.fragment not in target.anchors:
-                    yield f"{link.source}: missing anchor {link.target}#{link.fragment}"
+                    yield f'{link.source}: missing anchor {link.target}#{link.fragment}'
 
 
 class LeaksCheck(Check):
     """Compatibility language that is not prohibiting compatibility. A heuristic: read each line."""
-    suspect: ClassVar[re.Pattern] = re.compile(
-        r"backward|compat\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable"
-        r"|for now|follow-up|to be safe|first phase|phase 1", re.I)
-    prohibits: ClassVar[re.Pattern] = re.compile(
-        r"\b(no|never|not|delete[sd]?|without|revoked|forbid\w*|zero|none|remove[sd]?|ends?|nothing"
-        r"|cannot|there is no|instead of|replac\w*)\b|by another name", re.I)
+    suspect: ClassVar[re.Pattern] = re.compile('backward|compat\\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable|for now|follow-up|to be safe|first phase|phase 1', re.I)
+    prohibits: ClassVar[re.Pattern] = re.compile('\\b(no|never|not|delete[sd]?|without|revoked|forbid\\w*|zero|none|remove[sd]?|ends?|nothing|cannot|there is no|instead of|replac\\w*)\\b|by another name', re.I)
 
     def run(self, package: PlanPackage) -> CheckResult:
         lines = tuple(f"{d.name}:{number}: {line.strip()[:110]}"
@@ -167,29 +134,19 @@ class ConsistencyCheck(Check):
 
     def run(self, package: PlanPackage) -> CheckResult:
         match package.of_kind(AbstractionsDocument):
-            case ():
+            case []:
                 return Passed()
-            case (table, *_):
+            case [table, *_]:
                 pass
-        declared = {s.surface_id: s.declared_abstractions for s in package.of_kind(SurfaceDocument)
-                    if s.declared_abstractions is not None}
-        problems = []
-        for abstraction, table_surfaces in table.surfaces_by_abstraction.items():
-            expected = table_surfaces & declared.keys()
-            headers = frozenset(surface for surface, abstractions in declared.items() if abstraction in abstractions)
-            if expected != headers:
-                problems.append(f"{abstraction}: table says {sorted(expected)}, headers say {sorted(headers)}")
+        declared = {s.surface_id: s.declared_abstractions for s in package.of_kind(SurfaceDocument) if s.declared_abstractions is not None}
+        problems = [f'{abstraction}: table says {sorted(expected)}, headers say {sorted(headers)}' for abstraction, table_surfaces in table.surfaces_by_abstraction.items() if (expected := (table_surfaces & declared.keys())) != (headers := frozenset((surface for surface, abstractions in declared.items() if abstraction in abstractions)))]
         return Failed(tuple(problems)) if problems else Passed()
 
 
 class HedgeCheck(Check):
     """Disclaimers and self-demotion. Scope is stated once, in the README; every other claim
     stands at its actual strength. Underclaiming is an error of the same class as overclaiming."""
-    hedges: ClassVar[re.Pattern] = re.compile(
-        r"\bprovisional\b|not (independently )?verified|\bunverified\b|do not (claim|interpret|label|treat)"
-        r"|not (yet )?(an? )?(admitted|proof|proven|established|validated|validation|result)\b"
-        r"|remains? (to be|open|unproven|unverified)|\btentative\b|should not be (read|interpreted|taken)"
-        r"|no (run|claim|result) (here )?(establishes|proves|implies)|cannot yet|it is possible that", re.I)
+    hedges: ClassVar[re.Pattern] = re.compile('\\bprovisional\\b|not (independently )?verified|\\bunverified\\b|do not (claim|interpret|label|treat)|not (yet )?(an? )?(admitted|proof|proven|established|validated|validation|result)\\b|remains? (to be|open|unproven|unverified)|\\btentative\\b|should not be (read|interpreted|taken)|no (run|claim|result) (here )?(establishes|proves|implies)|cannot yet|it is possible that', re.I)
 
     def run(self, package: PlanPackage) -> CheckResult:
         lines = tuple(f"{d.name}:{n}: {line.strip()[:110]}"

@@ -24,25 +24,8 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _ANNOTATION_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_NON_GENERIC_TYPES: frozenset[type] = frozenset(
-    {FunctionType, type, ModuleType, str, int, float, bool, bytes, type(None)}
-)
-_LEAF_NON_DEPENDENCY_TYPES: frozenset[type] = frozenset(
-    {
-        str,
-        int,
-        float,
-        bool,
-        bytes,
-        type(None),
-        tuple,
-        list,
-        dict,
-        set,
-        frozenset,
-        re.Pattern,
-    }
-)
+_NON_GENERIC_TYPES: frozenset[type] = frozenset({FunctionType, type, ModuleType, str, int, float, bool, bytes, type(None)})
+_LEAF_NON_DEPENDENCY_TYPES: frozenset[type] = frozenset({str, int, float, bool, bytes, type(None), tuple, list, dict, set, frozenset, re.Pattern})
 
 
 @dataclass(frozen=True)
@@ -57,8 +40,7 @@ class ImplementationSource:
     @ScanCache.cached
     def from_module_name(cls, module_name: str) -> Self:
         module = sys.modules.get(module_name)
-        source_path = None if module is None else module.__dict__.get("__file__")
-        if not isinstance(source_path, str):
+        if not isinstance((source_path := (None if module is None else module.__dict__.get('__file__'))), str):
             return cls(module_name, _text_signature(module_name), module_name)
         path = Path(source_path)
         try:
@@ -66,15 +48,7 @@ class ImplementationSource:
         except OSError:
             return cls(module_name, _text_signature(str(path)), str(path))
         path_text = _resolved_source_path(source_path)
-        return cls(
-            module_name,
-            _source_signature(
-                path_text,
-                path_stat.st_mtime_ns,
-                path_stat.st_size,
-            ),
-            path_text,
-        )
+        return cls(module_name, _source_signature(path_text, path_stat.st_mtime_ns, path_stat.st_size), path_text)
 
 
 def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]:
@@ -86,11 +60,8 @@ def implementation_module_names(values: Iterable[object]) -> tuple[str, ...]:
     )
 
 
-def declaration_implementation_module_names(
-    declarations: Iterable[type[object]],
-) -> tuple[str, ...]:
+def declaration_implementation_module_names(declarations: Iterable[type[object]]) -> tuple[str, ...]:
     """Derive implementation owners from nominal declarations and their MROs."""
-
     return _declaration_implementation_module_names(tuple(declarations))
 
 
@@ -134,14 +105,7 @@ def _declaration_cache_key(declaration_tuple: tuple[type[object], ...], package_
     parts: list[str] = []
     for declaration in declaration_tuple:
         module_name = declaration.__module__
-        qualname = declaration.__qualname__
-        if '<locals>' in qualname or (module_name != package_prefix and (not module_name.startswith(f'{package_prefix}.'))):
-            return None
-        module = sys.modules.get(module_name)
-        if module is None:
-            return None
-        module_file = module.__file__
-        if module_file is None:
+        if '<locals>' in (qualname := declaration.__qualname__) or (module_name != package_prefix and (not module_name.startswith(f'{package_prefix}.'))) or (module := sys.modules.get(module_name)) is None or ((module_file := module.__file__) is None):
             return None
         try:
             Path(module_file).resolve().relative_to(resolved_root)
@@ -202,24 +166,15 @@ class _DeclarationIdentityDiskCache:
         self._module_digests[module_name] = digest
         return digest
 
-    def _reached_modules_digest(
-        self,
-        module_names: tuple[str, ...],
-    ) -> str | None:
-        prefix_dot = f"{self._package_prefix}."
-        package_modules = sorted(
-            mod
-            for mod in module_names
-            if mod == self._package_prefix or mod.startswith(prefix_dot)
-        )
-        if not package_modules:
+    def _reached_modules_digest(self, module_names: tuple[str, ...]) -> str | None:
+        prefix_dot = f'{self._package_prefix}.'
+        if not (package_modules := sorted((mod for mod in module_names if mod == self._package_prefix or mod.startswith(prefix_dot)))):
             return None
         hasher = hashlib.blake2s(digest_size=16)
         for mod in package_modules:
-            mod_digest = self._module_content_digest(mod)
-            if mod_digest is None:
+            if (mod_digest := self._module_content_digest(mod)) is None:
                 return None
-            hasher.update(f"{mod}\0{mod_digest}\n".encode())
+            hasher.update(f'{mod}\x00{mod_digest}\n'.encode())
         return hasher.hexdigest()
 
     def _ensure_loaded(self) -> None:
@@ -227,52 +182,33 @@ class _DeclarationIdentityDiskCache:
             return
         self._loaded = True
         try:
-            raw_text = self._cache_path.read_text(encoding="utf-8")
+            raw_text = self._cache_path.read_text(encoding='utf-8')
         except (OSError, UnicodeDecodeError):
             return
-        lines = [line for line in raw_text.split("\n") if line]
-        if not lines or lines[0] != self._header:
+        if not (lines := [line for line in raw_text.split('\n') if line]) or lines[0] != self._header:
             return
         loaded: dict[str, tuple[str, tuple[str, ...]]] = {}
         for line in lines[1:]:
-            parts = line.split("\t", 2)
-            if len(parts) != 3:
+            if len((parts := line.split('\t', 2))) != 3:
                 return
             key, reached_digest, mods = parts
             if not key or not reached_digest:
                 return
-            loaded[key] = (
-                reached_digest,
-                tuple(mods.split(",")) if mods else (),
-            )
+            loaded[key] = (reached_digest, tuple(mods.split(',')) if mods else ())
         self._entries = loaded
 
     def get(self, declaration_tuple: tuple[type[object], ...]) -> tuple[str, ...] | None:
-        cache_key = _declaration_cache_key(declaration_tuple, self._package_root, self._package_prefix)
-        if cache_key is None:
+        if (cache_key := _declaration_cache_key(declaration_tuple, self._package_root, self._package_prefix)) is None:
             return None
         self._ensure_loaded()
-        entry = self._entries.get(cache_key)
-        if entry is None:
+        if (entry := self._entries.get(cache_key)) is None:
             return None
         stored_digest, module_names = entry
         current_digest = self._reached_modules_digest(module_names)
         return None if current_digest is None or current_digest != stored_digest else module_names
 
-    def put(
-        self,
-        declaration_tuple: tuple[type[object], ...],
-        module_names: tuple[str, ...],
-    ) -> None:
-        cache_key = _declaration_cache_key(
-            declaration_tuple,
-            self._package_root,
-            self._package_prefix,
-        )
-        if cache_key is None:
-            return
-        reached_digest = self._reached_modules_digest(module_names)
-        if reached_digest is None:
+    def put(self, declaration_tuple: tuple[type[object], ...], module_names: tuple[str, ...]) -> None:
+        if (cache_key := _declaration_cache_key(declaration_tuple, self._package_root, self._package_prefix)) is None or (reached_digest := self._reached_modules_digest(module_names)) is None:
             return
         self._ensure_loaded()
         new_entry = (reached_digest, module_names)
@@ -324,15 +260,12 @@ def _default_declaration_disk_cache() -> _DeclarationIdentityDiskCache:
 
 
 @cache
-def _declaration_implementation_module_names(
-    declaration_tuple: tuple[type[object], ...],
-) -> tuple[str, ...]:
+def _declaration_implementation_module_names(declaration_tuple: tuple[type[object], ...]) -> tuple[str, ...]:
     """Kept for the process and persisted per package-tree fingerprint: the walk reads only
     imported declarations, which cannot change under a live process, and the package-tree
     stat fingerprint invalidates on any source edit under nominal_refactor_advisor."""
     disk_cache = _default_declaration_disk_cache()
-    cached = disk_cache.get(declaration_tuple)
-    if cached is not None:
+    if (cached := disk_cache.get(declaration_tuple)) is not None:
         return cached
     computed = implementation_module_names(declaration_tuple)
     disk_cache.put(declaration_tuple, computed)
@@ -346,17 +279,8 @@ class _ImplementationDependencyTraversal:
     expansion_roots: frozenset[str]
 
     @classmethod
-    def for_values(
-        cls,
-        values: tuple[object, ...],
-    ) -> _ImplementationDependencyTraversal:
-        return cls(
-            frozenset(
-                module_name.partition(".")[0]
-                for value in values
-                if (module_name := _module_name(value)) is not None
-            )
-        )
+    def for_values(cls, values: tuple[object, ...]) -> _ImplementationDependencyTraversal:
+        return cls(frozenset((module_name.partition('.')[0] for value in values if (module_name := _module_name(value)) is not None)))
 
     def collect(self, values: Iterable[object]) -> tuple[str, ...]:
         graph = _dependency_graph(self.expansion_roots)
@@ -393,15 +317,12 @@ class _DependencyGraph:
 
     def module_names(self, reached: int) -> tuple[str, ...]:
         """The sorted module names a reach mask holds."""
-        return tuple(
-            sorted(name for bit, name in enumerate(self._module_order) if reached >> bit & 1)
-        )
+        return tuple(sorted((name for bit, name in enumerate(self._module_order) if reached >> bit & 1)))
 
     def _owner_mask(self, node: _DependencyNode) -> int:
         mask = 0
         for name in node.module_names:
-            bit = self._module_bits.get(name)
-            if bit is None:
+            if (bit := self._module_bits.get(name)) is None:
                 bit = self._module_bits[name] = 1 << len(self._module_order)
                 self._module_order.append(name)
             mask |= bit
@@ -410,15 +331,14 @@ class _DependencyGraph:
     def reached_modules(self, root: object) -> int:
         """Every owner module reachable from the value, as a mask over module names.
 
-        Each value's reach is derived once per graph, so the roots of every family
-        and detector share it instead of each walking the whole graph again. The
-        graph has cycles, so reach is assigned per strongly connected component
-        (Tarjan, iteratively): every member of a cycle reaches the same modules.
-        """
+            Each value's reach is derived once per graph, so the roots of every family
+            and detector share it instead of each walking the whole graph again. The
+            graph has cycles, so reach is assigned per strongly connected component
+            (Tarjan, iteratively): every member of a cycle reaches the same modules.
+            """
         if type(root) in _LEAF_NON_DEPENDENCY_TYPES:
             return 0
-        known = self._reached.get(id(root))
-        if known is not None:
+        if (known := self._reached.get(id(root))) is not None:
             return known
         order: dict[int, int] = {}
         low: dict[int, int] = {}
@@ -433,16 +353,14 @@ class _DependencyGraph:
             mask[value_id] = self._owner_mask(node)
             component.append(value_id)
             on_component.add(value_id)
-            return value, iter(node.dependencies)
-
+            return (value, iter(node.dependencies))
         frames = [enter(root)]
         while frames:
             value, dependencies = frames[-1]
             value_id = id(value)
             for dependency in dependencies:
                 dependency_id = id(dependency)
-                finished = self._reached.get(dependency_id)
-                if finished is not None:
+                if (finished := self._reached.get(dependency_id)) is not None:
                     mask[value_id] |= finished
                 elif dependency_id not in order:
                     frames.append(enter(dependency))
@@ -472,36 +390,26 @@ class _DependencyGraph:
         return self._reached[id(root)]
 
     def node(self, value: object) -> _DependencyNode:
-        node = self._nodes.get(id(value))
-        if node is None:
+        if (node := self._nodes.get(id(value))) is None:
             node = self._derived(value)
             self._nodes[id(value)] = node
         return node
 
     def _derived(self, value: object) -> _DependencyNode:
-        value_type = type(value)
-        if value_type in _LEAF_NON_DEPENDENCY_TYPES:
+        if (value_type := type(value)) in _LEAF_NON_DEPENDENCY_TYPES:
             return _DependencyNode(value, (), ())
         module_names: list[str] = []
         dependencies: list[object] = []
-        module_name = _module_name(value)
-        if module_name is not None:
+        if (module_name := _module_name(value)) is not None:
             module_names.append(module_name)
-        expands_dependencies = (
-            module_name is None or module_name.partition(".")[0] in self.expansion_roots
-        )
-
+        expands_dependencies = module_name is None or module_name.partition('.')[0] in self.expansion_roots
         if value_type is FunctionType:
-            wrapped = getattr(value, "__wrapped__", None)
-            if wrapped is not None and wrapped is not value:
+            if (wrapped := getattr(value, '__wrapped__', None)) is not None and wrapped is not value:
                 dependencies.append(wrapped)
             if expands_dependencies:
                 dependencies.extend(_callable_dependencies(value))
-            filtered = tuple(
-                dep for dep in dependencies if type(dep) not in _LEAF_NON_DEPENDENCY_TYPES
-            )
+            filtered = tuple((dep for dep in dependencies if type(dep) not in _LEAF_NON_DEPENDENCY_TYPES))
             return _DependencyNode(value, tuple(module_names), filtered)
-
         if isinstance(value, type) and expands_dependencies:
             for owner in value.__mro__:
                 if owner is object:
@@ -510,23 +418,18 @@ class _DependencyGraph:
                     for attr in vars(owner).values():
                         if type(attr) not in _LEAF_NON_DEPENDENCY_TYPES:
                             dependencies.append(attr)
-        elif is_dataclass(value) and not isinstance(value, type):
+        elif is_dataclass(value) and (not isinstance(value, type)):
             module_names.append(value_type.__module__)
             dependencies.append(value_type)
-            dependencies.extend(
-                getattr(value, declared_field.name) for declared_field in fields(value)
-            )
+            dependencies.extend((getattr(value, declared_field.name) for declared_field in fields(value)))
         elif callable(value) and module_name is None:
             module_names.append(value_type.__module__)
-
         if value_type not in _NON_GENERIC_TYPES:
             dependencies.extend(get_args(value))
         dependencies.extend(_descriptor_dependencies(value))
         if expands_dependencies:
             dependencies.extend(_callable_dependencies(value))
-        filtered = tuple(
-            dep for dep in dependencies if type(dep) not in _LEAF_NON_DEPENDENCY_TYPES
-        )
+        filtered = tuple((dep for dep in dependencies if type(dep) not in _LEAF_NON_DEPENDENCY_TYPES))
         return _DependencyNode(value, tuple(module_names), filtered)
 
 
@@ -553,18 +456,14 @@ def _callable_dependencies(value: object) -> tuple[object, ...]:
     return () if function_code is None or not isinstance(function_globals, dict) else (*(dependency for dependency_name in function_code.co_names if (dependency := function_globals.get(dependency_name)) is not None), *_annotation_dependencies(function, function_globals), *(getattr(function, '__defaults__', None) or ()), *(getattr(function, '__kwdefaults__', None) or {}).values(), *_closure_dependencies(function))
 
 
-def _annotation_dependencies(
-    function: object,
-    function_globals: Mapping[str, object],
-) -> tuple[object, ...]:
+def _annotation_dependencies(function: object, function_globals: Mapping[str, object]) -> tuple[object, ...]:
     dependencies: list[object] = []
-    for annotation in getattr(function, "__annotations__", {}).values():
+    for annotation in getattr(function, '__annotations__', {}).values():
         if not isinstance(annotation, str):
             dependencies.append(annotation)
             continue
         for name in _annotation_reference_names(annotation):
-            dependency = function_globals.get(name)
-            if dependency is not None:
+            if (dependency := function_globals.get(name)) is not None:
                 dependencies.append(dependency)
     return tuple(dependencies)
 
@@ -572,21 +471,16 @@ def _annotation_dependencies(
 @sheddable_lru_cache(maxsize=4096)
 def _annotation_reference_names(annotation: str) -> tuple[str, ...]:
     """Reuse syntax across scans; resolve each name in its own live globals."""
-    if "." not in annotation and "'" not in annotation and '"' not in annotation:
-        return tuple(
-            tok
-            for tok in _ANNOTATION_IDENT_RE.findall(annotation)
-            if not keyword.iskeyword(tok)
-        )
+    if '.' not in annotation and "'" not in annotation and ('"' not in annotation):
+        return tuple((tok for tok in _ANNOTATION_IDENT_RE.findall(annotation) if not keyword.iskeyword(tok)))
     try:
-        annotation_tree = ast.parse(annotation, mode="eval")
+        annotation_tree = ast.parse(annotation, mode='eval')
     except SyntaxError:
         return ()
     names: list[str] = []
     annotation_stack: list[ast.AST] = [annotation_tree]
     while annotation_stack:
-        annotation_node = annotation_stack.pop()
-        if isinstance(annotation_node, ast.Name):
+        if isinstance((annotation_node := annotation_stack.pop()), ast.Name):
             names.append(annotation_node.id)
         annotation_stack.extend(ast.iter_child_nodes(annotation_node))
     return tuple(names)
@@ -603,12 +497,7 @@ def _closure_dependencies(function: object) -> tuple[object, ...]:
 
 
 def _descriptor_dependencies(value: object) -> tuple[object, ...]:
-    dependencies: list[object] = []
-    for attribute_name in ("func", "fget", "fset", "fdel", "__wrapped__"):
-        dependency = getattr(value, attribute_name, None)
-        if dependency is not None and dependency is not value:
-            dependencies.append(dependency)
-    return tuple(dependencies)
+    return tuple((dependency for attribute_name in ('func', 'fget', 'fset', 'fdel', '__wrapped__') if (dependency := getattr(value, attribute_name, None)) is not None and dependency is not value))
 
 
 @sheddable_lru_cache(maxsize=4096)

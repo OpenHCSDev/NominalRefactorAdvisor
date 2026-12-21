@@ -32,25 +32,15 @@ class UpdateRuntime(RuntimeUpdateOperation):
 
     def apply(self, writer: RuntimeWrite) -> int:
         previous = self.layout.current_ref()
-        result = self.settings.run([
-            'git', 'ls-remote', '--exit-code', '--',
-            previous.manifest.repository, 'refs/heads/main',
-        ], cwd=self.layout.home)
-        (line,) = result.splitlines()
+        line, = self.settings.run(['git', 'ls-remote', '--exit-code', '--', previous.manifest.repository, 'refs/heads/main'], cwd=self.layout.home).splitlines()
         revision, reference = line.split('\t')
-        if reference != 'refs/heads/main' or not revision or any(
-            character not in '0123456789abcdef' for character in revision
-        ):
+        if reference != 'refs/heads/main' or not revision or any((character not in '0123456789abcdef' for character in revision)):
             raise ValueError(f'Invalid main revision from git: {line!r}')
         if revision == previous.manifest.revision:
             print(f'Runtime unchanged: {revision} at {previous.root}')
             return 0
         self.layout.prune_unreferenced_runtimes(writer)
-        build = RuntimeBuild(
-            **(asdict(self.settings) | {'revision': revision}),
-            layout=self.layout, source=previous.manifest.repository,
-        )
-        candidate = build.build()
+        candidate = RuntimeBuild(**asdict(self.settings) | {'revision': revision}, layout=self.layout, source=previous.manifest.repository).build()
         RuntimePublication(self.layout, candidate, self.settings).publish(writer)
         return 0
 
@@ -75,25 +65,8 @@ class EnableAutomaticRuntimeUpdates(AutomaticRuntimeUpdates):
     def apply(self, writer: RuntimeWrite) -> int:
         self.layout.current_ref()
         self.layout.updates.mkdir(parents=True, exist_ok=True)
-        command = shlex.join([
-            str(self.layout.command('nra')), 'update',
-            '--home', str(self.layout.home), '--bin-dir', str(self.layout.launcher_dir),
-            '--cache-home', str(self.settings.cache_home),
-            '--command-timeout', str(self.settings.command_timeout),
-        ]).replace('%', '%%')
-        service = (
-            '[Unit]\nDescription=Build and activate NRA main when it changes\n'
-            '[Service]\nType=oneshot\n'
-            f'ExecStart={command}\n'
-            'TimeoutStartSec=infinity\nStandardOutput=journal\nStandardError=journal\n'
-        )
-        timer = (
-            '[Unit]\nDescription=Check for NRA main updates\n'
-            '[Timer]\nOnBootSec=1s\n'
-            f'OnUnitInactiveSec={self.interval_seconds}s\nUnit={self.name}.service\n'
-            '[Install]\nWantedBy=timers.target\n'
-        )
-        for path, content in ((self.unit('service'), service), (self.unit('timer'), timer)):
+        service = f"[Unit]\nDescription=Build and activate NRA main when it changes\n[Service]\nType=oneshot\nExecStart={shlex.join([str(self.layout.command('nra')), 'update', '--home', str(self.layout.home), '--bin-dir', str(self.layout.launcher_dir), '--cache-home', str(self.settings.cache_home), '--command-timeout', str(self.settings.command_timeout)]).replace('%', '%%')}\nTimeoutStartSec=infinity\nStandardOutput=journal\nStandardError=journal\n"
+        for path, content in ((self.unit('service'), service), (self.unit('timer'), f'[Unit]\nDescription=Check for NRA main updates\n[Timer]\nOnBootSec=1s\nOnUnitInactiveSec={self.interval_seconds}s\nUnit={self.name}.service\n[Install]\nWantedBy=timers.target\n')):
             temporary = path.with_suffix(f'{path.suffix}.pending')
             temporary.write_text(content, encoding='utf-8')
             temporary.replace(path)

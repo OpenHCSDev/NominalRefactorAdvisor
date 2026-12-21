@@ -45,9 +45,7 @@ class RemoveFieldMetadataKeywordsOperation(
 
     field_name: str
     keyword_names: tuple[str, ...]
-    source_authority: ClassVar[type[FieldMetadataKeywordRemoval]] = (
-        FieldMetadataKeywordRemoval
-    )
+    source_authority: ClassVar[type[FieldMetadataKeywordRemoval]] = FieldMetadataKeywordRemoval
 
     def __post_init__(self) -> None:
         if not self.field_name.isidentifier():
@@ -59,37 +57,13 @@ class RemoveFieldMetadataKeywordsOperation(
         if not all(name.isidentifier() for name in self.keyword_names):
             raise ValueError("Metadata keyword names must be identifiers")
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        owner = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        if "." in owner.qualname:
-            raise ValueError(
-                "Field metadata editing requires a module-level class; enclosing bindings remain open"
-            )
-        callee = snapshot.source_index.target_by_id[
-            self.callee.required_target_id(snapshot.source_index)
-        ]
-        callee.require_kind(
-            AstTargetNodeKind.CLASS,
-            "Field metadata requires a selected constructor class",
-        )
-        authority = type(self).source_authority(
-            source=snapshot.sources_by_file_path[owner.file_path],
-            snapshot=snapshot,
-            owner=owner,
-            callee=callee,
-            field_name=self.field_name,
-            keyword_names=self.keyword_names,
-            selection_count=self.selection_count,
-        )
-        return authority.physical_edits(
-            file_path=owner.file_path,
-            replacements=authority.replacements(),
-            rationale=self.rationale_text(
-                f"Remove selected metadata keywords from {owner.qualname}.{self.field_name}."
-            ),
-        )
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
+        if '.' in (owner := ResolvedClassTarget.from_rewrite_target(snapshot, self.target)).qualname:
+            raise ValueError('Field metadata editing requires a module-level class; enclosing bindings remain open')
+        callee = snapshot.source_index.target_by_id[self.callee.required_target_id(snapshot.source_index)]
+        callee.require_kind(AstTargetNodeKind.CLASS, 'Field metadata requires a selected constructor class')
+        authority = type(self).source_authority(source=snapshot.sources_by_file_path[owner.file_path], snapshot=snapshot, owner=owner, callee=callee, field_name=self.field_name, keyword_names=self.keyword_names, selection_count=self.selection_count)
+        return authority.physical_edits(file_path=owner.file_path, replacements=authority.replacements(), rationale=self.rationale_text(f'Remove selected metadata keywords from {owner.qualname}.{self.field_name}.'))
 
 
 PruneFieldMetadataKeywordsOperation = declare_record('PruneFieldMetadataKeywordsOperation', _bases=(RemoveFieldMetadataKeywordsOperation,), kw_only=True, namespace={'source_authority': PrunedFieldMetadataKeywordRemoval})

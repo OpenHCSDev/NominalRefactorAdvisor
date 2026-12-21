@@ -34,9 +34,7 @@ from nominal_refactor_advisor.source_entry import DeclaredNativeOperationBehavio
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.value_expression import FunctionExpression, LexicalValueReference, LiteralExpressionEffects, OpaqueValueExpression
 
-SourceDefinitionNodeT = TypeVar(
-    "SourceDefinitionNodeT", bound=ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
-)
+SourceDefinitionNodeT = TypeVar('SourceDefinitionNodeT', bound=ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
 
 
 class SourceNativeFrameResolver(NativeFrameOriginResolverABC[CompactFlowContext]):
@@ -46,18 +44,13 @@ class SourceNativeFrameResolver(NativeFrameOriginResolverABC[CompactFlowContext]
 
     def require_event_available_in(self, prefix: AdmittedExecutionPrefixABC, event: SourceFlowEvent) -> None:
         """Require an original event in this frame at its canonical completed cut."""
-        endpoint = prefix.endpoint
-        if endpoint.capture_kernel(self.execution.kernel)._admitted_prefix(endpoint.context, endpoint.position) is not prefix:
+        if (endpoint := prefix.endpoint).capture_kernel(self.execution.kernel)._admitted_prefix(endpoint.context, endpoint.position) is not prefix:
             raise ValueError('Source event requires the canonical closed source cut')
         prefix.require_event(self.native_frame_context, event, self.native_frame_prefix.endpoint.frame)
 
     def require_complete_source_cut(self, prefix: AdmittedExecutionPrefixABC) -> None:
-        if prefix is not self.execution.required_prefix(
-            self.native_frame_context, None
-        ):
-            raise ValueError(
-                "Native continuation requires the complete original source cut"
-            )
+        if prefix is not self.execution.required_prefix(self.native_frame_context, None):
+            raise ValueError('Native continuation requires the complete original source cut')
 
     @property
     @abstractmethod
@@ -69,40 +62,23 @@ class SourceNativeFrameResolver(NativeFrameOriginResolverABC[CompactFlowContext]
     def native_frame_prefix(self) -> AdmittedExecutionPrefixABC:
         raise NotImplementedError
 
-    def _module_frame_origin_resolution(
-        self,
-        origin: ModuleNativeFrameOrigin,
-    ) -> CompactFlowContext:
-        context = self.native_frame_context
-        if (
-            context is not self.execution.source.module_context
-            or origin.compilation
-            is not self.execution.module.native_compilation.identity
-        ):
-            raise ValueError("Native origin belongs to a different module activation")
+    def _module_frame_origin_resolution(self, origin: ModuleNativeFrameOrigin) -> CompactFlowContext:
+        if (context := self.native_frame_context) is not self.execution.source.module_context or origin.compilation is not self.execution.module.native_compilation.identity:
+            raise ValueError('Native origin belongs to a different module activation')
         return context
 
-    def _source_frame_origin_resolution(
-        self,
-        origin: SourceNativeFrameOrigin,
-    ) -> CompactFlowContext:
+    def _source_frame_origin_resolution(self, origin: SourceNativeFrameOrigin) -> CompactFlowContext:
         endpoint = self.native_frame_prefix.endpoint
-        namespace = endpoint.frame.locals
-        if isinstance(namespace, OpenCapturedReference):
+        if isinstance((namespace := endpoint.frame.locals), OpenCapturedReference):
             namespace.require_closed()
         namespace.require_native_creator(origin.execution)
         return endpoint.context
 
-    def _generated_class_frame_origin_resolution(
-        self, origin: GeneratedClassNativeFrameOrigin
-    ) -> CompactFlowContext:
-        raise ValueError("Generated class frame has no matching source entry")
+    def _generated_class_frame_origin_resolution(self, origin: GeneratedClassNativeFrameOrigin) -> CompactFlowContext:
+        raise ValueError('Generated class frame has no matching source entry')
 
-    def _open_frame_origin_resolution(
-        self,
-        origin: OpenNativeFrameOrigin,
-    ) -> CompactFlowContext:
-        raise ValueError("Native origin has no admitted executing frame")
+    def _open_frame_origin_resolution(self, origin: OpenNativeFrameOrigin) -> CompactFlowContext:
+        raise ValueError('Native origin has no admitted executing frame')
 
 
 class SourceCompletedReturnABC(SourceNativeFrameResolver):
@@ -124,16 +100,10 @@ class SourceCompletedReturnABC(SourceNativeFrameResolver):
     @property
     def completion_evaluation(self) -> SourceFlowEvaluation:
         operation = self.operation
-        source = self.execution.source
-        if source.event_operation(operation.event) is not operation:
-            raise ValueError("Completion evaluation requires its original operation")
-        candidates = tuple(
-            evaluation
-            for evaluation in source.evaluation_bounds_by_node.get(operation.node, ())
-            if evaluation.owner is operation.owner
-        )
-        if len(candidates) != 1:
-            raise ValueError("Completion has no unique original evaluation")
+        if (source := self.execution.source).event_operation(operation.event) is not operation:
+            raise ValueError('Completion evaluation requires its original operation')
+        if len((candidates := tuple((evaluation for evaluation in source.evaluation_bounds_by_node.get(operation.node, ()) if evaluation.owner is operation.owner)))) != 1:
+            raise ValueError('Completion has no unique original evaluation')
         return candidates[0]
 
 
@@ -141,9 +111,7 @@ class SourceInstalledReturnABC(SourceCompletedReturnABC):
     """Source completions whose native boundary installs an original binding."""
 
     @abstractmethod
-    def require_native_installation(
-        self, prefix: AdmittedExecutionPrefixABC
-    ) -> NativeBindingTransfer:
+    def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
         raise NotImplementedError
 
     def native_completion_offset(self, prefix: AdmittedExecutionPrefixABC) -> int:
@@ -193,9 +161,7 @@ class SourceDefinitionEntry(
 
     activation_context = AliasProperty[CompactFlowContext]("parent_context")
 
-    activation_position = AliasProperty[CompactFlowPosition](
-        "definition.target.header_position"
-    )
+    activation_position = AliasProperty[CompactFlowPosition]('definition.target.header_position')
 
     activation_prefix = AliasProperty[AdmittedExecutionPrefixABC]("parent_prefix")
 
@@ -203,12 +169,7 @@ class SourceDefinitionEntry(
     def native_result_store(self) -> NativeValueStore:
         """Select the original final binding without granting result identity."""
         decorators = self.decorator_nodes
-        production = decorators[0] if decorators else self.node
-        store = self.execution.module.native_compilation.value_store_for(
-            SourceByteSpan.require_node(production),
-            SourceByteSpan.require_node(self.node),
-            self.definition.target.bound_name,
-        )
+        store = self.execution.module.native_compilation.value_store_for(SourceByteSpan.require_node(decorators[0] if decorators else self.node), SourceByteSpan.require_node(self.node), self.definition.target.bound_name)
         store.frame.resolve(self)
         return store
 
@@ -229,20 +190,12 @@ class SourceDefinitionEntry(
 
     def require_operation_kind(self) -> None:
         """Rejoin the actual definition node even after its operation was cached."""
-        if (
-            self.execution.definition_operation(self.node) is not self.operation
-            or self.definition is not self.operation.event
-        ):
-            raise ValueError(
-                "Definition requires its original canonical source operation"
-            )
+        if self.execution.definition_operation(self.node) is not self.operation or self.definition is not self.operation.event:
+            raise ValueError('Definition requires its original canonical source operation')
 
     @cached_property
     def native_frame_prefix(self) -> AdmittedExecutionPrefixABC:
-        return self.execution.required_prefix(
-            self.parent_context,
-            self.definition.target.header_position,
-        )
+        return self.execution.required_prefix(self.parent_context, self.definition.target.header_position)
 
     @cached_property
     def operation(self) -> SourceFlowOperation:
@@ -290,24 +243,17 @@ class SourceDefinitionResultABC(
         self.require_closed()
         creation.require_event_available_in(prefix, creation.definition)
 
-    def require_available_at(
-        self,
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition | None,
-    ) -> AdmittedExecutionPrefixABC:
+    def require_available_at(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC:
         """Require the installed original definition before a canonical source cut."""
-        prefix = resolver._admitted_prefix(context, position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := resolver._admitted_prefix(context, position)), OpenCapturedReference):
             prefix.require_closed()
         self.require_available_in(prefix)
         return prefix
 
     def require_available_for(self, authority: CallAuthority) -> AdmittedExecutionPrefixABC:
         """Consume the original caller's bounded definition-use relation."""
-        environment = authority.environment
-        if not isinstance(environment, SourceExecutionABC):
-            raise TypeError("Definition use requires its original source execution")
+        if not isinstance((environment := authority.environment), SourceExecutionABC):
+            raise TypeError('Definition use requires its original source execution')
         prefix = authority.prefix
         environment.entry.require_definition_available(authority, self, prefix)
         return prefix
@@ -376,16 +322,10 @@ class SourceFunctionCreationABC(
 
     def require_descriptor_argument(self) -> None:
         native = self.native_execution
-        self.execution.module.native_compilation.execution_outcome.require_function(
-            native
-        )
-        creation = native.require_creation()
-        creation.frame.resolve(self)
-        position = self.creation_position
-        if position.branch_path or position.evaluation_path:
-            raise ValueError(
-                "Conditional or repeated function creation remains unproved"
-            )
+        self.execution.module.native_compilation.execution_outcome.require_function(native)
+        native.require_creation().frame.resolve(self)
+        if (position := self.creation_position).branch_path or position.evaluation_path:
+            raise ValueError('Conditional or repeated function creation remains unproved')
         _ = self.native_frame_prefix
 
     def require_native_function_operand(self, value: NativeFunctionValue) -> None:
@@ -437,9 +377,8 @@ class SourceCreatedFunctionCapture(
     @property
     def declaration(self) -> CompactFunctionDeclaration:
         self.require_original_operation()
-        declaration = self.context.flow.owner.declaration
-        if declaration is None:
-            raise ValueError("Function result requires its actual function declaration")
+        if (declaration := self.context.flow.owner.declaration) is None:
+            raise ValueError('Function result requires its actual function declaration')
         return declaration
 
     @property
@@ -460,17 +399,10 @@ class SourceCreatedFunctionCapture(
         """Original closure attachment only, not current cell contents or activation."""
         return SourceClassCellAttachment(self)
 
-    def call_authority(
-        self,
-        environment: NativeReferenceEnvironment,
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-    ) -> CallAuthority:
+    def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority:
         return SourceFunctionCall.for_call(environment, context, call)
 
-    def definition_application_activation(
-        self, application: SourceDefinitionDecoratorApplicationABC
-    ) -> SourceFunctionActivationABC:
+    def definition_application_activation(self, application: SourceDefinitionDecoratorApplicationABC) -> SourceFunctionActivationABC:
         return SourceDefinitionFunctionActivation(application, self)
 
     def require_definition_application_argument(self) -> None:
@@ -502,16 +434,8 @@ class SourceCreatedFunctionCapture(
         return result
 
     @cached_property
-    def creation_results(
-        self,
-    ) -> tuple[SourceCreatedFunctionCapture | SourceNativeDecoratorApplication, ...]:
-        return (
-            self,
-            *(
-                SourceNativeDecoratorApplication(self, index)
-                for index in range(len(self.definition.target.decorator_uses))
-            ),
-        )
+    def creation_results(self) -> tuple[SourceCreatedFunctionCapture | SourceNativeDecoratorApplication, ...]:
+        return (self, *(SourceNativeDecoratorApplication(self, index) for index in range(len(self.definition.target.decorator_uses))))
 
     def require_closed(self) -> None:
         self.require_descriptor_argument()
@@ -532,10 +456,8 @@ class _UnboundEntryParameter(ParameterDefaultQuestion[CapturedReferenceResolutio
         value.require_closed()
         return value
 
-    def undefaulted(
-        self, source: UndefaultedParameterSource
-    ) -> CapturedReferenceResolution:
-        raise ValueError("Function entry has no bound parameter value")
+    def undefaulted(self, source: UndefaultedParameterSource) -> CapturedReferenceResolution:
+        raise ValueError('Function entry has no bound parameter value')
 
 
 class SourceFunctionActivationABC(ClassArgumentTransportABC):
@@ -546,9 +468,7 @@ class SourceFunctionActivationABC(ClassArgumentTransportABC):
     caller_prefix: AdmittedExecutionPrefixABC
 
     @abstractmethod
-    def argument_values(
-        self, parameter_name: str
-    ) -> tuple[CapturedReferenceResolution, ...] | None:
+    def argument_values(self, parameter_name: str) -> tuple[CapturedReferenceResolution, ...] | None:
         """Return values bound to one declaration-owned parameter."""
         raise NotImplementedError
 
@@ -557,9 +477,7 @@ class SourceFunctionActivationABC(ClassArgumentTransportABC):
         value.require_closed()
 
     @abstractmethod
-    def callee_prefix(
-        self, child: AdmittedExecutionPrefixABC
-    ) -> AdmittedExecutionPrefixABC:
+    def callee_prefix(self, child: AdmittedExecutionPrefixABC) -> AdmittedExecutionPrefixABC:
         """Join the actual invocation cut to a fresh callee interval."""
         raise NotImplementedError
 
@@ -627,9 +545,8 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
 
     @cached_property
     def callee(self) -> SourceCreatedFunctionCapture:
-        value = super().callee
-        if not isinstance(value, SourceCreatedFunctionCapture):
-            raise TypeError("Source call requires its original function capture")
+        if not isinstance((value := super().callee), SourceCreatedFunctionCapture):
+            raise TypeError('Source call requires its original function capture')
         return value
 
     @property
@@ -648,15 +565,8 @@ class SourceFunctionCall(SignatureCallAuthorityABC, SourceFunctionActivationABC)
         argument = self.bound_arguments.argument_for(parameter_name)
         return None if argument is None else tuple((self.environment.kernel._read_use(value, self.context, frozenset()) for value in argument.values))
 
-    def callee_prefix(
-        self, child: AdmittedExecutionPrefixABC
-    ) -> AdmittedExecutionPrefixABC:
-        return FunctionInvocationPrefix(
-            self.caller_prefix,
-            self.call,
-            self.callee.declaration,
-            child,
-        )
+    def callee_prefix(self, child: AdmittedExecutionPrefixABC) -> AdmittedExecutionPrefixABC:
+        return FunctionInvocationPrefix(self.caller_prefix, self.call, self.callee.declaration, child)
 
     def require_canonical_activation(self) -> None:
         if self.environment.call_authority(self.context, self.call) is not self:
@@ -683,38 +593,22 @@ class SourceDefinitionDecoratorApplicationABC(
     environment = AliasProperty[NativeReferenceEnvironment]("creation.execution")
     operation = AliasProperty[SourceFlowOperation]("creation.operation")
     native_frame_context = AliasProperty[CompactFlowContext]("creation.parent_context")
-    native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "creation.parent_prefix"
-    )
-    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "creation.parent_prefix"
-    )
-    application_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "creation.parent_prefix"
-    )
-    definition_application = AliasProperty[CompactMutation[CompactDefinitionTarget]](
-        "creation.definition"
-    )
+    native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC]('creation.parent_prefix')
+    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]('creation.parent_prefix')
+    application_prefix = AliasProperty[AdmittedExecutionPrefixABC]('creation.parent_prefix')
+    definition_application = AliasProperty[CompactMutation[CompactDefinitionTarget]]('creation.definition')
 
-    creation_results = AliasProperty[tuple[SourceDefinitionResultABC, ...]](
-        "creation.creation_results"
-    )
+    creation_results = AliasProperty[tuple[SourceDefinitionResultABC, ...]]('creation.creation_results')
     production = AliasProperty[NativeValueStore]("creation.native_result_store")
 
     @property
     @abstractmethod
-    def _native_application_path(
-        self,
-    ) -> tuple[NativeProducedValue, tuple[NativeCallValue, ...]]:
+    def _native_application_path(self) -> tuple[NativeProducedValue, tuple[NativeCallValue, ...]]:
         """Derive raw production and applications from their compiler owner."""
         raise NotImplementedError
 
     @abstractmethod
-    def _require_native_application_predecessors(
-        self,
-        raw: NativeProducedValue,
-        applications: tuple[NativeCallValue, ...],
-    ) -> None:
+    def _require_native_application_predecessors(self, raw: NativeProducedValue, applications: tuple[NativeCallValue, ...]) -> None:
         """Validate the chain through the native authority that owns it."""
         raise NotImplementedError
 
@@ -806,8 +700,7 @@ class SourceNativeDecoratorApplication(
     def _native_application_path(self) -> tuple[NativeProducedValue, tuple[NativeCallValue, ...]]:
         native = self.creation.native_execution
         installed = native.require_applied_installation()
-        store = self.production
-        if store.binding is not installed or store.frame is not native.require_creation().frame:
+        if (store := self.production).binding is not installed or store.frame is not native.require_creation().frame:
             raise ValueError('Decorator store differs from its original native installation')
         return (store.production_at(native.require_creation().instruction_offset), tuple((application.operand_in(store) for application in native.require_applications())))
 
@@ -891,14 +784,9 @@ class SourceDefinitionFunctionActivation(SourceFunctionActivationABC):
         return prefix
 
     @cached_property
-    def bound_arguments(
-        self,
-    ) -> CompactCallBinding[CapturedReferenceResolution]:
-        binding = self.callee.declaration.signature.bind(
-            (CompactCallArgument(self.application.argument),), ()
-        )
-        if not binding.is_exact:
-            raise ValueError(f"Argument binding rejected: {binding.violation}")
+    def bound_arguments(self) -> CompactCallBinding[CapturedReferenceResolution]:
+        if not (binding := self.callee.declaration.signature.bind((CompactCallArgument(self.application.argument),), ())).is_exact:
+            raise ValueError(f'Argument binding rejected: {binding.violation}')
         return binding
 
     def argument_values(
@@ -981,12 +869,8 @@ class SourceCreatedClassCapture(
     execution = AliasProperty["SourceExecutionABC"]("entry.execution")
     operation = AliasProperty[SourceFlowOperation]("entry.operation")
     native_frame_context = AliasProperty[CompactFlowContext]("entry.parent_context")
-    native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "entry.parent_prefix"
-    )
-    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "entry.parent_prefix"
-    )
+    native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC]('entry.parent_prefix')
+    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]('entry.parent_prefix')
 
     production = AliasProperty[NativeValueStore]("entry.native_result_store")
 
@@ -1027,9 +911,7 @@ class SourceCreatedClassCapture(
         _ = self.entry.completed
         _ = self.native_construction
 
-    def proves_definition_argument_identity(
-        self, other: CapturedReferenceResolution,
-    ) -> bool:
+    def proves_definition_argument_identity(self, other: CapturedReferenceResolution) -> bool:
         """Original raw class identity, not its decorator result or final store."""
         return other.proves_class_argument_identity(self)
 
@@ -1057,12 +939,7 @@ class SourceCreatedClassCapture(
         self.require_available_at(resolver, context, position)
         self.entry.require_absent_native_hooks(hooks)
 
-    def call_authority(
-        self,
-        environment: NativeReferenceEnvironment,
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-    ) -> CallAuthority:
+    def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority:
         return SourceObjectConstruction.for_call(environment, context, call)
 
     def require_closed(self) -> None:
@@ -1082,16 +959,13 @@ class SourceCreatedClassCapture(
 class SourceObjectConstruction(DefaultObjectConstruction):
     """One original class call, with default allocation and separate initialization."""
 
-    initializer_name: ClassVar[str] = (
-        DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
-    )
+    initializer_name: ClassVar[str] = DefaultObjectConstruction.native_constructor.declaration.__init__.__name__
 
     @cached_property
     def source_initializer(self) -> SourceCreatedFunctionCapture | None:
         """Select once from the actual admitted C3; None proves source absence only."""
         self.require_original_operation()
-        constructor = self.callee
-        if not isinstance(constructor, SourceCreatedClassCapture):
+        if not isinstance((constructor := self.callee), SourceCreatedClassCapture):
             raise TypeError('Initializer selection needs its original source class')
         constructor.require_closed()
         constructor.require_available_for(self)
@@ -1099,8 +973,7 @@ class SourceObjectConstruction(DefaultObjectConstruction):
         for ancestor in constructor.entry.mro_type.declarations:
             if self.initializer_name not in NamespaceMemberInventory(self.environment.kernel, ancestor, ancestor.completion_prefix).names:
                 continue
-            value = ancestor.completion_member(self.initializer_name)
-            if not isinstance(value, SourceCreatedFunctionCapture):
+            if not isinstance((value := ancestor.completion_member(self.initializer_name)), SourceCreatedFunctionCapture):
                 raise ValueError('Initializer signature needs a plain source function')
             value.require_closed()
             return value
@@ -1124,12 +997,7 @@ class SourceObjectConstruction(DefaultObjectConstruction):
         return SourceInitializerActivation(self)
 
     def require_instance_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
-        self.constructor.require_inert_instance_hooks(
-            hooks,
-            self.environment.kernel,
-            self.context,
-            self.call.position,
-        )
+        self.constructor.require_inert_instance_hooks(hooks, self.environment.kernel, self.context, self.call.position)
 
     @cached_property
     def constructor(self) -> InstanceProtocolEvidenceABC:
@@ -1156,36 +1024,29 @@ class SourceInitializerSignatureCall(SignatureCallAuthorityABC, SourceObjectCons
 
     @cached_property
     def callee(self) -> SourceCreatedClassCapture:
-        value = super().callee
-        if not isinstance(value, SourceCreatedClassCapture):
-            raise ValueError("Initializer signature needs its original source class")
+        if not isinstance((value := super().callee), SourceCreatedClassCapture):
+            raise ValueError('Initializer signature needs its original source class')
         return value
 
     @cached_property
     def initializer(self) -> SourceCreatedFunctionCapture:
-        value = self.source_initializer
-        if value is None:
-            raise ValueError("Class call has no source initializer declaration")
+        if (value := self.source_initializer) is None:
+            raise ValueError('Class call has no source initializer declaration')
         return value
 
     @property
     def receiver_parameter(self) -> CompactFunctionParameter:
         """Require the declaration's one ordinary implicit receiver slot."""
-        parameters = self.initializer.declaration.signature.parameters
-        if not parameters:
-            raise ValueError("Initializer entry requires one ordinary positional receiver")
-        receiver = parameters[0]
-        if not receiver.kind.accepts_positional or receiver.kind.variadic:
-            raise ValueError("Initializer entry requires one ordinary positional receiver")
+        if not (parameters := self.initializer.declaration.signature.parameters):
+            raise ValueError('Initializer entry requires one ordinary positional receiver')
+        if not (receiver := parameters[0]).kind.accepts_positional or receiver.kind.variadic:
+            raise ValueError('Initializer entry requires one ordinary positional receiver')
         return receiver
 
     @property
     def signature(self) -> CompactFunctionSignature:
-        signature = self.initializer.declaration.signature_for_access(
-            CompactDescriptorAccess.INSTANCE
-        )
-        if signature is None:
-            raise ValueError("Initializer descriptor does not prove argument binding")
+        if (signature := self.initializer.declaration.signature_for_access(CompactDescriptorAccess.INSTANCE)) is None:
+            raise ValueError('Initializer descriptor does not prove argument binding')
         return signature
 
 
@@ -1271,8 +1132,7 @@ class SourceInitializerActivation(SourceFunctionActivationABC):
         signature = self.signature_call
         _ = signature.receiver_parameter
         _ = signature.require_signature_binding()
-        mode = self.callee.native_execution.mode
-        if mode is None:
+        if (mode := self.callee.native_execution.mode) is None:
             raise ValueError('Initializer entry requires its native execution mode')
         mode.require_immediate_activation()
         if not signature.callee.proves_same_object(construction.callee):
@@ -1301,9 +1161,7 @@ class SourceInitializerActivation(SourceFunctionActivationABC):
         argument = self.signature_call.bound_arguments.argument_for(parameter_name)
         return None if argument is None else tuple((self.environment.kernel._read_use(value, self.construction.context, frozenset()) for value in argument.values))
 
-    def callee_prefix(
-        self, child: AdmittedExecutionPrefixABC,
-    ) -> AdmittedExecutionPrefixABC:
+    def callee_prefix(self, child: AdmittedExecutionPrefixABC) -> AdmittedExecutionPrefixABC:
         return InitializerInvocationPrefix(self, child)
 
     def require_completion(self) -> None:
@@ -1358,15 +1216,11 @@ class SourceNativeStorageABC(
         self._require_native_production(effect)
         raise ValueError("Native stack effect completion remains unproved")
 
-    def _local_native_value_resolution(
-        self, value: NativeLocalValue
-    ) -> CapturedReferenceResolution:
-        raise ValueError("Native fast-local read at this source cut remains unproved")
+    def _local_native_value_resolution(self, value: NativeLocalValue) -> CapturedReferenceResolution:
+        raise ValueError('Native fast-local read at this source cut remains unproved')
 
-    def _global_store_resolution(
-        self, binding: NativeBindingTransfer
-    ) -> tuple[str, CapturedReferenceResolution]:
-        raise ValueError("Native global store remains unproved")
+    def _global_store_resolution(self, binding: NativeBindingTransfer) -> tuple[str, CapturedReferenceResolution]:
+        raise ValueError('Native global store remains unproved')
 
     def _local_ensure_resolution(
         self, binding: NativeBindingTransfer
@@ -1380,33 +1234,23 @@ class SourceNativeStorageABC(
             else (binding.name, previous)
         )
 
-    def _local_store_resolution(
-        self, binding: NativeBindingTransfer
-    ) -> tuple[str, CapturedReferenceResolution]:
+    def _local_store_resolution(self, binding: NativeBindingTransfer) -> tuple[str, CapturedReferenceResolution]:
         return binding._local_store_resolution(self)
 
     def native_value(self, value: NativeProducedValue) -> CapturedReferenceResolution:
         self.require_native_value(value)
         return value.resolve(self)
 
-    def _unproved_native_value_resolution(
-        self, value: NativeProducedValue
-    ) -> CapturedReferenceResolution:
+    def _unproved_native_value_resolution(self, value: NativeProducedValue) -> CapturedReferenceResolution:
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
-    def _typed_native_value_resolution(
-        self, value: NativeTypedValue
-    ) -> CapturedReferenceResolution:
+    def _typed_native_value_resolution(self, value: NativeTypedValue) -> CapturedReferenceResolution:
         return SourceNativeTypeCapture(self, value)
 
-    def _preceding_native_local_value(
-        self, name: NativeDictionaryKey, offset: int
-    ) -> CapturedReferenceResolution | None:
+    def _preceding_native_local_value(self, name: NativeDictionaryKey, offset: int) -> CapturedReferenceResolution | None:
         for binding in reversed(self.native_bindings):
-            if binding.name == name and binding.instruction_offset < offset:
-                result = binding.resolve(self)
-                if result is not None:
-                    return result[1]
+            if binding.name == name and binding.instruction_offset < offset and ((result := binding.resolve(self)) is not None):
+                return result[1]
         return self._native_initial_local(name)
 
     def _name_native_value_resolution(
@@ -1415,15 +1259,8 @@ class SourceNativeStorageABC(
         local = self._preceding_native_local_value(value.name, value.instruction_offset)
         return self._global_native_value_resolution(value) if local is None else local
 
-    def _global_native_value_resolution(
-        self, value: NativeReadValue
-    ) -> CapturedReferenceResolution:
-        return self.execution.kernel._namespaces_resolution(
-            self.native_lookup_prefix,
-            self.native_global_namespaces,
-            value.name,
-            frozenset(),
-        )
+    def _global_native_value_resolution(self, value: NativeReadValue) -> CapturedReferenceResolution:
+        return self.execution.kernel._namespaces_resolution(self.native_lookup_prefix, self.native_global_namespaces, value.name, frozenset())
 
     @property
     @abstractmethod
@@ -1437,15 +1274,11 @@ class SourceNativeStorageABC(
 
     @property
     @abstractmethod
-    def native_global_namespaces(
-        self,
-    ) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]:
+    def native_global_namespaces(self) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]:
         raise NotImplementedError
 
     @abstractmethod
-    def _native_initial_local(
-        self, name: NativeDictionaryKey
-    ) -> CapturedReferenceResolution | None:
+    def _native_initial_local(self, name: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         raise NotImplementedError
 
     def require_native_value(self, value: NativeProducedValue) -> None:
@@ -1463,17 +1296,12 @@ class SourceNativeStorageABC(
 class SourceNativePrefixStorageABC(SourceNativeStorageABC):
     """Native reads use the namespaces and position of their admitted source cut."""
 
-    def _fast_local_store_resolution(
-        self, binding: NativeBindingTransfer
-    ) -> tuple[str, CapturedReferenceResolution]:
+    def _fast_local_store_resolution(self, binding: NativeBindingTransfer) -> tuple[str, CapturedReferenceResolution]:
         return self._local_store_resolution(binding)
 
-    def _local_native_value_resolution(
-        self, value: NativeLocalValue
-    ) -> CapturedReferenceResolution:
-        local = self._preceding_native_local_value(value.name, value.instruction_offset)
-        if local is None:
-            raise ValueError("Native fast local is absent at the original source cut")
+    def _local_native_value_resolution(self, value: NativeLocalValue) -> CapturedReferenceResolution:
+        if (local := self._preceding_native_local_value(value.name, value.instruction_offset)) is None:
+            raise ValueError('Native fast local is absent at the original source cut')
         return local
 
     def _native_initial_local(
@@ -1499,12 +1327,9 @@ class SourceNativePrefixStorageABC(SourceNativeStorageABC):
 class SourceNativeNamespaceABC(SourceNativeStorageABC):
     """Class-native storage additionally owns the original compiler cells."""
 
-    def _annotation_namespace_native_value_resolution(
-        self, value: NativeAnnotationNamespaceValue
-    ) -> CapturedReferenceResolution:
-        namespace = self.native_class_entry.annotation_namespace
-        if namespace.value is not value:
-            raise ValueError("Annotation namespace belongs to another original setup")
+    def _annotation_namespace_native_value_resolution(self, value: NativeAnnotationNamespaceValue) -> CapturedReferenceResolution:
+        if (namespace := self.native_class_entry.annotation_namespace).value is not value:
+            raise ValueError('Annotation namespace belongs to another original setup')
         namespace.require_admitted(self.execution.initial)
         return namespace
 
@@ -1654,12 +1479,8 @@ class SourceClassCellHeaderStorage(SourceNativeNamespaceABC, SourceNativePrefixS
 
     execution = AliasProperty["SourceExecutionABC"]("attachment.function.execution")
     native_class_entry = AliasProperty["SourceClassBodyEntryABC"]("attachment.creator")
-    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "attachment.function.native_frame_prefix"
-    )
-    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]](
-        "attachment.creator.native_bindings"
-    )
+    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC]('attachment.function.native_frame_prefix')
+    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]('attachment.creator.native_bindings')
 
     def _require_native_production(self, value: NativeProducedValue) -> None:
         function = self.attachment.function
@@ -1677,20 +1498,12 @@ class SourceAnnotationNamespace(EmptyDictionaryCreation):
 
     def require_admitted(self, initial: InitialNativeIsland) -> None:
         if initial is not self.initial or self.entry.annotation_namespace is not self:
-            raise ValueError(
-                "Annotation namespace requires its original class activation"
-            )
+            raise ValueError('Annotation namespace requires its original class activation')
         self.entry.require_preparation()
         prologue = self.entry.capture.prologue
         prologue.require_value(self.value)
-        bindings = tuple(
-            binding
-            for binding in prologue.bindings
-            if binding.name == self.value.namespace_name
-            and binding.instruction_offset <= self.value.instruction_offset
-        )
-        if len(bindings) != 1 or bindings[0].value is not self.value:
-            raise ValueError("Fresh annotation namespace requires an absent entry key")
+        if len((bindings := tuple((binding for binding in prologue.bindings if binding.name == self.value.namespace_name and binding.instruction_offset <= self.value.instruction_offset)))) != 1 or bindings[0].value is not self.value:
+            raise ValueError('Fresh annotation namespace requires an absent entry key')
 
     def require_available(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
@@ -1719,10 +1532,9 @@ class SourceModuleAnnotationNamespace(EmptyDictionaryCreation):
         contents = self.execution.initial_contents
         contents.require_closed()
         if initial is not self.initial or contents.annotation_namespace is not self:
-            raise ValueError("Module annotation storage belongs to another activation")
-        setup = contents.setup
-        if setup is None or self.execution.entry.member(setup.binding.name) is not None:
-            raise ValueError("Fresh module annotation storage requires initial absence")
+            raise ValueError('Module annotation storage belongs to another activation')
+        if (setup := contents.setup) is None or self.execution.entry.member(setup.binding.name) is not None:
+            raise ValueError('Fresh module annotation storage requires initial absence')
 
     def require_available(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
@@ -1781,9 +1593,8 @@ class SourceEmptyDictionaryCapture(EmptyDictionaryCreation):
 
     @property
     def use(self) -> CompactValueUse:
-        event = self.operation.event
-        if not isinstance(event, CompactValueUse):
-            raise ValueError("Empty dictionary requires its original value production")
+        if not isinstance((event := self.operation.event), CompactValueUse):
+            raise ValueError('Empty dictionary requires its original value production')
         return event
 
     @cached_property
@@ -1847,8 +1658,7 @@ class SourceTupleCapture(NativeTypeCapture, OpaqueCapturedObjectOperations):
     @property
     def production(self) -> CompactTupleValue:
         operation = self.execution.source.value_operation(self.read)
-        use = self.read.use
-        if not isinstance(use, CompactValueUse) or not isinstance(use.value, CompactTupleValue):
+        if not isinstance((use := self.read.use), CompactValueUse) or not isinstance(use.value, CompactTupleValue):
             raise ValueError('Tuple capture requires its original compact production')
         if use.position.branch_path or use.position.evaluation_path:
             raise ValueError('Conditional or repeated tuple creation remains unproved')
@@ -1970,22 +1780,12 @@ class SourceCompilerStoredCapture(
     @cached_property
     def production(self) -> NativeConstantStore:
         operation = self.execution.source.value_operation(self.read)
-        if not isinstance(
-            cast(CompactValueUse, self.read.use).value, CompilerStoredValue
-        ):
-            raise ValueError("Compiler value requires its original marked source read")
-        results = tuple(
-            result
-            for result in self.read.context.flow.evaluated_results
-            if result.value_use is self.read.use
-        )
-        if len(results) != 1 or results[0].destination.direct_binding_name is None:
-            raise ValueError("Compiler value requires one original bound result")
+        if not isinstance(cast(CompactValueUse, self.read.use).value, CompilerStoredValue):
+            raise ValueError('Compiler value requires its original marked source read')
+        if len((results := tuple((result for result in self.read.context.flow.evaluated_results if result.value_use is self.read.use)))) != 1 or results[0].destination.direct_binding_name is None:
+            raise ValueError('Compiler value requires one original bound result')
         self.execution.source_operation(self.read.context, results[0])
-        production = self.execution.module.native_compilation.constant_store_for(
-            SourceByteSpan.require_node(operation.node),
-            results[0].destination.direct_binding_name,
-        )
+        production = self.execution.module.native_compilation.constant_store_for(SourceByteSpan.require_node(operation.node), results[0].destination.direct_binding_name)
         production.frame.resolve(self)
         return production
 
@@ -1999,9 +1799,7 @@ class SourceCompilerOperandRead(SourceReadFrame, SourceNativePrefixStorageABC):
     """Resolve an original implicit operand, with no manufactured source expression."""
 
     native_bindings: ClassVar[tuple[NativeBindingTransfer, ...]] = ()
-    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "native_frame_prefix"
-    )
+    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC]('native_frame_prefix')
 
     @property
     def operation(self) -> SourceFlowOperation:
@@ -2036,9 +1834,7 @@ class SourceEventReturnABC(SourceCompletedReturnABC):
 
     execution: SourceExecutionABC
 
-    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "native_frame_prefix"
-    )
+    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]('native_frame_prefix')
 
     @property
     @abstractmethod
@@ -2055,9 +1851,7 @@ class SourceEventReturnABC(SourceCompletedReturnABC):
 
     @property
     def native_frame_prefix(self) -> AdmittedExecutionPrefixABC:
-        return self.execution.required_prefix(
-            self.native_frame_context, self.event.position
-        )
+        return self.execution.required_prefix(self.native_frame_context, self.event.position)
 
 
 SourceBindingReturnABC = declare_record('SourceBindingReturnABC', [('execution', 'SourceExecutionABC'), ('binding', 'CompactMutation')], _bases=(SourceEventReturnABC, SourceInstalledReturnABC), eq=False, namespace={'event': AliasProperty[CompactMutation]('binding')})
@@ -2068,9 +1862,7 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
 
     environment = AliasProperty[NativeReferenceEnvironment]("execution")
     activation_context = AliasProperty[CompactFlowContext]("native_frame_context")
-    activation_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "native_frame_prefix"
-    )
+    activation_prefix = AliasProperty[AdmittedExecutionPrefixABC]('native_frame_prefix')
 
     activation_position = AliasProperty[CompactFlowPosition]('binding.position')
 
@@ -2100,8 +1892,7 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
     def require_native_importer(self) -> None:
         """Authenticate the original builtin slot without admitting its effects."""
         self.require_original_operation()
-        importer = self.execution.kernel._slot(self.native_frame_prefix.endpoint.frame.builtins, self.execution.native_import.declaration.__name__, self.native_frame_context, self.activation_position, frozenset())
-        if importer is None:
+        if (importer := self.execution.kernel._slot(self.native_frame_prefix.endpoint.frame.builtins, self.execution.native_import.declaration.__name__, self.native_frame_context, self.activation_position, frozenset())) is None:
             raise ValueError('Native import slot is absent')
         importer.require_native_identity(self.execution.native_import)
 
@@ -2146,9 +1937,8 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
 
 class SourceModuleImportStore(SourceImportStoreABC):
     def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
-        value = store.value
-        if not isinstance(value, NativeImportValue):
-            raise ValueError("Module import has no original native request result")
+        if not isinstance((value := store.value), NativeImportValue):
+            raise ValueError('Module import has no original native request result')
         for operand in value.inputs:
             store.require_value(operand)
         value.require_request(self.origin.alias.name, 0, None)
@@ -2157,12 +1947,8 @@ class SourceModuleImportStore(SourceImportStoreABC):
 
 class SourceMemberImportStore(SourceImportStoreABC, SourceMemberImportAuthorityABC):
     def require_original_member(self, store: NativeValueStore) -> NativeImportMemberValue:
-        value = store.value
-        if (
-            not isinstance(value, NativeImportMemberValue)
-            or value.name != self.origin.alias.name
-        ):
-            raise ValueError("Member import differs from its original source alias")
+        if not isinstance((value := store.value), NativeImportMemberValue) or value.name != self.origin.alias.name:
+            raise ValueError('Member import differs from its original source alias')
         return value
 
     @property
@@ -2172,51 +1958,29 @@ class SourceMemberImportStore(SourceImportStoreABC, SourceMemberImportAuthorityA
         return self.execution.entry.require_import_member(self)
 
     def require_original_request(self, store: NativeValueStore) -> NativeImportValue:
-        value = self.require_original_member(store)
-        (module,) = value.inputs
+        module, = self.require_original_member(store).inputs
         store.require_value(module)
         if not isinstance(module, NativeImportValue):
-            raise ValueError("Member import has no original module request")
+            raise ValueError('Member import has no original module request')
         for operand in module.inputs:
             store.require_value(operand)
-        (reference,) = self.origin.declaration.module_references
-        module.require_request(
-            reference.module_name,
-            reference.level,
-            tuple(alias.name for alias in self.origin.declaration.aliases),
-        )
+        reference, = self.origin.declaration.module_references
+        module.require_request(reference.module_name, reference.level, tuple((alias.name for alias in self.origin.declaration.aliases)))
         return module
 
     def native_completion_offset(self, prefix: AdmittedExecutionPrefixABC) -> int:
         installed = self.require_native_installation(prefix)
-        origin = self.origin
-        if origin.alias_index != len(origin.declaration.aliases) - 1:
-            raise ValueError("Import cleanup requires the final original alias store")
+        if (origin := self.origin).alias_index != len(origin.declaration.aliases) - 1:
+            raise ValueError('Import cleanup requires the final original alias store')
         store = self.production
         module = self.require_original_request(store)
-        returned = store.require_return()
-        release = returned.effect_for(
-            SourceByteSpan.require_node(self.operation.node), NativeDiscardValue
-        )
-        if (
-            release.instruction_offset <= installed.instruction_offset
-            or release.inputs[0] is not module
-        ):
-            raise ValueError(
-                "Import cleanup does not release its original module operand"
-            )
-        self.execution.entry.require_import_cleanup_registration(
-            self, prefix, NativeCaptureSite(store.frame, release.instruction_offset)
-        )
+        if (release := store.require_return().effect_for(SourceByteSpan.require_node(self.operation.node), NativeDiscardValue)).instruction_offset <= installed.instruction_offset or release.inputs[0] is not module:
+            raise ValueError('Import cleanup does not release its original module operand')
+        self.execution.entry.require_import_cleanup_registration(self, prefix, NativeCaptureSite(store.frame, release.instruction_offset))
         return release.instruction_offset
 
     def require_initial_registration(self, prefix: AdmittedExecutionPrefixABC) -> None:
-        self.execution.initial.require_registered_module_retention(
-            self.execution.kernel.member_import_module_name(
-                self.origin, (self.native_frame_context, self.binding, frozenset())
-            ),
-            prefix,
-        )
+        self.execution.initial.require_registered_module_retention(self.execution.kernel.member_import_module_name(self.origin, (self.native_frame_context, self.binding, frozenset())), prefix)
 
 
 class SourceDeletionReturn(SourceBindingReturnABC):
@@ -2230,13 +1994,10 @@ class SourceDeletionReturn(SourceBindingReturnABC):
     def return_continuation(self, prefix: AdmittedExecutionPrefixABC) -> NativeReturn:
         self.require_event_available_in(prefix, self.binding)
         self.require_complete_source_cut(prefix)
-        name = self.binding.target.bound_name
-        if name is None:
-            raise ValueError("Native deletion requires a lexical binding")
+        if (name := self.binding.target.bound_name) is None:
+            raise ValueError('Native deletion requires a lexical binding')
         span = SourceByteSpan.require_node(self.operation.node)
-        receipt = self.execution.module.native_compilation.return_after_binding(
-            span, name
-        )
+        receipt = self.execution.module.native_compilation.return_after_binding(span, name)
         receipt.frame.resolve(self)
         receipt.binding_for(span, name).operation.require_deletion()
         return receipt
@@ -2295,63 +2056,37 @@ class SourceNativeExpressionABC(
             raise ValueError("Native store does not join the original source value")
         return source
 
-    def _subscription_native_value_resolution(
-        self, value: NativeSubscriptionValue
-    ) -> CapturedReferenceResolution:
+    def _subscription_native_value_resolution(self, value: NativeSubscriptionValue) -> CapturedReferenceResolution:
         source = self.execution.source
-        node = self.source_read.source_operation(source).node
-        operation = source.node_operation(node, CompactSubscription)
-        authority = self.execution.subscription_authority(
-            self.source_read.context, operation.event
-        )
+        operation = source.node_operation(self.source_read.source_operation(source).node, CompactSubscription)
+        authority = self.execution.subscription_authority(self.source_read.context, operation.event)
         authority.require_closed()
-        for use, operand in zip(
-            (authority.invocation.receiver_use, authority.invocation.argument_use),
-            value.inputs,
-            strict=True,
-        ):
-            SourceNativeOperandJoin(
-                self, CompactFlowValue(self.source_read.context, use)
-            ).require_join(operand)
+        for use, operand in zip((authority.invocation.receiver_use, authority.invocation.argument_use), value.inputs, strict=True):
+            SourceNativeOperandJoin(self, CompactFlowValue(self.source_read.context, use)).require_join(operand)
         return self.source_value
 
-    def _attribute_native_value_resolution(
-        self, value: NativeAttributeValue
-    ) -> CapturedReferenceResolution:
+    def _attribute_native_value_resolution(self, value: NativeAttributeValue) -> CapturedReferenceResolution:
         source = self.execution.source
-        node = self.source_read.source_operation(source).node
-        if not isinstance(node, ast.Attribute) or node.attr != value.name:
-            raise ValueError("Native attribute differs from its original source read")
-        read = source.reference_reads_by_node.get(node.value)
-        if read is None:
-            raise ValueError("Native attribute has no original receiver read")
-        (receiver,) = value.inputs
+        if not isinstance((node := self.source_read.source_operation(source).node), ast.Attribute) or node.attr != value.name:
+            raise ValueError('Native attribute differs from its original source read')
+        if (read := source.reference_reads_by_node.get(node.value)) is None:
+            raise ValueError('Native attribute has no original receiver read')
+        receiver, = value.inputs
         SourceNativeOperandJoin(self, read).require_join(receiver)
         return self.source_value
 
-    def _tuple_native_value_resolution(
-        self, value: NativeTupleValue
-    ) -> CapturedReferenceResolution:
-        source = self.source_value
-        if not isinstance(source, SourceTupleCapture):
-            raise ValueError(
-                "Native tuple requires an original source tuple construction"
-            )
-        inputs = source.production.inputs
-        if len(inputs) != len(value.inputs):
-            raise ValueError("Native tuple has different original source operands")
+    def _tuple_native_value_resolution(self, value: NativeTupleValue) -> CapturedReferenceResolution:
+        if not isinstance((source := self.source_value), SourceTupleCapture):
+            raise ValueError('Native tuple requires an original source tuple construction')
+        if len((inputs := source.production.inputs)) != len(value.inputs):
+            raise ValueError('Native tuple has different original source operands')
         for use, operand in zip(inputs, value.inputs, strict=True):
-            SourceNativeOperandJoin(
-                self, CompactFlowValue(self.source_read.context, use)
-            ).require_join(operand)
+            SourceNativeOperandJoin(self, CompactFlowValue(self.source_read.context, use)).require_join(operand)
         return source
 
-    def _list_native_value_resolution(
-        self, value: NativeListValue
-    ) -> CapturedReferenceResolution:
-        source = self.source_value
-        if not isinstance(source, SourceLiteralCapture):
-            raise ValueError("Native list requires its original literal construction")
+    def _list_native_value_resolution(self, value: NativeListValue) -> CapturedReferenceResolution:
+        if not isinstance((source := self.source_value), SourceLiteralCapture):
+            raise ValueError('Native list requires its original literal construction')
         for operand in value.productions():
             self._require_native_production(operand)
         value.require_literal_contents(source.literal_value)
@@ -2364,15 +2099,9 @@ class SourceNativeExpressionABC(
         capture.require_available(self.execution.kernel, self.source_completion_prefix)
         return capture
 
-    def _function_native_value_resolution(
-        self,
-        value: NativeFunctionValue,
-    ) -> CapturedReferenceResolution:
-        source = self.source_value
-        if not isinstance(source, SourceFunctionCreationABC):
-            raise ValueError(
-                "Native function requires original source creation evidence"
-            )
+    def _function_native_value_resolution(self, value: NativeFunctionValue) -> CapturedReferenceResolution:
+        if not isinstance((source := self.source_value), SourceFunctionCreationABC):
+            raise ValueError('Native function requires original source creation evidence')
         source.require_native_function_operand(value)
         return source
 
@@ -2385,9 +2114,7 @@ class SourceNativeExpressionABC(
 
     @property
     def native_lookup_prefix(self) -> AdmittedExecutionPrefixABC:
-        return self.execution.required_prefix(
-            self.source_read.context, self.source_read.use.position
-        )
+        return self.execution.required_prefix(self.source_read.context, self.source_read.use.position)
 
 
 @dataclass(frozen=True, eq=False)
@@ -2399,9 +2126,7 @@ class SourceNativeOperandJoin(SourceNativeExpressionABC):
     source_read = AliasProperty[CompactFlowValue]("read")
     execution = AliasProperty["SourceExecutionABC"]("parent.execution")
 
-    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "parent.source_completion_prefix"
-    )
+    source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]('parent.source_completion_prefix')
 
     def _require_native_production(self, value: NativeProducedValue) -> None:
         self.parent._require_native_production(value)
@@ -2425,9 +2150,7 @@ class SourceStackEffectReturnABC(SourceEventReturnABC, SourceNativeExpressionABC
 
     @property
     def native_effect(self) -> NativeStackEffectABC:
-        return self.receipt.effect_for(
-            SourceByteSpan.require_node(self.operation.node), self.native_effect_type
-        )
+        return self.receipt.effect_for(SourceByteSpan.require_node(self.operation.node), self.native_effect_type)
 
     def _require_native_production(self, value: NativeProducedValue) -> None:
         self.receipt.require_value(value)
@@ -2489,9 +2212,7 @@ class SourceFunctionReturn(SourceEventReturnABC, SourceNativeExpressionABC):
         self.receipt.require_value(value)
         _ = self.native_lookup_prefix
 
-    def _fast_local_store_resolution(
-        self, binding: NativeBindingTransfer
-    ) -> tuple[str, CapturedReferenceResolution]:
+    def _fast_local_store_resolution(self, binding: NativeBindingTransfer) -> tuple[str, CapturedReferenceResolution]:
         return self.execution.resolve_fast_local_store(binding)
 
     def native_completion_offset(self, prefix: AdmittedExecutionPrefixABC) -> int:
@@ -2520,9 +2241,7 @@ class SourceAssignmentValueABC(SourceNativeExpressionABC):
 
     @property
     def source_value(self) -> CapturedReferenceResolution:
-        return self.execution.kernel.assignment_value(
-            self.native_frame_context, self.binding
-        )
+        return self.execution.kernel.assignment_value(self.native_frame_context, self.binding)
 
 
 @dataclass(frozen=True, eq=False)
@@ -2563,15 +2282,10 @@ class SourceAssignmentStore(SourceBindingReturnABC, SourceAssignmentValueABC):
 
     @property
     def production(self) -> NativeValueStore:
-        name = self.binding.target.bound_name
-        if name is None:
-            raise ValueError("Assignment installation requires a native name binding")
+        if (name := self.binding.target.bound_name) is None:
+            raise ValueError('Assignment installation requires a native name binding')
         production = self.execution.source.event_operation(self.binding.value_use)
-        receipt = self.execution.module.native_compilation.value_store_for(
-            SourceByteSpan.require_node(production.node),
-            SourceByteSpan.require_node(self.operation.node),
-            name,
-        )
+        receipt = self.execution.module.native_compilation.value_store_for(SourceByteSpan.require_node(production.node), SourceByteSpan.require_node(self.operation.node), name)
         receipt.frame.resolve(self)
         return receipt
 
@@ -2581,9 +2295,7 @@ class SourceAssignmentStore(SourceBindingReturnABC, SourceAssignmentValueABC):
 
     native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]('execution.fast_local_bindings')
 
-    def require_native_installation(
-        self, prefix: AdmittedExecutionPrefixABC
-    ) -> NativeBindingTransfer:
+    def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
         return self.require_installation(prefix).binding
 
     def return_continuation(self, prefix: AdmittedExecutionPrefixABC) -> NativeReturn:
@@ -2615,8 +2327,7 @@ class SourceExecutionKernel(
     def _member_import_resolution(self, origin: ImportedNameOrigin, context: ImportQuery) -> CapturedReferenceResolution:
         flow_context, binding, _ = context
         operation = self.effects.source_operation(flow_context, binding)
-        authority = self.effects.import_store(operation)
-        if not isinstance(authority, SourceMemberImportStore):
+        if not isinstance((authority := self.effects.import_store(operation)), SourceMemberImportStore):
             raise ValueError('Member capture requires its original member import')
         if authority.origin is not origin:
             raise ValueError('Member capture belongs to another original import origin')
@@ -2629,30 +2340,19 @@ class SourceExecutionKernel(
         if context.flow.owner.resolve_frame(self.effects, context, interval.position).endpoint.frame is not interval.frame:
             raise ValueError('Interval capture requires its original activation frame')
 
-    def _subscription_result_value_resolution(
-        self,
-        value: SubscriptionResultValue,
-        context: ValueQuery,
-    ) -> CapturedReferenceResolution:
+    def _subscription_result_value_resolution(self, value: SubscriptionResultValue, context: ValueQuery) -> CapturedReferenceResolution:
         read, _ = context
         operation = self.effects.source.value_operation(read)
         if not isinstance(read.use, CompactValueUse) or read.use.value is not value:
-            raise ValueError("Subscription value does not belong to its original read")
+            raise ValueError('Subscription value does not belong to its original read')
         if not value.invocation.position.dominates(read.use.position):
             return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
         try:
-            authority = self.effects.subscription_authority(
-                read.context, value.invocation
-            )
-            if authority.node is not operation.node:
-                raise ValueError(
-                    "Subscription result belongs to a different source invocation"
-                )
+            if (authority := self.effects.subscription_authority(read.context, value.invocation)).node is not operation.node:
+                raise ValueError('Subscription result belongs to a different source invocation')
             return authority.result()
         except ValueError as error:
-            return OpenCapturedReference(
-                CapturedReferenceViolation.UNPROVED_EFFECTS, cause=error
-            )
+            return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS, cause=error)
 
     def _tuple_value_resolution(
         self,
@@ -2755,8 +2455,7 @@ class SourceExecutionKernel(
         read, pending = context
         source = self.effects.source
         operation = source.value_operation(read)
-        receiver = CompactFlowValue(read.context, value.receiver_use)
-        receiver_operation = source.value_operation(receiver)
+        receiver_operation = source.value_operation(CompactFlowValue(read.context, value.receiver_use))
         read.use.require_value_production(value)
         if not value.matches_receiver_production(operation, receiver_operation, read.use.position):
             raise ValueError('Attribute access requires its original receiver production')
@@ -2769,45 +2468,23 @@ class SourceExecutionKernel(
             raise ValueError('Computed callee evaluation differs from its original reference')
         return self._read_use(value, read.context, pending)
 
-    def _unproved_value_resolution(
-        self,
-        context: ValueQuery,
-    ) -> CapturedReferenceResolution:
+    def _unproved_value_resolution(self, context: ValueQuery) -> CapturedReferenceResolution:
         return self._capture_source_read(context, SourceLiteralCapture)
 
-    def _function_expression_resolution(
-        self,
-        context: ValueQuery,
-    ) -> CapturedReferenceResolution:
+    def _function_expression_resolution(self, context: ValueQuery) -> CapturedReferenceResolution:
         return self._capture_source_read(context, SourceFunctionExpressionCapture)
 
     @cached_property
-    def _value_resolutions(
-        self,
-    ) -> dict[
-        tuple[SourceFlowOperation, frozenset[CompactBindingVisit[CompactFlowContext]]],
-        CapturedReferenceResolution,
-    ]:
+    def _value_resolutions(self) -> dict[tuple[SourceFlowOperation, frozenset[CompactBindingVisit[CompactFlowContext]]], CapturedReferenceResolution]:
         """Completed queries share canonical source/activation and cycle context."""
         return {}
 
-    def _read_use(
-        self,
-        use: CompactPositionedReference,
-        context: CompactFlowContext,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _read_use(self, use: CompactPositionedReference, context: CompactFlowContext, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         operation = self.effects.source_operation(context, use)
-        pending = frozenset(
-            visit for visit in pending if visit.required_at_read(context, use.position)
-        )
-        key = (operation, pending)
-        if key in self._value_resolutions:
+        pending = frozenset((visit for visit in pending if visit.required_at_read(context, use.position)))
+        if (key := (operation, pending)) in self._value_resolutions:
             return self._value_resolutions[key]
-        result = super()._read_use(use, context, pending)
-        # An open result may reflect an in-progress recursive effect admission.
-        # Never publish a partial or failed proof as a reusable completed query.
-        if not isinstance(result, OpenCapturedReference):
+        if not isinstance((result := super()._read_use(use, context, pending)), OpenCapturedReference):
             self._value_resolutions[key] = result
         return result
 
@@ -2825,13 +2502,7 @@ class SourceExecutionKernel(
         self.effects.source_operation(context, binding.value_use)
         return self._read_use(binding.value_use, context, pending_bindings)
 
-    def _evaluated_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactEvaluatedAssignment,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _evaluated_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactEvaluatedAssignment, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return self.assignment_value(context, binding, pending_bindings)
 
     def _definition_binding_resolution(
@@ -2847,8 +2518,7 @@ class SourceExecutionKernel(
         )
 
     def _initial_parameter_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: InitialCompactParameterBinding, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
-        prefix = self._admitted_prefix(context, use_position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := self._admitted_prefix(context, use_position)), OpenCapturedReference):
             return prefix
         endpoint = prefix.endpoint
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING) if endpoint.context is not context or reference.attribute_path or binding.parameter.name != reference.root_name else prefix.entry_contents(self, endpoint.frame.locals).member(reference.root_name) or OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
@@ -2856,9 +2526,7 @@ class SourceExecutionKernel(
     def _selected_class_resolution(self, symbol: str, binding: CompactMutation) -> CapturedReferenceResolution:
         return self.effects.class_entry(cast(ast.ClassDef, self.effects.source.event_operation(binding).node)).result()
 
-    def _selected_function_resolution(
-        self, symbol: str, binding: CompactMutation
-    ) -> CapturedReferenceResolution:
+    def _selected_function_resolution(self, symbol: str, binding: CompactMutation) -> CapturedReferenceResolution:
         return SourceCreatedFunctionCapture.from_binding(self.effects, binding).result()
 
 
@@ -2923,28 +2591,17 @@ class SourceCompletionResolver(
             raise ValueError('Discard completion requires its original disposition')
         return SourceDiscardReturn(self.execution, result)
 
-    def _deleted_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> SourceInstalledReturnABC:
+    def _deleted_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> SourceInstalledReturnABC:
         return SourceDeletionReturn(self.execution, binding)
 
     def resolve(self, binding: CompactMutation) -> SourceCompletedReturnABC:
         operation = self.execution.source.event_operation(binding)
         return binding.resolve(self, self.execution.context_for_owner(operation.owner))
 
-    def _binding_mutation_resolution(
-        self, context: CompactFlowContext, binding: CompactMutation, name: str
-    ) -> SourceInstalledReturnABC:
-        reference = binding.reference
-        if reference is None:
-            raise ValueError("Native continuation requires an original lexical binding")
-        return binding.kind.binding_operation.resolve_source(
-            self, context, reference, binding, frozenset()
-        )
+    def _binding_mutation_resolution(self, context: CompactFlowContext, binding: CompactMutation, name: str) -> SourceInstalledReturnABC:
+        if (reference := binding.reference) is None:
+            raise ValueError('Native continuation requires an original lexical binding')
+        return binding.kind.binding_operation.resolve_source(self, context, reference, binding, frozenset())
 
     def _item_mutation_resolution(
         self, context: CompactFlowContext, binding: CompactMutation[CompactItemTarget]
@@ -2953,40 +2610,17 @@ class SourceCompletionResolver(
             raise ValueError("Item completion requires an evaluated source assignment")
         return SourceItemStoreReturn(self.execution, binding)
 
-    def _receiver_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation,
-        receiver_use: CompactValueUse,
-    ) -> SourceCompletedReturnABC:
-        raise ValueError("Native receiver completion remains unproved")
+    def _receiver_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation, receiver_use: CompactValueUse) -> SourceCompletedReturnABC:
+        raise ValueError('Native receiver completion remains unproved')
 
-    def _evaluated_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactEvaluatedAssignment,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> SourceInstalledReturnABC:
+    def _evaluated_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactEvaluatedAssignment, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> SourceInstalledReturnABC:
         return SourceAssignmentStore(self.execution, binding)
 
-    def _definition_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation[CompactDefinitionTarget],
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> SourceInstalledReturnABC:
-        return binding.kind.binding_operation.resolve_definition(
-            self, reference.root_name, binding
-        )
+    def _definition_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation[CompactDefinitionTarget], pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> SourceInstalledReturnABC:
+        return binding.kind.binding_operation.resolve_definition(self, reference.root_name, binding)
 
-    def _selected_function_resolution(
-        self, symbol: str, binding: CompactMutation
-    ) -> SourceInstalledReturnABC:
-        return SourceCreatedFunctionCapture.from_binding(
-            self.execution, binding
-        ).creation_results[-1]
+    def _selected_function_resolution(self, symbol: str, binding: CompactMutation) -> SourceInstalledReturnABC:
+        return SourceCreatedFunctionCapture.from_binding(self.execution, binding).creation_results[-1]
 
     def _selected_class_resolution(self, symbol: str, binding: CompactMutation) -> SourceInstalledReturnABC:
         return self.execution.class_entry(cast(ast.ClassDef, self.execution.source.event_operation(binding).node)).result()
@@ -2994,34 +2628,17 @@ class SourceCompletionResolver(
     def _imported_name_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> SourceInstalledReturnABC:
         return cast(CompactImportTarget, binding.target).origin.resolve(self, binding)
 
-    def _module_import_resolution(
-        self, origin: ImportedNameOrigin, binding: CompactMutation
-    ) -> SourceInstalledReturnABC:
+    def _module_import_resolution(self, origin: ImportedNameOrigin, binding: CompactMutation) -> SourceInstalledReturnABC:
         return SourceModuleImportStore(self.execution, binding)
 
-    def _member_import_resolution(
-        self, origin: ImportedNameOrigin, binding: CompactMutation
-    ) -> SourceInstalledReturnABC:
+    def _member_import_resolution(self, origin: ImportedNameOrigin, binding: CompactMutation) -> SourceInstalledReturnABC:
         return SourceMemberImportStore(self.execution, binding)
 
-    def _possible_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        violation: CompactFunctionTargetResolutionViolation,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> SourceInstalledReturnABC:
-        raise ValueError(
-            f"Native store continuation remains unproved: {violation.value}"
-        )
+    def _possible_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, violation: CompactFunctionTargetResolutionViolation, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> SourceInstalledReturnABC:
+        raise ValueError(f'Native store continuation remains unproved: {violation.value}')
 
 
-_CreatedResultT = typing_extensions.TypeVar(
-    "_CreatedResultT",
-    bound=SourceDefinitionResultABC,
-    default=SourceDefinitionResultABC,
-    covariant=True,
-)
+_CreatedResultT = typing_extensions.TypeVar('_CreatedResultT', bound=SourceDefinitionResultABC, default=SourceDefinitionResultABC, covariant=True)
 
 
 @dataclass(frozen=True, eq=False)
@@ -3044,24 +2661,16 @@ class SourceClassBodyEntryABC(
     origins, custom preparation and prologue writes outside locals stay open.
     """
 
-    native_builder: ClassVar[NativeDeclaration] = NativeDeclaration(
-        builtins.__build_class__
-    )
+    native_builder: ClassVar[NativeDeclaration] = NativeDeclaration(builtins.__build_class__)
 
     native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC]("parent_prefix")
-    globals = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference](
-        "parent_prefix.endpoint.frame.globals"
-    )
+    globals = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference]('parent_prefix.endpoint.frame.globals')
 
-    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]](
-        "capture.prologue.bindings"
-    )
+    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]('capture.prologue.bindings')
 
-    def require_class_cell_result_check(
-        self, check: SourceClassCellResultCheck,
-    ) -> None:
+    def require_class_cell_result_check(self, check: SourceClassCellResultCheck) -> None:
         """Only an admitted ordinary type result supplies the builder check."""
-        raise ValueError("Source class-cell result check remains unproved")
+        raise ValueError('Source class-cell result check remains unproved')
 
     def require_construction_inputs(self) -> None:
         """Validate actual prepared values, without claiming constructor effects."""
@@ -3076,13 +2685,8 @@ class SourceClassBodyEntryABC(
 
     @cached_property
     def annotation_namespace(self) -> SourceAnnotationNamespace:
-        values = tuple(
-            value
-            for value in self.capture.prologue.values
-            if isinstance(value, NativeAnnotationNamespaceValue)
-        )
-        if len(values) != 1:
-            raise ValueError("Class annotation namespace has no unique original setup")
+        if len((values := tuple((value for value in self.capture.prologue.values if isinstance(value, NativeAnnotationNamespaceValue))))) != 1:
+            raise ValueError('Class annotation namespace has no unique original setup')
         return SourceAnnotationNamespace(self, values[0])
 
     @property
@@ -3116,16 +2720,12 @@ class SourceClassBodyEntryABC(
     def native_class_entry(self) -> SourceClassBodyEntryABC:
         return self
 
-    def _native_initial_local(
-        self, name: NativeDictionaryKey
-    ) -> CapturedReferenceResolution | None:
+    def _native_initial_local(self, name: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         return None
 
     @property
-    def native_global_namespaces(
-        self,
-    ) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]:
-        return self.globals, self.builtins
+    def native_global_namespaces(self) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]:
+        return (self.globals, self.builtins)
 
     def _require_native_production(self, value: NativeProducedValue) -> None:
         self.capture.prologue.require_value(value)
@@ -3135,36 +2735,17 @@ class SourceClassBodyEntryABC(
     def final_evaluation(self) -> SourceFlowEvaluation:
         """Join the original final statement, including event-free statements.
 
-        Source completion does not establish native tail execution or construction.
-        The retained syntax order prevents a mutated AST from dropping a trailing
-        pass or selecting an earlier store as the original completion boundary.
-        """
+                Source completion does not establish native tail execution or construction.
+                The retained syntax order prevents a mutated AST from dropping a trailing
+                pass or selecting an earlier store as the original completion boundary.
+                """
         self.require_original_operation()
         source = self.execution.source
         syntax = source.module.syntax_index
-        original_body = tuple(
-            node
-            for node in syntax.children_by_node.get(self.node, ())
-            if isinstance(node, ast.stmt)
-        )
-        if (
-            not original_body
-            or len(original_body) != len(self.node.body)
-            or any(
-                original is not current
-                for original, current in zip(original_body, self.node.body, strict=True)
-            )
-        ):
-            raise ValueError("Class completion requires its original body statements")
-        evaluations = tuple(
-            evaluation
-            for evaluation in source.evaluation_bounds_by_node.get(
-                original_body[-1], ()
-            )
-            if evaluation.owner is self.context.flow.owner
-        )
-        if len(evaluations) != 1:
-            raise ValueError("Final statement has no unique original evaluation")
+        if not (original_body := tuple((node for node in syntax.children_by_node.get(self.node, ()) if isinstance(node, ast.stmt)))) or len(original_body) != len(self.node.body) or any((original is not current for original, current in zip(original_body, self.node.body, strict=True))):
+            raise ValueError('Class completion requires its original body statements')
+        if len((evaluations := tuple((evaluation for evaluation in source.evaluation_bounds_by_node.get(original_body[-1], ()) if evaluation.owner is self.context.flow.owner)))) != 1:
+            raise ValueError('Final statement has no unique original evaluation')
         evaluation = evaluations[0]
         self.execution.require_terminal_evaluation(evaluation)
         return evaluation
@@ -3188,25 +2769,13 @@ class SourceClassBodyEntryABC(
         self.created_result.require_native_installation(prefix)
         return prefix
 
-    def default_instance_field_at(
-        self,
-        name: str,
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition | None,
-    ) -> None:
+    def default_instance_field_at(self, name: str, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> None:
         """Require ordinary instance access/storage, not a new constructor or lifetime."""
-        raise ValueError("Selected metaclass instance field protocol remains unproved")
+        raise ValueError('Selected metaclass instance field protocol remains unproved')
 
-    def stored_descriptor_at(
-        self,
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition | None,
-    ) -> SourceDefinitionResultABC:
+    def stored_descriptor_at(self, method: ast.FunctionDef | ast.AsyncFunctionDef, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition | None) -> SourceDefinitionResultABC:
         """Require this constructor's member storage at the original use cut."""
-        raise ValueError("Selected metaclass descriptor storage remains unproved")
+        raise ValueError('Selected metaclass descriptor storage remains unproved')
 
     @classmethod
     def for_definition(cls, execution: SourceExecutionABC, node: ast.ClassDef) -> SourceClassBodyEntryABC:
@@ -3229,13 +2798,7 @@ class SourceClassBodyEntryABC(
 
     @cached_property
     def creation_results(self) -> tuple[SourceDefinitionResultABC, ...]:
-        return (
-            self.created_result,
-            *(
-                SourceClassDecoratorApplication(self, index)
-                for index in range(len(self.definition.target.decorator_uses))
-            ),
-        )
+        return (self.created_result, *(SourceClassDecoratorApplication(self, index) for index in range(len(self.definition.target.decorator_uses))))
 
     def result(self) -> SourceDefinitionResultABC:
         """Expose the construction-owned result only after its final source binding."""
@@ -3256,11 +2819,8 @@ class SourceClassBodyEntryABC(
 
     def completion_member(self, name: str) -> CapturedReferenceResolution:
         """Resolve actual prepared storage at the original completed-body cut."""
-        value = self.execution.kernel._namespace_resolution(
-            self, name, self.completion_prefix, frozenset()
-        )
-        if value is None:
-            raise ValueError("Complete namespace inventory has no member value")
+        if (value := self.execution.kernel._namespace_resolution(self, name, self.completion_prefix, frozenset())) is None:
+            raise ValueError('Complete namespace inventory has no member value')
         return value
 
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
@@ -3283,38 +2843,18 @@ class SourceClassBodyEntryABC(
     def capture(self) -> ExactNativeClassCapture:
         return self.context.flow.owner.capture.resolve(self)
 
-    def _open_class_capture_resolution(
-        self, capture: OpenNativeClassCapture
-    ) -> ExactNativeClassCapture:
-        raise ValueError("Native class capture remains unproved")
+    def _open_class_capture_resolution(self, capture: OpenNativeClassCapture) -> ExactNativeClassCapture:
+        raise ValueError('Native class capture remains unproved')
 
     def capture_operation(self, native_site: NativeCaptureSite) -> SourceFlowOperation:
-        sites = tuple(
-            site
-            for site in self.execution.source.operations
-            if site.node is self.node
-            and site.owner is self.operation.owner
-            and isinstance(site.event, CompactNativeCapture)
-            and site.event.site is native_site
-        )
-        if len(sites) != 1:
-            raise ValueError("Native class capture has no unique source operation")
+        if len((sites := tuple((site for site in self.execution.source.operations if site.node is self.node and site.owner is self.operation.owner and isinstance(site.event, CompactNativeCapture) and (site.event.site is native_site))))) != 1:
+            raise ValueError('Native class capture has no unique source operation')
         native_site.frame.resolve(self)
         return sites[0]
 
-    def _generated_class_frame_origin_resolution(
-        self, origin: GeneratedClassNativeFrameOrigin
-    ) -> CompactFlowContext:
-        capture = self.capture
-        if (
-            capture.builder.frame is not origin
-            or capture.creation.frame is not origin
-            or origin.execution.source_span != capture.source_span
-            or origin.activation.frame is not origin.execution.creation.frame
-            or origin.activation.instruction_offset
-            <= origin.execution.creation.instruction_offset
-        ):
-            raise ValueError("Generated class frame differs from its source entry")
+    def _generated_class_frame_origin_resolution(self, origin: GeneratedClassNativeFrameOrigin) -> CompactFlowContext:
+        if (capture := self.capture).builder.frame is not origin or capture.creation.frame is not origin or origin.execution.source_span != capture.source_span or (origin.activation.frame is not origin.execution.creation.frame) or (origin.activation.instruction_offset <= origin.execution.creation.instruction_offset):
+            raise ValueError('Generated class frame differs from its source entry')
         origin.activation.frame.resolve(self)
         return self.parent_context
 
@@ -3327,18 +2867,9 @@ class SourceClassBodyEntryABC(
     @cached_property
     def builder_value(self) -> CapturedReferenceResolution:
         builder = self.capture_operation(self.capture.builder)
-        builder_prefix = self.execution.required_prefix(
-            self.parent_context, builder.position
-        )
-        value = self.execution.kernel._slot(
-            builder_prefix.endpoint.frame.builtins,
-            self.native_builder.declaration.__name__,
-            self.parent_context,
-            builder.position,
-            frozenset(),
-        )
-        if value is None:
-            raise ValueError("Native builder slot is absent")
+        builder_prefix = self.execution.required_prefix(self.parent_context, builder.position)
+        if (value := self.execution.kernel._slot(builder_prefix.endpoint.frame.builtins, self.native_builder.declaration.__name__, self.parent_context, builder.position, frozenset())) is None:
+            raise ValueError('Native builder slot is absent')
         value.require_native_identity(self.native_builder)
         return value
 
@@ -3350,9 +2881,7 @@ class SourceClassBodyEntryABC(
         return self.execution.kernel._namespaces_resolution(prefix, (prefix.endpoint.frame.globals,), self.execution.entry.bootstrap_binding_name(), frozenset()).as_builtin_namespace(self.initial)
 
     @cached_property
-    def initial_entries(
-        self,
-    ) -> Mapping[NativeDictionaryKey, CapturedReferenceResolution]:
+    def initial_entries(self) -> Mapping[NativeDictionaryKey, CapturedReferenceResolution]:
         return self.capture_initial_entries(self.capture.prologue.resolve(self))
 
     def _exact_class_prologue_resolution(
@@ -3366,10 +2895,8 @@ class SourceClassBodyEntryABC(
             if (resolved := binding.resolve(self)) is not None
         )
 
-    def _open_class_prologue_resolution(
-        self, prologue: OpenNativeClassPrologue
-    ) -> dict[NativeDictionaryKey, CapturedReferenceResolution]:
-        raise ValueError("Native class prologue remains unproved")
+    def _open_class_prologue_resolution(self, prologue: OpenNativeClassPrologue) -> dict[NativeDictionaryKey, CapturedReferenceResolution]:
+        raise ValueError('Native class prologue remains unproved')
 
     def _cell_store_resolution(self, binding: NativeBindingTransfer) -> None:
         self.capture.prologue.require_fresh_cell_store(binding)
@@ -3392,16 +2919,8 @@ class SourceClassBodyEntryABC(
             self.require_original_operation()
             raise ValueError("Source class namespace requires its canonical entry")
 
-    def prefix(
-        self, position: CompactFlowPosition | None
-    ) -> AdmittedExecutionPrefixABC:
-        return ChildExecutionPrefix(
-            self.parent_prefix,
-            self.definition,
-            CapturedFlowPrefix(
-                self.context, self.frame, position, kernel=self.execution.kernel
-            ),
-        )
+    def prefix(self, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC:
+        return ChildExecutionPrefix(self.parent_prefix, self.definition, CapturedFlowPrefix(self.context, self.frame, position, kernel=self.execution.kernel))
 
 
 @dataclass(frozen=True, eq=False)
@@ -3411,19 +2930,14 @@ class PreparedNamespaceContinuationABC(SourceNativeNamespaceABC):
     entry: SourceClassBodyEntryABC
 
     execution = AliasProperty["SourceExecutionABC"]("entry.execution")
-    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC](
-        "entry.completion_prefix"
-    )
-    native_global_namespaces = AliasProperty[
-        tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]
-    ]("entry.native_global_namespaces")
+    native_lookup_prefix = AliasProperty[AdmittedExecutionPrefixABC]('entry.completion_prefix')
+    native_global_namespaces = AliasProperty[tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]]('entry.native_global_namespaces')
     native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]("bindings")
     native_class_entry = AliasProperty[SourceClassBodyEntryABC]("entry")
 
     def require_member(self, name: NativeDictionaryKey) -> CapturedReferenceResolution:
-        value = self.member(name)
-        if value is None:
-            raise ValueError("Complete native namespace inventory has no member value")
+        if (value := self.member(name)) is None:
+            raise ValueError('Complete native namespace inventory has no member value')
         return value
 
     @property
@@ -3448,12 +2962,8 @@ class PreparedNamespaceContinuationABC(SourceNativeNamespaceABC):
             binding.resolve(self)
         receipt.value.require_completion(self)
 
-    def _native_initial_local(
-        self, name: NativeDictionaryKey
-    ) -> CapturedReferenceResolution | None:
-        return self.execution.kernel._namespace_resolution(
-            self.entry, name, self.native_lookup_prefix, frozenset()
-        )
+    def _native_initial_local(self, name: NativeDictionaryKey) -> CapturedReferenceResolution | None:
+        return self.execution.kernel._namespace_resolution(self.entry, name, self.native_lookup_prefix, frozenset())
 
     def member(self, name: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         _ = self.completed
@@ -3470,11 +2980,7 @@ class PreparedNamespaceContinuationABC(SourceNativeNamespaceABC):
 
     @property
     def bindings(self) -> tuple[NativeBindingTransfer, ...]:
-        return tuple(
-            binding
-            for binding in self.receipt.bindings
-            if self.follows_source(binding.instruction_offset)
-        )
+        return tuple((binding for binding in self.receipt.bindings if self.follows_source(binding.instruction_offset)))
 
 
 @dataclass(frozen=True, eq=False)
@@ -3489,33 +2995,18 @@ class PreparedNamespaceTail(PreparedNamespaceContinuationABC):
     completion: SourceCompletedReturnABC
 
     def follows_source(self, instruction_offset: int) -> bool:
-        return instruction_offset > self.completion.native_completion_offset(
-            self.native_lookup_prefix
-        )
+        return instruction_offset > self.completion.native_completion_offset(self.native_lookup_prefix)
 
     @property
     def receipt(self) -> NativeReturn:
         entry = self.entry
-        completion = self.completion
-        if (
-            completion.execution is not entry.execution
-            or completion.native_frame_context is not entry.context
-        ):
-            raise ValueError(
-                "Prepared namespace tail belongs to a different source frame"
-            )
+        if (completion := self.completion).execution is not entry.execution or completion.native_frame_context is not entry.context:
+            raise ValueError('Prepared namespace tail belongs to a different source frame')
         _ = entry.final_evaluation
         prefix = entry.completion_prefix
         receipt = completion.return_continuation(prefix)
-        if (
-            entry.execution.require_terminal_evaluation(
-                completion.completion_evaluation
-            )
-            is not prefix
-        ):
-            raise ValueError(
-                "Prepared namespace tail has a different completed source cut"
-            )
+        if entry.execution.require_terminal_evaluation(completion.completion_evaluation) is not prefix:
+            raise ValueError('Prepared namespace tail has a different completed source cut')
         return receipt
 
 
@@ -3551,26 +3042,19 @@ class SourceClassEntry(SourceClassBodyEntryABC[SourceCreatedClassCapture]):
     def class_cell_creator(self) -> SourceClassEntry:
         return self
 
-    def require_class_cell_result_check(
-        self, check: SourceClassCellResultCheck,
-    ) -> None:
+    def require_class_cell_result_check(self, check: SourceClassCellResultCheck) -> None:
         if check.raw_class.entry is not self:
-            raise ValueError("Class-cell check belongs to another class creation")
+            raise ValueError('Class-cell check belongs to another class creation')
         check.raw_class.require_closed()
         _ = check.raw_class.native_construction
         field = CPythonClassConstructionField.CLASS_CELL
         check.cell.require_class_construction_field(field, self)
         tail = self.native_tail
-        bindings = tuple(
-            binding for binding in tail.native_bindings if binding.name == field.value
-        )
-        if len(bindings) != 1:
-            raise ValueError("Class-cell check requires one original field store")
+        if len((bindings := tuple((binding for binding in tail.native_bindings if binding.name == field.value)))) != 1:
+            raise ValueError('Class-cell check requires one original field store')
         if bindings[0].value is not tail.receipt.value:
-            raise ValueError("Construction cell differs from original body return")
-        NativeCreationBackend.current().require_class_cell_result_check(
-            self.capture.body.compilation,
-        )
+            raise ValueError('Construction cell differs from original body return')
+        NativeCreationBackend.current().require_class_cell_result_check(self.capture.body.compilation)
 
     def require_native_preparation(self) -> None:
         """Retain ordinary base/MRO admission before exposing the frame."""
@@ -3625,23 +3109,14 @@ class SourceClassEntry(SourceClassBodyEntryABC[SourceCreatedClassCapture]):
     def require_absent_native_hooks(self, hooks: tuple[NativeDeclaration, ...]) -> None:
         """Inspect admitted type-construction inputs, not a live class dictionary.
 
-        Source class capture excludes replacing builders/metaclasses and slots.
-        The caller's admitted prefix separately rejects writes to created classes.
-        This receipt does not expose the prepared dictionary as later type storage.
-        """
-        names = frozenset(hook.declaration.__name__ for hook in hooks)
+                Source class capture excludes replacing builders/metaclasses and slots.
+                The caller's admitted prefix separately rejects writes to created classes.
+                This receipt does not expose the prepared dictionary as later type storage.
+                """
+        names = frozenset((hook.declaration.__name__ for hook in hooks))
         for ancestor in self.mro_type.declarations:
-            actual = NamespaceMemberInventory(
-                self.execution.kernel,
-                ancestor,
-                ancestor.completion_prefix,
-            ).names
-            unproved = names & actual
-            if unproved:
-                raise ValueError(
-                    f"Source class {ancestor.qualified_name!r} has unproved native protocol hooks: "
-                    + ", ".join(sorted(unproved))
-                )
+            if (unproved := (names & NamespaceMemberInventory(self.execution.kernel, ancestor, ancestor.completion_prefix).names)):
+                raise ValueError(f'Source class {ancestor.qualified_name!r} has unproved native protocol hooks: ' + ', '.join(sorted(unproved)))
 
     def _exact_class_capture_resolution(
         self, capture: ExactNativeClassCapture
@@ -3720,9 +3195,9 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
     def require_retained(self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
         """Require a live frame slot holding the original heap type at this cut.
 
-            Analyzer ownership and the historical class binding are not witnesses.
-            The native copy belongs to its heap type; this proves lifetime only.
-            """
+                    Analyzer ownership and the historical class binding are not witnesses.
+                    The native copy belongs to its heap type; this proves lifetime only.
+                    """
         self.require_admitted(kernel.initial)
         prefix.require_admitted(kernel.initial)
         created = self.entry.created_result
@@ -3730,12 +3205,10 @@ class SourceClassDictionaryBirth(CreatedNamespaceDictionary):
             created.require_available_in(prefix)
         else:
             prefix.endpoint.frame.locals.require_class_argument_transport(self.entry, created, kernel, prefix)
-        namespaces = {id(namespace): namespace for namespace in prefix.endpoint.frame.namespace_values if isinstance(namespace, NamespaceEvidenceABC)}
-        for namespace in namespaces.values():
+        for namespace in {id(namespace): namespace for namespace in prefix.endpoint.frame.namespace_values if isinstance(namespace, NamespaceEvidenceABC)}.values():
             contents = NamespaceMemberInventory(kernel, namespace, prefix)
             for key in contents.names:
-                candidate = contents.member(key)
-                if candidate is not None and created.proves_definition_argument_identity(candidate):
+                if (candidate := contents.member(key)) is not None and created.proves_definition_argument_identity(candidate):
                     return
         raise ValueError('Type dictionary has no proved retained class at this cut')
 
@@ -3774,11 +3247,10 @@ class SourceRootClassDictionaryContents(NamespaceContentsABC):
 
     def require_closed(self) -> None:
         self.namespace.require_admitted(self.kernel.initial)
-        entry = self.namespace.entry
-        if entry.node.bases:
-            raise ValueError("Native inherited type layout remains unproved")
+        if (entry := self.namespace.entry).node.bases:
+            raise ValueError('Native inherited type layout remains unproved')
         if entry.definition.target.decorator_uses:
-            raise ValueError("Post-construction class decoration effects remain unproved")
+            raise ValueError('Post-construction class decoration effects remain unproved')
         _ = self.entries
 
     @cached_property
@@ -3869,9 +3341,7 @@ class SourceClassDecoratorApplication(
         self.require_closed()
         return self.application_authority.attribute_namespace(initial, attribute)
 
-    def native_definition_application_authority(
-        self, callee: CapturedNativeObject
-    ) -> NativeDefinitionApplicationAuthorityABC:
+    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC:
         return NativeDefinitionApplicationAuthorityABC.for_application(self, callee)
 
     def require_plain_class_base(
@@ -3899,24 +3369,15 @@ class NativeSourceClassEntryABC(SourceClassBodyEntryABC, NativeDeclarationFamily
     @property
     def constructor_source(self) -> NativePythonFunctionSource:
         """Current selected constructor operands, not an admitted body activation."""
-        return NativePythonFunctionSource.from_function(
-            NativeClassMroDeclaration(
-                self.metaclass_declaration.declaration
-            ).python_constructor()
-        )
+        return NativePythonFunctionSource.from_function(NativeClassMroDeclaration(self.metaclass_declaration.declaration).python_constructor())
 
     @cached_property
     def metaclass_declaration(self) -> NativeDeclaration:
         self.require_original_operation()
         operand = require_explicit_metaclass(self.node)
-        read = self.execution.source.value_reads_by_node[operand]
-        if read.context is not self.parent_context or not any(
-            read.use is original for original in self.definition.target.input_uses
-        ):
-            raise ValueError("Metaclass requires its original header input")
-        return self.execution.capture_value(operand).require_native(
-            self.native_declarations
-        )
+        if (read := self.execution.source.value_reads_by_node[operand]).context is not self.parent_context or not any((read.use is original for original in self.definition.target.input_uses)):
+            raise ValueError('Metaclass requires its original header input')
+        return self.execution.capture_value(operand).require_native(self.native_declarations)
 
     def _exact_class_capture_resolution(
         self, capture: ExactNativeClassCapture
@@ -4005,19 +3466,13 @@ class SourceExecutionABC(
         """Project the actual entry's initial native work without changing its facts."""
         raise NotImplementedError
 
-    def _class_flow_frame(
-        self, context: CompactFlowContext, position: CompactFlowPosition | None
-    ) -> AdmittedExecutionPrefixABC:
+    def _class_flow_frame(self, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC:
         try:
-            parent, binding = self.source.compact.definition_sources_by_owner[
-                context.flow.owner
-            ]
+            parent, binding = self.source.compact.definition_sources_by_owner[context.flow.owner]
         except KeyError as error:
-            raise ValueError("Source activation remains unproved") from error
-        operation = self.source.source_operation(parent, binding)
-        entry = self.class_entry(operation.node)
-        if entry.context is not context or entry.definition is not binding:
-            raise ValueError("Source activation remains unproved")
+            raise ValueError('Source activation remains unproved') from error
+        if (entry := self.class_entry(self.source.source_operation(parent, binding).node)).context is not context or entry.definition is not binding:
+            raise ValueError('Source activation remains unproved')
         return entry.prefix(position)
 
     def entry_contents(
@@ -4033,17 +3488,11 @@ class SourceExecutionABC(
             return self.initial_contents
         return super().entry_contents(kernel, namespace, prefix)
 
-    _closed_storage_operations: set[SourceFlowOperation] = field(
-        default_factory=set, init=False, repr=False
-    )
+    _closed_storage_operations: set[SourceFlowOperation] = field(default_factory=set, init=False, repr=False)
 
-    require_operation_completion = AliasProperty[
-        Callable[[SourceActivationAuthorityABC], None]
-    ]("entry.require_operation_completion")
+    require_operation_completion = AliasProperty[Callable[[SourceActivationAuthorityABC], None]]('entry.require_operation_completion')
 
-    require_native_behavior = AliasProperty[
-        Callable[[SourceActivationAuthorityABC], None]
-    ]("entry.require_native_behavior")
+    require_native_behavior = AliasProperty[Callable[[SourceActivationAuthorityABC], None]]('entry.require_native_behavior')
 
     def require_empty_interval(self, interval: SingleFlowPrefix) -> None:
         """Require no original source operations or effects within this actual interval."""
@@ -4069,17 +3518,10 @@ class SourceExecutionABC(
 
     def import_store(self, operation: SourceFlowOperation) -> SourceImportStoreABC:
         """Select the existing original import owner, never a second resolver."""
-        mutation = operation.event
-        if not isinstance(mutation, CompactMutation) or not isinstance(
-            mutation.target, CompactImportTarget
-        ):
-            raise ValueError("Import proof requires an actual import binding operation")
-        authority = SourceCompletionResolver(self).resolve(mutation)
-        if (
-            not isinstance(authority, SourceImportStoreABC)
-            or authority.operation is not operation
-        ):
-            raise ValueError("Import proof requires the original source operation")
+        if not isinstance((mutation := operation.event), CompactMutation) or not isinstance(mutation.target, CompactImportTarget):
+            raise ValueError('Import proof requires an actual import binding operation')
+        if not isinstance((authority := SourceCompletionResolver(self).resolve(mutation)), SourceImportStoreABC) or authority.operation is not operation:
+            raise ValueError('Import proof requires the original source operation')
         authority.require_original_operation()
         return authority
 
@@ -4093,53 +3535,30 @@ class SourceExecutionABC(
         self._require_binding_operation(operation)
 
     def _require_binding_operation(self, operation: SourceFlowOperation) -> None:
-        mutation = operation.event
-        if not isinstance(mutation, CompactMutation) or not isinstance(
-            mutation.target, CompactLexicalBindingTargetABC
-        ):
-            raise ValueError("Binding proof requires a lexical mutation operation")
+        if not isinstance((mutation := operation.event), CompactMutation) or not isinstance(mutation.target, CompactLexicalBindingTargetABC):
+            raise ValueError('Binding proof requires a lexical mutation operation')
         self._require_storage_operation(operation)
 
     def _require_storage_operation(self, operation: SourceFlowOperation) -> None:
         """Authenticate once and retain only a completed target-owned storage proof."""
-        mutation = operation.event
-        if not isinstance(mutation, CompactMutation):
-            raise ValueError("Storage proof requires an actual mutation")
-        context = self.context_for_owner(operation.owner)
-        if self.source_operation(context, mutation) is not operation:
-            raise ValueError("Storage proof requires the original source operation")
+        if not isinstance((mutation := operation.event), CompactMutation):
+            raise ValueError('Storage proof requires an actual mutation')
+        if self.source_operation((context := self.context_for_owner(operation.owner)), mutation) is not operation:
+            raise ValueError('Storage proof requires the original source operation')
         if operation in self._closed_storage_operations:
             return
         mutation.resolve(self, context)
         self._closed_storage_operations.add(operation)
 
-    def _binding_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation,
-        name: str,
-    ) -> None:
-        prefix = self.required_prefix(context, mutation.position)
-        namespace = prefix.endpoint.frame.binding_namespace(context, name)
-        if isinstance(namespace, OpenCapturedReference):
+    def _binding_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation, name: str) -> None:
+        if isinstance((namespace := self.required_prefix(context, mutation.position).endpoint.frame.binding_namespace(context, name)), OpenCapturedReference):
             namespace.require_closed()
-        previous = namespace.require_slot_release(
-            self.kernel, name, context, mutation.position
-        )
+        previous = namespace.require_slot_release(self.kernel, name, context, mutation.position)
         mutation.kind.binding_operation.require_previous_binding(previous is not None)
 
-    def _attribute_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation[CompactAttributeTarget],
-    ) -> None:
+    def _attribute_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation[CompactAttributeTarget]) -> None:
         mutation.kind.binding_operation.require_plain_store()
-        receiver = self.kernel._read_use(
-            mutation.target.receiver_use, context, frozenset()
-        )
-        receiver.require_attribute_write(
-            self.kernel, mutation.target.attribute_name, context, mutation.position
-        )
+        self.kernel._read_use(mutation.target.receiver_use, context, frozenset()).require_attribute_write(self.kernel, mutation.target.attribute_name, context, mutation.position)
 
     def _item_mutation_resolution(
         self,
@@ -4159,39 +3578,20 @@ class SourceExecutionABC(
         ).require_dictionary_key()
         receiver.require_item_write(self.kernel, key, context, mutation.position)
 
-    def _receiver_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation,
-        receiver_use: CompactValueUse,
-    ) -> None:
-        raise ValueError("Source receiver storage protocol remains unproved")
+    def _receiver_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation, receiver_use: CompactValueUse) -> None:
+        raise ValueError('Source receiver storage protocol remains unproved')
 
     # Proofs this execution has memoised so far: its own working state, not
     # part of what identifies it, so its repr leaves them out.
-    _class_entries: dict[ast.ClassDef, SourceClassBodyEntryABC] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _pending: set[tuple[int, CompactFlowPosition | None]] = field(
-        default_factory=set, init=False, repr=False
-    )
-    _admissions: dict[
-        tuple[int, CompactFlowPosition | None],
-        AdmittedExecutionPrefixABC | OpenCapturedReference,
-    ] = field(default_factory=dict, init=False, repr=False)
+    _class_entries: dict[ast.ClassDef, SourceClassBodyEntryABC] = field(default_factory=dict, init=False, repr=False)
+    _pending: set[tuple[int, CompactFlowPosition | None]] = field(default_factory=set, init=False, repr=False)
+    _admissions: dict[tuple[int, CompactFlowPosition | None], AdmittedExecutionPrefixABC | OpenCapturedReference] = field(default_factory=dict, init=False, repr=False)
 
-    _closed_intervals: set[SingleFlowPrefix] = field(
-        default_factory=set, init=False, repr=False
-    )
+    _closed_intervals: set[SingleFlowPrefix] = field(default_factory=set, init=False, repr=False)
 
     def require_discard(self, node: ast.Expr) -> None:
-        operations = tuple(
-            operation
-            for operation in self.source.operations_by_node.get(node, ())
-            if isinstance(operation.event, CompactEvaluatedResult)
-        )
-        if len(operations) != 1:
-            raise ValueError("Discard has no unique original evaluated result")
+        if len((operations := tuple((operation for operation in self.source.operations_by_node.get(node, ()) if isinstance(operation.event, CompactEvaluatedResult))))) != 1:
+            raise ValueError('Discard has no unique original evaluated result')
         operation = operations[0]
         context = self.context_for_owner(operation.owner)
         result = cast(CompactEvaluatedResult, operation.event)
@@ -4243,31 +3643,17 @@ class SourceExecutionABC(
                 CapturedReferenceViolation.UNPROVED_EFFECTS, cause=error
             )
 
-    def source_call(
-        self, node: ast.Call
-    ) -> tuple[CompactFlowContext, CompactFunctionCall]:
-        operations = tuple(
-            operation
-            for operation in self.source.operations_by_node.get(node, ())
-            if isinstance(operation.event, CompactFunctionCall)
-        )
-        if len(operations) != 1:
-            raise ValueError("Call operand has no unique original invocation")
+    def source_call(self, node: ast.Call) -> tuple[CompactFlowContext, CompactFunctionCall]:
+        if len((operations := tuple((operation for operation in self.source.operations_by_node.get(node, ()) if isinstance(operation.event, CompactFunctionCall))))) != 1:
+            raise ValueError('Call operand has no unique original invocation')
         operation = operations[0]
-        context = self.context_for_owner(operation.owner)
-        call = cast(CompactFunctionCall, operation.event)
-        if self.call_site(context, call) is not node:
-            raise ValueError("Call operand is not the original source node")
-        return context, call
+        if self.call_site((context := self.context_for_owner(operation.owner)), (call := cast(CompactFunctionCall, operation.event))) is not node:
+            raise ValueError('Call operand is not the original source node')
+        return (context, call)
 
-    def call_site(
-        self, context: CompactFlowContext, call: CompactFunctionCall
-    ) -> ast.Call:
-        operation = self.source_operation(context, call)
-        if not isinstance(operation.node, ast.Call) or not any(
-            candidate is call for candidate in context.flow.calls
-        ):
-            raise ValueError("Call has no original canonical invocation")
+    def call_site(self, context: CompactFlowContext, call: CompactFunctionCall) -> ast.Call:
+        if not isinstance((operation := self.source_operation(context, call)).node, ast.Call) or not any((candidate is call for candidate in context.flow.calls)):
+            raise ValueError('Call has no original canonical invocation')
         return operation.node
 
     @cached_property
@@ -4279,26 +3665,18 @@ class SourceExecutionABC(
         return SourceExecutionKernel(self.initial, self)
 
     @cached_property
-    def _empty_dictionary_creations(
-        self,
-    ) -> dict[SourceFlowOperation, SourceEmptyDictionaryCapture]:
+    def _empty_dictionary_creations(self) -> dict[SourceFlowOperation, SourceEmptyDictionaryCapture]:
         """Creation owners share this execution lifetime; no slot contents are stored."""
         return {}
 
-    def empty_dictionary_creation(
-        self,
-        read: CompactFlowValue,
-    ) -> SourceEmptyDictionaryCapture:
+    def empty_dictionary_creation(self, read: CompactFlowValue) -> SourceEmptyDictionaryCapture:
         """The one creation owner of this read's dictionary production.
 
-        Whether the syntax is an empty dictionary is the compiler law's question,
-        asked when the owner is admitted (``creation_admission``); this lookup
-        does not answer it a second time from the read's projection."""
-        operation = self.source.value_operation(read)
-        if operation not in self._empty_dictionary_creations:
-            self._empty_dictionary_creations[operation] = SourceEmptyDictionaryCapture(
-                self, operation
-            )
+            Whether the syntax is an empty dictionary is the compiler law's question,
+            asked when the owner is admitted (``creation_admission``); this lookup
+            does not answer it a second time from the read's projection."""
+        if (operation := self.source.value_operation(read)) not in self._empty_dictionary_creations:
+            self._empty_dictionary_creations[operation] = SourceEmptyDictionaryCapture(self, operation)
         return self._empty_dictionary_creations[operation]
 
     def class_entry(self, node: ast.ClassDef) -> SourceClassBodyEntryABC:
@@ -4309,43 +3687,24 @@ class SourceExecutionABC(
             )
         return self._class_entries[node]
 
-    def require_terminal_evaluation(
-        self, evaluation: SourceFlowEvaluation
-    ) -> AdmittedExecutionPrefixABC:
+    def require_terminal_evaluation(self, evaluation: SourceFlowEvaluation) -> AdmittedExecutionPrefixABC:
         """Require original completed work with no subsequent source operations or effects."""
-        if not any(
-            original is evaluation
-            for original in self.source.evaluation_bounds_by_node.get(
-                evaluation.node, ()
-            )
-        ):
-            raise ValueError("Completion requires its original source evaluation")
+        if not any((original is evaluation for original in self.source.evaluation_bounds_by_node.get(evaluation.node, ()))):
+            raise ValueError('Completion requires its original source evaluation')
         context = self.context_for_owner(evaluation.owner)
         prefix = self.required_prefix(context, None)
-        remainder = SingleFlowPrefix(
-            context, prefix.endpoint.frame, None, evaluation.exit
-        )
-        self.require_empty_interval(remainder)
+        self.require_empty_interval(SingleFlowPrefix(context, prefix.endpoint.frame, None, evaluation.exit))
         return prefix
 
-    def required_prefix(
-        self, context: CompactFlowContext, position: CompactFlowPosition | None
-    ) -> AdmittedExecutionPrefixABC:
-        result = self.admit(context, position)
-        if isinstance(result, OpenCapturedReference):
+    def required_prefix(self, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC:
+        if isinstance((result := self.admit(context, position)), OpenCapturedReference):
             result.require_closed()
         return result
 
-    def admit(
-        self, context: CompactFlowContext, position: CompactFlowPosition | None
-    ) -> AdmittedExecutionPrefixABC | OpenCapturedReference:
-        if (
-            self.source.compact.flow_contexts_by_identity.get(id(context))
-            is not context
-        ):
+    def admit(self, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC | OpenCapturedReference:
+        if self.source.compact.flow_contexts_by_identity.get(id(context)) is not context:
             return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)
-        key = (id(context), position)
-        if key in self._admissions:
+        if (key := (id(context), position)) in self._admissions:
             return self._admissions[key]
         if key in self._pending:
             return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)
@@ -4353,16 +3712,11 @@ class SourceExecutionABC(
         try:
             prefix = self._prefix(context, position)
             for interval in prefix.intervals:
-                interval.capture_kernel(self.kernel).effects.require_interval_effects(
-                    interval
-                )
+                interval.capture_kernel(self.kernel).effects.require_interval_effects(interval)
             prefix.require_admitted(self.initial)
             result = prefix
         except ValueError as error:
-            result = OpenCapturedReference(
-                CapturedReferenceViolation.UNPROVED_EFFECTS,
-                cause=error,
-            )
+            result = OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS, cause=error)
         finally:
             self._pending.remove(key)
         self._admissions[key] = result
@@ -4387,64 +3741,37 @@ class SourceExecutionABC(
         self._closed_intervals.add(interval)
 
     def require_namespace_write(self, node: ast.Attribute) -> None:
-        operation = self.source.mutation_operation(node)
-        if not isinstance(
-            cast(CompactMutation, operation.event).target, CompactAttributeTarget
-        ):
-            raise ValueError(
-                "Source attribute write requires an actual attribute target"
-            )
+        if not isinstance(cast(CompactMutation, (operation := self.source.mutation_operation(node)).event).target, CompactAttributeTarget):
+            raise ValueError('Source attribute write requires an actual attribute target')
         self._require_storage_operation(operation)
 
     def require_item_write(self, node: ast.Subscript | ast.AnnAssign) -> None:
-        operation = self.source.mutation_operation(node)
-        if not isinstance(
-            cast(CompactMutation, operation.event).target, CompactItemTarget
-        ):
-            raise ValueError(
-                "Source item store requires an actual evaluated item assignment"
-            )
+        if not isinstance(cast(CompactMutation, (operation := self.source.mutation_operation(node)).event).target, CompactItemTarget):
+            raise ValueError('Source item store requires an actual evaluated item assignment')
         self._require_storage_operation(operation)
 
     def require_class_creation(self, node: ast.ClassDef) -> None:
         self.class_entry(node).require_installed_result()
 
     def require_binding_write(self, node: ast.AST) -> None:
-        operations = tuple(
-            site
-            for site in self.source.operations_by_node.get(node, ())
-            if isinstance(site.event, CompactMutation)
-            and isinstance(site.event.target, CompactLexicalBindingTargetABC)
-        )
-        if not operations:
-            raise ValueError("Source binding has no actual lexical mutation")
+        if not (operations := tuple((site for site in self.source.operations_by_node.get(node, ()) if isinstance(site.event, CompactMutation) and isinstance(site.event.target, CompactLexicalBindingTargetABC)))):
+            raise ValueError('Source binding has no actual lexical mutation')
         for operation in operations:
             self._require_binding_operation(operation)
 
     def require_import(self, node: ast.Import | ast.ImportFrom) -> None:
-        operations = tuple(
-            site
-            for site in self.source.operations_by_node.get(node, ())
-            if isinstance(site.event, CompactMutation)
-            and isinstance(site.event.target, CompactImportTarget)
-        )
-        if not operations:
-            raise ValueError("Source import has no actual import binding operation")
+        if not (operations := tuple((site for site in self.source.operations_by_node.get(node, ()) if isinstance(site.event, CompactMutation) and isinstance(site.event.target, CompactImportTarget)))):
+            raise ValueError('Source import has no actual import binding operation')
         for operation in operations:
             self.require_import_operation(operation)
 
     def require_return(self, node: ast.Return) -> None:
         operation = self.source.node_operation(node, CompactEvaluatedResult)
-        result = cast(CompactEvaluatedResult, operation.event)
-        if result.destination.use is not CompactValueDestinationKind.RETURNED:
-            raise ValueError("Return requires its original value destination")
+        if (result := cast(CompactEvaluatedResult, operation.event)).destination.use is not CompactValueDestinationKind.RETURNED:
+            raise ValueError('Return requires its original value destination')
         if result.value_use is None:
             return
-        self.kernel._read_use(
-            result.value_use,
-            self.context_for_owner(operation.owner),
-            frozenset(),
-        ).require_closed()
+        self.kernel._read_use(result.value_use, self.context_for_owner(operation.owner), frozenset()).require_closed()
 
 
 @dataclass(frozen=True, eq=False)
@@ -4457,21 +3784,13 @@ class SourceFunctionEntry(
 
     activation: SourceFunctionActivationABC
 
-    def require_class_argument_transport(
-        self,
-        creation: SourceClassEntry,
-        argument: SourceCreatedClassCapture,
-        kernel: CapturedReferenceKernel,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> None:
+    def require_class_argument_transport(self, creation: SourceClassEntry, argument: SourceCreatedClassCapture, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
         self.activation.require_class_argument_transport(creation, argument, kernel, prefix)
 
     # Body observations belong to the defining source, not the caller module.
     # The caller still owns argument capture and the native admission island.
     source = AliasProperty[SourceProductFlowProjection]("activation.callee.execution.source")
-    initial = AliasProperty[InitialNativeIsland](
-        "activation.environment.kernel.initial"
-    )
+    initial = AliasProperty[InitialNativeIsland]('activation.environment.kernel.initial')
     context = AliasProperty[CompactFlowContext]("activation.callee.context")
 
     @property
@@ -4485,9 +3804,7 @@ class SourceFunctionEntry(
     builtins = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference]('creator_frame.builtins')
 
     @cached_property
-    def initial_entries(
-        self,
-    ) -> Mapping[NativeDictionaryKey, CapturedReferenceResolution]:
+    def initial_entries(self) -> Mapping[NativeDictionaryKey, CapturedReferenceResolution]:
         """Derive exact entry values from the activation's original binding."""
         return self.activation.initial_entries
 
@@ -4509,80 +3826,35 @@ class SourceFunctionEntry(
             raise ValueError("Source function belongs to a foreign native admission")
         self.activation.require_canonical_activation()
 
-    def require_external_noninterference(
-        self, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
+    def require_external_noninterference(self, prefix: AdmittedExecutionPrefixABC) -> None:
         self.activation.callee.execution.entry.require_external_noninterference(prefix)
 
     def require_native_behavior(self, authority: SourceActivationAuthorityABC) -> None:
         self.activation.callee.execution.entry.require_native_behavior(authority)
 
-    def require_operation_completion(
-        self, authority: SourceActivationAuthorityABC
-    ) -> None:
+    def require_operation_completion(self, authority: SourceActivationAuthorityABC) -> None:
         self.activation.callee.execution.entry.require_operation_completion(authority)
 
-    def require_definition_available(
-        self,
-        authority: SourceActivationAuthorityABC,
-        value: SourceDefinitionAvailabilityABC,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> None:
-        self.activation.callee.execution.entry.require_definition_available(
-            authority, value, prefix
-        )
+    def require_definition_available(self, authority: SourceActivationAuthorityABC, value: SourceDefinitionAvailabilityABC, prefix: AdmittedExecutionPrefixABC) -> None:
+        self.activation.callee.execution.entry.require_definition_available(authority, value, prefix)
 
-    def require_protocol_behavior(
-        self,
-        authority: SourceActivationAuthorityABC,
-        protocol: type[NativeDeclarationFamily],
-    ) -> None:
-        self.activation.callee.execution.entry.require_protocol_behavior(
-            authority, protocol
-        )
+    def require_protocol_behavior(self, authority: SourceActivationAuthorityABC, protocol: type[NativeDeclarationFamily]) -> None:
+        self.activation.callee.execution.entry.require_protocol_behavior(authority, protocol)
 
-    def require_import_namespace(
-        self,
-        authority: SourceActivationAuthorityABC,
-        request: NativeImportValue,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
-        return self.activation.callee.execution.entry.require_import_namespace(
-            authority, request, cut
-        )
+    def require_import_namespace(self, authority: SourceActivationAuthorityABC, request: NativeImportValue, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        return self.activation.callee.execution.entry.require_import_namespace(authority, request, cut)
 
-    def require_import_registration(
-        self,
-        authority: SourceActivationAuthorityABC,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
-        return self.activation.callee.execution.entry.require_import_registration(
-            authority, cut
-        )
+    def require_import_registration(self, authority: SourceActivationAuthorityABC, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        return self.activation.callee.execution.entry.require_import_registration(authority, cut)
 
-    def require_import_member(
-        self, authority: SourceActivationAuthorityABC
-    ) -> CapturedReferenceResolution:
+    def require_import_member(self, authority: SourceActivationAuthorityABC) -> CapturedReferenceResolution:
         return self.activation.callee.execution.entry.require_import_member(authority)
 
-    def resolve_import_member(
-        self,
-        authority: SourceActivationAuthorityABC,
-        native: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution:
-        return self.activation.callee.execution.entry.resolve_import_member(
-            authority, native
-        )
+    def resolve_import_member(self, authority: SourceActivationAuthorityABC, native: CapturedReferenceResolution) -> CapturedReferenceResolution:
+        return self.activation.callee.execution.entry.resolve_import_member(authority, native)
 
-    def require_import_cleanup_registration(
-        self,
-        authority: SourceMemberImportAuthorityABC,
-        prefix: AdmittedExecutionPrefixABC,
-        cut: NativeCaptureSite,
-    ) -> None:
-        self.activation.callee.execution.entry.require_import_cleanup_registration(
-            authority, prefix, cut
-        )
+    def require_import_cleanup_registration(self, authority: SourceMemberImportAuthorityABC, prefix: AdmittedExecutionPrefixABC, cut: NativeCaptureSite) -> None:
+        self.activation.callee.execution.entry.require_import_cleanup_registration(authority, prefix, cut)
 
     def require_native_creator(self, execution: ExactNativeFunctionExecution) -> None:
         self.require_admitted(self.initial)
@@ -4603,32 +3875,16 @@ class ActivationLocalEffectResolver(
 
     def require_retained(self, prefix: AdmittedExecutionPrefixABC) -> None:
         for occurrence in prefix.mutation_occurrences():
-            if (
-                occurrence.source.context is self.entry.context
-                and occurrence.source.frame.locals is self.entry
-            ):
+            if occurrence.source.context is self.entry.context and occurrence.source.frame.locals is self.entry:
                 occurrence.source.require_definite(occurrence.mutation)
                 occurrence.mutation.resolve(self, occurrence)
 
-    def _binding_mutation_resolution(
-        self,
-        context: ContextualMutation,
-        mutation: CompactMutation,
-        name: str,
-    ) -> None:
-        if (
-            context.source.frame.binding_namespace(context.source.context, name)
-            is not self.entry
-        ):
-            raise ValueError("External function effect transport remains unproved")
+    def _binding_mutation_resolution(self, context: ContextualMutation, mutation: CompactMutation, name: str) -> None:
+        if context.source.frame.binding_namespace(context.source.context, name) is not self.entry:
+            raise ValueError('External function effect transport remains unproved')
 
-    def _receiver_mutation_resolution(
-        self,
-        context: ContextualMutation,
-        mutation: CompactMutation,
-        receiver_use: CompactValueUse,
-    ) -> None:
-        raise ValueError("Receiver effect transport remains unproved")
+    def _receiver_mutation_resolution(self, context: ContextualMutation, mutation: CompactMutation, receiver_use: CompactValueUse) -> None:
+        raise ValueError('Receiver effect transport remains unproved')
 
 
 @dataclass(eq=False)
@@ -4645,16 +3901,13 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
 
     @cached_property
     def completed_return(self) -> SourceFunctionReturn:
-        completion = SourceCompletionResolver(self).completed_body(self.entry.context)
-        if not isinstance(completion, SourceFunctionReturn):
-            raise ValueError("Function body has no unique proved return")
+        if not isinstance((completion := SourceCompletionResolver(self).completed_body(self.entry.context)), SourceFunctionReturn):
+            raise ValueError('Function body has no unique proved return')
         return completion
 
     @cached_property
     def completion_prefix(self) -> AdmittedExecutionPrefixABC:
-        return self.require_terminal_evaluation(
-            self.completed_return.completion_evaluation
-        )
+        return self.require_terminal_evaluation(self.completed_return.completion_evaluation)
 
     @cached_property
     def completed_result(self) -> CapturedReferenceResolution:
@@ -4683,8 +3936,7 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
 
     def proves_boolean(self, predicate_use: CompactCallableReferenceUse, expected: bool) -> bool:
         """Resolve one direct predicate from this activation's entry bindings."""
-        binding = self.entry.context.flow.initial_parameter_binding_for_predicate(predicate_use)
-        if binding is None or binding.parameter.name not in self.entry.initial_entries:
+        if (binding := self.entry.context.flow.initial_parameter_binding_for_predicate(predicate_use)) is None or binding.parameter.name not in self.entry.initial_entries:
             return False
         value = self.entry.initial_entries[binding.parameter.name]
         try:
@@ -4697,10 +3949,9 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
         """Prove every possible successful return retains one entry parameter."""
         self.entry.require_admitted(self.initial)
         self.entry.activation.callee.native_execution.mode.require_immediate_activation()
-        flow = self.entry.context.flow
         if parameter_name not in self.entry.initial_entries:
             raise ValueError('Returned parameter is absent from this activation')
-        if flow.require_returned_parameter_binding(parameter_name, self).parameter.name != parameter_name:
+        if self.entry.context.flow.require_returned_parameter_binding(parameter_name, self).parameter.name != parameter_name:
             raise ValueError('Returned parameter differs from this activation')
         return self.entry.initial_entries[parameter_name]
 
@@ -4713,22 +3964,11 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
         )
         self.require_frame_cleanup()
 
-    def resolve_fast_local_store(
-        self, binding: NativeBindingTransfer
-    ) -> tuple[str, CapturedReferenceResolution]:
+    def resolve_fast_local_store(self, binding: NativeBindingTransfer) -> tuple[str, CapturedReferenceResolution]:
         resolver = SourceCompletionResolver(self)
-        matches = []
-        for mutation in self.entry.context.flow.mutations:
-            completion = resolver.resolve(mutation)
-            if (
-                isinstance(completion, SourceAssignmentStore)
-                and completion.production.binding is binding
-            ):
-                matches.append(completion)
+        matches = [completion for mutation in self.entry.context.flow.mutations if isinstance((completion := resolver.resolve(mutation)), SourceAssignmentStore) and completion.production.binding is binding]
         if len(matches) != 1:
-            raise ValueError(
-                "Native fast-local store has no unique source assignment owner"
-            )
+            raise ValueError('Native fast-local store has no unique source assignment owner')
         return matches[0]._fast_local_store_resolution(binding)
 
     def result(self) -> CapturedReferenceResolution:
@@ -4757,11 +3997,8 @@ class SourceModuleCompletion(SourceNativeFrameResolver):
 
     @cached_property
     def source_completion(self) -> SourceCompletedReturnABC:
-        completion = SourceCompletionResolver(self.execution).completed_body(
-            self.native_frame_context
-        )
-        if completion is None:
-            raise ValueError("Event-free module completion needs its native entry return")
+        if (completion := SourceCompletionResolver(self.execution).completed_body(self.native_frame_context)) is None:
+            raise ValueError('Event-free module completion needs its native entry return')
         return completion
 
     @cached_property
@@ -4784,11 +4021,8 @@ class SourceModuleCompletion(SourceNativeFrameResolver):
 
     def member(self, name: str) -> CapturedReferenceResolution:
         self.require_closed()
-        value = self.execution.kernel._namespace_resolution(
-            self.execution.entry, name, self.native_frame_prefix, frozenset()
-        )
-        if value is None:
-            raise ValueError("Completed module has no stored member")
+        if (value := self.execution.kernel._namespace_resolution(self.execution.entry, name, self.native_frame_prefix, frozenset())) is None:
+            raise ValueError('Completed module has no stored member')
         value.require_closed()
         return value
 
@@ -4807,33 +4041,18 @@ class DeclaredSourceModuleImportResult(DeclaredOperationCompletion):
     completion: SourceModuleCompletion
     validity_cut: NativeCaptureSite
 
-    def require_import_namespace(
-        self,
-        authority: SourceActivationAuthorityABC,
-        request: NativeImportValue,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
+    def require_import_namespace(self, authority: SourceActivationAuthorityABC, request: NativeImportValue, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
         authority.require_original_operation()
         if authority.operation is not self.operation:
-            raise ValueError("Import result condition belongs to another operation")
-        event = self.operation.event
-        if not isinstance(event, CompactMutation) or not isinstance(
-            event.target, CompactImportTarget
-        ):
-            raise ValueError("Import result condition requires an original import")
+            raise ValueError('Import result condition belongs to another operation')
+        if not isinstance((event := self.operation.event), CompactMutation) or not isinstance(event.target, CompactImportTarget):
+            raise ValueError('Import result condition requires an original import')
         if request is not self.request:
-            raise ValueError("Import result condition belongs to another native request")
-        if (
-            cut.frame is not self.validity_cut.frame
-            or cut.instruction_offset != self.validity_cut.instruction_offset
-            or cut.instruction_offset != request.instruction_offset
-        ):
-            raise ValueError("Import result condition has a different native validity cut")
-        if (
-            self.completion.execution.initial
-            is not authority.environment.kernel.initial
-        ):
-            raise ValueError("Import result condition belongs to another native island")
+            raise ValueError('Import result condition belongs to another native request')
+        if cut.frame is not self.validity_cut.frame or cut.instruction_offset != self.validity_cut.instruction_offset or cut.instruction_offset != request.instruction_offset:
+            raise ValueError('Import result condition has a different native validity cut')
+        if self.completion.execution.initial is not authority.environment.kernel.initial:
+            raise ValueError('Import result condition belongs to another native island')
         self.completion.require_closed()
         return self.completion.execution.entry
 
@@ -4855,9 +4074,7 @@ class SourceDefinitionUseInventory(SourceNativeOperandInventoryABC, SourceNative
 
     source_completion_prefix = AliasProperty[AdmittedExecutionPrefixABC]("prefix")
     native_frame_prefix = AliasProperty[AdmittedExecutionPrefixABC]("prefix")
-    native_frame_context = AliasProperty[CompactFlowContext](
-        "source_completion_prefix.endpoint.context"
-    )
+    native_frame_context = AliasProperty[CompactFlowContext]('source_completion_prefix.endpoint.context')
 
     def _require_native_production(self, value: NativeProducedValue) -> None:
         self.continuation.require_value(value)
@@ -4881,8 +4098,7 @@ class DeclaredImportedDefinitionUse(DeclaredOperationCondition):
     def require_definition_available(self, authority: SourceActivationAuthorityABC, value: SourceDefinitionAvailabilityABC, prefix: AdmittedExecutionPrefixABC) -> None:
         if not isinstance(authority, CallAuthority) or not isinstance(value, SourceDefinitionResultABC):
             raise TypeError('Imported definition use requires its original source call')
-        execution = authority.environment
-        if not isinstance(execution, SourceExecutionABC):
+        if not isinstance((execution := authority.environment), SourceExecutionABC):
             raise TypeError('Imported definition use requires its source execution')
         authority.require_original_operation()
         if authority.operation is not self.operation or authority.prefix is not prefix:
@@ -4890,8 +4106,7 @@ class DeclaredImportedDefinitionUse(DeclaredOperationCondition):
         event = self.import_operation.event
         if execution.source.event_operation(event) is not self.import_operation or not isinstance(event, CompactMutation):
             raise ValueError('Definition retention requires its original import operation')
-        imported = SourceCompletionResolver(execution).resolve(event)
-        if not isinstance(imported, SourceMemberImportStore):
+        if not isinstance((imported := SourceCompletionResolver(execution).resolve(event)), SourceMemberImportStore):
             raise ValueError('Definition retention requires a member import')
         execution.require_import_operation(imported.operation)
         installed = imported.require_native_installation(prefix)
@@ -4945,50 +4160,22 @@ class DeclaredSourceModuleImportMemberBehavior(
             raise ValueError("Import member read must follow its original module request")
         return self.completion.member(member.name)
 
-    def require_import_cleanup_registration(
-        self,
-        authority: SourceMemberImportAuthorityABC,
-        prefix: AdmittedExecutionPrefixABC,
-        cut: NativeCaptureSite,
-    ) -> None:
+    def require_import_cleanup_registration(self, authority: SourceMemberImportAuthorityABC, prefix: AdmittedExecutionPrefixABC, cut: NativeCaptureSite) -> None:
         self.require_import_registration(authority, cut)
 
-    def require_import_registration(
-        self,
-        authority: SourceActivationAuthorityABC,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
+    def require_import_registration(self, authority: SourceActivationAuthorityABC, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
         if not isinstance(authority, SourceImportStoreABC):
-            raise ValueError("Import registration requires its original import store")
+            raise ValueError('Import registration requires its original import store')
         authority.require_native_importer()
         store = authority.production
         request = authority.require_original_request(store)
-        namespace = self.require_import_namespace(
-            authority,
-            request,
-            NativeCaptureSite(store.frame, request.instruction_offset),
-        )
-        continuation = store.require_return()
-        if continuation is not self.continuation:
-            raise ValueError("Import registration belongs to another native continuation")
-        if (
-            cut.frame is not continuation.frame
-            or cut.instruction_offset < request.instruction_offset
-            or cut.instruction_offset > continuation.instruction_offset
-        ):
-            raise ValueError("Import registration cut is outside its native interval")
-        if not (
-            cut.instruction_offset == continuation.instruction_offset
-            or any(
-                value.instruction_offset == cut.instruction_offset
-                for value in continuation.values
-            )
-            or any(
-                binding.instruction_offset == cut.instruction_offset
-                for binding in continuation.stores
-            )
-        ):
-            raise ValueError("Import registration cut has no original native instruction")
+        namespace = self.require_import_namespace(authority, request, NativeCaptureSite(store.frame, request.instruction_offset))
+        if (continuation := store.require_return()) is not self.continuation:
+            raise ValueError('Import registration belongs to another native continuation')
+        if cut.frame is not continuation.frame or cut.instruction_offset < request.instruction_offset or cut.instruction_offset > continuation.instruction_offset:
+            raise ValueError('Import registration cut is outside its native interval')
+        if not (cut.instruction_offset == continuation.instruction_offset or any((value.instruction_offset == cut.instruction_offset for value in continuation.values)) or any((binding.instruction_offset == cut.instruction_offset for binding in continuation.stores))):
+            raise ValueError('Import registration cut has no original native instruction')
         return namespace
 
 

@@ -41,12 +41,10 @@ def _parser_command_words(value: CommandValue) -> list[str]:
 def parser_command_render(parser: argparse.ArgumentParser, values: Mapping[str, CommandValue]) -> str:
     remaining = dict(values)
     words = shlex.split(parser.prog)
-    # argparse owns this foreign schema; no consumer keeps positional order or flag spellings.
     for argument in parser._actions:
         if argument.dest == 'help':
             continue
-        value = remaining.pop(argument.dest, None)
-        if value is None:
+        if (value := remaining.pop(argument.dest, None)) is None:
             if not argument.required:
                 continue
             value = f'<{argument.dest}>'

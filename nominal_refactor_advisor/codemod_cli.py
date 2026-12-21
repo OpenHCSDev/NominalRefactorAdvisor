@@ -135,12 +135,7 @@ class _SkippedCodemodClassification:
         return tuple(need.value for need in self.needed_inputs) or (NeededInput.UNTYPED.value,)
 
     def _classification_dict(self) -> dict[str, object]:
-        return {
-            "verb_name": self.verb_name,
-            "bucket": self.bucket,
-            "needed_inputs": list(self.needed_input_values),
-            "supplied_by": self.supplied_by,
-        }
+        return {'verb_name': self.verb_name, 'bucket': self.bucket, 'needed_inputs': list(self.needed_input_values), 'supplied_by': self.supplied_by}
 
 
 SkippedCodemodStep = declare_record('SkippedCodemodStep', [('step_index', 'int'), ('verb_name', 'str'), ('error_type', 'str'), ('error', 'str'), ('needed_inputs', 'tuple[NeededInput, ...]', ())], _bases=(_SkippedCodemodClassification,), namespace={'to_dict': lambda self: {'step_index': self.step_index, 'error_type': self.error_type, 'error': self.error, **self._classification_dict()}})
@@ -159,12 +154,7 @@ class SkippedCodemodGroup(_SkippedCodemodClassification):
         return len(self.step_indices)
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            **self._classification_dict(),
-            "step_count": self.step_count,
-            "step_indices": list(self.step_indices),
-            "unlock_action": self.unlock_action,
-        }
+        return {**self._classification_dict(), 'step_count': self.step_count, 'step_indices': list(self.step_indices), 'unlock_action': self.unlock_action}
 
     @classmethod
     def group_steps(cls, steps: Sequence[SkippedCodemodStep]) -> tuple[SkippedCodemodGroup, ...]:
@@ -224,27 +214,10 @@ class CodemodExecutionResult:
         created = self.created_file_paths
         modified = self.modified_file_paths
         deleted = self.deleted_file_paths
-        mode = "APPLIED" if self.applied else "DRY-RUN"
-        skipped = f", skipped={len(self.skipped_steps)}" if self.skipped_steps else ""
-        internal = (
-            f", internal_errors={len(self.internal_errors)}"
-            if self.internal_errors
-            else ""
-        )
-        waves = f", waves={self.waves_executed}" if self.waves_executed else ""
-        rounds = f", rounds={self.rounds_executed}" if self.rounds_executed else ""
-        budget_part = (
-            f", budget_exhausted=True, remaining={self.remaining_step_count}"
-            if self.budget_exhausted
-            else ""
-        )
-        return (
-            f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, "
-            f"stages={len(self.sequence.documents)}{waves}{rounds}, "
-            f"created={len(created)}, modified={len(modified)}, deleted={len(deleted)}, "
-            f"written={len(self.written_paths)}{skipped}{internal}{budget_part}, "
-            f"classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
-        )
+        mode = 'APPLIED' if self.applied else 'DRY-RUN'
+        skipped = f', skipped={len(self.skipped_steps)}' if self.skipped_steps else ''
+        internal = f', internal_errors={len(self.internal_errors)}' if self.internal_errors else ''
+        return f"CodemodExecutionResult({mode}, is_clean={self.is_clean}, stages={len(self.sequence.documents)}{(f', waves={self.waves_executed}' if self.waves_executed else '')}{(f', rounds={self.rounds_executed}' if self.rounds_executed else '')}, created={len(created)}, modified={len(modified)}, deleted={len(deleted)}, written={len(self.written_paths)}{skipped}{internal}{(f', budget_exhausted=True, remaining={self.remaining_step_count}' if self.budget_exhausted else '')}, classes_delta={self.classes_delta:+d}, net_loc_delta={self.net_loc_delta:+d})"
 
     @property
     def is_clean(self) -> bool:
@@ -291,16 +264,12 @@ class CodemodExecutionResult:
         return sum((1 for target in self.simulation.final_snapshot.source_index.ast_targets if target.file_path in touched and target.node_kind is AstTargetNodeKind.CLASS)) - before_count
 
 
-_ACTIVE_CODEMOD_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar(
-    "_ACTIVE_CODEMOD_ROOTS",
-    default=(),
-)
+_ACTIVE_CODEMOD_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar('_ACTIVE_CODEMOD_ROOTS', default=())
 
 
 @contextmanager
 def _codemod_path_roots(roots: Sequence[Path]) -> Iterator[None]:
-    resolved_roots = tuple(root.resolve() for root in roots)
-    token = _ACTIVE_CODEMOD_ROOTS.set(resolved_roots)
+    token = _ACTIVE_CODEMOD_ROOTS.set(tuple((root.resolve() for root in roots)))
     try:
         yield
     finally:
@@ -308,27 +277,20 @@ def _codemod_path_roots(roots: Sequence[Path]) -> Iterator[None]:
 
 
 def _resolved_posix(path: str | Path) -> str:
-    candidate = Path(path)
-    if candidate.is_absolute():
+    if (candidate := Path(path)).is_absolute():
         return candidate.resolve().as_posix()
     active_roots = _ACTIVE_CODEMOD_ROOTS.get()
     for root in active_roots:
-        rooted = root / candidate
-        if rooted.exists():
+        if (rooted := (root / candidate)).exists():
             return rooted.resolve().as_posix()
-    if len(active_roots) == 1:
-        only_root = active_roots[0]
-        if only_root.is_dir() and not candidate.exists():
-            return (only_root / candidate).resolve().as_posix()
-    return candidate.resolve().as_posix()
+    return (only_root / candidate).resolve().as_posix() if len(active_roots) == 1 and (only_root := active_roots[0]).is_dir() and (not candidate.exists()) else candidate.resolve().as_posix()
 
 
 def _normalize_roots(paths: str | Path | Iterable[str | Path]) -> tuple[Path, ...]:
     if isinstance(paths, (str, Path)):
         return (Path(paths),)
-    root_paths = tuple(Path(path) for path in paths)
-    if not root_paths:
-        raise ValueError("paths must contain at least one file or directory")
+    if not (root_paths := tuple((Path(path) for path in paths))):
+        raise ValueError('paths must contain at least one file or directory')
     return root_paths
 
 
@@ -340,20 +302,16 @@ def _path_excluded(file_path: Path, excluded_roots: tuple[Path, ...]) -> bool:
     )
 
 
-def _respect_explicit_split_subtrees(
-    requested_roots: tuple[Path, ...],
-    analysis_roots: tuple[Path, ...],
-) -> tuple[Path, ...]:
+def _respect_explicit_split_subtrees(requested_roots: tuple[Path, ...], analysis_roots: tuple[Path, ...]) -> tuple[Path, ...]:
     """When a caller passes multiple explicit roots including directory trees AND
     selects specific children of a sibling package (e.g. `benchmark/*` excluding
     `benchmark/results/`), keep those explicit child roots instead of re-expanding
     the unrequested parent directory and crawling excluded subdirectories."""
-
     if len(requested_roots) <= 1:
         return analysis_roots
     inputs = PythonModuleInputs.current()
-    resolved_requested = tuple(inputs.normalized_path(root) for root in requested_roots)
-    if not any(inputs.is_dir(root) for root in requested_roots):
+    resolved_requested = tuple((inputs.normalized_path(root) for root in requested_roots))
+    if not any((inputs.is_dir(root) for root in requested_roots)):
         return analysis_roots
     requested_set = frozenset(resolved_requested)
     requested_by_parent: dict[Path, list[Path]] = {}
@@ -363,15 +321,12 @@ def _respect_explicit_split_subtrees(
     refined: list[Path] = []
     seen: set[Path] = set()
     for root in analysis_roots:
-        resolved = inputs.normalized_path(root)
-        if resolved not in requested_set and inputs.is_dir(root):
-            children = requested_by_parent.get(resolved, ())
-            if children:
-                for child in children:
-                    if child not in seen:
-                        seen.add(child)
-                        refined.append(child)
-                continue
+        if (resolved := inputs.normalized_path(root)) not in requested_set and inputs.is_dir(root) and (children := requested_by_parent.get(resolved, ())):
+            for child in children:
+                if child not in seen:
+                    seen.add(child)
+                    refined.append(child)
+            continue
         if resolved not in seen:
             seen.add(resolved)
             refined.append(root)
@@ -383,81 +338,52 @@ def snapshot_from_paths(paths: str | Path | Iterable[str | Path]='.', *, include
     """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
     requested_roots = _normalize_roots(paths)
     inputs = PythonModuleInputs.current()
-    missing = [str(root) for root in requested_roots if not inputs.exists(root)]
-    if missing:
+    if (missing := [str(root) for root in requested_roots if not inputs.exists(root)]):
         raise FileNotFoundError(f"codemod root path(s) do not exist: {', '.join(missing)}")
     explicit_context = tuple((Path(root) for root in context_roots))
     scope = AnalysisPathScope.from_requested_roots(requested_roots, explicit_context, auto_context=auto_context, include_tests=include_tests)
     analysis_roots = scope.analysis_roots if explicit_context or not auto_context else _respect_explicit_split_subtrees(requested_roots, scope.analysis_roots)
     context_readers = inputs.context_roots(lambda: tuple(dict.fromkeys((path for root in analysis_roots for path in (root, *RepositoryQueryIndex.vendored_import_bases(root))))))
     selected_roots = frozenset(analysis_roots)
-    reader_roots = tuple(dict.fromkeys((*analysis_roots, *(path for path in context_readers if not selected_roots.isdisjoint((path, *path.parents))))))
-    modules = parse_python_module_roots(reader_roots, source_policy=PythonSourcePathPolicy(include_tests=include_tests))
-    excluded_roots = tuple((inputs.normalized_path(Path(path)) for path in exclude_paths))
-    if excluded_roots:
+    modules = parse_python_module_roots(tuple(dict.fromkeys((*analysis_roots, *(path for path in context_readers if not selected_roots.isdisjoint((path, *path.parents)))))), source_policy=PythonSourcePathPolicy(include_tests=include_tests))
+    if (excluded_roots := tuple((inputs.normalized_path(Path(path)) for path in exclude_paths))):
         modules = ParsedModuleSet(tuple((module for module in modules.modules if not _path_excluded(Path(module.file_path), excluded_roots))))
     return CodemodSourceSnapshot.from_modules(modules, writable_roots=AnalysisPathScope.writable_roots_for(requested_roots, explicit_context, auto_context=auto_context, mutate_siblings=mutate_siblings), read_only_paths=tuple(dict.fromkeys((inputs.normalized_path(Path(path)) for path in read_only_paths))))
 
 
-def _as_sequence(
-    plan_or_operations: (
-        CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]
-    ),
-) -> CodemodPlanSequence:
+def _as_sequence(plan_or_operations: CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]) -> CodemodPlanSequence:
     if isinstance(plan_or_operations, CodemodPlanRoot):
         return plan_or_operations.as_sequence()
     if isinstance(plan_or_operations, RefactorRecipeOperation):
         return CodemodPlanSequence.from_operations((plan_or_operations,))
-    operations = tuple(plan_or_operations)
-    if not operations:
-        raise ValueError("run_codemod requires at least one operation")
+    if not (operations := tuple(plan_or_operations)):
+        raise ValueError('run_codemod requires at least one operation')
     return CodemodPlanSequence.from_operations(operations)
 
 
-def _undefined_name_import_hints(
-    snapshot: CodemodSourceSnapshot,
-    undefined_names: tuple[str, ...],
-) -> str:
+def _undefined_name_import_hints(snapshot: CodemodSourceSnapshot, undefined_names: tuple[str, ...]) -> str:
     if not undefined_names:
-        return ""
+        return ''
     wanted = frozenset(undefined_names)
     declaring_modules: dict[str, list[str]] = {name: [] for name in undefined_names}
     import_graph = snapshot.module_import_graph
     for parsed in snapshot.parsed_modules:
-        module_name = import_graph.module_name_for_file_path(parsed.file_path)
-        if not module_name:
+        if not (module_name := import_graph.module_name_for_file_path(parsed.file_path)):
             continue
-        table = ModuleSymbolTable(
-            file_path=parsed.file_path,
-            source=snapshot.sources_by_file_path[parsed.file_path],
-            module=parsed.module,
-        )
-        for name in wanted & table.explicit_names:
+        for name in wanted & ModuleSymbolTable(file_path=parsed.file_path, source=snapshot.sources_by_file_path[parsed.file_path], module=parsed.module).explicit_names:
             if module_name not in declaring_modules[name]:
                 declaring_modules[name].append(module_name)
     hints: list[str] = []
     for name in undefined_names:
-        modules = sorted(declaring_modules[name])
-        if modules:
-            suggestions = " or ".join(
-                f'--add-import "from {mod} import {name}"' for mod in modules[:3]
-            )
-            hints.append(f"Hint for `{name}`: pass {suggestions}")
+        if (modules := sorted(declaring_modules[name])):
+            suggestions = ' or '.join((f'--add-import "from {mod} import {name}"' for mod in modules[:3]))
+            hints.append(f'Hint for `{name}`: pass {suggestions}')
         else:
-            hints.append(
-                f'Hint for `{name}`: pass --add-import "from <module> import {name}"'
-            )
-    return "\n".join(hints)
+            hints.append(f'Hint for `{name}`: pass --add-import "from <module> import {name}"')
+    return '\n'.join(hints)
 
 
-_WAVE_SKIPPABLE_ERRORS = (
-    CodemodOperationPreflightError,
-    CodemodPlanPreflightError,
-    CodemodLexicalScopeError,
-    FileNotFoundError,
-    ValueError,
-    SyntaxError,
-)
+_WAVE_SKIPPABLE_ERRORS = (CodemodOperationPreflightError, CodemodPlanPreflightError, CodemodLexicalScopeError, FileNotFoundError, ValueError, SyntaxError)
 
 
 _StepDocBuilder = Callable[[CodemodSourceSnapshot], tuple[CodemodPlanDocument, ...]]
@@ -580,17 +506,7 @@ _WaveBatchOutcome = declare_record('_WaveBatchOutcome', [('active_snapshot', 'Co
 _WaveStepValueT = TypeVar("_WaveStepValueT")
 
 
-def _execute_disjoint_waves(
-    items: Sequence[_WaveStepSpec],
-    snapshot: CodemodSourceSnapshot,
-    *,
-    anchor_snapshot: CodemodSourceSnapshot | None = None,
-    round_index: int = 1,
-    skipped_steps: list[SkippedCodemodStep],
-    internal_errors: list[SkippedCodemodStep] | None = None,
-    budget: _ChainTimeBudget = _ChainTimeBudget(),
-    preflight_heartbeat_seconds: float = 5.0,
-) -> _WaveBatchOutcome:
+def _execute_disjoint_waves(items: Sequence[_WaveStepSpec], snapshot: CodemodSourceSnapshot, *, anchor_snapshot: CodemodSourceSnapshot | None=None, round_index: int=1, skipped_steps: list[SkippedCodemodStep], internal_errors: list[SkippedCodemodStep] | None=None, budget: _ChainTimeBudget=_ChainTimeBudget(), preflight_heartbeat_seconds: float=5.0) -> _WaveBatchOutcome:
     """Pack clean disjoint-file steps into simultaneous waves over one shared snapshot.
 
     Each wave preflights every pending step against the current snapshot without
@@ -615,75 +531,40 @@ def _execute_disjoint_waves(
 
     def _record_skip(item: _WaveStepSpec, exc: Exception) -> None:
         step_index, verb_name, _builder = item
-        skipped_steps.append(
-            SkippedCodemodStep(
-                step_index=step_index,
-                verb_name=verb_name,
-                error_type=type(exc).__name__,
-                error=str(exc),
-                needed_inputs=NeedsInput.needs_of(exc),
-            )
-        )
+        skipped_steps.append(SkippedCodemodStep(step_index=step_index, verb_name=verb_name, error_type=type(exc).__name__, error=str(exc), needed_inputs=NeedsInput.needs_of(exc)))
 
     def _record_internal_error(item: _WaveStepSpec, exc: Exception) -> None:
         if internal_errors is None:
             raise exc
         step_index, verb_name, _builder = item
-        CodemodProgress.phase(
-            f"round {round_index}: INTERNAL ERROR in step {step_index} ({verb_name}) "
-            f"[{type(exc).__name__}]: {exc}"
-        )
-        internal_errors.append(
-            SkippedCodemodStep(
-                step_index=step_index,
-                verb_name=verb_name,
-                error_type=type(exc).__name__,
-                error=str(exc),
-            )
-        )
+        CodemodProgress.phase(f'round {round_index}: INTERNAL ERROR in step {step_index} ({verb_name}) [{type(exc).__name__}]: {exc}')
+        internal_errors.append(SkippedCodemodStep(step_index=step_index, verb_name=verb_name, error_type=type(exc).__name__, error=str(exc)))
 
-    def _call_step_guarded(
-        item: _WaveStepSpec,
-        action: Callable[[], _WaveStepValueT],
-    ) -> tuple[bool, _WaveStepValueT | None]:
+    def _call_step_guarded(item: _WaveStepSpec, action: Callable[[], _WaveStepValueT]) -> tuple[bool, _WaveStepValueT | None]:
         try:
-            return True, action()
+            return (True, action())
         except _WAVE_SKIPPABLE_ERRORS as exc:
             _record_skip(item, exc)
-            return False, None
+            return (False, None)
         except Exception as exc:
             _record_internal_error(item, exc)
-            return False, None
+            return (False, None)
 
-    def _commit_single_stage(
-        preflight: CodemodPlanDocumentPreflight,
-        before: CodemodSourceSnapshot,
-    ) -> tuple[CodemodSourceSnapshot, CodemodPlanSequenceStageReport]:
+    def _commit_single_stage(preflight: CodemodPlanDocumentPreflight, before: CodemodSourceSnapshot) -> tuple[CodemodSourceSnapshot, CodemodPlanSequenceStageReport]:
         stage = preflight.simulate()
         stage.preflight_report.require_clean()
         if not stage.is_clean:
             violations = stage.architecture_guard_report.violations
-            raise ValueError(
-                str(violations[0]) if violations else "architecture guard failed"
-            )
+            raise ValueError(str(violations[0]) if violations else 'architecture guard failed')
         after = stage.required_after_snapshot
-        after.module_import_graph.require_no_newly_introduced_cycles(
-            before.module_import_graph,
-            changed_file_paths=stage.simulation.rewritten_sources,
-        )
-        return after, CodemodPlanSequence._stage_report(stage, before, after)
-
+        after.module_import_graph.require_no_newly_introduced_cycles(before.module_import_graph, changed_file_paths=stage.simulation.rewritten_sources)
+        return (after, CodemodPlanSequence._stage_report(stage, before, after))
     while pending:
         if wave_num > 0 and budget.is_exhausted():
             budget_exhausted = True
             remaining_step_count = len(pending)
-            CodemodProgress.phase(
-                f"round {round_index}: wall-time budget reached ({budget.summary()}); "
-                f"committing {len(proved_operations)} proved step(s) across "
-                f"{waves_executed} wave(s), {remaining_step_count} pending"
-            )
+            CodemodProgress.phase(f'round {round_index}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s) across {waves_executed} wave(s), {remaining_step_count} pending')
             break
-
         wave_started = monotonic()
         last_heartbeat = wave_started
         wave_skips_before = len(skipped_steps)
@@ -692,27 +573,16 @@ def _execute_disjoint_waves(
         wave_touched: set[str] = set()
         deferred: list[_WaveStepSpec] = []
         handled_multi_doc = False
-
         for idx, item in enumerate(pending, start=1):
             if budget.is_exhausted():
                 budget_exhausted = True
-                deferred.extend(pending[idx - 1 :])
+                deferred.extend(pending[idx - 1:])
                 break
-            now = monotonic()
-            if now - last_heartbeat >= preflight_heartbeat_seconds:
-                CodemodProgress.phase(
-                    f"round {round_index} wave {wave_num + 1} preflight: "
-                    f"{idx - 1}/{len(pending)} checked "
-                    f"({len(wave_entries)} ready, "
-                    f"{len(skipped_steps) - wave_skips_before} skipped, "
-                    f"{len(deferred)} deferred)"
-                )
+            if (now := monotonic()) - last_heartbeat >= preflight_heartbeat_seconds:
+                CodemodProgress.phase(f'round {round_index} wave {wave_num + 1} preflight: {idx - 1}/{len(pending)} checked ({len(wave_entries)} ready, {len(skipped_steps) - wave_skips_before} skipped, {len(deferred)} deferred)')
                 last_heartbeat = now
-
             _step_index, verb_name, build_documents = item
-            built_ok, docs = _call_step_guarded(
-                item, lambda: build_documents(active_snapshot)
-            )
+            built_ok, docs = _call_step_guarded(item, lambda: build_documents(active_snapshot))
             if not built_ok or not docs:
                 continue
             if len(docs) > 1:
@@ -720,44 +590,25 @@ def _execute_disjoint_waves(
                     deferred.append(item)
                     continue
                 wave_num += 1
-                CodemodProgress.phase(
-                    f"round {round_index} wave {wave_num}: multi-stage `{verb_name}` ({len(docs)} sub-stages)"
-                )
-                multi_ok, multi_sim = _call_step_guarded(
-                    item, lambda: CodemodPlanSequence(documents=docs).simulate(active_snapshot)
-                )
+                CodemodProgress.phase(f'round {round_index} wave {wave_num}: multi-stage `{verb_name}` ({len(docs)} sub-stages)')
+                multi_ok, multi_sim = _call_step_guarded(item, lambda: CodemodPlanSequence(documents=docs).simulate(active_snapshot))
                 if not multi_ok or multi_sim is None:
                     continue
                 candidate = multi_sim.final_snapshot
                 proved_documents.extend(docs)
-                proved_operations.extend(
-                    op
-                    for doc in docs
-                    for recipe in doc.recipes
-                    for op in recipe.operations
-                )
-                stage_reports.extend(
-                    report.without_retained_snapshot(anchor_snapshot=retained_anchor)
-                    for report in multi_sim.stage_reports
-                )
+                proved_operations.extend((op for doc in docs for recipe in doc.recipes for op in recipe.operations))
+                stage_reports.extend((report.without_retained_snapshot(anchor_snapshot=retained_anchor) for report in multi_sim.stage_reports))
                 changed_files.update(multi_sim.simulation.rewritten_sources)
                 deleted_files.update(multi_sim.simulation.deleted_file_paths)
                 waves_executed += 1
-                _release_superseded_snapshot_caches(
-                    active_snapshot,
-                    candidate,
-                    anchor_snapshot=retained_anchor,
-                )
+                _release_superseded_snapshot_caches(active_snapshot, candidate, anchor_snapshot=retained_anchor)
                 active_snapshot = candidate
                 handled_multi_doc = True
                 continue
-
             doc = docs[0]
-            if wave_entries:
-                declared_paths = doc.declared_target_file_paths(active_snapshot)
-                if declared_paths and not declared_paths.isdisjoint(wave_touched):
-                    deferred.append(item)
-                    continue
+            if wave_entries and (declared_paths := doc.declared_target_file_paths(active_snapshot)) and (not declared_paths.isdisjoint(wave_touched)):
+                deferred.append(item)
+                continue
             derivation_checkpoint = active_snapshot.operation_derivation_checkpoint()
             try:
                 preflight = doc.preflight(active_snapshot)
@@ -769,10 +620,7 @@ def _execute_disjoint_waves(
                 budget.mark_interrupted(int(signal.SIGINT))
                 budget_exhausted = True
                 deferred.extend(pending[idx:])
-                CodemodProgress.phase(
-                    f"round {round_index} wave {wave_num + 1}: interrupted during step "
-                    f"{idx + 1}/{len(pending)}; keeping {len(wave_entries)} ready step(s)"
-                )
+                CodemodProgress.phase(f'round {round_index} wave {wave_num + 1}: interrupted during step {idx + 1}/{len(pending)}; keeping {len(wave_entries)} ready step(s)')
                 break
             except _WAVE_SKIPPABLE_ERRORS as exc:
                 active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
@@ -782,32 +630,23 @@ def _execute_disjoint_waves(
                 active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 _record_internal_error(item, exc)
                 continue
-
             if not wave_entries or touched.isdisjoint(wave_touched):
                 wave_entries.append((item, preflight))
                 wave_touched.update(touched)
             else:
                 active_snapshot.evict_operation_derivations_since(derivation_checkpoint)
                 deferred.append(item)
-
         if not wave_entries:
             if budget_exhausted:
                 remaining_step_count = len(deferred)
-                CodemodProgress.phase(
-                    f"round {round_index}: wall-time budget reached ({budget.summary()}); "
-                    f"committing {len(proved_operations)} proved step(s) across "
-                    f"{waves_executed} wave(s), {remaining_step_count} pending"
-                )
+                CodemodProgress.phase(f'round {round_index}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s) across {waves_executed} wave(s), {remaining_step_count} pending')
                 break
             if handled_multi_doc and deferred:
                 pending = deferred
                 continue
             break
 
-        def _commit_wave_group(
-            entries: Sequence[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]],
-            group_base: CodemodSourceSnapshot,
-        ) -> None:
+        def _commit_wave_group(entries: Sequence[tuple[_WaveStepSpec, CodemodPlanDocumentPreflight]], group_base: CodemodSourceSnapshot) -> None:
             nonlocal active_snapshot, waves_executed, wave_num
             if not entries:
                 return
@@ -816,11 +655,9 @@ def _execute_disjoint_waves(
             else:
                 live_entries = []
                 rebuilt_touched: set[str] = set()
-                def _rebuild_entry(
-                    entry_item: _WaveStepSpec,
-                ) -> CodemodPlanDocumentPreflight | None:
-                    rebuilt_docs = entry_item[2](active_snapshot)
-                    if not rebuilt_docs:
+
+                def _rebuild_entry(entry_item: _WaveStepSpec) -> CodemodPlanDocumentPreflight | None:
+                    if not (rebuilt_docs := entry_item[2](active_snapshot)):
                         return None
                     if len(rebuilt_docs) > 1:
                         deferred.append(entry_item)
@@ -829,15 +666,12 @@ def _execute_disjoint_waves(
                     rebuilt_pf.report.require_clean()
                     rebuilt_pf.validate_rewrites()
                     return rebuilt_pf
-
                 for entry_item, _old_preflight in entries:
-                    rebuilt_ok, rebuilt_pf = _call_step_guarded(
-                        entry_item, lambda: _rebuild_entry(entry_item)
-                    )
+                    rebuilt_ok, rebuilt_pf = _call_step_guarded(entry_item, lambda: _rebuild_entry(entry_item))
                     if not rebuilt_ok or rebuilt_pf is None:
                         continue
                     rebuilt_files = rebuilt_pf.touched_file_paths
-                    if live_entries and not rebuilt_files.isdisjoint(rebuilt_touched):
+                    if live_entries and (not rebuilt_files.isdisjoint(rebuilt_touched)):
                         deferred.append(entry_item)
                         continue
                     live_entries.append((entry_item, rebuilt_pf))
@@ -845,31 +679,17 @@ def _execute_disjoint_waves(
                 if not live_entries:
                     return
                 group_base = active_snapshot
-
             wave_num += 1
-            group_files = frozenset(
-                path for _it, pf in live_entries for path in pf.touched_file_paths
-            )
-            CodemodProgress.phase(
-                f"round {round_index} wave {wave_num}: materializing {len(live_entries)} "
-                f"disjoint step(s) across {len(group_files)} file(s)"
-            )
+            group_files = frozenset((path for _it, pf in live_entries for path in pf.touched_file_paths))
+            CodemodProgress.phase(f'round {round_index} wave {wave_num}: materializing {len(live_entries)} disjoint step(s) across {len(group_files)} file(s)')
             try:
-                combined_preflight = CodemodPlanDocumentPreflight.compose_disjoint(
-                    [pf for _it, pf in live_entries]
-                )
-                candidate, stage_report = _commit_single_stage(
-                    combined_preflight, active_snapshot
-                )
+                candidate, stage_report = _commit_single_stage(CodemodPlanDocumentPreflight.compose_disjoint([pf for _it, pf in live_entries]), active_snapshot)
             except _WAVE_SKIPPABLE_ERRORS as wave_exc:
                 if len(live_entries) == 1:
                     _record_skip(live_entries[0][0], wave_exc)
                     return
                 mid = len(live_entries) // 2
-                CodemodProgress.phase(
-                    f"round {round_index} wave {wave_num}: combined wave conflict "
-                    f"({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}"
-                )
+                CodemodProgress.phase(f'round {round_index} wave {wave_num}: combined wave conflict ({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}')
                 _commit_wave_group(live_entries[:mid], group_base)
                 _commit_wave_group(live_entries[mid:], group_base)
                 return
@@ -880,89 +700,33 @@ def _execute_disjoint_waves(
                     _record_internal_error(live_entries[0][0], wave_exc)
                     return
                 mid = len(live_entries) // 2
-                CodemodProgress.phase(
-                    f"round {round_index} wave {wave_num}: combined wave internal error "
-                    f"({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}"
-                )
+                CodemodProgress.phase(f'round {round_index} wave {wave_num}: combined wave internal error ({type(wave_exc).__name__}); bisecting {len(live_entries)} -> {mid}+{len(live_entries) - mid}')
                 _commit_wave_group(live_entries[:mid], group_base)
                 _commit_wave_group(live_entries[mid:], group_base)
                 return
-
-            proved_documents.extend(pf.document for _it, pf in live_entries)
-            proved_operations.extend(
-                op
-                for _it, pf in live_entries
-                for recipe in pf.document.recipes
-                for op in recipe.operations
-            )
-            stage_reports.append(
-                stage_report.without_retained_snapshot(anchor_snapshot=retained_anchor)
-            )
-            changed_files.update(
-                stage_report.document_simulation.simulation.rewritten_sources
-            )
-            deleted_files.update(
-                stage_report.document_simulation.simulation.deleted_file_paths
-            )
+            proved_documents.extend((pf.document for _it, pf in live_entries))
+            proved_operations.extend((op for _it, pf in live_entries for recipe in pf.document.recipes for op in recipe.operations))
+            stage_reports.append(stage_report.without_retained_snapshot(anchor_snapshot=retained_anchor))
+            changed_files.update(stage_report.document_simulation.simulation.rewritten_sources)
+            deleted_files.update(stage_report.document_simulation.simulation.deleted_file_paths)
             waves_executed += 1
-            _release_superseded_snapshot_caches(
-                active_snapshot,
-                candidate,
-                anchor_snapshot=retained_anchor,
-                reclaim_heap=(waves_executed == 1 or waves_executed % 8 == 0),
-            )
+            _release_superseded_snapshot_caches(active_snapshot, candidate, anchor_snapshot=retained_anchor, reclaim_heap=waves_executed == 1 or waves_executed % 8 == 0)
             active_snapshot = candidate
-
         _commit_wave_group(wave_entries, active_snapshot)
         wave_applied = len(proved_operations) - wave_proved_before
         wave_elapsed = monotonic() - wave_started
-        CodemodProgress.phase(
-            f"round {round_index} wave {wave_num}: +{wave_applied} applied "
-            f"(total {len(proved_operations)}), {len(skipped_steps)} skipped, "
-            f"{len(deferred)} deferred ({wave_elapsed:.1f}s)"
-        )
+        CodemodProgress.phase(f'round {round_index} wave {wave_num}: +{wave_applied} applied (total {len(proved_operations)}), {len(skipped_steps)} skipped, {len(deferred)} deferred ({wave_elapsed:.1f}s)')
         if budget_exhausted or budget.is_exhausted():
             budget_exhausted = True
             remaining_step_count = len(deferred)
-            CodemodProgress.phase(
-                f"round {round_index}: wall-time budget reached ({budget.summary()}); "
-                f"committing {len(proved_operations)} proved step(s) across "
-                f"{waves_executed} wave(s), {remaining_step_count} pending"
-            )
+            CodemodProgress.phase(f'round {round_index}: wall-time budget reached ({budget.summary()}); committing {len(proved_operations)} proved step(s) across {waves_executed} wave(s), {remaining_step_count} pending')
             break
         pending = deferred
-
-    return _WaveBatchOutcome(
-        active_snapshot=active_snapshot,
-        proved_documents=tuple(proved_documents),
-        proved_operations=tuple(proved_operations),
-        stage_reports=tuple(stage_reports),
-        waves_executed=waves_executed,
-        changed_file_paths=frozenset(changed_files),
-        deleted_file_paths=frozenset(deleted_files),
-        budget_exhausted=budget_exhausted,
-        remaining_step_count=remaining_step_count,
-    )
+    return _WaveBatchOutcome(active_snapshot=active_snapshot, proved_documents=tuple(proved_documents), proved_operations=tuple(proved_operations), stage_reports=tuple(stage_reports), waves_executed=waves_executed, changed_file_paths=frozenset(changed_files), deleted_file_paths=frozenset(deleted_files), budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count)
 
 
 @ScanCache.scope()
-def run_codemod(
-    plan_or_operations: (
-        CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation]
-    ),
-    paths: str | Path | Iterable[str | Path] = ".",
-    *,
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
-    skip_unproved: bool = False,
-    max_seconds: float | None = None,
-    mutate_siblings: bool = False,
-    read_only_paths: Iterable[str | Path] = (),
-) -> CodemodExecutionResult:
+def run_codemod(plan_or_operations: CodemodPlanRoot | RefactorRecipeOperation | Iterable[RefactorRecipeOperation], paths: str | Path | Iterable[str | Path]='.', *, apply: bool=False, include_tests: bool=True, auto_context: bool=True, context_roots: Iterable[str | Path]=(), exclude_paths: Iterable[str | Path]=(), snapshot: CodemodSourceSnapshot | None=None, skip_unproved: bool=False, max_seconds: float | None=None, mutate_siblings: bool=False, read_only_paths: Iterable[str | Path]=()) -> CodemodExecutionResult:
     """Simulate (or apply) typed codemod operations directly in Python with zero JSON.
 
     When `skip_unproved=True`, pending stages are packed into conflict-free disjoint-file
@@ -972,115 +736,38 @@ def run_codemod(
     When `max_seconds` is set alongside `skip_unproved=True`, wave execution stops once
     wall-clock time reaches the budget and commits every already-proved wave cleanly.
     """
-
-    budget: _ChainTimeBudget = (
-        _ChainTimeBudget()
-        if max_seconds is None
-        else _BoundedChainTimeBudget.of(max_seconds)
-    )
+    budget: _ChainTimeBudget = _ChainTimeBudget() if max_seconds is None else _BoundedChainTimeBudget.of(max_seconds)
     sequence = _as_sequence(plan_or_operations)
-    resolved_snapshot = (
-        snapshot
-        if snapshot is not None
-        else snapshot_from_paths(
-            paths,
-            include_tests=include_tests,
-            auto_context=auto_context,
-            context_roots=context_roots,
-            exclude_paths=exclude_paths,
-            mutate_siblings=mutate_siblings,
-        )
-    )
+    resolved_snapshot = snapshot if snapshot is not None else snapshot_from_paths(paths, include_tests=include_tests, auto_context=auto_context, context_roots=context_roots, exclude_paths=exclude_paths, mutate_siblings=mutate_siblings)
     inputs = PythonModuleInputs.current()
-    protected = tuple(dict.fromkeys((
-        *resolved_snapshot.read_only_paths,
-        *(inputs.normalized_path(Path(path)) for path in read_only_paths),
-    )))
-    resolved_snapshot = resolved_snapshot.with_writable_roots(
-        resolved_snapshot.writable_roots,
-        read_only_paths=protected,
-    )
-    # The proof reads bases installed outside the scan through the repository's venv, as a
-    # scan does; without its root an editable dependency's classes are never found.
+    protected = tuple(dict.fromkeys((*resolved_snapshot.read_only_paths, *(inputs.normalized_path(Path(path)) for path in read_only_paths))))
+    resolved_snapshot = resolved_snapshot.with_writable_roots(resolved_snapshot.writable_roots, read_only_paths=protected)
     first = next(iter(resolved_snapshot.parsed_modules), None)
     skipped_steps: list[SkippedCodemodStep] = []
     waves_executed = 0
-    rounds_executed = 1
     budget_exhausted = False
     remaining_step_count = 0
     try:
-        repo_ctx = (
-            nullcontext()
-            if first is None
-            else InstalledModule.in_repo(first.path.resolve())
-        )
-        with repo_ctx:
+        with nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve()):
             if not skip_unproved:
                 simulation = sequence.simulate(resolved_snapshot)
             else:
-                wave_items = tuple(
-                    (
-                        idx,
-                        (
-                            document.recipes[0].recipe_id
-                            if document.recipes
-                            else f"stage-{idx}"
-                        ),
-                        _static_step_builder(document),
-                    )
-                    for idx, document in enumerate(sequence.documents, start=1)
-                )
-                outcome = _execute_disjoint_waves(
-                    wave_items,
-                    resolved_snapshot,
-                    round_index=1,
-                    skipped_steps=skipped_steps,
-                    budget=budget,
-                )
+                outcome = _execute_disjoint_waves(tuple(((idx, document.recipes[0].recipe_id if document.recipes else f'stage-{idx}', _static_step_builder(document)) for idx, document in enumerate(sequence.documents, start=1))), resolved_snapshot, round_index=1, skipped_steps=skipped_steps, budget=budget)
                 budget_exhausted = outcome.budget_exhausted
                 remaining_step_count = outcome.remaining_step_count
                 if not outcome.proved_documents:
                     if budget_exhausted:
-                        raise ValueError(
-                            f"run_codemod(skip_unproved=True) stopped at wall-time budget "
-                            f"({budget.summary()}) with 0 proved stages "
-                            f"({len(skipped_steps)} skipped, {remaining_step_count} pending)"
-                        )
-                    details = "; ".join(
-                        f"stage {step.step_index} ({step.verb_name}): {step.error}"
-                        for step in skipped_steps
-                    )
-                    raise ValueError(
-                        f"run_codemod(skip_unproved=True) proved 0 of "
-                        f"{len(sequence.documents)} stage(s): {details}"
-                    )
+                        raise ValueError(f'run_codemod(skip_unproved=True) stopped at wall-time budget ({budget.summary()}) with 0 proved stages ({len(skipped_steps)} skipped, {remaining_step_count} pending)')
+                    details = '; '.join((f'stage {step.step_index} ({step.verb_name}): {step.error}' for step in skipped_steps))
+                    raise ValueError(f'run_codemod(skip_unproved=True) proved 0 of {len(sequence.documents)} stage(s): {details}')
                 waves_executed = outcome.waves_executed
                 sequence = CodemodPlanSequence(documents=outcome.proved_documents)
-                simulation = sequence.materialize_proved_stages(
-                    stage_reports=outcome.stage_reports,
-                    base_snapshot=resolved_snapshot,
-                    final_snapshot=outcome.active_snapshot,
-                    check_cycles=True,
-                )
+                simulation = sequence.materialize_proved_stages(stage_reports=outcome.stage_reports, base_snapshot=resolved_snapshot, final_snapshot=outcome.active_snapshot, check_cycles=True)
     except CodemodLexicalScopeError as error:
-        hint = _undefined_name_import_hints(resolved_snapshot, error.undefined_names)
-        if hint:
-            raise CodemodLexicalScopeError(
-                f"{error}\n{hint}",
-                issues=error.issues,
-            ) from error
+        if (hint := _undefined_name_import_hints(resolved_snapshot, error.undefined_names)):
+            raise CodemodLexicalScopeError(f'{error}\n{hint}', issues=error.issues) from error
         raise
-    return _execution_result(
-        resolved_snapshot,
-        sequence,
-        simulation,
-        apply=apply,
-        skipped_steps=tuple(skipped_steps),
-        waves_executed=waves_executed,
-        rounds_executed=rounds_executed,
-        budget_exhausted=budget_exhausted,
-        remaining_step_count=remaining_step_count,
-    )
+    return _execution_result(resolved_snapshot, sequence, simulation, apply=apply, skipped_steps=tuple(skipped_steps), waves_executed=waves_executed, rounds_executed=1, budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count)
 
 
 def extract_symbol_closure_operation(source_path: str | Path, destination_path: str | Path, roots: Sequence[str] | Iterable[str], *, stop_at: Iterable[str]=(), max_symbols: int=DEFAULT_CLOSURE_MAX_SYMBOLS, preserve_exports: bool=False, prune_source_exports: bool=True, destination_docstring: str | None=None, wire_package_init: bool=False, import_destination_from_source: bool=False, existing_destination_owner: bool=False, extract_base_below_subclasses: bool=False, registration_wiring: type[DestinationRegistrationWiring] | None=None, registration_anchors: Iterable[str | Path]=(), allow_source_module_observers: Iterable[str | Path]=(), rationale: str='') -> DependencyClosureModuleSymbolSelectionOperationABC:
@@ -1095,8 +782,7 @@ def extract_symbol_closure_operation(source_path: str | Path, destination_path: 
     `RegistrationAnchorImportWiring`: each anchor runtime-imports the destination
     when the move would otherwise strand an import-time registration.
     """
-    root_names = tuple(dict.fromkeys(roots))
-    if not root_names:
+    if not (root_names := tuple(dict.fromkeys(roots))):
         raise ValueError('roots must contain at least one top-level symbol name')
     stop_names = tuple(dict.fromkeys(stop_at))
     resolved_anchors = tuple((_resolved_posix(anchor) for anchor in registration_anchors))
@@ -1128,71 +814,18 @@ def _resolve_snapshot_for_run(run_kwargs: _SnapshotRunCodemodKwargs) -> tuple[Co
     return (snapshot, apply) if snapshot is not None else (snapshot_from_paths(run_kwargs.get('paths', '.'), include_tests=run_kwargs.get('include_tests', True), auto_context=run_kwargs.get('auto_context', True), context_roots=run_kwargs.get('context_roots', ()), exclude_paths=run_kwargs.get('exclude_paths', ()), mutate_siblings=run_kwargs.get('mutate_siblings', False)), apply)
 
 
-def extract_symbol_closure(
-    source_path: str | Path,
-    destination_path: str | Path,
-    roots: Sequence[str] | Iterable[str],
-    *,
-    stop_at: Iterable[str] = (),
-    max_symbols: int = DEFAULT_CLOSURE_MAX_SYMBOLS,
-    preserve_exports: bool = False,
-    prune_source_exports: bool = True,
-    destination_docstring: str | None = None,
-    wire_package_init: bool = False,
-    import_destination_from_source: bool = False,
-    existing_destination_owner: bool = False,
-    extract_base_below_subclasses: bool = False,
-    registration_anchors: Iterable[str | Path] = (),
-    registration_wiring: type[DestinationRegistrationWiring] | None = None,
-    allow_source_module_observers: Iterable[str | Path] = (),
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def extract_symbol_closure(source_path: str | Path, destination_path: str | Path, roots: Sequence[str] | Iterable[str], *, stop_at: Iterable[str]=(), max_symbols: int=DEFAULT_CLOSURE_MAX_SYMBOLS, preserve_exports: bool=False, prune_source_exports: bool=True, destination_docstring: str | None=None, wire_package_init: bool=False, import_destination_from_source: bool=False, existing_destination_owner: bool=False, extract_base_below_subclasses: bool=False, registration_anchors: Iterable[str | Path]=(), registration_wiring: type[DestinationRegistrationWiring] | None=None, allow_source_module_observers: Iterable[str | Path]=(), **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Extract a symbol closure to a new or existing module and rewrite repo callers."""
-
-    return run_codemod(
-        extract_symbol_closure_operation(
-            source_path,
-            destination_path,
-            roots,
-            stop_at=stop_at,
-            max_symbols=max_symbols,
-            preserve_exports=preserve_exports,
-            prune_source_exports=prune_source_exports,
-            destination_docstring=destination_docstring,
-            wire_package_init=wire_package_init,
-            import_destination_from_source=import_destination_from_source,
-            existing_destination_owner=existing_destination_owner,
-            extract_base_below_subclasses=extract_base_below_subclasses,
-            registration_anchors=registration_anchors,
-            registration_wiring=registration_wiring,
-            allow_source_module_observers=allow_source_module_observers,
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(extract_symbol_closure_operation(source_path, destination_path, roots, stop_at=stop_at, max_symbols=max_symbols, preserve_exports=preserve_exports, prune_source_exports=prune_source_exports, destination_docstring=destination_docstring, wire_package_init=wire_package_init, import_destination_from_source=import_destination_from_source, existing_destination_owner=existing_destination_owner, extract_base_below_subclasses=extract_base_below_subclasses, registration_anchors=registration_anchors, registration_wiring=registration_wiring, allow_source_module_observers=allow_source_module_observers), **run_kwargs)
 
 
-def cutover_module_operation(
-    source_path: str | Path,
-    destination_path: str | Path,
-    *,
-    rationale: str = "",
-) -> CutoverModuleToExistingModuleOperation:
+def cutover_module_operation(source_path: str | Path, destination_path: str | Path, *, rationale: str='') -> CutoverModuleToExistingModuleOperation:
     """Build a module cutover operation targeting an already-existing destination module."""
-
-    return CutoverModuleToExistingModuleOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        destination_path=_resolved_posix(destination_path),
-        rationale=rationale,
-    )
+    return CutoverModuleToExistingModuleOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), destination_path=_resolved_posix(destination_path), rationale=rationale)
 
 
-def cutover_module(
-    source_path: str | Path,
-    destination_path: str | Path,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def cutover_module(source_path: str | Path, destination_path: str | Path, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Delete a Python module and cut all importers over to an existing destination module."""
-
     return run_codemod(cutover_module_operation(source_path, destination_path), **run_kwargs)
 
 
@@ -1223,33 +856,12 @@ def relocate_module_operation(
     ))
 
 
-def relocate_module(
-    source_path: str | Path,
-    destination_path: str | Path,
-    *,
-    allow_existing_destination: bool = False,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def relocate_module(source_path: str | Path, destination_path: str | Path, *, allow_existing_destination: bool=False, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Relocate a whole Python module into a new or existing location and rewrite all callers."""
-
-    return run_codemod(
-        relocate_module_operation(
-            source_path,
-            destination_path,
-            allow_existing_destination=allow_existing_destination,
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(relocate_module_operation(source_path, destination_path, allow_existing_destination=allow_existing_destination), **run_kwargs)
 
 
-def relocate_package_operations(
-    source_dir: str | Path,
-    destination_dir: str | Path,
-    snapshot: CodemodSourceSnapshot,
-    *,
-    allow_existing_destination: bool = False,
-    rationale: str = "",
-) -> tuple[ModuleRelocationBatchOperation, ...]:
+def relocate_package_operations(source_dir: str | Path, destination_dir: str | Path, snapshot: CodemodSourceSnapshot, *, allow_existing_destination: bool=False, rationale: str='') -> tuple[ModuleRelocationBatchOperation, ...]:
     """Build one source-proved relocation batch for an entire package directory.
 
     The dependency-ordered members retain their individual relocation proofs;
@@ -1260,45 +872,15 @@ def relocate_package_operations(
     to already-merged counterparts under `destination_dir` without touching
     `destination_dir`.
     """
-
-    source_root = Path(source_dir).resolve()
-    if not source_root.is_dir():
-        raise FileNotFoundError(
-            f"source_dir must be an existing package directory: {source_root.as_posix()!r}"
-        )
-    destination_root = Path(destination_dir).resolve()
-    if destination_root == source_root:
-        raise ValueError(
-            f"destination_dir must differ from source_dir: {source_root.as_posix()!r}"
-        )
-    subtree_paths = tuple(
-        file_path
-        for file_path in snapshot.sources_by_file_path
-        if Path(file_path).resolve().is_relative_to(source_root)
-    )
-    if not subtree_paths:
-        raise ValueError(
-            f"No indexed Python modules found under source_dir {source_root.as_posix()!r}"
-        )
-    ordered_paths = snapshot.module_import_graph.topological_subtree_order(
-        subtree_paths
-    )
-    relocations = tuple(
-        relocate_module_operation(
-            file_path,
-            destination_root / Path(file_path).resolve().relative_to(source_root),
-            allow_existing_destination=allow_existing_destination,
-            rationale=rationale,
-        )
-        for file_path in ordered_paths
-    )
-    return (
-        ModuleRelocationBatchOperation(
-            target=relocations[0].target,
-            relocations=relocations,
-            rationale=rationale,
-        ),
-    )
+    if not (source_root := Path(source_dir).resolve()).is_dir():
+        raise FileNotFoundError(f'source_dir must be an existing package directory: {source_root.as_posix()!r}')
+    if (destination_root := Path(destination_dir).resolve()) == source_root:
+        raise ValueError(f'destination_dir must differ from source_dir: {source_root.as_posix()!r}')
+    if not (subtree_paths := tuple((file_path for file_path in snapshot.sources_by_file_path if Path(file_path).resolve().is_relative_to(source_root)))):
+        raise ValueError(f'No indexed Python modules found under source_dir {source_root.as_posix()!r}')
+    ordered_paths = snapshot.module_import_graph.topological_subtree_order(subtree_paths)
+    relocations = tuple((relocate_module_operation(file_path, destination_root / Path(file_path).resolve().relative_to(source_root), allow_existing_destination=allow_existing_destination, rationale=rationale) for file_path in ordered_paths))
+    return (ModuleRelocationBatchOperation(target=relocations[0].target, relocations=relocations, rationale=rationale),)
 
 
 def relocate_package(source_dir: str | Path, destination_dir: str | Path, *, allow_existing_destination: bool=False, paths: str | Path | Iterable[str | Path]='.', apply: bool=False, include_tests: bool=True, auto_context: bool=True, context_roots: Iterable[str | Path]=(), exclude_paths: Iterable[str | Path]=(), snapshot: CodemodSourceSnapshot | None=None, rationale: str='') -> CodemodExecutionResult:
@@ -1307,184 +889,54 @@ def relocate_package(source_dir: str | Path, destination_dir: str | Path, *, all
     return run_codemod(relocate_package_operations(source_dir, destination_dir, resolved_snapshot, allow_existing_destination=allow_existing_destination, rationale=rationale), apply=apply, snapshot=resolved_snapshot)
 
 
-def dissolve_module_operation(
-    source_path: str | Path,
-    *,
-    successor_path: str | Path | None = None,
-    peer_paths: Iterable[str | Path] = (),
-    rationale: str = "",
-) -> DissolveModuleOperation:
+def dissolve_module_operation(source_path: str | Path, *, successor_path: str | Path | None=None, peer_paths: Iterable[str | Path]=(), rationale: str='') -> DissolveModuleOperation:
     """Build a module-dissolution operation."""
-
-    return DissolveModuleOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        successor_path=(
-            _resolved_posix(successor_path) if successor_path is not None else None
-        ),
-        peer_paths=tuple(_resolved_posix(path) for path in peer_paths),
-        rationale=rationale,
-    )
+    return DissolveModuleOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), successor_path=_resolved_posix(successor_path) if successor_path is not None else None, peer_paths=tuple((_resolved_posix(path) for path in peer_paths)), rationale=rationale)
 
 
-def delete_dead_module_operation(
-    source_path: str | Path,
-    *,
-    rationale: str = "",
-) -> DeleteDeadModuleOperation:
+def delete_dead_module_operation(source_path: str | Path, *, rationale: str='') -> DeleteDeadModuleOperation:
     """Build a dead-module deletion operation."""
-
-    return DeleteDeadModuleOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        rationale=rationale,
-    )
+    return DeleteDeadModuleOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), rationale=rationale)
 
 
-def inline_thin_module_operation(
-    source_path: str | Path,
-    *,
-    destination_path: str | Path | None = None,
-    allow_internal: bool = False,
-    rationale: str = "",
-) -> InlineThinModuleOperation:
+def inline_thin_module_operation(source_path: str | Path, *, destination_path: str | Path | None=None, allow_internal: bool=False, rationale: str='') -> InlineThinModuleOperation:
     """Build an atomic thin-module inline operation."""
-
-    return InlineThinModuleOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        destination_path=(
-            None if destination_path is None else _resolved_posix(destination_path)
-        ),
-        allow_internal=allow_internal,
-        rationale=rationale,
-    )
+    return InlineThinModuleOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), destination_path=None if destination_path is None else _resolved_posix(destination_path), allow_internal=allow_internal, rationale=rationale)
 
 
-def prune_unused_imports_operation(
-    source_path: str | Path,
-    *,
-    candidate_names: Iterable[str] = (),
-    rationale: str = "",
-) -> PruneUnusedImportsOperation:
+def prune_unused_imports_operation(source_path: str | Path, *, candidate_names: Iterable[str]=(), rationale: str='') -> PruneUnusedImportsOperation:
     """Build an unused top-level import pruning operation."""
-
-    return PruneUnusedImportsOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        candidate_names=tuple(dict.fromkeys(candidate_names)),
-        rationale=rationale,
-    )
+    return PruneUnusedImportsOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), candidate_names=tuple(dict.fromkeys(candidate_names)), rationale=rationale)
 
 
-def extract_predicate_operation(
-    source_path: str | Path,
-    class_qualname: str,
-    predicate_expr: str,
-    helper_name: str,
-    *,
-    method_names: Sequence[str] = (),
-) -> ExtractPredicateOperation:
-    return ExtractPredicateOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        class_qualname=class_qualname,
-        predicate_expr=predicate_expr,
-        helper_name=helper_name,
-        method_names=tuple(method_names),
-    )
+def extract_predicate_operation(source_path: str | Path, class_qualname: str, predicate_expr: str, helper_name: str, *, method_names: Sequence[str]=()) -> ExtractPredicateOperation:
+    return ExtractPredicateOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), class_qualname=class_qualname, predicate_expr=predicate_expr, helper_name=helper_name, method_names=tuple(method_names))
 
 
-def extract_predicate_to_owner_operation(
-    source_path: str | Path,
-    owner_qualname: str,
-    predicate_expr: str,
-    helper_name: str,
-    *,
-    receiver_name: str | None = None,
-    consumer_symbols: Sequence[str] = (),
-    owner_file_path: str | Path | None = None,
-) -> ExtractPredicateToOwnerOperation:
-    return ExtractPredicateToOwnerOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        owner_qualname=owner_qualname,
-        predicate_expr=predicate_expr,
-        helper_name=helper_name,
-        receiver_name=receiver_name,
-        consumer_symbols=tuple(consumer_symbols),
-        owner_file_path=None if owner_file_path is None else _resolved_posix(owner_file_path),
-    )
+def extract_predicate_to_owner_operation(source_path: str | Path, owner_qualname: str, predicate_expr: str, helper_name: str, *, receiver_name: str | None=None, consumer_symbols: Sequence[str]=(), owner_file_path: str | Path | None=None) -> ExtractPredicateToOwnerOperation:
+    return ExtractPredicateToOwnerOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), owner_qualname=owner_qualname, predicate_expr=predicate_expr, helper_name=helper_name, receiver_name=receiver_name, consumer_symbols=tuple(consumer_symbols), owner_file_path=None if owner_file_path is None else _resolved_posix(owner_file_path))
 
 
-def extract_method_operation(
-    source_path: str | Path,
-    owner_qualname: str,
-    method_name: str,
-    start_line: int,
-    end_line: int,
-    helper_name: str,
-    *,
-    rationale: str = "",
-) -> ExtractMethodOperation:
-    return ExtractMethodOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        owner_qualname=owner_qualname,
-        method_name=method_name,
-        start_line=start_line,
-        end_line=end_line,
-        helper_name=helper_name,
-        rationale=rationale,
-    )
+def extract_method_operation(source_path: str | Path, owner_qualname: str, method_name: str, start_line: int, end_line: int, helper_name: str, *, rationale: str='') -> ExtractMethodOperation:
+    return ExtractMethodOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), owner_qualname=owner_qualname, method_name=method_name, start_line=start_line, end_line=end_line, helper_name=helper_name, rationale=rationale)
 
 
-def requalify_module_imports_operation(
-    source_path: str | Path,
-    *,
-    source_namespace: str,
-    rationale: str = "",
-) -> RequalifyModuleImportsOperation:
+def requalify_module_imports_operation(source_path: str | Path, *, source_namespace: str, rationale: str='') -> RequalifyModuleImportsOperation:
     """Choose the provider for an import namespace without moving its file."""
-
-    return RequalifyModuleImportsOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        source_namespace=source_namespace,
-        rationale=rationale,
-    )
+    return RequalifyModuleImportsOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), source_namespace=source_namespace, rationale=rationale)
 
 
-def retarget_reexports_operation(
-    source_path: str | Path,
-    *,
-    candidate_names: Iterable[str] = (),
-    prune_source: bool = True,
-    destination_owner: str | Path | None = None,
-    rationale: str = "",
-) -> RetargetReexportsOperation:
+def retarget_reexports_operation(source_path: str | Path, *, candidate_names: Iterable[str]=(), prune_source: bool=True, destination_owner: str | Path | None=None, rationale: str='') -> RetargetReexportsOperation:
     """Build a partial re-export (or explicit broken-import) retargeting operation."""
-
-    return RetargetReexportsOperation(
-        target=SourceRewriteTarget(file_path=_resolved_posix(source_path)),
-        candidate_names=tuple(dict.fromkeys(candidate_names)),
-        prune_source=prune_source,
-        destination_owner=None if destination_owner is None else str(destination_owner),
-        rationale=rationale,
-    )
+    return RetargetReexportsOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), candidate_names=tuple(dict.fromkeys(candidate_names)), prune_source=prune_source, destination_owner=None if destination_owner is None else str(destination_owner), rationale=rationale)
 
 
-def dissolve_module(
-    source_path: str | Path,
-    *,
-    successor_path: str | Path | None = None,
-    peer_paths: Iterable[str | Path] = (),
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def dissolve_module(source_path: str | Path, *, successor_path: str | Path | None=None, peer_paths: Iterable[str | Path]=(), **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Dissolve a module and retarget callers directly to its successor/peers."""
-
-    return run_codemod(
-        dissolve_module_operation(source_path, successor_path=successor_path, peer_paths=peer_paths),
-        **run_kwargs,
-    )
+    return run_codemod(dissolve_module_operation(source_path, successor_path=successor_path, peer_paths=peer_paths), **run_kwargs)
 
 
-def _qualified_rewrite_target(
-    target_path: str | Path,
-    qualname: str,
-) -> SourceRewriteTarget:
+def _qualified_rewrite_target(target_path: str | Path, qualname: str) -> SourceRewriteTarget:
     return SourceRewriteTarget.for_symbol(_resolved_posix(target_path), qualname)
 
 
@@ -1507,22 +959,9 @@ def _qualified_class_name(spec: str, snapshot: CodemodSourceSnapshot) -> str:
     return f'{snapshot.module_import_graph.required_module_name_for_file_path(resolved.file_path)}.{qualname}'
 
 
-def rebase_class_operation(
-    target_spec: str,
-    old_base: str,
-    new_base: str,
-    *,
-    snapshot: CodemodSourceSnapshot,
-    rationale: str = "",
-) -> RebaseClassOperation:
+def rebase_class_operation(target_spec: str, old_base: str, new_base: str, *, snapshot: CodemodSourceSnapshot, rationale: str='') -> RebaseClassOperation:
     """Build an atomic operation replacing one base of a class with another."""
-
-    return RebaseClassOperation(
-        target=_resolve_class_spec(target_spec, snapshot),
-        old_base=_qualified_class_name(old_base, snapshot),
-        new_base=_qualified_class_name(new_base, snapshot),
-        rationale=rationale,
-    )
+    return RebaseClassOperation(target=_resolve_class_spec(target_spec, snapshot), old_base=_qualified_class_name(old_base, snapshot), new_base=_qualified_class_name(new_base, snapshot), rationale=rationale)
 
 
 def rebase_class(
@@ -1541,33 +980,13 @@ def rebase_class(
     )
 
 
-def adopt_mixin_operation(
-    base_spec: str,
-    target_specs: Iterable[str],
-    *,
-    drop_methods: Iterable[str] = (),
-    replace_methods: Iterable[str] = (),
-    allow_dispatch_change_members: Iterable[str] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
-    rationale: str = "",
-) -> AdoptMixinOperation:
+def adopt_mixin_operation(base_spec: str, target_specs: Iterable[str], *, drop_methods: Iterable[str]=(), replace_methods: Iterable[str]=(), allow_dispatch_change_members: Iterable[str]=(), snapshot: CodemodSourceSnapshot | None=None, rationale: str='') -> AdoptMixinOperation:
     """Build an atomic operation adding a shared mixin base across target classes,
     wiring imports, dropping redundant overrides, replacing renamed methods onto
     base-provided members, and pruning dead imports."""
-
-    resolved_targets = tuple(
-        _resolve_class_spec(spec, snapshot) for spec in target_specs
-    )
-    if not resolved_targets:
-        raise ValueError("adopt_mixin_operation requires at least one adopter target")
-    return AdoptMixinOperation(
-        target=_resolve_class_spec(base_spec, snapshot),
-        adopters=resolved_targets,
-        drop_members=tuple(dict.fromkeys(drop_methods)),
-        replace_members=tuple(dict.fromkeys(replace_methods)),
-        allow_dispatch_change_members=tuple(dict.fromkeys(allow_dispatch_change_members)),
-        rationale=rationale,
-    )
+    if not (resolved_targets := tuple((_resolve_class_spec(spec, snapshot) for spec in target_specs))):
+        raise ValueError('adopt_mixin_operation requires at least one adopter target')
+    return AdoptMixinOperation(target=_resolve_class_spec(base_spec, snapshot), adopters=resolved_targets, drop_members=tuple(dict.fromkeys(drop_methods)), replace_members=tuple(dict.fromkeys(replace_methods)), allow_dispatch_change_members=tuple(dict.fromkeys(allow_dispatch_change_members)), rationale=rationale)
 
 
 def adopt_mixin(
@@ -1596,123 +1015,52 @@ def adopt_mixin(
     )
 
 
-def hoist_shared_base_operation(
-    target_path: str | Path,
-    target_class: str,
-    hoisted_base_path: str | Path,
-    hoisted_base_class: str,
-    *,
-    prepend: bool = False,
-    rationale: str = "",
-) -> HoistSharedBaseOperation:
+def hoist_shared_base_operation(target_path: str | Path, target_class: str, hoisted_base_path: str | Path, hoisted_base_class: str, *, prepend: bool=False, rationale: str='') -> HoistSharedBaseOperation:
     """Build an atomic capability-hoisting operation onto a common ancestor class."""
-
-    return HoistSharedBaseOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        hoisted_base=_qualified_rewrite_target(hoisted_base_path, hoisted_base_class),
-        prepend=prepend,
-        rationale=rationale,
-    )
+    return HoistSharedBaseOperation(target=_qualified_rewrite_target(target_path, target_class), hoisted_base=_qualified_rewrite_target(hoisted_base_path, hoisted_base_class), prepend=prepend, rationale=rationale)
 
 
-def hoist_shared_base(
-    target_path: str | Path,
-    target_class: str,
-    hoisted_base_path: str | Path,
-    hoisted_base_class: str,
-    *,
-    prepend: bool = False,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def hoist_shared_base(target_path: str | Path, target_class: str, hoisted_base_path: str | Path, hoisted_base_class: str, *, prepend: bool=False, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Hoist a capability base onto a common ancestor and prune redundant descendant bases."""
-
-    return run_codemod(
-        hoist_shared_base_operation(
-            target_path, target_class, hoisted_base_path, hoisted_base_class, prepend=prepend
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(hoist_shared_base_operation(target_path, target_class, hoisted_base_path, hoisted_base_class, prepend=prepend), **run_kwargs)
 
 
-def drop_restated_bases_operation(
-    target_path: str | Path,
-    target_class: str,
-    *,
-    rationale: str = "",
-) -> DropRestatedBasesOperation:
+def drop_restated_bases_operation(target_path: str | Path, target_class: str, *, rationale: str='') -> DropRestatedBasesOperation:
     """Build an atomic operation dropping redundant bases already supplied by another base
     while preserving the class, its decorators, and its class keywords."""
-
-    return DropRestatedBasesOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        rationale=rationale,
-    )
+    return DropRestatedBasesOperation(target=_qualified_rewrite_target(target_path, target_class), rationale=rationale)
 
 
-def drop_restated_bases(
-    target_path: str | Path,
-    target_class: str,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def drop_restated_bases(target_path: str | Path, target_class: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Drop redundant bases already supplied by another base while keeping class keywords,
     then prune obsolete imports."""
-
     return run_codemod(drop_restated_bases_operation(target_path, target_class), **run_kwargs)
 
 
-def delete_unused_declaration_operation(
-    target_path: str | Path,
-    target_symbol: str,
-    *,
-    rationale: str = "",
-) -> DeleteUnusedDeclarationOperation:
+def delete_unused_declaration_operation(target_path: str | Path, target_symbol: str, *, rationale: str='') -> DeleteUnusedDeclarationOperation:
     """Build a guarded operation deleting an unreferenced top-level declaration (including decorated dataclasses)."""
-
-    return DeleteUnusedDeclarationOperation(
-        target=_qualified_rewrite_target(target_path, target_symbol),
-        rationale=rationale,
-    )
+    return DeleteUnusedDeclarationOperation(target=_qualified_rewrite_target(target_path, target_symbol), rationale=rationale)
 
 
-def delete_unused_declaration(
-    target_path: str | Path,
-    target_symbol: str,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def delete_unused_declaration(target_path: str | Path, target_symbol: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Delete an unreferenced top-level declaration (including decorated leaves) after verifying zero indexed refs and no registration effects."""
-
     return run_codemod(delete_unused_declaration_operation(target_path, target_symbol), **run_kwargs)
 
 
-def delete_unused_base_operation(
-    target_path: str | Path,
-    target_class: str,
-    *,
-    rationale: str = "",
-) -> DeleteUnusedBaseOperation:
+def delete_unused_base_operation(target_path: str | Path, target_class: str, *, rationale: str='') -> DeleteUnusedBaseOperation:
     """Build an atomic operation deleting an empty unread capability marker class."""
-
-    return DeleteUnusedBaseOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        rationale=rationale,
-    )
+    return DeleteUnusedBaseOperation(target=_qualified_rewrite_target(target_path, target_class), rationale=rationale)
 
 
-def delete_unused_base(
-    target_path: str | Path,
-    target_class: str,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def delete_unused_base(target_path: str | Path, target_class: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Delete an empty unread capability marker class, drop it from subclasses, and prune dead imports."""
-
     return run_codemod(delete_unused_base_operation(target_path, target_class), **run_kwargs)
 
 
 def rename_top_level_operation(target_path: str | Path, name: str, new_name: str, *, snapshot: CodemodSourceSnapshot, rationale: str='') -> RenameTopLevelDeclarationAuthorityOperation | RenameTopLevelBindingAuthorityOperation:
     """Rename a module-level class, function or assignment and every import and use
     of it across the snapshot's roots."""
-    resolved = _resolved_posix(target_path)
-    if name not in ModuleSymbolTable.indexed(snapshot, resolved).declared_names:
+    if name not in ModuleSymbolTable.indexed(snapshot, (resolved := _resolved_posix(target_path))).declared_names:
         raise NeedsInput(f'{resolved} declares no top-level {name!r}', NeededInput.SOURCE_CHANGE)
     return RenameTopLevelBindingAuthorityOperation(target=SourceRewriteTarget(file_path=resolved), binding_name=name, new_name=new_name, rationale=rationale) if any((AssignmentStatement.decoded(statement) is not None and name in ModuleSymbolTable.bound_names_for_statement(statement) for statement in snapshot.module_nodes_by_file_path[resolved].body)) else RenameTopLevelDeclarationAuthorityOperation(target=_qualified_rewrite_target(resolved, name), new_name=new_name, rationale=rationale)
 
@@ -1731,9 +1079,7 @@ def _module_has_function_local_import(module_node: ast.Module) -> bool:
 def promote_guarded_import_operations(source_path: str | Path, snapshot: CodemodSourceSnapshot | Path | str | None=None) -> tuple[PromoteGuardedImportOperation, ...]:
     """One promotion per module the file's `if TYPE_CHECKING:` guards import from."""
     resolved = _resolved_posix(source_path)
-    resolved_snapshot = snapshot_from_paths(source_path) if snapshot is None else snapshot_from_paths(snapshot) if isinstance(snapshot, (str, Path)) else snapshot
-    module_node = resolved_snapshot.module_nodes_by_file_path.get(resolved)
-    if module_node is None:
+    if (module_node := (snapshot_from_paths(source_path) if snapshot is None else snapshot_from_paths(snapshot) if isinstance(snapshot, (str, Path)) else snapshot).module_nodes_by_file_path.get(resolved)) is None:
         raise NeedsInput(f'{resolved} is not in the loaded source snapshot', NeededInput.SOURCE_CHANGE)
     names_by_module: dict[str, list[str]] = {}
     for statement in ImportFromStatement.within(ModuleImportScope.TYPE_CHECKING.import_statements(module_node)):
@@ -1751,75 +1097,24 @@ def promote_local_import_operations(source_path: str | Path, snapshot: CodemodSo
     return (PromoteLocalImportsOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), only=tuple(only)),)
 
 
-def require_param_operation(
-    target_path: str | Path,
-    function_qualname: str,
-    parameter_name: str,
-    *,
-    rationale: str = "",
-) -> RequireParameterOperation:
+def require_param_operation(target_path: str | Path, function_qualname: str, parameter_name: str, *, rationale: str='') -> RequireParameterOperation:
     """Build an atomic operation making an optional parameter required and deleting its None guards."""
-
-    return RequireParameterOperation(
-        target=_qualified_rewrite_target(target_path, function_qualname),
-        parameter_name=parameter_name,
-        rationale=rationale,
-    )
+    return RequireParameterOperation(target=_qualified_rewrite_target(target_path, function_qualname), parameter_name=parameter_name, rationale=rationale)
 
 
-def fold_keywords_operation(
-    target_path: str | Path,
-    target_class: str,
-    source_name: str,
-    *,
-    factory_name: str = "",
-    source_type: str = "",
-    rationale: str = "",
-) -> FoldKeywordBundleOperation:
+def fold_keywords_operation(target_path: str | Path, target_class: str, source_name: str, *, factory_name: str='', source_type: str='', rationale: str='') -> FoldKeywordBundleOperation:
     """Build an atomic operation folding a keyword bundle copied from one source into a factory."""
-
-    return FoldKeywordBundleOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        source_name=source_name,
-        factory_name=factory_name,
-        source_type=source_type,
-        rationale=rationale,
-    )
+    return FoldKeywordBundleOperation(target=_qualified_rewrite_target(target_path, target_class), source_name=source_name, factory_name=factory_name, source_type=source_type, rationale=rationale)
 
 
-def bind_leading_arg_operation(
-    target_path: str | Path,
-    target_class: str,
-    parameter: str,
-    *,
-    rationale: str = "",
-) -> BindLeadingArgOperation:
+def bind_leading_arg_operation(target_path: str | Path, target_class: str, parameter: str, *, rationale: str='') -> BindLeadingArgOperation:
     """Build an atomic operation binding a parameter every family method takes first into the receiver."""
-
-    return BindLeadingArgOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        parameter=parameter,
-        rationale=rationale,
-    )
+    return BindLeadingArgOperation(target=_qualified_rewrite_target(target_path, target_class), parameter=parameter, rationale=rationale)
 
 
-def merge_fact_pair_operation(
-    target_path: str | Path,
-    target_class: str,
-    strict: str,
-    lenient: str,
-    new_name: str,
-    *,
-    rationale: str = "",
-) -> MergeFactPairOperation:
+def merge_fact_pair_operation(target_path: str | Path, target_class: str, strict: str, lenient: str, new_name: str, *, rationale: str='') -> MergeFactPairOperation:
     """Build an atomic operation stating a strict getter and its lenient view as one known/unknown fact."""
-
-    return MergeFactPairOperation(
-        target=_qualified_rewrite_target(target_path, f"{target_class}.{lenient}"),
-        strict=strict,
-        new_name=new_name,
-        rationale=rationale,
-    )
+    return MergeFactPairOperation(target=_qualified_rewrite_target(target_path, f'{target_class}.{lenient}'), strict=strict, new_name=new_name, rationale=rationale)
 
 
 def collapse_phantom_abc_operation(
@@ -1851,299 +1146,72 @@ def inline_forwarder_operation(target_path: str | Path, target_class: str, metho
     return InlineForwarderOperation(target=_qualified_rewrite_target(target_path, f'{target_class}.{method_name}' if method_name is not None else target_class), rationale=rationale)
 
 
-def method_to_classvar_operation(
-    target_path: str | Path,
-    target_class: str,
-    method_name: str,
-    *,
-    rationale: str = "",
-) -> MethodToClassVarOperation:
+def method_to_classvar_operation(target_path: str | Path, target_class: str, method_name: str, *, rationale: str='') -> MethodToClassVarOperation:
     """Build an atomic operation stating a constant method once as a class attribute."""
-
-    return MethodToClassVarOperation(
-        target=_qualified_rewrite_target(target_path, f"{target_class}.{method_name}"),
-        rationale=rationale,
-    )
+    return MethodToClassVarOperation(target=_qualified_rewrite_target(target_path, f'{target_class}.{method_name}'), rationale=rationale)
 
 
-def rename_class_member_operation(
-    target_path: str | Path,
-    target_class: str,
-    member_name: str,
-    new_name: str,
-    *,
-    shadow_only: bool = False,
-    new_annotation: str | None = None,
-    add_import: str | None = None,
-    rationale: str = "",
-) -> RenameClassMemberOperation:
+def rename_class_member_operation(target_path: str | Path, target_class: str, member_name: str, new_name: str, *, shadow_only: bool=False, new_annotation: str | None=None, add_import: str | None=None, rationale: str='') -> RenameClassMemberOperation:
     """Build an atomic operation renaming a class member across its family, reads, and dataclass kwargs."""
-
-    return RenameClassMemberOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        member_name=member_name,
-        new_name=new_name,
-        shadow_only=shadow_only,
-        new_annotation=new_annotation,
-        add_import=add_import,
-        rationale=rationale,
-    )
+    return RenameClassMemberOperation(target=_qualified_rewrite_target(target_path, target_class), member_name=member_name, new_name=new_name, shadow_only=shadow_only, new_annotation=new_annotation, add_import=add_import, rationale=rationale)
 
 
-def delete_class_member_operation(
-    target_path: str | Path,
-    target_class: str,
-    member_name: str,
-    *,
-    rationale: str = "",
-) -> DeleteClassMemberOperation:
+def delete_class_member_operation(target_path: str | Path, target_class: str, member_name: str, *, rationale: str='') -> DeleteClassMemberOperation:
     """Build an atomic operation deleting a class member across its family and its dataclass kwargs."""
-
-    return DeleteClassMemberOperation(
-        target=_qualified_rewrite_target(target_path, target_class),
-        member_name=member_name,
-        rationale=rationale,
-    )
+    return DeleteClassMemberOperation(target=_qualified_rewrite_target(target_path, target_class), member_name=member_name, rationale=rationale)
 
 
-def delete_class_member(
-    target_path: str | Path,
-    target_class: str,
-    member_name: str,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def delete_class_member(target_path: str | Path, target_class: str, member_name: str, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Delete a class member across its family and dataclass kwargs after proving zero remaining readers."""
-
-    return run_codemod(
-        delete_class_member_operation(target_path, target_class, member_name), **run_kwargs
-    )
+    return run_codemod(delete_class_member_operation(target_path, target_class, member_name), **run_kwargs)
 
 
-def rename_class_member(
-    target_path: str | Path,
-    target_class: str,
-    member_name: str,
-    new_name: str,
-    *,
-    shadow_only: bool = False,
-    new_annotation: str | None = None,
-    add_import: str | None = None,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def rename_class_member(target_path: str | Path, target_class: str, member_name: str, new_name: str, *, shadow_only: bool=False, new_annotation: str | None=None, add_import: str | None=None, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Rename a class member across its family, typed reads, and dataclass constructions."""
-
-    return run_codemod(
-        rename_class_member_operation(
-            target_path,
-            target_class,
-            member_name,
-            new_name,
-            shadow_only=shadow_only,
-            new_annotation=new_annotation,
-            add_import=add_import,
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(rename_class_member_operation(target_path, target_class, member_name, new_name, shadow_only=shadow_only, new_annotation=new_annotation, add_import=add_import), **run_kwargs)
 
 
-def rename_function_parameter_operation(
-    target_path: str | Path,
-    target_qualname: str,
-    parameter_name: str,
-    new_name: str,
-    *,
-    new_annotation: str | None = None,
-    add_import: str | None = None,
-    rationale: str = "",
-) -> RenameFunctionParameterOperation:
+def rename_function_parameter_operation(target_path: str | Path, target_qualname: str, parameter_name: str, new_name: str, *, new_annotation: str | None=None, add_import: str | None=None, rationale: str='') -> RenameFunctionParameterOperation:
     """Build an atomic operation renaming a function or method parameter and every proved keyword call site."""
-
-    return RenameFunctionParameterOperation(
-        target=_qualified_rewrite_target(target_path, target_qualname),
-        parameter_name=parameter_name,
-        new_name=new_name,
-        new_annotation=new_annotation,
-        add_import=add_import,
-        rationale=rationale,
-    )
+    return RenameFunctionParameterOperation(target=_qualified_rewrite_target(target_path, target_qualname), parameter_name=parameter_name, new_name=new_name, new_annotation=new_annotation, add_import=add_import, rationale=rationale)
 
 
-def rename_function_parameter(
-    target_path: str | Path,
-    target_qualname: str,
-    parameter_name: str,
-    new_name: str,
-    *,
-    new_annotation: str | None = None,
-    add_import: str | None = None,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def rename_function_parameter(target_path: str | Path, target_qualname: str, parameter_name: str, new_name: str, *, new_annotation: str | None=None, add_import: str | None=None, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Rename a function or method parameter across its declaration, body, overrides, and keyword calls."""
-
-    return run_codemod(
-        rename_function_parameter_operation(
-            target_path,
-            target_qualname,
-            parameter_name,
-            new_name,
-            new_annotation=new_annotation,
-            add_import=add_import,
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(rename_function_parameter_operation(target_path, target_qualname, parameter_name, new_name, new_annotation=new_annotation, add_import=add_import), **run_kwargs)
 
 
-def add_parameter_operation(
-    target_path: str | Path,
-    target_qualname: str,
-    parameter_name: str,
-    caller_source: str,
-    *,
-    annotation: str | None = None,
-    default_source: str | None = None,
-    add_import: str | None = None,
-    rationale: str = "",
-) -> AddParameterOperation:
+def add_parameter_operation(target_path: str | Path, target_qualname: str, parameter_name: str, caller_source: str, *, annotation: str | None=None, default_source: str | None=None, add_import: str | None=None, rationale: str='') -> AddParameterOperation:
     """Build an atomic operation adding a keyword-only parameter to a function or a method's
     family and passing `parameter_name=caller_source` at every proved call."""
-
-    return AddParameterOperation(
-        target=_qualified_rewrite_target(target_path, target_qualname),
-        parameter_name=parameter_name,
-        caller_source=caller_source,
-        default_source=default_source,
-        new_annotation=annotation,
-        add_import=add_import,
-        rationale=rationale,
-    )
+    return AddParameterOperation(target=_qualified_rewrite_target(target_path, target_qualname), parameter_name=parameter_name, caller_source=caller_source, default_source=default_source, new_annotation=annotation, add_import=add_import, rationale=rationale)
 
 
-def replace_expression_pattern_operation(
-    pattern_source: str,
-    replacement_source: str,
-    *,
-    bound_from_source: str | None = None,
-    add_import: str | None = None,
-    prune_unused_imports: bool = True,
-    file_paths: Iterable[str | Path] = (),
-    drop_dead_del: bool = False,
-    rationale: str = "",
-) -> ReplaceExpressionPatternOperation:
+def replace_expression_pattern_operation(pattern_source: str, replacement_source: str, *, bound_from_source: str | None=None, add_import: str | None=None, prune_unused_imports: bool=True, file_paths: Iterable[str | Path]=(), drop_dead_del: bool=False, rationale: str='') -> ReplaceExpressionPatternOperation:
     """Build an AST-template expression rewrite operation with optional producer scoping and import management."""
-
-    return ReplaceExpressionPatternOperation(
-        target=SourceRewriteTarget(),
-        pattern_source=pattern_source,
-        replacement_source=replacement_source,
-        bound_from_source=bound_from_source,
-        add_import=add_import,
-        prune_unused_imports=prune_unused_imports,
-        file_paths=tuple(_resolved_posix(item) for item in file_paths),
-        drop_dead_del=drop_dead_del,
-        rationale=rationale,
-    )
+    return ReplaceExpressionPatternOperation(target=SourceRewriteTarget(), pattern_source=pattern_source, replacement_source=replacement_source, bound_from_source=bound_from_source, add_import=add_import, prune_unused_imports=prune_unused_imports, file_paths=tuple((_resolved_posix(item) for item in file_paths)), drop_dead_del=drop_dead_del, rationale=rationale)
 
 
-def replace_expression_pattern(
-    pattern_source: str,
-    replacement_source: str,
-    *,
-    bound_from_source: str | None = None,
-    add_import: str | None = None,
-    prune_unused_imports: bool = True,
-    file_paths: Iterable[str | Path] = (),
-    drop_dead_del: bool = False,
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def replace_expression_pattern(pattern_source: str, replacement_source: str, *, bound_from_source: str | None=None, add_import: str | None=None, prune_unused_imports: bool=True, file_paths: Iterable[str | Path]=(), drop_dead_del: bool=False, **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Structurally match and rewrite a Python expression pattern across selected modules."""
-
-    return run_codemod(
-        replace_expression_pattern_operation(
-            pattern_source,
-            replacement_source,
-            bound_from_source=bound_from_source,
-            add_import=add_import,
-            prune_unused_imports=prune_unused_imports,
-            file_paths=file_paths,
-            drop_dead_del=drop_dead_del,
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(replace_expression_pattern_operation(pattern_source, replacement_source, bound_from_source=bound_from_source, add_import=add_import, prune_unused_imports=prune_unused_imports, file_paths=file_paths, drop_dead_del=drop_dead_del), **run_kwargs)
 
 
-def introduce_parameter_object_operation(
-    target_path: str | Path,
-    function_name: str,
-    class_name: str,
-    *,
-    method_name: str = "build",
-    base_class: str | None = None,
-    consumer_expression: str | None = None,
-    add_import: str | None = None,
-    consumer_import: str | None = None,
-    frozen: bool = True,
-    parameters: Iterable[str] = (),
-    rationale: str = "",
-) -> IntroduceParameterObjectOperation:
+def introduce_parameter_object_operation(target_path: str | Path, function_name: str, class_name: str, *, method_name: str='build', base_class: str | None=None, consumer_expression: str | None=None, add_import: str | None=None, consumer_import: str | None=None, frozen: bool=True, parameters: Iterable[str]=(), rationale: str='') -> IntroduceParameterObjectOperation:
     """Build an operation converting a free function into a dataclass parameter object + method."""
-
-    return IntroduceParameterObjectOperation(
-        target=_qualified_rewrite_target(target_path, function_name),
-        class_name=class_name,
-        method_name=method_name,
-        base_class=base_class,
-        consumer_expression=consumer_expression,
-        add_import=add_import,
-        consumer_import=consumer_import,
-        frozen=frozen,
-        parameters=tuple(dict.fromkeys(parameters)),
-        rationale=rationale,
-    )
+    return IntroduceParameterObjectOperation(target=_qualified_rewrite_target(target_path, function_name), class_name=class_name, method_name=method_name, base_class=base_class, consumer_expression=consumer_expression, add_import=add_import, consumer_import=consumer_import, frozen=frozen, parameters=tuple(dict.fromkeys(parameters)), rationale=rationale)
 
 
-def introduce_parameter_object(
-    target_path: str | Path,
-    function_name: str,
-    class_name: str,
-    *,
-    method_name: str = "build",
-    base_class: str | None = None,
-    consumer_expression: str | None = None,
-    add_import: str | None = None,
-    consumer_import: str | None = None,
-    frozen: bool = True,
-    parameters: Iterable[str] = (),
-    **run_kwargs: Unpack[_RunCodemodKwargs],
-) -> CodemodExecutionResult:
+def introduce_parameter_object(target_path: str | Path, function_name: str, class_name: str, *, method_name: str='build', base_class: str | None=None, consumer_expression: str | None=None, add_import: str | None=None, consumer_import: str | None=None, frozen: bool=True, parameters: Iterable[str]=(), **run_kwargs: Unpack[_RunCodemodKwargs]) -> CodemodExecutionResult:
     """Convert a free function into a dataclass parameter object, delete it with zero shims,
     and rewrite every proved caller and import across the repository."""
-
-    return run_codemod(
-        introduce_parameter_object_operation(
-            target_path,
-            function_name,
-            class_name,
-            method_name=method_name,
-            base_class=base_class,
-            consumer_expression=consumer_expression,
-            add_import=add_import,
-            consumer_import=consumer_import,
-            frozen=frozen,
-            parameters=parameters,
-        ),
-        **run_kwargs,
-    )
+    return run_codemod(introduce_parameter_object_operation(target_path, function_name, class_name, method_name=method_name, base_class=base_class, consumer_expression=consumer_expression, add_import=add_import, consumer_import=consumer_import, frozen=frozen, parameters=parameters), **run_kwargs)
 
 
 def _split_symbol_list(values: Sequence[str] | None) -> tuple[str, ...]:
     if not values:
         return ()
-    names: list[str] = []
-    for raw in values:
-        for item in raw.split(","):
-            stripped = item.strip()
-            if stripped:
-                names.append(stripped)
+    names: list[str] = [stripped for raw in values for item in raw.split(',') if (stripped := item.strip())]
     return tuple(dict.fromkeys(names))
 
 
@@ -2258,8 +1326,7 @@ class _ClassBaseTouchVisitor(ast.NodeVisitor):
         if self.touched:
             return
         for base in node.bases:
-            root_name = _base_root_name(base)
-            if root_name is None or root_name in self._added_names:
+            if (root_name := _base_root_name(base)) is None or root_name in self._added_names:
                 self.touched = True
                 return
         self.generic_visit(node)
@@ -2293,12 +1360,7 @@ def _add_import_touches_class_base(
 
 def _target_file_has_no_repo_importers(target_file: Path, primary_roots: tuple[str, ...], sibling_roots: tuple[str, ...]) -> bool:
     """Fail-closed raw-byte check proving no other Python file in scope mentions `target_file`'s stem."""
-    inputs = PythonModuleInputs.current()
-    normalized_target = inputs.normalized_path(target_file)
-    if not inputs.is_file(normalized_target) or normalized_target.suffix != '.py' or normalized_target.name == '__init__.py':
-        return False
-    stem = normalized_target.stem
-    if not (stem.isascii() and stem.isidentifier()):
+    if not (inputs := PythonModuleInputs.current()).is_file((normalized_target := inputs.normalized_path(target_file))) or normalized_target.suffix != '.py' or normalized_target.name == '__init__.py' or (not ((stem := normalized_target.stem).isascii() and stem.isidentifier())):
         return False
     needle = stem.encode('ascii')
     scope = AnalysisPathScope.from_requested_roots(tuple((Path(root) for root in primary_roots)), tuple((Path(root) for root in sibling_roots)), auto_context=True, include_tests=True)
@@ -2306,8 +1368,7 @@ def _target_file_has_no_repo_importers(target_file: Path, primary_roots: tuple[s
     seen: set[Path] = set()
     for root in scope.analysis_roots:
         for candidate in inputs.paths(root, policy):
-            normalized = inputs.normalized_path(candidate)
-            if normalized == normalized_target or normalized in seen:
+            if (normalized := inputs.normalized_path(candidate)) == normalized_target or normalized in seen:
                 continue
             seen.add(normalized)
             try:
@@ -2356,38 +1417,14 @@ class CodemodCliVerb(CodemodArguments, ABC):
         return False
 
     @classmethod
-    def execute_on_snapshot(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        apply: bool,
-    ) -> _CodemodCliExecution:
-        path_roots = (
-            tuple(Path(root) for root in args.root)
-            if args.root
-            else snapshot.writable_roots
-        )
-        with _codemod_path_roots(path_roots):
+    def execute_on_snapshot(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, *, apply: bool) -> _CodemodCliExecution:
+        with _codemod_path_roots(tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots):
             operations = cls.build_operations(args, snapshot)
         if cls.enforce_net_negative(args):
             preview = run_codemod(operations, apply=False, snapshot=snapshot)
-            net_delta = _diff_net_loc_delta(preview.unified_diff())
-            if net_delta >= 0:
-                raise ValueError(
-                    f"transaction net LOC delta is {net_delta:+d} "
-                    "(requires < 0 under --verify-net-negative)"
-                )
-            result = (
-                _execution_result(
-                    preview.snapshot,
-                    preview.sequence,
-                    preview.simulation,
-                    apply=True,
-                )
-                if apply
-                else preview
-            )
+            if (net_delta := _diff_net_loc_delta(preview.unified_diff())) >= 0:
+                raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
+            result = _execution_result(preview.snapshot, preview.sequence, preview.simulation, apply=True) if apply else preview
         else:
             result = run_codemod(operations, apply=apply, snapshot=snapshot)
         return _CodemodCliExecution(operations=operations, result=result)
@@ -2402,11 +1439,7 @@ class CodemodCliVerb(CodemodArguments, ABC):
 
     @classmethod
     @abstractmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         raise NotImplementedError
 
 
@@ -2535,22 +1568,7 @@ class ExtractCodemodVerb(ExtractArguments, SingleOperationCodemodVerb):
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return extract_symbol_closure_operation(
-            args.source,
-            args.destination,
-            _split_symbol_list(args.roots),
-            stop_at=_split_symbol_list(args.stop),
-            max_symbols=args.max_symbols,
-            preserve_exports=bool(args.preserve_exports),
-            prune_source_exports=not bool(args.no_prune_source_exports),
-            destination_docstring=args.docstring,
-            wire_package_init=bool(args.wire_package_init),
-            import_destination_from_source=bool(args.import_destination_from_source),
-            existing_destination_owner=bool(args.existing_destination_owner),
-            extract_base_below_subclasses=bool(args.extract_base_below_subclasses),
-            registration_anchors=tuple(args.registration_anchors),
-            allow_source_module_observers=tuple(args.allow_source_module_observers),
-        )
+        return extract_symbol_closure_operation(args.source, args.destination, _split_symbol_list(args.roots), stop_at=_split_symbol_list(args.stop), max_symbols=args.max_symbols, preserve_exports=bool(args.preserve_exports), prune_source_exports=not bool(args.no_prune_source_exports), destination_docstring=args.docstring, wire_package_init=bool(args.wire_package_init), import_destination_from_source=bool(args.import_destination_from_source), existing_destination_owner=bool(args.existing_destination_owner), extract_base_below_subclasses=bool(args.extract_base_below_subclasses), registration_anchors=tuple(args.registration_anchors), allow_source_module_observers=tuple(args.allow_source_module_observers))
 
 
 class _MovedModuleStringAuditMixin:
@@ -2583,24 +1601,13 @@ class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperati
 
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return WholeModuleRelocationOperationABC.for_destination(
-            target=SourceRewriteTarget(file_path=_resolved_posix(args.source)),
-            destination_path=_resolved_posix(args.destination),
-            allow_existing_destination=bool(args.into_existing),
-        )
+        return WholeModuleRelocationOperationABC.for_destination(target=SourceRewriteTarget(file_path=_resolved_posix(args.source)), destination_path=_resolved_posix(args.destination), allow_existing_destination=bool(args.into_existing))
 
 
 class MovePackageCodemodVerb(_MovedModuleStringAuditMixin, MovePackageArguments, CodemodCliVerb):
 
     @classmethod
-    def moved_module_mapping(
-        cls,
-        *,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-        result: CodemodExecutionResult,
-        roots: Sequence[str],
-    ) -> dict[str, str]:
+    def moved_module_mapping(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> dict[str, str]:
         src_dir = Path(_resolved_posix(args.source_dir))
         dst_dir = Path(_resolved_posix(args.destination_dir))
         mapping: dict[str, str] = {}
@@ -2608,36 +1615,22 @@ class MovePackageCodemodVerb(_MovedModuleStringAuditMixin, MovePackageArguments,
         new_pkg = infer_module_name_for_path(dst_dir, roots)
         if old_pkg and new_pkg:
             mapping[old_pkg] = new_pkg
-        by_path = {
-            Path(mod.file_path).resolve().as_posix(): mod.module_name
-            for mod in snapshot.parsed_modules
-        }
+        by_path = {Path(mod.file_path).resolve().as_posix(): mod.module_name for mod in snapshot.parsed_modules}
         for deleted in result.deleted_file_paths:
             deleted_path = Path(deleted).resolve()
-            old_mod = by_path.get(deleted_path.as_posix())
-            if not old_mod:
+            if not (old_mod := by_path.get(deleted_path.as_posix())):
                 continue
             try:
                 rel = deleted_path.relative_to(src_dir)
             except ValueError:
                 continue
-            new_mod = infer_module_name_for_path(dst_dir / rel, roots)
-            if new_mod:
+            if (new_mod := infer_module_name_for_path(dst_dir / rel, roots)):
                 mapping[old_mod] = new_mod
         return mapping
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
-        return relocate_package_operations(
-            args.source_dir,
-            args.destination_dir,
-            snapshot,
-            allow_existing_destination=bool(args.into_existing),
-        )
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        return relocate_package_operations(args.source_dir, args.destination_dir, snapshot, allow_existing_destination=bool(args.into_existing))
 
 
 def _build_dissolve_op(args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -2651,12 +1644,10 @@ def _build_dissolve_op(args: argparse.Namespace) -> RefactorRecipeOperation:
 
 
 def _prune_unused_imports_post_run_hints(cls: type[CodemodCliVerb], args: argparse.Namespace, result: CodemodExecutionResult, cwd: Path, *, emit: Callable[[str], object]=print) -> None:
-    resolved = result.snapshot.resolve_source_paths((args.source,))
-    if not resolved:
+    if not (resolved := result.snapshot.resolve_source_paths((args.source,))):
         return
     source_path = next(iter(resolved))
-    blocked = reexport_blocked_unused_imports(result.snapshot, source_path, candidate_names=_split_symbol_list(args.names))
-    if blocked:
+    if (blocked := reexport_blocked_unused_imports(result.snapshot, source_path, candidate_names=_split_symbol_list(args.names))):
         emit(f"HINT: kept re-exported unused import(s) {', '.join(blocked)} (imported by downstream consumers); retarget with: nra codemod retarget-reexports {_relative_display(source_path, cwd)} --names {','.join(blocked)}")
 
 
@@ -2813,14 +1804,8 @@ class RebaseClassCodemodVerb(CodemodCliVerb):
     verb_name = "rebase-class"
     help_text = "Replace one base of a class with another class (scanned or installed), proving C3 and member owners, wiring the import and pruning the old one"
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
-        return (
-            rebase_class_operation(args.target, args.old_base, args.new_base, snapshot=snapshot),
-        )
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        return (rebase_class_operation(args.target, args.old_base, args.new_base, snapshot=snapshot),)
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -2835,19 +1820,8 @@ class ReorderShadowedBasesCodemodVerb(CodemodCliVerb):
     help_text = "Move a shadowed sibling mixin ahead of a shadowing no-op base in a class header, proving C3 and non-stub member preservation"
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
-        return (
-            ReorderShadowedBasesOperation(
-                target=_resolve_class_spec(args.target, snapshot),
-                shadowing_base=_qualified_class_name(args.shadowing_base, snapshot),
-                shadowed_mixin=_qualified_class_name(args.shadowed_mixin, snapshot),
-                method_name=args.method,
-            ),
-        )
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        return (ReorderShadowedBasesOperation(target=_resolve_class_spec(args.target, snapshot), shadowing_base=_qualified_class_name(args.shadowing_base, snapshot), shadowed_mixin=_qualified_class_name(args.shadowed_mixin, snapshot), method_name=args.method),)
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -2860,46 +1834,19 @@ class ReorderShadowedBasesCodemodVerb(CodemodCliVerb):
 class AdoptMixinCodemodVerb(AdoptMixinArguments, CodemodCliVerb):
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
-        raw_targets: list[str] = []
-        for item in args.targets:
-            for part in item.split(","):
-                stripped = part.strip()
-                if stripped:
-                    raw_targets.append(stripped)
-        return (
-            adopt_mixin_operation(
-                args.base,
-                raw_targets,
-                drop_methods=_split_symbol_list(args.drop_methods),
-                replace_methods=_split_symbol_list(args.replace_methods),
-                snapshot=snapshot,
-            ),
-        )
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        raw_targets: list[str] = [stripped for item in args.targets for part in item.split(',') if (stripped := part.strip())]
+        return (adopt_mixin_operation(args.base, raw_targets, drop_methods=_split_symbol_list(args.drop_methods), replace_methods=_split_symbol_list(args.replace_methods), snapshot=snapshot),)
 
 
 def _resolve_class_reference(spec: str, snapshot: CodemodSourceSnapshot) -> SourceRewriteTarget:
     """`file.py:Class`, `pkg.mod:Class`, `pkg.mod.Class`, or a bare class name
     only one scanned class bears; an ambiguous name refuses naming each class."""
-
-    if ":" in spec:
+    if ':' in spec:
         return _resolve_class_spec(spec, snapshot)
     class_index = snapshot.class_overlap_verdicts.class_index
-    symbols = (
-        (spec,)
-        if spec in class_index.classes_by_symbol
-        else class_index.symbols_by_simple_name.get(spec, ())
-    )
-    if len(symbols) != 1:
-        raise ValueError(
-            f"{spec!r} names {len(symbols)} scanned classes"
-            + (f" ({', '.join(symbols)})" if symbols else "")
-            + ": pass it as `path/to/file.py:Class` or `pkg.mod:Class`"
-        )
+    if len((symbols := ((spec,) if spec in class_index.classes_by_symbol else class_index.symbols_by_simple_name.get(spec, ())))) != 1:
+        raise ValueError(f'{spec!r} names {len(symbols)} scanned classes' + (f" ({', '.join(symbols)})" if symbols else '') + ': pass it as `path/to/file.py:Class` or `pkg.mod:Class`')
     return source_rewrite_target(class_index.classes_by_symbol[symbols[0]])
 
 
@@ -2922,45 +1869,22 @@ class NewClassDestination:
         graph = snapshot.module_import_graph
         if self.file_path in snapshot.sources_by_file_path:
             return graph.required_module_name_for_file_path(self.file_path)
-        package_init = (Path(self.file_path).parent / "__init__.py").as_posix()
-        if package_init not in snapshot.sources_by_file_path:
-            raise ValueError(
-                f"{self.file_path} would be a new module, but {Path(package_init).parent} "
-                "is no scanned package with an `__init__.py` to create it in"
-            )
-        return f"{graph.required_module_name_for_file_path(package_init)}.{Path(self.file_path).stem}"
+        if (package_init := (Path(self.file_path).parent / '__init__.py').as_posix()) not in snapshot.sources_by_file_path:
+            raise ValueError(f'{self.file_path} would be a new module, but {Path(package_init).parent} is no scanned package with an `__init__.py` to create it in')
+        return f'{graph.required_module_name_for_file_path(package_init)}.{Path(self.file_path).stem}'
 
 
 class ExtractMixinCodemodVerb(ExtractMixinArguments, CodemodCliVerb):
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
-        sources = tuple(
-            _resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)
-        )
-        if not sources:
-            raise ValueError("extract-mixin needs at least one --from class")
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        if not (sources := tuple((_resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.sources)))):
+            raise ValueError('extract-mixin needs at least one --from class')
         destination = NewClassDestination.parsed(args.destination)
         home_module = destination.module_name(snapshot)
-        anchor_module = snapshot.module_import_graph.required_module_name_for_file_path(
-            ResolvedClassTarget.from_rewrite_target(snapshot, sources[0]).file_path
-        )
+        anchor_module = snapshot.module_import_graph.required_module_name_for_file_path(ResolvedClassTarget.from_rewrite_target(snapshot, sources[0]).file_path)
         members = _split_symbol_list(args.members)
-        return (
-            ExtractMixinOperation.from_sources(
-                sources=sources,
-                member_names=members,
-                mixin_name=destination.class_name,
-                docstring=args.doc or f"Own the {', '.join(members)} declarations.",
-                home_module=None if home_module == anchor_module else home_module,
-                kwargify_callers=bool(args.kwargify_callers),
-                partial=bool(args.partial),
-            ),
-        )
+        return (ExtractMixinOperation.from_sources(sources=sources, member_names=members, mixin_name=destination.class_name, docstring=args.doc or f"Own the {', '.join(members)} declarations.", home_module=None if home_module == anchor_module else home_module, kwargify_callers=bool(args.kwargify_callers), partial=bool(args.partial)),)
 
 
 class KwargifyCallersCodemodVerb(CodemodCliVerb):
@@ -2969,38 +1893,16 @@ class KwargifyCallersCodemodVerb(CodemodCliVerb):
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument(
-            "targets",
-            nargs="+",
-            help="One or more classes whose positional constructions should be rewritten to keyword arguments (`Class`, `file.py:Class`, `pkg.mod:Class`, or `pkg.mod.Class`)",
-        )
+        parser.add_argument('targets', nargs='+', help='One or more classes whose positional constructions should be rewritten to keyword arguments (`Class`, `file.py:Class`, `pkg.mod:Class`, or `pkg.mod.Class`)')
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
-        resolved = tuple(
-            dict.fromkeys(
-                _resolve_class_reference(spec, snapshot)
-                for spec in _split_symbol_list(args.targets)
-            )
-        )
-        if not resolved:
-            raise ValueError("kwargify-callers needs at least one target class")
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
+        if not (resolved := tuple(dict.fromkeys((_resolve_class_reference(spec, snapshot) for spec in _split_symbol_list(args.targets))))):
+            raise ValueError('kwargify-callers needs at least one target class')
         if len(resolved) == 1:
             return (KeywordizeConstructionOperation(target=resolved[0]),)
-        operations = tuple(
-            KeywordizeConstructionOperation(target=target)
-            for target in resolved
-            if ConstructionKeywording(
-                snapshot, OverlapClass.require(snapshot, target)
-            ).constructions
-        )
-        if not operations:
-            names = ", ".join(target.qualname or str(target.file_path) for target in resolved)
-            raise ValueError(f"None of `{names}` are built by position")
+        if not (operations := tuple((KeywordizeConstructionOperation(target=target) for target in resolved if ConstructionKeywording(snapshot, OverlapClass.require(snapshot, target)).constructions))):
+            raise ValueError(f"None of `{', '.join((target.qualname or str(target.file_path) for target in resolved))}` are built by position")
         return operations
 
 
@@ -3039,10 +1941,7 @@ class ComposeBasesCodemodVerb(ComposeBasesArguments, CodemodCliVerb):
 
 class RenameCodemodVerb(CodemodCliVerb):
     verb_name = "rename"
-    help_text = (
-        "Rename a module-level class, function or assignment, rewriting every import "
-        "and use across all --root trees (submodules included)"
-    )
+    help_text = 'Rename a module-level class, function or assignment, rewriting every import and use across all --root trees (submodules included)'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -3051,18 +1950,13 @@ class RenameCodemodVerb(CodemodCliVerb):
         parser.add_argument("new_name", help="Its new name")
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         return (rename_top_level_operation(args.target_file, args.name, args.new_name, snapshot=snapshot),)
 
 
 def _build_collapse_converter_chain_op(args: argparse.Namespace) -> RefactorRecipeOperation:
     raw_file = str(args.target_file)
-    call_line = args.line
-    if call_line is None and (not Path(raw_file).exists()):
+    if (call_line := args.line) is None and (not Path(raw_file).exists()):
         stem, _sep, line_part = raw_file.rpartition(':')
         if stem and line_part.isdigit():
             raw_file, call_line = (stem, int(line_part))
@@ -3259,9 +2153,7 @@ class PromoteGuardedImportCodemodVerb(CodemodCliVerb):
         parser.add_argument("target_file", help="Python file whose guarded imports to promote")
 
     @classmethod
-    def build_operations(
-        cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         return promote_guarded_import_operations(args.target_file, snapshot)
 
     @classmethod
@@ -3338,11 +2230,7 @@ _declare_single_op_verb(
 
 class MergeTwinsCodemodVerb(CodemodCliVerb):
     verb_name = "merge-twins"
-    help_text = (
-        "Merge two classes of one module with the same bases, decorators, keywords and members into one: "
-        "delete one, rebase its subclasses and point every read, import and export at the other; "
-        "refuses, naming the site, when a use tells them apart beyond isinstance"
-    )
+    help_text = 'Merge two classes of one module with the same bases, decorators, keywords and members into one: delete one, rebase its subclasses and point every read, import and export at the other; refuses, naming the site, when a use tells them apart beyond isinstance'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -3402,10 +2290,7 @@ RenameParamCodemodVerb = declare_member('RenameParamCodemodVerb', (RenameParamAr
 class ReplacePatternCodemodVerb(ReplacePatternArguments, SingleOperationCodemodVerb):
     @classmethod
     def build_operation(cls, args: argparse.Namespace) -> RefactorRecipeOperation:
-        return replace_expression_pattern_operation(
-            args.pattern, args.replacement, bound_from_source=args.bound_from, add_import=args.add_import,
-            prune_unused_imports=not bool(args.no_prune_unused_imports), file_paths=tuple(args.file), drop_dead_del=bool(args.drop_dead_del),
-        )
+        return replace_expression_pattern_operation(args.pattern, args.replacement, bound_from_source=args.bound_from, add_import=args.add_import, prune_unused_imports=not bool(args.no_prune_unused_imports), file_paths=tuple(args.file), drop_dead_del=bool(args.drop_dead_del))
 
     @classmethod
     def narrow_execution_scope(cls, args: argparse.Namespace, primary_roots: tuple[str, ...], sibling_roots: tuple[str, ...]) -> tuple[tuple[str, ...], bool]:
@@ -3472,12 +2357,7 @@ _declare_single_op_verb(
 
 
 def _registered_codemod_verbs() -> dict[str, type[CodemodCliVerb]]:
-    return {
-        verb.verb_name: verb
-        for verb in sorted(
-            CodemodCliVerb.concrete_members(), key=lambda item: item.verb_name
-        )
-    }
+    return {verb.verb_name: verb for verb in sorted(CodemodCliVerb.concrete_members(), key=lambda item: item.verb_name)}
 
 
 def _build_codemod_parser() -> argparse.ArgumentParser:
@@ -3517,33 +2397,22 @@ def _relative_display(path_text: str, cwd: Path) -> str:
         return path_text
 
 
-def run_codemod_argv(
-    argv: Sequence[str], *,
-    execution_options: SubmittedCodemodExecutionOptions | None = None,
-) -> int:
+def run_codemod_argv(argv: Sequence[str], *, execution_options: SubmittedCodemodExecutionOptions | None=None) -> int:
     """Execute `nra codemod <verb> ...` directly in Python without JSON round-trips."""
-
     parser = _build_codemod_parser()
     if not argv:
         parser.print_help()
         return 0
     args = parser.parse_args(list(argv))
-    verbs = _registered_codemod_verbs()
-    verb_cls = verbs.get(args.verb or "")
-    if verb_cls is None:
+    if (verb_cls := _registered_codemod_verbs().get(args.verb or '')) is None:
         parser.print_help()
         return 2
-
     effective_argv: tuple[str, ...] = tuple(argv)
     temp_stdin_path: Path | None = None
-    if execution_options is None:
-        materialized = verb_cls.materialize_stdin_argv(effective_argv, args)
-        if materialized is not None:
-            effective_argv, temp_stdin_path = materialized
+    if execution_options is None and (materialized := verb_cls.materialize_stdin_argv(effective_argv, args)) is not None:
+        effective_argv, temp_stdin_path = materialized
     try:
-        return _execute_codemod_argv(CodemodInvocation(
-            argv=("codemod", *effective_argv), args=args, verb_cls=verb_cls, submitted_options=execution_options,
-        ))
+        return _execute_codemod_argv(CodemodInvocation(argv=('codemod', *effective_argv), args=args, verb_cls=verb_cls, submitted_options=execution_options))
     finally:
         if temp_stdin_path is not None:
             temp_stdin_path.unlink(missing_ok=True)
@@ -3604,12 +2473,7 @@ class CodemodInvocation(ParsedAnalysisInvocation):
         return InvocationScope.current().resolve(self._live_path_scope)
 
     def _live_path_scope(self) -> AnalysisPathScope:
-        return AnalysisPathScope.from_requested_roots(
-            tuple(Path(root) for root in self.roots),
-            tuple(Path(root) for root in self.execution_options.context_roots),
-            auto_context=self.execution_options.auto_context,
-            include_tests=self.execution_options.source_policy.include_tests,
-        )
+        return AnalysisPathScope.from_requested_roots(tuple((Path(root) for root in self.roots)), tuple((Path(root) for root in self.execution_options.context_roots)), auto_context=self.execution_options.auto_context, include_tests=self.execution_options.source_policy.include_tests)
 
 
 
@@ -3658,18 +2522,12 @@ def _extract_raw_plan_steps(loaded: object) -> Iterable[object]:
 def _load_chain_step_tokens(args: argparse.Namespace) -> list[list[str]]:
     step_tokens: list[list[str]] = []
     if args.plan is not None:
-        raw_json = (
-            sys.stdin.read()
-            if args.plan == "-"
-            else Path(args.plan).read_text(encoding="utf-8")
-        )
-        raw_steps = _extract_raw_plan_steps(json.loads(raw_json))
-        for idx, entry in enumerate(raw_steps, start=1):
+        for idx, entry in enumerate(_extract_raw_plan_steps(json.loads(sys.stdin.read() if args.plan == '-' else Path(args.plan).read_text(encoding='utf-8'))), start=1):
             step_tokens.append(_normalize_plan_entry(entry, idx))
     for idx, raw_step in enumerate(args.step, start=len(step_tokens) + 1):
         step_tokens.append(_normalize_plan_entry(raw_step, idx))
     if not step_tokens:
-        raise ValueError("chain requires at least one --step or --plan entry")
+        raise ValueError('chain requires at least one --step or --plan entry')
     return step_tokens
 
 
@@ -3692,67 +2550,40 @@ def _parse_chain_step_args(
         ) from exc
 
 
-def _parse_chain_step_items(
-    step_tokens: Sequence[Sequence[str]],
-    verbs_by_name: Mapping[str, type[CodemodCliVerb]],
-    *,
-    start_index: int = 1,
-) -> list[_WaveStepSpec]:
+def _parse_chain_step_items(step_tokens: Sequence[Sequence[str]], verbs_by_name: Mapping[str, type[CodemodCliVerb]], *, start_index: int=1) -> list[_WaveStepSpec]:
     items: list[_WaveStepSpec] = []
     for offset, tokens in enumerate(step_tokens):
         step_index = start_index + offset
         if not tokens:
-            raise ValueError(f"chain step {step_index} is empty")
+            raise ValueError(f'chain step {step_index} is empty')
         verb_name, *verb_args = tokens
-        step_verb = verbs_by_name.get(verb_name)
-        if step_verb is None:
-            raise ValueError(
-                f"chain step {step_index} references unknown or non-chainable verb `{verb_name}`"
-            )
+        if (step_verb := verbs_by_name.get(verb_name)) is None:
+            raise ValueError(f'chain step {step_index} references unknown or non-chainable verb `{verb_name}`')
         step_args = _parse_chain_step_args(step_verb, verb_args, step_index)
-        items.append(
-            (step_index, step_verb.verb_name, _verb_step_builder(step_verb, step_args))
-        )
+        items.append((step_index, step_verb.verb_name, _verb_step_builder(step_verb, step_args)))
     return items
 
 
 def _run_chain_cleanup_passes(*, base_snapshot: CodemodSourceSnapshot, active_snapshot: CodemodSourceSnapshot, changed_paths: set[str], deleted_paths: set[str], proved_operations: list[RefactorRecipeOperation], stage_reports: list[CodemodPlanSequenceStageReport], round_index: int, budget: _ChainTimeBudget) -> tuple[CodemodSourceSnapshot, int]:
     """Prune newly-unused F401 imports and remove emptied non-entry modules after a chain."""
     cleanup_waves = 0
-    surviving_changed = tuple((path for path in sorted(changed_paths - deleted_paths) if path in active_snapshot.sources_by_file_path))
-    if not surviving_changed or budget.is_exhausted():
+    if not (surviving_changed := tuple((path for path in sorted(changed_paths - deleted_paths) if path in active_snapshot.sources_by_file_path))) or budget.is_exhausted():
         return (active_snapshot, cleanup_waves)
-    prune_items: list[_WaveStepSpec] = []
-    for idx, file_path in enumerate(surviving_changed, start=1):
-        if file_path not in base_snapshot.sources_by_file_path:
-            continue
-        unused = newly_unused_import_names(before_mod=base_snapshot.parsed_module_for_source_path(file_path), after_mod=active_snapshot.parsed_module_for_source_path(file_path), snapshot=active_snapshot)
-        if not unused:
-            continue
-        prune_op = PruneUnusedImportsOperation(target=SourceRewriteTarget(file_path=file_path), candidate_names=unused, rationale='Prune newly-unused F401 imports after codemod chain.')
-        prune_items.append((idx, 'prune-unused-imports', _static_step_builder(_as_sequence(prune_op).documents[0])))
-    if prune_items:
-        prune_outcome = _execute_disjoint_waves(prune_items, active_snapshot, anchor_snapshot=base_snapshot, round_index=round_index, skipped_steps=[], budget=budget)
-        if prune_outcome.proved_operations:
-            proved_operations.extend(prune_outcome.proved_operations)
-            stage_reports.extend(prune_outcome.stage_reports)
-            cleanup_waves += prune_outcome.waves_executed
-            active_snapshot = prune_outcome.active_snapshot
-            CodemodProgress.phase(f'cleanup: pruned newly-unused imports in {len(prune_outcome.proved_operations)} file(s)')
+    prune_items: list[_WaveStepSpec] = [(idx, 'prune-unused-imports', _static_step_builder(_as_sequence(PruneUnusedImportsOperation(target=SourceRewriteTarget(file_path=file_path), candidate_names=unused, rationale='Prune newly-unused F401 imports after codemod chain.')).documents[0])) for idx, file_path in enumerate(surviving_changed, start=1) if file_path in base_snapshot.sources_by_file_path if (unused := newly_unused_import_names(before_mod=base_snapshot.parsed_module_for_source_path(file_path), after_mod=active_snapshot.parsed_module_for_source_path(file_path), snapshot=active_snapshot))]
+    if prune_items and (prune_outcome := _execute_disjoint_waves(prune_items, active_snapshot, anchor_snapshot=base_snapshot, round_index=round_index, skipped_steps=[], budget=budget)).proved_operations:
+        proved_operations.extend(prune_outcome.proved_operations)
+        stage_reports.extend(prune_outcome.stage_reports)
+        cleanup_waves += prune_outcome.waves_executed
+        active_snapshot = prune_outcome.active_snapshot
+        CodemodProgress.phase(f'cleanup: pruned newly-unused imports in {len(prune_outcome.proved_operations)} file(s)')
     if budget.is_exhausted():
         return (active_snapshot, cleanup_waves)
     emptied_removed = 0
     for file_path in surviving_changed:
-        if file_path not in active_snapshot.sources_by_file_path:
+        if file_path not in active_snapshot.sources_by_file_path or is_package_entry_path(file_path) or (not module_is_declaration_empty(active_snapshot.parsed_module_for_source_path(file_path).module)):
             continue
-        if is_package_entry_path(file_path):
-            continue
-        if not module_is_declaration_empty(active_snapshot.parsed_module_for_source_path(file_path).module):
-            continue
-        candidates: tuple[tuple[str, RefactorRecipeOperation], ...] = (('dissolve', dissolve_module_operation(file_path, rationale='Dissolve module emptied by codemod chain.')), ('delete-dead-module', delete_dead_module_operation(file_path, rationale='Delete dead module emptied by codemod chain.')))
-        for verb_name, candidate_op in candidates:
-            empty_outcome = _execute_disjoint_waves(((1, verb_name, _static_step_builder(_as_sequence(candidate_op).documents[0])),), active_snapshot, anchor_snapshot=base_snapshot, round_index=round_index, skipped_steps=[], budget=budget)
-            if empty_outcome.proved_operations:
+        for verb_name, candidate_op in (('dissolve', dissolve_module_operation(file_path, rationale='Dissolve module emptied by codemod chain.')), ('delete-dead-module', delete_dead_module_operation(file_path, rationale='Delete dead module emptied by codemod chain.'))):
+            if (empty_outcome := _execute_disjoint_waves(((1, verb_name, _static_step_builder(_as_sequence(candidate_op).documents[0])),), active_snapshot, anchor_snapshot=base_snapshot, round_index=round_index, skipped_steps=[], budget=budget)).proved_operations:
                 proved_operations.extend(empty_outcome.proved_operations)
                 stage_reports.extend(empty_outcome.stage_reports)
                 cleanup_waves += empty_outcome.waves_executed
@@ -3769,11 +2600,7 @@ class ChainCodemodVerb(CodemodCliVerb):
     """Execute multiple codemod verbs in simultaneous disjoint waves and optional fixpoint rounds."""
 
     verb_name = "chain"
-    help_text = (
-        "Run multiple codemod steps atomically over one parse in simultaneous disjoint waves "
-        "(`--step '<verb> <args...>'`, `--plan file.json`, or `--fixpoint` auto-discovery), "
-        "optionally enforcing net-negative LOC"
-    )
+    help_text = "Run multiple codemod steps atomically over one parse in simultaneous disjoint waves (`--step '<verb> <args...>'`, `--plan file.json`, or `--fixpoint` auto-discovery), optionally enforcing net-negative LOC"
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -3894,38 +2721,24 @@ class ChainCodemodVerb(CodemodCliVerb):
         return tuple(rewritten), temp_path
 
     @classmethod
-    def build_operations(
-        cls,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[RefactorRecipeOperation, ...]:
+    def build_operations(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot) -> tuple[RefactorRecipeOperation, ...]:
         step_tokens = _load_chain_step_tokens(args)
-        verbs_by_name = {
-            verb.verb_name: verb
-            for verb in CodemodCliVerb.concrete_members()
-            if verb.verb_name != cls.verb_name
-        }
+        verbs_by_name = {verb.verb_name: verb for verb in CodemodCliVerb.concrete_members() if verb.verb_name != cls.verb_name}
         chained: list[RefactorRecipeOperation] = []
         for idx, tokens in enumerate(step_tokens, start=1):
             if not tokens:
-                raise ValueError(f"chain step {idx} is empty")
+                raise ValueError(f'chain step {idx} is empty')
             verb_name, *verb_args = tokens
-            step_verb = verbs_by_name.get(verb_name)
-            if step_verb is None:
-                raise ValueError(
-                    f"chain step {idx} references unknown or non-chainable verb `{verb_name}`"
-                )
-            step_args = _parse_chain_step_args(step_verb, verb_args, idx)
-            chained.extend(step_verb.build_operations(step_args, snapshot))
+            if (step_verb := verbs_by_name.get(verb_name)) is None:
+                raise ValueError(f'chain step {idx} references unknown or non-chainable verb `{verb_name}`')
+            chained.extend(step_verb.build_operations(_parse_chain_step_args(step_verb, verb_args, idx), snapshot))
         return tuple(chained)
 
     @classmethod
     def execute_on_snapshot(cls, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, *, apply: bool) -> _CodemodCliExecution:
-        max_rounds = int(args.rounds) if args.rounds is not None else 5 if args.fixpoint else 1
-        if max_rounds < 1:
+        if (max_rounds := (int(args.rounds) if args.rounds is not None else 5 if args.fixpoint else 1)) < 1:
             raise ValueError('--rounds must be >= 1')
-        base_budget: _ChainTimeBudget = _ChainTimeBudget() if args.max_seconds is None else _BoundedChainTimeBudget.of(args.max_seconds)
-        budget = _InterruptibleChainBudget(base_budget)
+        budget = _InterruptibleChainBudget(_ChainTimeBudget() if args.max_seconds is None else _BoundedChainTimeBudget.of(args.max_seconds))
         fixpoint_mode = bool(args.fixpoint) or max_rounds > 1
         if not any((args.skip_unproved, fixpoint_mode, args.max_seconds is not None)):
             return super().execute_on_snapshot(args, snapshot, apply=apply)
@@ -3994,8 +2807,7 @@ class ChainCodemodVerb(CodemodCliVerb):
                 next_step_index += len(items)
                 round_started = monotonic()
                 CodemodProgress.phase(f'round {round_idx}/{max_rounds}: evaluating {len(items)} step(s)')
-                outcome = _execute_disjoint_waves(items, active_snapshot, anchor_snapshot=snapshot, round_index=round_idx, skipped_steps=skipped_steps, internal_errors=internal_errors, budget=budget)
-                if not outcome.proved_operations:
+                if not (outcome := _execute_disjoint_waves(items, active_snapshot, anchor_snapshot=snapshot, round_index=round_idx, skipped_steps=skipped_steps, internal_errors=internal_errors, budget=budget)).proved_operations:
                     if round_idx == 1:
                         if outcome.budget_exhausted:
                             raise ValueError(f'chain stopped at wall-time budget ({budget.summary()}) with 0 proved steps ({len(skipped_steps)} skipped, {outcome.remaining_step_count} pending)')
@@ -4030,10 +2842,8 @@ class ChainCodemodVerb(CodemodCliVerb):
                 waves_executed += cleanup_waves
             combined_sequence = _as_sequence(proved_operations)
             combined_sim = combined_sequence.materialize_proved_stages(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True)
-            if cls.enforce_net_negative(args):
-                net_delta = _diff_net_loc_delta(combined_sim.unified_diff(snapshot.sources_by_file_path))
-                if net_delta >= 0:
-                    raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
+            if cls.enforce_net_negative(args) and (net_delta := _diff_net_loc_delta(combined_sim.unified_diff(snapshot.sources_by_file_path))) >= 0:
+                raise ValueError(f'transaction net LOC delta is {net_delta:+d} (requires < 0 under --verify-net-negative)')
         return _CodemodCliExecution(operations=tuple(proved_operations), result=_execution_result(snapshot, combined_sequence, combined_sim, apply=apply, skipped_steps=tuple(skipped_steps), internal_errors=tuple(internal_errors), waves_executed=waves_executed, rounds_executed=rounds_executed, budget_exhausted=budget_exhausted, remaining_step_count=remaining_step_count), skipped_steps=tuple(skipped_steps), internal_errors=tuple(internal_errors))
 
 
@@ -4056,8 +2866,7 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             internal_errors = execution.internal_errors
             string_outcome = verb_cls.post_execution_string_outcome(args=args, snapshot=snapshot, result=result, roots=roots)
             execution = replace(execution, string_outcome=string_outcome)
-            write_report = snapshot.read_only_write_report(execution.write_paths, (verb_cls.verb_name,))
-            if write_report is not None:
+            if (write_report := snapshot.read_only_write_report(execution.write_paths, (verb_cls.verb_name,))) is not None:
                 raise CodemodOperationPreflightError(write_report)
             if options.apply:
                 execution = execution.publish()
@@ -4075,17 +2884,13 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     string_refs = string_outcome.remaining_references
     active_operation = HeavyRun.active_operation()
     preview_patch_path: Path | None = None
-    dry_run_clean = not result.applied and result.is_clean
     has_edits = bool(created or modified or deleted)
-    if dry_run_clean and has_edits:
-        preview_label = operations[0].operation_key() if len(operations) == 1 else verb_cls.verb_name
-        preview_patch = RetainedPreviewPatch.from_sources(operation_label=preview_label, unified_diff=execution.unified_diff, before_sources=execution.before_sources, after_sources=execution.after_sources, created_paths=created, modified_paths=modified, deleted_paths=deleted)
-        target_patch_path = ReceiptJournal.default().preview_patch_path(active_operation) if active_operation is not None else advisor_cache_layout.persistent_cache_home() / 'preview-patches' / f'{preview_patch.content_digest()[:16]}.json'
-        preview_patch_path = preview_patch.save(target_patch_path)
+    if (not result.applied and result.is_clean) and has_edits:
+        preview_patch = RetainedPreviewPatch.from_sources(operation_label=operations[0].operation_key() if len(operations) == 1 else verb_cls.verb_name, unified_diff=execution.unified_diff, before_sources=execution.before_sources, after_sources=execution.after_sources, created_paths=created, modified_paths=modified, deleted_paths=deleted)
+        preview_patch_path = preview_patch.save(ReceiptJournal.default().preview_patch_path(active_operation) if active_operation is not None else advisor_cache_layout.persistent_cache_home() / 'preview-patches' / f'{preview_patch.content_digest()[:16]}.json')
     if options.json:
         payload: dict[str, object] = {'ok': result.is_clean, 'applied': result.applied, 'operation': json_report_object(operations[0]) if len(operations) == 1 else [json_report_object(operation) for operation in operations], 'proved_step_count': len(operations), 'classes_delta': result.classes_delta, 'net_loc_delta': execution.net_loc_delta, 'created_files': list(created), 'modified_files': list(modified), 'deleted_files': list(deleted), 'written_files': list(execution.written_paths), 'write_paths': list(execution.write_paths)}
-        follow_ups = tuple(dict.fromkeys((note for operation in operations for note in operation.factoring_follow_ups(net_loc_delta=result.net_loc_delta, classes_delta=result.classes_delta))))
-        if follow_ups:
+        if (follow_ups := tuple(dict.fromkeys((note for operation in operations for note in operation.factoring_follow_ups(net_loc_delta=result.net_loc_delta, classes_delta=result.classes_delta))))):
             payload['factoring_follow_ups'] = list(follow_ups)
         if result.waves_executed:
             payload['waves_executed'] = result.waves_executed
@@ -4158,8 +2963,6 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
             print(f'Inspect diff: nra operation {active_operation.hex} --show-diff | Apply without re-proving: nra operation {active_operation.hex} --apply')
         else:
             print('Re-run with --apply to write these edits.')
-    if options.diff:
-        diff_text = execution.unified_diff
-        if diff_text:
-            print(diff_text, end='' if diff_text.endswith('\n') else '\n')
+    if options.diff and (diff_text := execution.unified_diff):
+        print(diff_text, end='' if diff_text.endswith('\n') else '\n')
     return 0 if result.is_clean else 1

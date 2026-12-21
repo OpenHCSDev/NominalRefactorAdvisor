@@ -74,15 +74,9 @@ class CapturedReferenceRejection(ValueError):
 class ClassArgumentTransportABC(ABC):
     """Only an actual namespace/activation authority can transport a raw class."""
 
-    def require_class_argument_transport(
-        self,
-        creation: SourceClassEntry,
-        argument: SourceCreatedClassCapture,
-        kernel: CapturedReferenceKernel,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> None:
+    def require_class_argument_transport(self, creation: SourceClassEntry, argument: SourceCreatedClassCapture, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
         """Unknown values and other activation families supply no such role."""
-        raise ValueError("Type dictionary has no original class argument transport")
+        raise ValueError('Type dictionary has no original class argument transport')
 
 
 class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportABC):
@@ -137,19 +131,11 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
         """An unresolved capture does not establish an exact runtime type."""
         raise ValueError("Native value type remains unproved")
 
-    def require_class_construction_field(
-        self,
-        field: CPythonClassConstructionField,
-        namespace: NamespaceCreationEvidenceABC,
-    ) -> None:
+    def require_class_construction_field(self, field: CPythonClassConstructionField, namespace: NamespaceCreationEvidenceABC) -> None:
         """Discharge the value's native role at its actual construction destination."""
         field.require_default()
 
-    def require_release_from(
-        self,
-        kernel: CapturedReferenceKernel,
-        slot: CapturedSlotQuery,
-    ) -> None:
+    def require_release_from(self, kernel: CapturedReferenceKernel, slot: CapturedSlotQuery) -> None:
         """Discharge release at the actual destination's admitted pre-write cut."""
         self.require_release_in(slot.prefix.endpoint.frame)
 
@@ -173,11 +159,9 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
         """Authenticate the original compiler cell of this class-body creation."""
         raise ValueError("Original closure operand has no proved fresh class-cell origin")
 
-    def class_cell_result_check(
-        self, cell: CapturedReferenceResolution,
-    ) -> SourceClassCellResultCheck:
+    def class_cell_result_check(self, cell: CapturedReferenceResolution) -> SourceClassCellResultCheck:
         """Require the original native builder comparison, never a current read."""
-        raise ValueError("Class-cell attachment has no proved raw native class result")
+        raise ValueError('Class-cell attachment has no proved raw native class result')
 
     def call_authority(
         self,
@@ -194,9 +178,7 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
         raise NotImplementedError
 
     @abstractmethod
-    def attribute_namespace(
-        self, initial: InitialNativeIsland, attribute: str
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference:
         """Require the actual storage for this native attribute, not vars alone."""
         raise NotImplementedError
 
@@ -230,72 +212,43 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
         self.require_release()
 
     @abstractmethod
-    def object_namespace(
-        self, initial: InitialNativeIsland
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def object_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference:
         """Require an object's native vars protocol; a dictionary is not an object namespace."""
         raise NotImplementedError
 
     @abstractmethod
-    def dictionary_namespace(
-        self, initial: InitialNativeIsland
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def dictionary_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference:
         """Require exact dictionary storage, not merely a module's namespace."""
         raise NotImplementedError
 
     @abstractmethod
-    def as_builtin_namespace(
-        self, initial: InitialNativeIsland
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def as_builtin_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference:
         """Resolve the module-or-dictionary protocol of a captured frame builtin value."""
         raise NotImplementedError
 
     @abstractmethod
-    def require_plain_class_base(
-        self,
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> type:
+    def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type:
         """Require native type-based construction without inherited creation callbacks."""
         raise NotImplementedError
 
     @abstractmethod
-    def require_attribute_write(
-        self,
-        resolver: CapturedReferenceKernel,
-        attribute: str,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> None:
+    def require_attribute_write(self, resolver: CapturedReferenceKernel, attribute: str, context: CompactFlowContext, position: CompactFlowPosition) -> None:
         """Require ordinary attribute storage and old-value release at its actual cut."""
         raise NotImplementedError
 
-    def require_item_write(
-        self,
-        resolver: CapturedReferenceKernel,
-        key: NativeDictionaryKey,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> None:
+    def require_item_write(self, resolver: CapturedReferenceKernel, key: NativeDictionaryKey, context: CompactFlowContext, position: CompactFlowPosition) -> None:
         """Require dictionary storage plus prior-value and receiver release."""
-        namespace = self.dictionary_namespace(resolver.initial)
-        if isinstance(namespace, OpenCapturedReference):
+        if isinstance((namespace := self.dictionary_namespace(resolver.initial)), OpenCapturedReference):
             namespace.require_closed()
             return
-        prefix = resolver._admitted_prefix(context, position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := resolver._admitted_prefix(context, position)), OpenCapturedReference):
             prefix.require_closed()
             return
         namespace.require_available(resolver, prefix)
         NativeCreationBackend.current().require_dictionary_store(key)
         namespace.require_slot_release(resolver, key, context, position)
-        # STORE_SUBSCR releases the consumed receiver as well as the key/value
-        # operands. The newly retained RHS cannot prove receiver retention.
         if not prefix.endpoint.frame.retains_namespace(namespace):
-            CapturedSlotQuery(
-                namespace, key, prefix, frozenset()
-            ).require_independent_reference(resolver, self)
+            CapturedSlotQuery(namespace, key, prefix, frozenset()).require_independent_reference(resolver, self)
 
     @abstractmethod
     def require_release(self) -> None:
@@ -313,45 +266,23 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
         raise NotImplementedError
 
     @abstractmethod
-    def item_write_effect(
-        self,
-        resolver: CapturedReferenceKernel,
-        query: CapturedSlotQuery,
-        occurrence: ContextualMutation,
-        key: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution | None:
+    def item_write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, occurrence: ContextualMutation, key: CapturedReferenceResolution) -> CapturedReferenceResolution | None:
         raise NotImplementedError
 
     @abstractmethod
-    def access(
-        self,
-        resolver: CapturedReferenceKernel,
-        attribute: str,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def access(self, resolver: CapturedReferenceKernel, attribute: str, context: CompactFlowContext, position: CompactFlowPosition, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         raise NotImplementedError
 
     @abstractmethod
-    def write_effect(
-        self,
-        resolver: CapturedReferenceKernel,
-        query: CapturedSlotQuery,
-        mutation: CompactMutation[CompactAttributeTarget],
-    ) -> OpenCapturedReference | None:
+    def write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, mutation: CompactMutation[CompactAttributeTarget]) -> OpenCapturedReference | None:
         raise NotImplementedError
 
     @abstractmethod
-    def require_native(
-        self, declarations: tuple[NativeDeclaration, ...]
-    ) -> NativeDeclaration:
+    def require_native(self, declarations: tuple[NativeDeclaration, ...]) -> NativeDeclaration:
         """Select an admitted declaration by actual captured object identity."""
         raise NotImplementedError
 
-    def require_native_identity(
-        self, declaration: NativeDeclaration
-    ) -> NativeDeclaration:
+    def require_native_identity(self, declaration: NativeDeclaration) -> NativeDeclaration:
         """Require one object's identity, not mutable implementation stability."""
         return self.require_native((declaration,))
 
@@ -364,13 +295,7 @@ class InstanceProtocolEvidenceABC(CapturedReferenceResolution):
     """Prove a requested native instance protocol on the actual captured class."""
 
     @abstractmethod
-    def require_inert_instance_hooks(
-        self,
-        hooks: tuple[NativeDeclaration, ...],
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> None:
+    def require_inert_instance_hooks(self, hooks: tuple[NativeDeclaration, ...], resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> None:
         raise NotImplementedError
 
 
@@ -413,9 +338,7 @@ class OpaqueCapturedObjectOperations(CapturedReferenceResolution, ABC):
     def require_class_installation(self) -> None:
         raise self.rejection("Class member installation")
 
-    def attribute_namespace(
-        self, initial: InitialNativeIsland, attribute: str
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference:
         return self.open_reference()
 
     def rejection(self, operation: str) -> CapturedReferenceRejection:
@@ -426,76 +349,35 @@ class OpaqueCapturedObjectOperations(CapturedReferenceResolution, ABC):
         """Project an unproved operation without inventing a captured identity."""
         return OpenCapturedReference(self.violation)
 
-    def as_builtin_namespace(
-        self, initial: InitialNativeIsland
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def as_builtin_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference:
         return self.open_reference()
 
-    def dictionary_namespace(
-        self, initial: InitialNativeIsland
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def dictionary_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference:
         return self.open_reference()
 
-    def object_namespace(
-        self, initial: InitialNativeIsland
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def object_namespace(self, initial: InitialNativeIsland) -> NamespaceEvidenceABC | OpenCapturedReference:
         return self.open_reference()
 
-    def require_native(
-        self, declarations: tuple[NativeDeclaration, ...]
-    ) -> NativeDeclaration:
-        raise self.rejection("Native object identity")
+    def require_native(self, declarations: tuple[NativeDeclaration, ...]) -> NativeDeclaration:
+        raise self.rejection('Native object identity')
 
     def require_release(self) -> None:
         raise self.rejection("Object destruction")
 
-    def require_attribute_write(
-        self,
-        resolver: CapturedReferenceKernel,
-        attribute: str,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> None:
-        raise self.rejection("Namespace write")
+    def require_attribute_write(self, resolver: CapturedReferenceKernel, attribute: str, context: CompactFlowContext, position: CompactFlowPosition) -> None:
+        raise self.rejection('Namespace write')
 
-    def require_plain_class_base(
-        self,
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> None:
-        raise self.rejection("Class base")
+    def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> None:
+        raise self.rejection('Class base')
 
-    def access(
-        self,
-        resolver: CapturedReferenceKernel,
-        attribute: str,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def access(self, resolver: CapturedReferenceKernel, attribute: str, context: CompactFlowContext, position: CompactFlowPosition, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return self.open_reference()
 
-    def write_effect(
-        self,
-        resolver: CapturedReferenceKernel,
-        query: CapturedSlotQuery,
-        mutation: CompactMutation[CompactAttributeTarget],
-    ) -> OpenCapturedReference | None:
-        return OpenCapturedReference(
-            CapturedReferenceViolation.UNKNOWN_RECEIVER, mutation
-        )
+    def write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, mutation: CompactMutation[CompactAttributeTarget]) -> OpenCapturedReference | None:
+        return OpenCapturedReference(CapturedReferenceViolation.UNKNOWN_RECEIVER, mutation)
 
-    def item_write_effect(
-        self,
-        resolver: CapturedReferenceKernel,
-        query: CapturedSlotQuery,
-        occurrence: ContextualMutation,
-        key: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution | None:
-        return OpenCapturedReference(
-            CapturedReferenceViolation.UNKNOWN_RECEIVER, occurrence.mutation
-        )
+    def item_write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, occurrence: ContextualMutation, key: CapturedReferenceResolution) -> CapturedReferenceResolution | None:
+        return OpenCapturedReference(CapturedReferenceViolation.UNKNOWN_RECEIVER, occurrence.mutation)
 
 
 @dataclass(frozen=True)
@@ -513,16 +395,11 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
         pending: list[BaseException] = [] if self.cause is None else [self.cause]
         visited: set[int] = set()
         while pending:
-            error = pending.pop()
-            if id(error) in visited:
+            if id((error := pending.pop())) in visited:
                 continue
             visited.add(id(error))
             BaseException.with_traceback(error, None)
-            pending.extend(
-                linked
-                for linked in (error.__cause__, error.__context__)
-                if linked is not None
-            )
+            pending.extend((linked for linked in (error.__cause__, error.__context__) if linked is not None))
             if isinstance(error, BaseExceptionGroup):
                 pending.extend(error.exceptions)
 
@@ -543,16 +420,7 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
         return owner._item_mutation_resolution(context, mutation)
 
 
-@dataclass(frozen=True, eq=False)
-class NativeTypePremise(NativeTypeCapture, OpaqueCapturedObjectOperations):
-    """Supplied exact-type evidence, without a target object identity."""
-
-    declared_type: type
-    native_type = AliasProperty[type]("declared_type")
-    violation = CapturedReferenceViolation.UNPROVED_ACCESS
-
-    def require_closed(self) -> None:
-        pass
+NativeTypePremise = declare_record('NativeTypePremise', [('declared_type', 'type')], _bases=(NativeTypeCapture, OpaqueCapturedObjectOperations), eq=False, namespace={'native_type': AliasProperty[type]('declared_type'), 'violation': CapturedReferenceViolation.UNPROVED_ACCESS, 'require_closed': lambda self: None})
 
 
 @dataclass(frozen=True, eq=False)
@@ -595,9 +463,7 @@ class CapturedNativeObject(NativeTypeCapture):
     def native_type(self) -> type:
         return type(self.value)
 
-    def attribute_namespace(
-        self, initial: InitialNativeIsland, attribute: str
-    ) -> NamespaceEvidenceABC | OpenCapturedReference:
+    def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference:
         return initial.attribute_namespace(self, attribute)
 
     def require_release_in(self, frame: InitialNativeFrame) -> None:
@@ -630,30 +496,17 @@ class CapturedNativeObject(NativeTypeCapture):
             else namespace
         )
 
-    def require_plain_class_base(
-        self,
-        resolver: CapturedReferenceKernel,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> type:
+    def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type:
         """Admit the native root under the original capture and execution premise."""
         root = NativeMroBase.OBJECT.python_type
         self.require_native_identity(NativeDeclaration(root))
-        prefix = resolver._admitted_prefix(context, position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := resolver._admitted_prefix(context, position)), OpenCapturedReference):
             prefix.require_closed()
         NativeCreationBackend.current().require_static_type_release(root)
         return root
 
-    def require_attribute_write(
-        self,
-        resolver: CapturedReferenceKernel,
-        attribute: str,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> None:
-        namespace = self.attribute_namespace(resolver.initial, attribute)
-        if isinstance(namespace, OpenCapturedReference):
+    def require_attribute_write(self, resolver: CapturedReferenceKernel, attribute: str, context: CompactFlowContext, position: CompactFlowPosition) -> None:
+        if isinstance((namespace := self.attribute_namespace(resolver.initial, attribute)), OpenCapturedReference):
             namespace.require_closed()
             return
         namespace.require_slot_release(resolver, attribute, context, position)
@@ -662,50 +515,23 @@ class CapturedNativeObject(NativeTypeCapture):
         self.require_closed()
         NativeCreationBackend.current().require_object_release(self.value)
 
-    def require_native(
-        self, declarations: tuple[NativeDeclaration, ...]
-    ) -> NativeDeclaration:
-        matches = {
-            id(declaration.declaration): declaration
-            for declaration in declarations
-            if self.value is declaration.declaration
-        }
-        if len(matches) != 1:
-            raise ValueError("Captured object is not the required native declaration")
+    def require_native(self, declarations: tuple[NativeDeclaration, ...]) -> NativeDeclaration:
+        if len((matches := {id(declaration.declaration): declaration for declaration in declarations if self.value is declaration.declaration})) != 1:
+            raise ValueError('Captured object is not the required native declaration')
         return next(iter(matches.values()))
 
     def require_closed(self) -> None:
         # This leaf retains the actual object reached by an admitted lookup.
         pass
 
-    def item_write_effect(
-        self,
-        resolver: CapturedReferenceKernel,
-        query: CapturedSlotQuery,
-        occurrence: ContextualMutation,
-        key: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution | None:
-        return resolver.initial.item_write_effect(
-            resolver, self, query, occurrence, key
-        )
+    def item_write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, occurrence: ContextualMutation, key: CapturedReferenceResolution) -> CapturedReferenceResolution | None:
+        return resolver.initial.item_write_effect(resolver, self, query, occurrence, key)
 
-    def access(
-        self,
-        resolver: CapturedReferenceKernel,
-        attribute: str,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
-        namespace = self.attribute_namespace(resolver.initial, attribute)
-        if isinstance(namespace, OpenCapturedReference):
+    def access(self, resolver: CapturedReferenceKernel, attribute: str, context: CompactFlowContext, position: CompactFlowPosition, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
+        if isinstance((namespace := self.attribute_namespace(resolver.initial, attribute)), OpenCapturedReference):
             return namespace
         result = resolver._slot(namespace, attribute, context, position, pending)
-        return (
-            OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
-            if result is None
-            else result
-        )
+        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS) if result is None else result
 
     def write_effect(self, resolver: CapturedReferenceKernel, query: CapturedSlotQuery, mutation: CompactMutation[CompactAttributeTarget]) -> OpenCapturedReference | None:
         namespace = self.attribute_namespace(resolver.initial, mutation.target.attribute_name)
@@ -733,12 +559,8 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
         """Require the original raw code whose active locals this namespace owns."""
         raise ValueError("Native creator activation remains unproved")
 
-    def _require_available_in_prefix(
-        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
-        raise ValueError(
-            "Namespace availability at this execution cut remains unproved"
-        )
+    def _require_available_in_prefix(self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
+        raise ValueError('Namespace availability at this execution cut remains unproved')
 
     def require_available(
         self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
@@ -750,14 +572,12 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
     def initial_names(self) -> frozenset[NativeDictionaryKey]:
         raise ValueError("Complete initial namespace membership remains unproved")
 
-    def entry_contents(
-        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC,
-    ) -> NamespaceContentsABC:
+    def entry_contents(self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> NamespaceContentsABC:
         """Own native entry work before this cut, independently of birth entries.
 
-        Storage whose creation includes further native mutations must authenticate
-        those effects here; a direct slot query must not bypass that distinction.
-        """
+            Storage whose creation includes further native mutations must authenticate
+            those effects here; a direct slot query must not bypass that distinction.
+            """
         return CapturedEntryContents(kernel, self)
 
     def captured_dictionary(self) -> CapturedReferenceResolution:
@@ -767,26 +587,15 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
     @property
     def annotation_namespace(self) -> CapturedReferenceResolution:
         """Return this activation's compiler-created annotation dictionary."""
-
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
-    def require_slot_release(
-        self,
-        resolver: CapturedReferenceKernel,
-        key: NativeDictionaryKey,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> CapturedReferenceResolution | None:
+    def require_slot_release(self, resolver: CapturedReferenceKernel, key: NativeDictionaryKey, context: CompactFlowContext, position: CompactFlowPosition) -> CapturedReferenceResolution | None:
         """Resolve destination storage and release under its admitted active frame."""
-        prefix = resolver._admitted_prefix(context, position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := resolver._admitted_prefix(context, position)), OpenCapturedReference):
             prefix.require_closed()
         prefix = cast(AdmittedExecutionPrefixABC, prefix)
-        previous = resolver._namespace_resolution(self, key, prefix, frozenset())
-        if previous is not None:
-            previous.require_release_from(
-                resolver, CapturedSlotQuery(self, key, prefix, frozenset())
-            )
+        if (previous := resolver._namespace_resolution(self, key, prefix, frozenset())) is not None:
+            previous.require_release_from(resolver, CapturedSlotQuery(self, key, prefix, frozenset()))
         return previous
 
     @staticmethod
@@ -859,11 +668,9 @@ class NamespaceCreationEvidenceABC(NamespaceEvidenceABC):
     The source execution policy owns concrete entry and class creation proofs.
     """
 
-    def _require_available_in_prefix(
-        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
+    def _require_available_in_prefix(self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
         if not prefix.endpoint.frame.retains_namespace(self):
-            raise ValueError("Source namespace is not retained by this active frame")
+            raise ValueError('Source namespace is not retained by this active frame')
 
     @property
     @abstractmethod
@@ -970,22 +777,16 @@ class NativeNamespace(RecordedNamespace):
     """
 
     storage: dict[NativeDictionaryKey, object]
-    initial_entries: Mapping[NativeDictionaryKey, object] = field(
-        init=False, repr=False
-    )
+    initial_entries: Mapping[NativeDictionaryKey, object] = field(init=False, repr=False)
 
-    def _require_available_in_prefix(
-        self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
+    def _require_available_in_prefix(self, kernel: CapturedReferenceKernel, prefix: AdmittedExecutionPrefixABC) -> None:
         return
 
     def captured_dictionary(self) -> CapturedReferenceResolution:
         return CapturedNativeObject(self.storage)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "initial_entries", self.capture_initial_entries(self.storage)
-        )
+        object.__setattr__(self, 'initial_entries', self.capture_initial_entries(self.storage))
 
     def _member(self, key: NativeDictionaryKey) -> CapturedNativeObject | None:
         return None if key not in self.initial_entries else CapturedNativeObject(self.initial_entries[key])
@@ -1002,9 +803,7 @@ class NativeNamespace(RecordedNamespace):
         try:
             return self.capture_initial_entries(self.storage)
         except TypeError as error:
-            raise ValueError(
-                "Native dictionary acquired an unproved key protocol"
-            ) from error
+            raise ValueError('Native dictionary acquired an unproved key protocol') from error
 
     def require_current_binding(self, key: NativeDictionaryKey) -> None:
         current = self.current_entries()
@@ -1015,12 +814,8 @@ class NativeNamespace(RecordedNamespace):
             raise ValueError("Native dictionary binding changed after source entry")
 
     def _require_current_dictionary_contents(self) -> None:
-        current = self.current_entries()
-        if len(current) != len(self.initial_entries) or any(
-            key not in self.initial_entries or value is not self.initial_entries[key]
-            for key, value in current.items()
-        ):
-            raise ValueError("Native dictionary contents changed after source entry")
+        if len((current := self.current_entries())) != len(self.initial_entries) or any((key not in self.initial_entries or value is not self.initial_entries[key] for key, value in current.items())):
+            raise ValueError('Native dictionary contents changed after source entry')
 
 
 @dataclass(frozen=True, eq=False)
@@ -1045,16 +840,10 @@ class InitialNativeFrame:
 
     def retains_initial_storage(self, value: object) -> bool:
         """Actual active frame slots retain their namespace dictionaries, not arbitrary entries."""
-        return any(
-            namespace.is_initial_storage(value)
-            for namespace in self.namespace_values
-            if isinstance(namespace, NamespaceEvidenceABC)
-        )
+        return any((namespace.is_initial_storage(value) for namespace in self.namespace_values if isinstance(namespace, NamespaceEvidenceABC)))
 
     @property
-    def namespace_values(
-        self,
-    ) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]:
+    def namespace_values(self) -> tuple[NamespaceEvidenceABC | OpenCapturedReference, ...]:
         return (self.locals, self.globals, self.builtins)
 
     def binding_namespace(self, context: CompactFlowContext, name: str) -> NamespaceEvidenceABC | OpenCapturedReference:
@@ -1149,10 +938,7 @@ class SourceOperationAuthority(SourceActivationAuthorityABC):
 
     @cached_property
     def prefix(self) -> AdmittedExecutionPrefixABC:
-        prefix = self.environment.kernel._admitted_prefix(
-            self.context, self.operation.position
-        )
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := self.environment.kernel._admitted_prefix(self.context, self.operation.position)), OpenCapturedReference):
             prefix.require_closed()
         return cast(AdmittedExecutionPrefixABC, prefix)
 
@@ -1197,17 +983,11 @@ class AdmittedExecutionPrefixABC(ABC):
         """This receipt's ordered parts, in execution order; none when atomic."""
         raise NotImplementedError
 
-    def require_definition_argument_frame(
-        self, activation: SourceDefinitionFunctionActivation,
-    ) -> None:
+    def require_definition_argument_frame(self, activation: SourceDefinitionFunctionActivation) -> None:
         """Other prefix families do not establish an original definition call."""
-        raise ValueError("Argument transport requires its original application frame")
+        raise ValueError('Argument transport requires its original application frame')
 
-    def _expand_intervals(
-        self,
-        pending: list[AdmittedExecutionPrefixABC],
-        intervals: list[SingleFlowPrefix],
-    ) -> None:
+    def _expand_intervals(self, pending: list[AdmittedExecutionPrefixABC], intervals: list[SingleFlowPrefix]) -> None:
         """Contribute this receipt's ordered parts as a reversed stack."""
         pending.extend(reversed(self.execution_parts))
 
@@ -1236,79 +1016,53 @@ class AdmittedExecutionPrefixABC(ABC):
     def require_admitted(self, initial: InitialNativeIsland) -> None:
         self._admitted_cuts(initial)
 
-    def _fold_first_parts(
-        self,
-        known: Callable[[AdmittedExecutionPrefixABC], FoldT | None],
-        extend: Callable[[FoldT | None, tuple[SingleFlowPrefix, ...]], FoldT],
-        remember: Callable[[AdmittedExecutionPrefixABC, FoldT], None],
-    ) -> FoldT:
+    def _fold_first_parts(self, known: Callable[[AdmittedExecutionPrefixABC], FoldT | None], extend: Callable[[FoldT | None, tuple[SingleFlowPrefix, ...]], FoldT], remember: Callable[[AdmittedExecutionPrefixABC, FoldT], None]) -> FoldT:
         """Fold a receipt's intervals, reusing what its first part already folded.
 
-        A receipt is immutable and begins with its first part, so a fold over
-        its intervals is that part's fold extended by the remaining parts. The
-        first-part spine is walked iteratively down to a remembered fold or an
-        atomic interval, so a long history neither recurses nor is refolded."""
+            A receipt is immutable and begins with its first part, so a fold over
+            its intervals is that part's fold extended by the remaining parts. The
+            first-part spine is walked iteratively down to a remembered fold or an
+            atomic interval, so a long history neither recurses nor is refolded."""
         spine: list[AdmittedExecutionPrefixABC] = []
         node: AdmittedExecutionPrefixABC = self
         state = known(node)
         while state is None:
             spine.append(node)
-            parts = node.execution_parts
-            if not parts:
+            if not (parts := node.execution_parts):
                 break
             node = parts[0]
             state = known(node)
         for node in reversed(spine):
             parts = node.execution_parts
-            state = extend(
-                state if parts else None,
-                tuple(interval for part in parts[1:] for interval in part.intervals)
-                if parts
-                else node.intervals,
-            )
+            state = extend(state if parts else None, tuple((interval for part in parts[1:] for interval in part.intervals)) if parts else node.intervals)
             remember(node, state)
         return cast(FoldT, state)
 
-    def _admitted_cuts(
-        self, initial: InitialNativeIsland
-    ) -> Mapping[tuple[int, int], SingleFlowPrefix]:
+    def _admitted_cuts(self, initial: InitialNativeIsland) -> Mapping[tuple[int, int], SingleFlowPrefix]:
         """Each activation's last admitted interval, folded once per island.
 
-        Admission of an immutable receipt is a fact about the receipt and its
-        island; only an admission is remembered, so a refusal raises again."""
+                Admission of an immutable receipt is a fact about the receipt and its
+                island; only an admission is remembered, so a refusal raises again."""
         admitted = initial.admitted_receipts
 
-        def known(
-            node: AdmittedExecutionPrefixABC,
-        ) -> Mapping[tuple[int, int], SingleFlowPrefix] | None:
+        def known(node: AdmittedExecutionPrefixABC) -> Mapping[tuple[int, int], SingleFlowPrefix] | None:
             entry = admitted.get(id(node))
             return entry[1] if entry is not None and entry[0] is node else None
 
-        def extend(
-            previous: Mapping[tuple[int, int], SingleFlowPrefix] | None,
-            intervals: tuple[SingleFlowPrefix, ...],
-        ) -> Mapping[tuple[int, int], SingleFlowPrefix]:
+        def extend(previous: Mapping[tuple[int, int], SingleFlowPrefix] | None, intervals: tuple[SingleFlowPrefix, ...]) -> Mapping[tuple[int, int], SingleFlowPrefix]:
             cuts = dict(previous or {})
             for interval in intervals:
                 initial.require_frame(interval.frame)
-                activation = (id(interval.context), id(interval.frame))
-                if activation in cuts:
-                    earlier = cuts[activation]
-                    if earlier.position is None or interval.after != earlier.position:
-                        raise ValueError(
-                            "Execution intervals must join the same activation cut"
-                        )
+                if (activation := (id(interval.context), id(interval.frame))) in cuts:
+                    if (earlier := cuts[activation]).position is None or interval.after != earlier.position:
+                        raise ValueError('Execution intervals must join the same activation cut')
                 else:
                     interval.require_initial_interval()
                 cuts[activation] = interval
             return cuts
 
-        def remember(
-            node: AdmittedExecutionPrefixABC,
-            cuts: Mapping[tuple[int, int], SingleFlowPrefix],
-        ) -> None:
+        def remember(node: AdmittedExecutionPrefixABC, cuts: Mapping[tuple[int, int], SingleFlowPrefix]) -> None:
             admitted[id(node)] = (node, cuts)
-
         return self._fold_first_parts(known, extend, remember)
 
     @property
@@ -1337,26 +1091,12 @@ class AdmittedExecutionPrefixABC(ABC):
             lambda node: vars(node).get("_intervals_by_activation"), extend, remember
         )
 
-    def require_event(
-        self,
-        context: CompactFlowContext,
-        event: SourceFlowEvent,
-        frame: InitialNativeFrame,
-    ) -> SingleFlowPrefix:
+    def require_event(self, context: CompactFlowContext, event: SourceFlowEvent, frame: InitialNativeFrame) -> SingleFlowPrefix:
         """Require one original event occurrence in its actual activation frame."""
         if context.flow.graph_nodes_by_identity.get(id(event)) is not event:
-            raise ValueError("Execution event is absent from its original flow")
-        occurrences = tuple(
-            interval
-            for interval in self.intervals_by_activation.get(
-                (id(context), id(frame)), ()
-            )
-            if interval.context is context
-            and interval.frame is frame
-            and interval.contains(event)
-        )
-        if len(occurrences) != 1:
-            raise ValueError("Execution event has no unique occurrence at this cut")
+            raise ValueError('Execution event is absent from its original flow')
+        if len((occurrences := tuple((interval for interval in self.intervals_by_activation.get((id(context), id(frame)), ()) if interval.context is context and interval.frame is frame and interval.contains(event))))) != 1:
+            raise ValueError('Execution event has no unique occurrence at this cut')
         interval = occurrences[0]
         interval.require_definite(event)
         return interval
@@ -1375,36 +1115,22 @@ class AdmittedExecutionPrefixABC(ABC):
                 break
         return kernel.effects.entry_contents(kernel, namespace, self)
 
-    def binding_sources(
-        self, namespace: NamespaceEvidenceABC, name: NativeDictionaryKey
-    ) -> Iterator[
-        tuple[SingleFlowPrefix, CompactBindingSource] | OpenCapturedReference
-    ]:
+    def binding_sources(self, namespace: NamespaceEvidenceABC, name: NativeDictionaryKey) -> Iterator[tuple[SingleFlowPrefix, CompactBindingSource] | OpenCapturedReference]:
         """Resolve selected writes at their actual execution interval, not a later cut.
 
-        A resumed parent's selected binding can precede a completed child's global
-        write. Its unchanged source-flow selection therefore contributes only at
-        the interval containing that installation. Unresolved selection stays open.
-        """
-        # Only Unicode keys can also be installed by lexical STORE_* events.
-        # Non-text dictionary slots still replay their original item mutations.
+                    A resumed parent's selected binding can precede a completed child's global
+                    write. Its unchanged source-flow selection therefore contributes only at
+                    the interval containing that installation. Unresolved selection stays open.
+                    """
         if type(name) is not str:
             return
         for interval in reversed(self.intervals):
-            destination = interval.frame.binding_namespace(interval.context, name)
-            if isinstance(destination, OpenCapturedReference):
+            if isinstance((destination := interval.frame.binding_namespace(interval.context, name)), OpenCapturedReference):
                 yield destination
                 continue
-            if destination is not namespace:
+            if destination is not namespace or (binding := interval.context.flow.stored_binding_resolution_for(name, interval.position)) is None or (binding.mutation is not None and (not interval.contains(binding.mutation))):
                 continue
-            binding = interval.context.flow.stored_binding_resolution_for(
-                name, interval.position
-            )
-            if binding is None:
-                continue
-            if binding.mutation is not None and not interval.contains(binding.mutation):
-                continue
-            yield interval, binding
+            yield (interval, binding)
 
     def mutation_occurrences(self) -> Iterator[ContextualMutation]:
         for interval in self.intervals:
@@ -1425,30 +1151,17 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
     position: CompactFlowPosition | None
     after: CompactFlowPosition | None = None
 
-    def require_definition_activation_frame(
-        self, activation: SourceDefinitionFunctionActivation,
-    ) -> None:
+    def require_definition_activation_frame(self, activation: SourceDefinitionFunctionActivation) -> None:
         """Join this exact frame/context after application provenance is proved."""
-        if (
-            self.frame is not activation.activation.entry.frame
-            or self.context is not activation.callee.context
-        ):
-            raise ValueError("Argument transport requires its original application frame")
+        if self.frame is not activation.activation.entry.frame or self.context is not activation.callee.context:
+            raise ValueError('Argument transport requires its original application frame')
 
-    def capture_kernel(
-        self, observer: CapturedReferenceKernel
-    ) -> CapturedReferenceKernel:
-        selected = self._capture_kernel(observer)
-        if selected.initial is not observer.initial:
-            raise ValueError("Interval capture belongs to a different native admission")
+    def capture_kernel(self, observer: CapturedReferenceKernel) -> CapturedReferenceKernel:
+        if (selected := observer).initial is not observer.initial:
+            raise ValueError('Interval capture belongs to a different native admission')
         selected.require_interval_frame(self)
         return selected
 
-    def _capture_kernel(
-        self, observer: CapturedReferenceKernel
-    ) -> CapturedReferenceKernel:
-        """An explicitly supplied interval must match the supplied observer's frame."""
-        return observer
 
     def may_overlap_positions(self, entry: CompactFlowPosition, exit: CompactFlowPosition) -> bool:
         """Retain uncertain ordering and repeated cuts under one interval law."""
@@ -1471,30 +1184,17 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
     @cached_property
     def _mutation_occurrences(self) -> tuple[ContextualMutation, ...]:
         """Project actual writes at this immutable interval's own cuts once."""
-        return tuple(
-            ContextualMutation(self, mutation)
-            for mutation in self.context.flow.mutations
-            if self.contains(mutation)
-        )
+        return tuple((ContextualMutation(self, mutation) for mutation in self.context.flow.mutations if self.contains(mutation)))
 
     def __post_init__(self) -> None:
-        if (
-            self.after is not None
-            and self.position is not None
-            and self.after != self.position
-            and not self.after.dominates(self.position)
-        ):
-            raise ValueError("Flow interval requires proved ordered cuts")
+        if self.after is not None and self.position is not None and (self.after != self.position) and (not self.after.dominates(self.position)):
+            raise ValueError('Flow interval requires proved ordered cuts')
 
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:
         return ()
 
-    def _expand_intervals(
-        self,
-        pending: list[AdmittedExecutionPrefixABC],
-        intervals: list[SingleFlowPrefix],
-    ) -> None:
+    def _expand_intervals(self, pending: list[AdmittedExecutionPrefixABC], intervals: list[SingleFlowPrefix]) -> None:
         intervals.append(self)
 
     def mutation_occurrences(self) -> Iterator[ContextualMutation]:
@@ -1618,13 +1318,9 @@ class InitializerInvocationPrefix(AdmittedExecutionPrefixABC):
         activation.require_original_entry()
         parent = activation.caller_prefix.endpoint
         invocation = activation.construction.call
-        child = self.child.intervals[0]
-        if (
-            not any(invocation is call for call in parent.context.flow.calls)
-            or parent.position != invocation.position
-        ):
-            raise ValueError("Initializer entry requires its original class-call cut")
-        activation.require_fresh_callee_interval(child)
+        if not any((invocation is call for call in parent.context.flow.calls)) or parent.position != invocation.position:
+            raise ValueError('Initializer entry requires its original class-call cut')
+        activation.require_fresh_callee_interval(self.child.intervals[0])
 
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:
@@ -1666,9 +1362,7 @@ class SourceDefinitionApplicationAuthorityABC(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def native_definition_application_authority(
-        self, callee: CapturedNativeObject
-    ) -> NativeDefinitionApplicationAuthorityABC:
+    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC:
         """Select semantics for an exact captured native declaration."""
         raise NotImplementedError
 
@@ -1742,12 +1436,7 @@ class CapturedReferenceEffectsABC(ABC):
     There is deliberately no permissive production implementation.
     """
 
-    def entry_contents(
-        self,
-        kernel: CapturedReferenceKernel,
-        namespace: NamespaceEvidenceABC,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> NamespaceContentsABC:
+    def entry_contents(self, kernel: CapturedReferenceKernel, namespace: NamespaceEvidenceABC, prefix: AdmittedExecutionPrefixABC) -> NamespaceContentsABC:
         """Storage before source operations, including admitted native entry work."""
         return namespace.entry_contents(kernel, prefix)
 
@@ -1758,35 +1447,20 @@ class CapturedReferenceEffectsABC(ABC):
         """Require native effect behavior separately from mere successful completion."""
         raise ValueError("Native operation behavior needs an explicit entry condition")
 
-    def require_operation_completion(
-        self, authority: SourceActivationAuthorityABC
-    ) -> None:
+    def require_operation_completion(self, authority: SourceActivationAuthorityABC) -> None:
         """Require supplied completion at this cut, separately from binding/result."""
-        raise ValueError(
-            "Native operation completion needs an explicit entry condition"
-        )
+        raise ValueError('Native operation completion needs an explicit entry condition')
 
-    def item_installation_value(
-        self,
-        occurrence: ContextualMutation,
-    ) -> CapturedReferenceResolution:
+    def item_installation_value(self, occurrence: ContextualMutation) -> CapturedReferenceResolution:
         """Original storage execution is separate from ordinary prefix admission."""
-        raise ValueError("Native item installation remains unproved")
+        raise ValueError('Native item installation remains unproved')
 
-    def call_result(
-        self,
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-    ) -> CapturedReferenceResolution:
+    def call_result(self, context: CompactFlowContext, call: CompactFunctionCall) -> CapturedReferenceResolution:
         """Actual call execution and returned identity require their own admission."""
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_EFFECTS)
 
     @abstractmethod
-    def admit(
-        self,
-        context: CompactFlowContext,
-        position: CompactFlowPosition | None,
-    ) -> AdmittedExecutionPrefixABC | OpenCapturedReference:
+    def admit(self, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC | OpenCapturedReference:
         raise NotImplementedError
 
 
@@ -1804,13 +1478,7 @@ class InitialNativeIsland:
     extra_storages: InitVar[tuple[dict[NativeDictionaryKey, object], ...]] = ()
     modules_by_name: Mapping[str, ModuleType] = field(init=False, repr=False)
     namespaces: tuple[NativeNamespace, ...] = field(init=False, repr=False)
-    admitted_receipts: dict[
-        int,
-        tuple[
-            AdmittedExecutionPrefixABC,
-            Mapping[tuple[int, int], SingleFlowPrefix],
-        ],
-    ] = field(default_factory=dict, init=False, repr=False)
+    admitted_receipts: dict[int, tuple[AdmittedExecutionPrefixABC, Mapping[tuple[int, int], SingleFlowPrefix]]] = field(default_factory=dict, init=False, repr=False)
     """Receipts this island has admitted, each with its activations' last cuts."""
 
     def require_frame(self, frame: InitialNativeFrame) -> None:
@@ -1819,36 +1487,14 @@ class InitialNativeIsland:
             if not isinstance(namespace, OpenCapturedReference):
                 namespace.require_admitted(self)
 
-    def __post_init__(
-        self, extra_storages: tuple[dict[NativeDictionaryKey, object], ...]
-    ) -> None:
-        if any(type(module) is not ModuleType for module in self.modules):
-            raise TypeError(
-                "Initial native modules must have plain native module storage"
-            )
-        admitted_ids = {id(module) for module in self.modules}
-        if len(admitted_ids) != len(self.modules):
-            raise ValueError("Initial native module objects must be unique")
-        storages = {
-            id(storage): storage
-            for storage in (*(vars(module) for module in self.modules), *extra_storages)
-        }
-        object.__setattr__(
-            self,
-            "namespaces",
-            tuple(NativeNamespace(storage) for storage in storages.values()),
-        )
-        object.__setattr__(
-            self,
-            "modules_by_name",
-            MappingProxyType(
-                {
-                    name: cast(ModuleType, module)
-                    for name, module in tuple(sys.modules.items())
-                    if type(name) is str and id(module) in admitted_ids
-                }
-            ),
-        )
+    def __post_init__(self, extra_storages: tuple[dict[NativeDictionaryKey, object], ...]) -> None:
+        if any((type(module) is not ModuleType for module in self.modules)):
+            raise TypeError('Initial native modules must have plain native module storage')
+        if len((admitted_ids := {id(module) for module in self.modules})) != len(self.modules):
+            raise ValueError('Initial native module objects must be unique')
+        storages = {id(storage): storage for storage in (*(vars(module) for module in self.modules), *extra_storages)}
+        object.__setattr__(self, 'namespaces', tuple((NativeNamespace(storage) for storage in storages.values())))
+        object.__setattr__(self, 'modules_by_name', MappingProxyType({name: cast(ModuleType, module) for name, module in tuple(sys.modules.items()) if type(name) is str and id(module) in admitted_ids}))
 
     def namespace_for_storage(
         self, storage: dict[NativeDictionaryKey, object]
@@ -1913,99 +1559,44 @@ class CapturedSlotQuery:
     pending: frozenset[CompactBindingVisit[CompactFlowContext]]
     installed: ContextualMutation | None = None
 
-    def matching_item_write(
-        self,
-        resolver: CapturedReferenceKernel,
-        occurrence: ContextualMutation,
-    ) -> CapturedReferenceResolution:
+    def matching_item_write(self, resolver: CapturedReferenceKernel, occurrence: ContextualMutation) -> CapturedReferenceResolution:
         """Effect-only queries retain their original conservative interference law."""
-        return OpenCapturedReference(
-            CapturedReferenceViolation.POSSIBLE_SLOT_WRITE, occurrence.mutation
-        )
+        return OpenCapturedReference(CapturedReferenceViolation.POSSIBLE_SLOT_WRITE, occurrence.mutation)
 
-    def resolve(
-        self, resolver: CapturedReferenceKernel
-    ) -> CapturedReferenceResolution | None:
+    def resolve(self, resolver: CapturedReferenceKernel) -> CapturedReferenceResolution | None:
         """Select lexical installation and subsequent writes under this query's law."""
         self.namespace.require_key(self.key)
         for candidate in self.prefix.binding_sources(self.namespace, self.key):
             if isinstance(candidate, OpenCapturedReference):
                 return candidate
             source, binding = candidate
-            if binding.mutation is not None:
-                query = replace(
-                    self, installed=ContextualMutation(source, binding.mutation)
-                )
-                result = query.intervening_value(resolver)
-                if result is not None:
-                    return result
-            return binding.resolve_binding(
-                source.capture_kernel(resolver),
-                source.context,
-                LexicalValueReference(self.key),
-                source.position,
-                self.pending,
-            )
+            return result if binding.mutation is not None and (result := replace(self, installed=ContextualMutation(source, binding.mutation)).intervening_value(resolver)) is not None else binding.resolve_binding(source.capture_kernel(resolver), source.context, LexicalValueReference(self.key), source.position, self.pending)
         result = self.intervening_value(resolver)
-        return (
-            self.prefix.entry_contents(resolver, self.namespace).member(self.key)
-            if result is None
-            else result
-        )
+        return self.prefix.entry_contents(resolver, self.namespace).member(self.key) if result is None else result
 
-    def require_independent_reference(
-        self,
-        kernel: CapturedReferenceKernel,
-        value: CapturedReferenceResolution,
-    ) -> None:
+    def require_independent_reference(self, kernel: CapturedReferenceKernel, value: CapturedReferenceResolution) -> None:
         """Require another live slot retaining this object before this slot changes.
 
-        The destination itself and duplicate frame handles cannot be witnesses.
-        Namespace membership and values derive at this same admitted cut, never
-        from historical alias spellings or the analyzer's retained references.
-        """
+                The destination itself and duplicate frame handles cannot be witnesses.
+                Namespace membership and values derive at this same admitted cut, never
+                from historical alias spellings or the analyzer's retained references.
+                """
         self.prefix.require_admitted(kernel.initial)
         value.require_closed()
-        namespaces = {
-            id(namespace): namespace
-            for namespace in self.prefix.endpoint.frame.namespace_values
-            if isinstance(namespace, NamespaceEvidenceABC)
-        }
-        for namespace in namespaces.values():
+        for namespace in {id(namespace): namespace for namespace in self.prefix.endpoint.frame.namespace_values if isinstance(namespace, NamespaceEvidenceABC)}.values():
             for name in NamespaceMemberInventory(kernel, namespace, self.prefix).names:
                 if namespace is self.namespace and name == self.key:
                     continue
-                candidate = kernel._namespace_resolution(
-                    namespace,
-                    name,
-                    self.prefix,
-                    self.pending,
-                )
-                if candidate is not None and value.proves_same_object(candidate):
+                if (candidate := kernel._namespace_resolution(namespace, name, self.prefix, self.pending)) is not None and value.proves_same_object(candidate):
                     return
-        raise ValueError("Object release has no proved independent retained reference")
+        raise ValueError('Object release has no proved independent retained reference')
 
-    def mutations_after_installation(
-        self,
-    ) -> Iterator[ContextualMutation | OpenCapturedReference]:
+    def mutations_after_installation(self) -> Iterator[ContextualMutation | OpenCapturedReference]:
         intervals = self.prefix.intervals
         anchor = -1
         if self.installed is not None:
-            matches = tuple(
-                index
-                for index, interval in enumerate(intervals)
-                if interval.context is self.installed.source.context
-                and interval.frame is self.installed.source.frame
-                and interval.contains(self.installed.mutation)
-                and any(
-                    self.installed.mutation is event
-                    for event in interval.context.flow.mutations
-                )
-            )
-            if len(matches) != 1:
-                yield OpenCapturedReference(
-                    CapturedReferenceViolation.UNPROVED_BINDING, self.installed.mutation
-                )
+            if len((matches := tuple((index for index, interval in enumerate(intervals) if interval.context is self.installed.source.context and interval.frame is self.installed.source.frame and interval.contains(self.installed.mutation) and any((self.installed.mutation is event for event in interval.context.flow.mutations)))))) != 1:
+                yield OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING, self.installed.mutation)
                 return
             anchor = matches[0]
         for index, interval in enumerate(intervals):
@@ -2013,30 +1604,18 @@ class CapturedSlotQuery:
                 continue
             for occurrence in interval.mutation_occurrences():
                 mutation = occurrence.mutation
-                if self.installed is not None and index == anchor:
-                    if occurrence.same_installation(self.installed):
-                        continue
-                    if not self.installed.mutation.position.may_precede(
-                        mutation.position
-                    ):
-                        continue
+                if self.installed is not None and index == anchor and (occurrence.same_installation(self.installed) or not self.installed.mutation.position.may_precede(mutation.position)):
+                    continue
                 yield occurrence
 
-    def intervening_value(
-        self, resolver: CapturedReferenceKernel
-    ) -> CapturedReferenceResolution | None:
+    def intervening_value(self, resolver: CapturedReferenceKernel) -> CapturedReferenceResolution | None:
         for occurrence in self.mutations_after_installation():
             if isinstance(occurrence, OpenCapturedReference):
                 return occurrence
             mutation = occurrence.mutation
-            visit = CompactBindingVisit(occurrence.source.context, mutation)
-            if visit in self.pending and mutation.target.bound_name is None:
-                return OpenCapturedReference(
-                    CapturedReferenceViolation.CYCLIC_BINDING, mutation
-                )
-            query = replace(self, pending=self.pending | {visit})
-            failure = mutation.resolve(resolver, (query, occurrence))
-            if failure is not None:
+            if (visit := CompactBindingVisit(occurrence.source.context, mutation)) in self.pending and mutation.target.bound_name is None:
+                return OpenCapturedReference(CapturedReferenceViolation.CYCLIC_BINDING, mutation)
+            if (failure := mutation.resolve(resolver, (replace(self, pending=self.pending | {visit}), occurrence))) is not None:
                 return failure
         return None
 
@@ -2063,31 +1642,23 @@ class CapturedSlotQuery:
         )
 
 
-ImportQuery: TypeAlias = tuple[
-    CompactFlowContext,
-    CompactMutation,
-    frozenset[CompactBindingVisit[CompactFlowContext]],
-]
+ImportQuery: TypeAlias = tuple[CompactFlowContext, CompactMutation, frozenset[CompactBindingVisit[CompactFlowContext]]]
 
 
-NamespaceMembershipContext: TypeAlias = tuple[
-    ContextualMutation, set[NativeDictionaryKey]
-]
+NamespaceMembershipContext: TypeAlias = tuple[ContextualMutation, set[NativeDictionaryKey]]
 
 
 @dataclass(frozen=True)
 class InstalledValueSlotQuery(CapturedSlotQuery):
     """Read one proved item installation without relaxing release admission."""
 
-    def mutations_after_installation(
-        self,
-    ) -> Iterator[ContextualMutation | OpenCapturedReference]:
+    def mutations_after_installation(self) -> Iterator[ContextualMutation | OpenCapturedReference]:
         """Prefer the latest original occurrence; later interference still wins.
 
-        The shared prefix inventory supplies execution order and original cuts.
-        An installed-value query need not recursively replay superseded stores.
-        Effect-only queries retain their original conservative traversal.
-        """
+            The shared prefix inventory supplies execution order and original cuts.
+            An installed-value query need not recursively replay superseded stores.
+            Effect-only queries retain their original conservative traversal.
+            """
         return iter(reversed(tuple(super().mutations_after_installation())))
 
     def matching_item_write(self, resolver: CapturedReferenceKernel, occurrence: ContextualMutation) -> CapturedReferenceResolution:
@@ -2135,24 +1706,22 @@ class NamespaceContentsABC(ABC):
 
     def require_member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution:
         self.require_closed()
-        value = self.member(key)
-        if value is None:
-            raise ValueError("Complete mapping member is absent")
+        if (value := self.member(key)) is None:
+            raise ValueError('Complete mapping member is absent')
         return value
 
     def require_same_mapping(self, other: NamespaceContentsABC) -> None:
         """Prove unordered contents, not dictionary identity or iteration order."""
         self.require_closed()
         other.require_closed()
-        keys = self.names
-        if keys != other.names:
-            raise ValueError("Complete key membership changed")
+        if (keys := self.names) != other.names:
+            raise ValueError('Complete key membership changed')
         for key in keys:
-            left, right = self.require_member(key), other.require_member(key)
+            left, right = (self.require_member(key), other.require_member(key))
             left.require_closed()
             right.require_closed()
             if not left.proves_same_object(right):
-                raise ValueError("Mapping value identity remains unproved")
+                raise ValueError('Mapping value identity remains unproved')
 
 
 class InitialNamespaceContents(NamespaceContentsABC):
@@ -2186,9 +1755,7 @@ class NamespaceMemberInventory(
     prefix: AdmittedExecutionPrefixABC
 
     def _content_member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
-        return self.kernel._namespace_resolution(
-            self.namespace, key, self.prefix, frozenset()
-        )
+        return self.kernel._namespace_resolution(self.namespace, key, self.prefix, frozenset())
 
     def require_closed(self) -> None:
         self.prefix.require_admitted(self.kernel.initial)
@@ -2241,38 +1808,20 @@ class NamespaceMemberInventory(
         name = mutation.target.attribute_name
         self._write(context, receiver.attribute_namespace(kernel.initial, name), name)
 
-    def _item_mutation_resolution(
-        self,
-        context: NamespaceMembershipContext,
-        mutation: CompactMutation[CompactItemTarget],
-    ) -> None:
+    def _item_mutation_resolution(self, context: NamespaceMembershipContext, mutation: CompactMutation[CompactItemTarget]) -> None:
         occurrence, _ = context
         kernel = occurrence.source.capture_kernel(self.kernel)
-        receiver = kernel._read_use(
-            mutation.target.receiver_use, occurrence.source.context, frozenset()
-        )
-        namespace = receiver.dictionary_namespace(kernel.initial)
-        if isinstance(namespace, OpenCapturedReference):
+        if isinstance((namespace := kernel._read_use(mutation.target.receiver_use, occurrence.source.context, frozenset()).dictionary_namespace(kernel.initial)), OpenCapturedReference):
             namespace.require_closed()
         if namespace is not self.namespace:
             return
-        key = kernel._read_use(
-            mutation.target.index_use, occurrence.source.context, frozenset()
-        ).require_dictionary_key()
-        self._write(context, namespace, key)
+        self._write(context, namespace, kernel._read_use(mutation.target.index_use, occurrence.source.context, frozenset()).require_dictionary_key())
 
-    def _receiver_mutation_resolution(
-        self,
-        context: NamespaceMembershipContext,
-        mutation: CompactMutation,
-        receiver_use: CompactValueUse,
-    ) -> None:
-        raise ValueError("Complete receiver-write key membership remains unproved")
+    def _receiver_mutation_resolution(self, context: NamespaceMembershipContext, mutation: CompactMutation, receiver_use: CompactValueUse) -> None:
+        raise ValueError('Complete receiver-write key membership remains unproved')
 
 
-ValueQuery: TypeAlias = tuple[
-    CompactFlowValue, frozenset[CompactBindingVisit[CompactFlowContext]]
-]
+ValueQuery: TypeAlias = tuple[CompactFlowValue, frozenset[CompactBindingVisit[CompactFlowContext]]]
 
 
 @dataclass(frozen=True)
@@ -2287,62 +1836,31 @@ class CapturedReferenceKernel(
     initial: InitialNativeIsland
     effects: CapturedReferenceEffectsABC
 
-    def _compiler_stored_value_resolution(
-        self, value: CompilerStoredValue, context: ValueQuery
-    ) -> CapturedReferenceResolution:
+    def _compiler_stored_value_resolution(self, value: CompilerStoredValue, context: ValueQuery) -> CapturedReferenceResolution:
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
-    def _forwarded_result_value_resolution(
-        self,
-        value: ForwardedResultValue,
-        context: ValueQuery,
-    ) -> CapturedReferenceResolution:
+    def _forwarded_result_value_resolution(self, value: ForwardedResultValue, context: ValueQuery) -> CapturedReferenceResolution:
         """Forwarding requires the original read, result and storage execution proof."""
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
-    def _deleted_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> None:
+    def _deleted_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> None:
         """The selected admitted deletion proves absence in this exact namespace."""
         return None
 
-    def _namespaces_resolution(
-        self,
-        prefix: AdmittedExecutionPrefixABC,
-        namespaces: tuple[NamespaceEvidenceABC | OpenCapturedReference, ...],
-        name: str,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _namespaces_resolution(self, prefix: AdmittedExecutionPrefixABC, namespaces: tuple[NamespaceEvidenceABC | OpenCapturedReference, ...], name: str, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         for namespace in namespaces:
             if isinstance(namespace, OpenCapturedReference):
                 return namespace
-            result = self._namespace_resolution(namespace, name, prefix, pending)
-            if result is not None:
+            if (result := self._namespace_resolution(namespace, name, prefix, pending)) is not None:
                 return result
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
-    def namespace_names(
-        self,
-        namespace: NamespaceEvidenceABC,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-    ) -> frozenset[NativeDictionaryKey]:
-        prefix = self._admitted_prefix(context, position)
-        if isinstance(prefix, OpenCapturedReference):
+    def namespace_names(self, namespace: NamespaceEvidenceABC, context: CompactFlowContext, position: CompactFlowPosition) -> frozenset[NativeDictionaryKey]:
+        if isinstance((prefix := self._admitted_prefix(context, position)), OpenCapturedReference):
             prefix.require_closed()
         return NamespaceMemberInventory(self, namespace, prefix).names
 
-    def _namespace_resolution(
-        self,
-        namespace: NamespaceEvidenceABC,
-        key: NativeDictionaryKey,
-        prefix: AdmittedExecutionPrefixABC,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution | None:
+    def _namespace_resolution(self, namespace: NamespaceEvidenceABC, key: NativeDictionaryKey, prefix: AdmittedExecutionPrefixABC, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution | None:
         """Resolve this exact storage slot through the ordinary value-query law."""
         return InstalledValueSlotQuery(namespace, key, prefix, pending).resolve(self)
 
@@ -2359,9 +1877,7 @@ class CapturedReferenceKernel(
         prefix = self._admitted_prefix(read.context, call.position)
         return prefix if isinstance(prefix, OpenCapturedReference) else self.effects.call_result(read.context, call)
 
-    def _unproved_value_resolution(
-        self, context: ValueQuery
-    ) -> CapturedReferenceResolution:
+    def _unproved_value_resolution(self, context: ValueQuery) -> CapturedReferenceResolution:
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
 
     def _lexical_value_resolution(
@@ -2383,53 +1899,28 @@ class CapturedReferenceKernel(
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING) if read is None else self.read(read)
 
     def require_interval_frame(self, interval: SingleFlowPrefix) -> None:
-        prefix = self._admitted_prefix(interval.context, interval.position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := self._admitted_prefix(interval.context, interval.position)), OpenCapturedReference):
             prefix.require_closed()
         if prefix.endpoint.frame is not interval.frame:
-            raise ValueError("Interval capture requires its original activation frame")
+            raise ValueError('Interval capture requires its original activation frame')
 
-    def _admitted_prefix(
-        self,
-        context: CompactFlowContext,
-        position: CompactFlowPosition | None,
-    ) -> AdmittedExecutionPrefixABC | OpenCapturedReference:
-        prefix = self.effects.admit(context, position)
-        if not isinstance(prefix, OpenCapturedReference):
+    def _admitted_prefix(self, context: CompactFlowContext, position: CompactFlowPosition | None) -> AdmittedExecutionPrefixABC | OpenCapturedReference:
+        if not isinstance((prefix := self.effects.admit(context, position)), OpenCapturedReference):
             prefix.require_admitted(self.initial)
-            if (
-                prefix.endpoint.context is not context
-                or prefix.endpoint.position != position
-            ):
-                raise ValueError(
-                    "Admission must retain the actual requested context and cut"
-                )
+            if prefix.endpoint.context is not context or prefix.endpoint.position != position:
+                raise ValueError('Admission must retain the actual requested context and cut')
         return prefix
 
     def read(self, read: CompactFlowValue) -> CapturedReferenceResolution:
         return self._read_use(read.use, read.context, frozenset())
 
-    def _read_use(
-        self,
-        use: CompactPositionedReference,
-        context: CompactFlowContext,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _read_use(self, use: CompactPositionedReference, context: CompactFlowContext, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return use.resolve_value(self, (CompactFlowValue(context, use), pending))
 
-    def _read_reference(
-        self,
-        reference: LexicalValueReference,
-        context: CompactFlowContext,
-        position: CompactFlowPosition,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
-        prefix = self._admitted_prefix(context, position)
-        if isinstance(prefix, OpenCapturedReference):
+    def _read_reference(self, reference: LexicalValueReference, context: CompactFlowContext, position: CompactFlowPosition, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
+        if isinstance((prefix := self._admitted_prefix(context, position)), OpenCapturedReference):
             return prefix
-        resolution = self._root_resolution(
-            prefix, LexicalValueReference(reference.root_name), pending
-        )
+        resolution = self._root_resolution(prefix, LexicalValueReference(reference.root_name), pending)
         for attribute in reference.attribute_path:
             resolution = resolution.access(self, attribute, context, position, pending)
         return resolution
@@ -2439,49 +1930,20 @@ class CapturedReferenceKernel(
         namespaces = endpoint.frame.initial_lookup_namespaces(endpoint.context, root.root_name)
         return namespaces if isinstance(namespaces, OpenCapturedReference) else self._namespaces_resolution(prefix, namespaces, root.root_name, pending)
 
-    def _captured_alias_resolution(
-        self,
-        alias: CompactExactValueAlias,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        use_position: CompactFlowPosition | None,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _captured_alias_resolution(self, alias: CompactExactValueAlias, context: CompactFlowContext, reference: LexicalValueReference, use_position: CompactFlowPosition | None, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return self._read_use(alias.source_use, context, pending)
 
-    def _installed_alias_resolution(
-        self,
-        resolution: CapturedReferenceResolution,
-        alias: CompactExactValueAlias,
-        context: CompactFlowContext,
-    ) -> CapturedReferenceResolution:
+    def _installed_alias_resolution(self, resolution: CapturedReferenceResolution, alias: CompactExactValueAlias, context: CompactFlowContext) -> CapturedReferenceResolution:
         return resolution
 
-    def _cyclic_binding_resolution(
-        self,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _cyclic_binding_resolution(self, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return OpenCapturedReference(CapturedReferenceViolation.CYCLIC_BINDING)
 
-    def _possible_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        violation: CompactFunctionTargetResolutionViolation,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
+    def _possible_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, violation: CompactFunctionTargetResolutionViolation, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
 
-    def _definition_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation[CompactDefinitionTarget],
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
-        return OpenCapturedReference(
-            CapturedReferenceViolation.UNPROVED_BINDING, binding
-        )
+    def _definition_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation[CompactDefinitionTarget], pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
+        return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING, binding)
 
     def _imported_name_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
         return cast(CompactMutation[CompactImportTarget], binding).target.origin.resolve(self, (context, binding, pending)).at_source_mutation(binding)
@@ -2497,18 +1959,10 @@ class CapturedReferenceKernel(
 
     def _package_at_import(self, context: ImportQuery) -> str:
         flow_context, binding, pending = context
-        prefix = self._admitted_prefix(flow_context, binding.position)
-        if isinstance(prefix, OpenCapturedReference):
+        if isinstance((prefix := self._admitted_prefix(flow_context, binding.position)), OpenCapturedReference):
             prefix.require_closed()
-        package = self._slot(
-            prefix.endpoint.frame.globals,
-            ImportFromModuleName.package_binding,
-            flow_context,
-            binding.position,
-            pending,
-        )
-        if package is None:
-            raise ValueError("Relative import package fallback remains unproved")
+        if (package := self._slot(prefix.endpoint.frame.globals, ImportFromModuleName.package_binding, flow_context, binding.position, pending)) is None:
+            raise ValueError('Relative import package fallback remains unproved')
         return package.require_native_text()
 
     def member_import_module_name(
@@ -2539,15 +1993,8 @@ class CapturedReferenceKernel(
         namespace = source.frame.binding_namespace(source.context, name)
         return namespace if isinstance(namespace, OpenCapturedReference) else query.write_effect(namespace, name, mutation)
 
-    def _receiver_mutation_resolution(
-        self,
-        context: tuple[CapturedSlotQuery, ContextualMutation],
-        mutation: CompactMutation,
-        receiver_use: CompactValueUse,
-    ) -> OpenCapturedReference:
-        return OpenCapturedReference(
-            CapturedReferenceViolation.UNKNOWN_RECEIVER, mutation
-        )
+    def _receiver_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation, receiver_use: CompactValueUse) -> OpenCapturedReference:
+        return OpenCapturedReference(CapturedReferenceViolation.UNKNOWN_RECEIVER, mutation)
 
     def _attribute_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactAttributeTarget]) -> OpenCapturedReference | None:
         query, occurrence = context

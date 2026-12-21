@@ -36,34 +36,9 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-_BOOLEAN_TOKEN_VOCABULARY = frozenset(
-    (
-        "",
-        "0",
-        "1",
-        "disable",
-        "disabled",
-        "enable",
-        "enabled",
-        "f",
-        "false",
-        "n",
-        "no",
-        "none",
-        "off",
-        "on",
-        "t",
-        "true",
-        "y",
-        "yes",
-    )
-)
-_ENVIRONMENT_KEY_PARAMETER_TOKENS = frozenset(
-    ("env", "environment", "flag", "key", "name", "variable")
-)
-_DECLARED_AUTHORITY_TOKENS = frozenset(
-    ("authority", "contract", "declared", "decision", "policy", "resolver")
-)
+_BOOLEAN_TOKEN_VOCABULARY = frozenset(('', '0', '1', 'disable', 'disabled', 'enable', 'enabled', 'f', 'false', 'n', 'no', 'none', 'off', 'on', 't', 'true', 'y', 'yes'))
+_ENVIRONMENT_KEY_PARAMETER_TOKENS = frozenset(('env', 'environment', 'flag', 'key', 'name', 'variable'))
+_DECLARED_AUTHORITY_TOKENS = frozenset(('authority', 'contract', 'declared', 'decision', 'policy', 'resolver'))
 _DECLARED_AUTHORITY_CALL_TOKENS = frozenset(("declared", "decision"))
 _ENVIRONMENT_BOOLEAN_TOKENS = frozenset(("boolean", "decision", "enabled", "flag"))
 _INSTANCE_PARAMETER_NAMES = frozenset(("cls", "self"))
@@ -78,35 +53,10 @@ AbsentSourceSelector = Callable[[str | None], str | None]
 class MissingValueMode(Enum):
     """Statically visible behavior when an environment key is absent."""
 
-    IMPLICIT_NONE = (
-        "implicit None",
-        True,
-        False,
-        lambda _literal_decision, implicit_none_decision: implicit_none_decision,
-        lambda _literal: "implicit missing `None` value",
-    )
-    LITERAL = (
-        "literal fallback",
-        True,
-        True,
-        lambda literal_decision, _implicit_none_decision: literal_decision,
-        lambda literal: f"environment-read default {literal!r}",
-    )
-    RAISES = (
-        "subscript raises",
-        False,
-        False,
-        lambda _literal_decision, _implicit_none_decision: None,
-        lambda _literal: None,
-    )
-    UNRESOLVED = (
-        "unresolved fallback",
-        False,
-        False,
-        lambda _literal_decision, _implicit_none_decision: None,
-        lambda _literal: None,
-    )
-
+    IMPLICIT_NONE = ('implicit None', True, False, lambda _literal_decision, implicit_none_decision: implicit_none_decision, lambda _literal: 'implicit missing `None` value')
+    LITERAL = ('literal fallback', True, True, lambda literal_decision, _implicit_none_decision: literal_decision, lambda literal: f'environment-read default {literal!r}')
+    RAISES = ('subscript raises', False, False, lambda _literal_decision, _implicit_none_decision: None, lambda _literal: None)
+    UNRESOLVED = ('unresolved fallback', False, False, lambda _literal_decision, _implicit_none_decision: None, lambda _literal: None)
     def __new__(
         cls,
         label: str,
@@ -134,12 +84,7 @@ class MissingValueMode(Enum):
     def with_resolved_literal(self, literal: str | None) -> MissingValueMode:
         return type(self).LITERAL if literal is not None else self
 
-    def select_absent_decision(
-        self,
-        *,
-        literal_decision: bool | None,
-        implicit_none_decision: bool | None,
-    ) -> bool | None:
+    def select_absent_decision(self, *, literal_decision: bool | None, implicit_none_decision: bool | None) -> bool | None:
         return self._decision_selector(literal_decision, implicit_none_decision)
 
     def absent_source(self, literal: str | None) -> str | None:
@@ -172,12 +117,7 @@ class _EnvironmentImportAliases:
     @property
     def environment_read_names(self) -> frozenset[str]:
         """Local names that can begin a registered environment read."""
-
-        return self.os_modules | frozenset(
-            name
-            for read_kind in EnvironmentReadKind
-            for name in self.names_for(read_kind)
-        )
+        return self.os_modules | frozenset((name for read_kind in EnvironmentReadKind for name in self.names_for(read_kind)))
 
     def names_for(self, read_kind: EnvironmentReadKind) -> frozenset[str]:
         return self.imported_member_names.get(read_kind.os_member_name, frozenset())
@@ -218,16 +158,10 @@ class _FunctionScope:
 
     @property
     def returns_bool(self) -> bool:
-        return any(
-            ExpressionReference.decoded(annotation).terminal_name == "bool"
-            for annotation in declared_annotations(self.node)
-        )
+        return any((ExpressionReference.decoded(annotation).terminal_name == 'bool' for annotation in declared_annotations(self.node)))
 
     def scope_assignment_nodes(self) -> tuple[ast.Assign | ast.AnnAssign, ...]:
-        return (
-            *self.assignment_nodes(self.module.module.body),
-            *self.assignment_nodes(self.nodes),
-        )
+        return (*self.assignment_nodes(self.module.module.body), *self.assignment_nodes(self.nodes))
 
     def fixed_key_authority_wrapper_fact(self) -> _FixedKeyAuthorityWrapperFact | None:
         return None
@@ -247,26 +181,14 @@ class _FunctionScope:
     @cached_property
     def nodes(self) -> tuple[ast.AST, ...]:
         """This function's body, walked once and held by the scope."""
-
         return walk_function_body_nodes(self.node.body)
 
     def references_any_name(self, names: frozenset[str]) -> bool:
-        return any(
-            isinstance(node, ast.Name) and node.id in names for node in self.nodes
-        )
+        return any((isinstance(node, ast.Name) and node.id in names for node in self.nodes))
 
     @staticmethod
-    def assignment_nodes(
-        nodes: Iterable[ast.AST],
-    ) -> tuple[ast.Assign | ast.AnnAssign, ...]:
-        return tuple(
-            node
-            for node, _supplied in StatementValues.keyed(
-                (node, node)
-                for node in nodes
-                if isinstance(node, ast.Assign | ast.AnnAssign)
-            ).supplied
-        )
+    def assignment_nodes(nodes: Iterable[ast.AST]) -> tuple[ast.Assign | ast.AnnAssign, ...]:
+        return tuple((node for node, _supplied in StatementValues.keyed(((node, node) for node in nodes if isinstance(node, ast.Assign | ast.AnnAssign))).supplied))
 
 
 _ClassMethodScope = declare_record('_ClassMethodScope', [('class_node', 'ast.ClassDef'), ('class_method_count', 'int')], _bases=(_FunctionScope,), namespace={'symbol': property(lambda self: f'{self.class_node.name}.{self.node.name}'), 'authority_selectors': property(lambda self: (self.node.name, f'{self.class_node.name}.{self.node.name}')), 'scope_assignment_nodes': lambda self: (*self.assignment_nodes(self.module.module.body), *self.assignment_nodes(self.class_node.body), *self.assignment_nodes(self.nodes)), 'fixed_key_authority_wrapper_fact': lambda self: None if self.class_method_count > 2 else _fixed_key_authority_wrapper_fact_for_scope(self)})
@@ -279,8 +201,7 @@ def _function_scope_collector(_root: ast.AST, module: ParsedModule):
     def _record_function(node: FunctionNode) -> None:
         if class_stack:
             class_node = class_stack[-1]
-            class_method_count = sum((isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) for statement in class_node.body))
-            scopes.append(_ClassMethodScope(module=module, node=node, class_node=class_node, class_method_count=class_method_count))
+            scopes.append(_ClassMethodScope(module=module, node=node, class_node=class_node, class_method_count=sum((isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) for statement in class_node.body))))
             return
         scopes.append(_FunctionScope(module=module, node=node))
 
@@ -318,13 +239,7 @@ class _LiteralResolver:
 
     @classmethod
     def for_scope(cls, scope: _FunctionScope) -> _LiteralResolver:
-        values_by_name: dict[str, ast.AST] = {}
-        for assignment in scope.scope_assignment_nodes():
-            value = assignment.value
-            if value is None:
-                continue
-            for name in _assignment_target_names(assignment):
-                values_by_name[name] = value
+        values_by_name: dict[str, ast.AST] = {name: value for assignment in scope.scope_assignment_nodes() if (value := assignment.value) is not None for name in _assignment_target_names(assignment)}
         return cls(values_by_name)
 
     def string(self, node: ast.AST, seen: frozenset[str]=frozenset()) -> str | None:
@@ -368,8 +283,7 @@ class _EnvironmentReadSyntax(_MissingValueSemantics):
     @classmethod
     def from_call(cls, kind: EnvironmentReadKind, node: ast.Call) -> _EnvironmentReadSyntax | None:
         keyword_values = dict(CallKeywords.of(node.keywords).by_name)
-        key_node = node.args[0] if node.args else keyword_values.get(EnvironmentReadCallArgument.KEY.value)
-        if key_node is None:
+        if (key_node := (node.args[0] if node.args else keyword_values.get(EnvironmentReadCallArgument.KEY.value))) is None:
             return None
         default_node = node.args[1] if len(node.args) >= 2 else keyword_values.get(EnvironmentReadCallArgument.DEFAULT.value)
         return cls(node=node, kind=kind, key_node=key_node, environment_read_missing_mode=MissingValueMode.UNRESOLVED if default_node is not None else MissingValueMode.IMPLICIT_NONE, default_node=default_node)
@@ -397,9 +311,7 @@ class _EnvironmentReadSyntax(_MissingValueSemantics):
 
 
 class _EnvironmentReadRecognizer(ABC, metaclass=AutoRegisterMeta):
-    __registry__: ClassVar[
-        dict[EnvironmentReadKind, type[_EnvironmentReadRecognizer]]
-    ] = {}
+    __registry__: ClassVar[dict[EnvironmentReadKind, type[_EnvironmentReadRecognizer]]] = {}
     __registry_key__ = "kind"
     __skip_if_no_key__ = True
 
@@ -411,11 +323,7 @@ class _EnvironmentReadRecognizer(ABC, metaclass=AutoRegisterMeta):
 
     @classmethod
     @abstractmethod
-    def recognize(
-        cls,
-        node: ast.AST,
-        aliases: _EnvironmentImportAliases,
-    ) -> _EnvironmentReadSyntax | None:
+    def recognize(cls, node: ast.AST, aliases: _EnvironmentImportAliases) -> _EnvironmentReadSyntax | None:
         raise NotImplementedError
 
 
@@ -437,10 +345,7 @@ class _EnvironGetReadRecognizer(_EnvironmentReadRecognizer):
 
     @classmethod
     def recognize(cls, node: ast.AST, aliases: _EnvironmentImportAliases) -> _EnvironmentReadSyntax | None:
-        if not isinstance(node, ast.Call):
-            return None
-        chain = ExpressionReference.decoded(node.func).attribute_chain
-        if chain is None or chain[-1] != cls.kind.method_name:
+        if not isinstance(node, ast.Call) or (chain := ExpressionReference.decoded(node.func).attribute_chain) is None or chain[-1] != cls.kind.method_name:
             return None
         owner = chain[:-1]
         module_owner = len(owner) == 2 and owner[0] in aliases.os_modules and (owner[1] == cls.kind.os_member_name)
@@ -486,34 +391,20 @@ def _none_checked_names(node: ast.AST) -> tuple[str, ...]:
 _MissingOverride = declare_record('_MissingOverride', [('literal', 'str | None', None), ('decision', 'bool | None', None)], namespace={'resolve_explicit': lambda self, source_name: None if self.decision is None else _EnvironmentAbsentSemantics(self.decision, f'explicit `{source_name} is None` return'), 'resolve_literal': lambda self, source_name, method_chain, token_values, matched_decision: None if self.literal is None else _EnvironmentAbsentSemantics(_EnvironmentAbsentSemantics.decision_for_literal(self.literal, method_chain, token_values, matched_decision), f'`{source_name} is None` fallback {self.literal!r}')})
 
 
-def _missing_overrides(
-    scope: _FunctionScope,
-    resolver: _LiteralResolver,
-) -> dict[str, _MissingOverride]:
+def _missing_overrides(scope: _FunctionScope, resolver: _LiteralResolver) -> dict[str, _MissingOverride]:
     overrides: dict[str, _MissingOverride] = {}
     for node in scope.nodes:
         if not isinstance(node, ast.If):
             continue
-        checked_names = _none_checked_names(node.test)
-        for checked_name in checked_names:
+        for checked_name in _none_checked_names(node.test):
             for statement in node.body:
                 if isinstance(statement, (ast.Assign, ast.AnnAssign)):
                     if checked_name not in _assignment_target_names(statement):
                         continue
-                    value = statement.value
-                    if (
-                        value is not None
-                        and (literal := resolver.string(value)) is not None
-                    ):
+                    if (value := statement.value) is not None and (literal := resolver.string(value)) is not None:
                         overrides[checked_name] = _MissingOverride(literal=literal)
-                elif (
-                    isinstance(statement, ast.Return)
-                    and isinstance(statement.value, ast.Constant)
-                    and isinstance(statement.value.value, bool)
-                ):
-                    overrides[checked_name] = _MissingOverride(
-                        decision=statement.value.value
-                    )
+                elif isinstance(statement, ast.Return) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, bool):
+                    overrides[checked_name] = _MissingOverride(decision=statement.value.value)
     return overrides
 
 
@@ -523,76 +414,32 @@ def _unique_read(reads: Iterable[_EnvironmentRead]) -> _EnvironmentRead | None:
 
 
 def _environment_read_authority_in_expression(aliases: _EnvironmentImportAliases, resolver: _LiteralResolver, node: ast.AST) -> tuple[_EnvironmentRead, ...]:
-    reads_by_identity: dict[
-        tuple[int, int, EnvironmentReadKind], _EnvironmentRead
-    ] = {}
-    for descendant in ast.walk(node):
-        read = environment_read_syntax_authority_read(
-            descendant,
-            aliases,
-            resolver,
-        )
-        if read is not None:
-            reads_by_identity[read.identity] = read
+    reads_by_identity: dict[tuple[int, int, EnvironmentReadKind], _EnvironmentRead] = {read.identity: read for descendant in ast.walk(node) if (read := environment_read_syntax_authority_read(descendant, aliases, resolver)) is not None}
     return tuple(reads_by_identity.values())
 
 
 def _environment_read_authority_with_expression_fallback(aliases: _EnvironmentImportAliases, resolver: _LiteralResolver, read: _EnvironmentRead, node: ast.AST, lineage: dict[str, _EnvironmentRead]) -> _EnvironmentRead:
-    if not read.environment_read_missing_mode.accepts_boolean_or_fallback or (
-        read.environment_read_missing_mode.carries_literal
-        and read.missing_literal not in {None, ""}
-    ):
+    if not read.environment_read_missing_mode.accepts_boolean_or_fallback or (read.environment_read_missing_mode.carries_literal and read.missing_literal not in {None, ''}):
         return read
     for descendant in ast.walk(node):
-        if not isinstance(descendant, ast.BoolOp) or not isinstance(
-            descendant.op, ast.Or
-        ):
+        if not isinstance(descendant, ast.BoolOp) or not isinstance(descendant.op, ast.Or):
             continue
         source_value, *fallback_values = descendant.values
-        source_reads = (
-            *_environment_read_authority_in_expression(aliases, resolver, source_value),
-            *(
-                lineage[name.id]
-                for name in ast.walk(source_value)
-                if isinstance(name, ast.Name) and name.id in lineage
-            ),
-        )
-        if not any(source.identity == read.identity for source in source_reads):
+        source_reads = (*_environment_read_authority_in_expression(aliases, resolver, source_value), *(lineage[name.id] for name in ast.walk(source_value) if isinstance(name, ast.Name) and name.id in lineage))
+        if not any((source.identity == read.identity for source in source_reads)):
             continue
         for fallback_value in fallback_values:
-            fallback = resolver.string(fallback_value)
-            if fallback is not None:
+            if (fallback := resolver.string(fallback_value)) is not None:
                 return read.with_missing_literal(fallback)
     return read
 
 
 def _environment_read_authority_lineage(aliases: _EnvironmentImportAliases, resolver: _LiteralResolver, scope: _FunctionScope) -> dict[str, _EnvironmentRead]:
     lineage: dict[str, _EnvironmentRead] = {}
-    assignments = sorted(
-        scope.assignment_nodes(scope.nodes),
-        key=lambda node: (node.lineno, node.col_offset),
-    )
-    for assignment in assignments:
-        value = assignment.value
-        if value is None:
+    for assignment in sorted(scope.assignment_nodes(scope.nodes), key=lambda node: (node.lineno, node.col_offset)):
+        if (value := assignment.value) is None or (source_read := _unique_read((*_environment_read_authority_in_expression(aliases, resolver, value), *(lineage[name.id] for name in ast.walk(value) if isinstance(name, ast.Name) and name.id in lineage)))) is None:
             continue
-        source_read = _unique_read(
-            (
-                *_environment_read_authority_in_expression(aliases, resolver, value),
-                *(
-                    lineage[name.id]
-                    for name in ast.walk(value)
-                    if isinstance(name, ast.Name) and name.id in lineage
-                ),
-            )
-        )
-        if source_read is None:
-            continue
-        source_read = _environment_read_authority_with_expression_fallback(aliases, resolver, 
-            source_read,
-            value,
-            lineage,
-        )
+        source_read = _environment_read_authority_with_expression_fallback(aliases, resolver, source_read, value, lineage)
         for target_name in _assignment_target_names(assignment):
             lineage[target_name] = source_read
     return lineage
@@ -603,20 +450,6 @@ def _environment_read_authority_source_for_expression(aliases: _EnvironmentImpor
     return None if source_read is None else _environment_read_authority_with_expression_fallback(aliases, resolver, source_read, node, lineage)
 
 
-def _expression_lineage_names(
-    node: ast.AST,
-    read: _EnvironmentRead,
-    lineage: dict[str, _EnvironmentRead],
-) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(
-            name.id
-            for name in ast.walk(node)
-            if isinstance(name, ast.Name)
-            and name.id in lineage
-            and lineage[name.id].identity == read.identity
-        )
-    )
 
 
 class EnvironmentValueNormalizer(Enum):
@@ -646,22 +479,11 @@ class EnvironmentValueNormalizer(Enum):
 
     @classmethod
     def from_method_name(cls, method_name: str) -> EnvironmentValueNormalizer | None:
-        return next(
-            (normalizer for normalizer in cls if normalizer.method_name == method_name),
-            None,
-        )
+        return next((normalizer for normalizer in cls if normalizer.method_name == method_name), None)
 
 
 def environment_value_normalization_authority_method_chain(node: ast.AST, source_names: frozenset[str], read: _EnvironmentRead) -> tuple[EnvironmentValueNormalizer, ...] | None:
-    if isinstance(node, ast.Name) and node.id in source_names or (isinstance(node, (ast.Call, ast.Subscript)) and node.lineno == read.line and (node.col_offset == read.column)):
-        return ()
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (not node.args) and (not node.keywords):
-        normalizer = EnvironmentValueNormalizer.from_method_name(node.func.attr)
-        if normalizer is not None:
-            parent_chain = environment_value_normalization_authority_method_chain(node.func.value, source_names, read)
-            if parent_chain is not None:
-                return (*parent_chain, normalizer)
-    return next((chain for value in node.values if (chain := environment_value_normalization_authority_method_chain(value, source_names, read)) is not None), None) if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) else None
+    return () if isinstance(node, ast.Name) and node.id in source_names or (isinstance(node, (ast.Call, ast.Subscript)) and node.lineno == read.line and (node.col_offset == read.column)) else (*parent_chain, normalizer) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (not node.args) and (not node.keywords) and ((normalizer := EnvironmentValueNormalizer.from_method_name(node.func.attr)) is not None) and ((parent_chain := environment_value_normalization_authority_method_chain(node.func.value, source_names, read)) is not None) else next((chain for value in node.values if (chain := environment_value_normalization_authority_method_chain(value, source_names, read)) is not None), None) if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or) else None
 
 def environment_value_normalization_authority_apply(
     value: str,
@@ -686,127 +508,46 @@ class _EnvironmentAbsentSemantics:
         return matched_decision if environment_value_normalization_authority_apply(literal, method_chain) in token_values else not matched_decision
 
     @classmethod
-    def from_parser_context(
-        cls,
-        read: _EnvironmentRead,
-        source_names: tuple[str, ...],
-        value_expression: ast.AST,
-        overrides: dict[str, _MissingOverride],
-        token_values: tuple[str, ...],
-        matched_decision: bool,
-    ) -> _EnvironmentAbsentSemantics:
-        method_chain = environment_value_normalization_authority_method_chain(
-            value_expression,
-            frozenset(source_names),
-            read,
-        )
+    def from_parser_context(cls, read: _EnvironmentRead, source_names: tuple[str, ...], value_expression: ast.AST, overrides: dict[str, _MissingOverride], token_values: tuple[str, ...], matched_decision: bool) -> _EnvironmentAbsentSemantics:
+        method_chain = environment_value_normalization_authority_method_chain(value_expression, frozenset(source_names), read)
         for source_name in source_names:
-            override = overrides.get(source_name)
-            if override is None:
+            if (override := overrides.get(source_name)) is None:
                 continue
-            explicit = override.resolve_explicit(source_name)
-            if explicit is not None:
+            if (explicit := override.resolve_explicit(source_name)) is not None:
                 return explicit
-            if method_chain is not None:
-                literal_semantics = override.resolve_literal(
-                    source_name,
-                    method_chain,
-                    token_values,
-                    matched_decision,
-                )
-                if literal_semantics is not None:
-                    return literal_semantics
-        literal_decision = (
-            None
-            if method_chain is None
-            else read.resolve_missing_decision(
-                method_chain,
-                token_values,
-                matched_decision,
-            )
-        )
-        read_decision = read.environment_read_missing_mode.select_absent_decision(
-            literal_decision=literal_decision,
-            implicit_none_decision=(
-                not matched_decision if method_chain == () else None
-            ),
-        )
-        read_source = read.environment_read_missing_mode.absent_source(
-            read.missing_literal
-        )
-        return (
-            cls(read_decision, read_source)
-            if read_decision is not None and read_source is not None
-            else cls(None, None)
-        )
+            if method_chain is not None and (literal_semantics := override.resolve_literal(source_name, method_chain, token_values, matched_decision)) is not None:
+                return literal_semantics
+        literal_decision = None if method_chain is None else read.resolve_missing_decision(method_chain, token_values, matched_decision)
+        read_decision = read.environment_read_missing_mode.select_absent_decision(literal_decision=literal_decision, implicit_none_decision=not matched_decision if method_chain == () else None)
+        read_source = read.environment_read_missing_mode.absent_source(read.missing_literal)
+        return cls(read_decision, read_source) if read_decision is not None and read_source is not None else cls(None, None)
 
 
 _EnvironmentBooleanParserSite = declare_record('_EnvironmentBooleanParserSite', [('read_kind', 'EnvironmentReadKind'), ('environment_key', 'str'), ('token_values', 'tuple[str, ...]'), ('matched_decision', 'bool'), ('absence', '_EnvironmentAbsentSemantics')], _bases=(SourceLocation,))
 
 
-def _environment_boolean_parser_sites(
-    scope: _FunctionScope,
-    aliases: _EnvironmentImportAliases,
-) -> tuple[_EnvironmentBooleanParserSite, ...]:
+def _environment_boolean_parser_sites(scope: _FunctionScope, aliases: _EnvironmentImportAliases) -> tuple[_EnvironmentBooleanParserSite, ...]:
     resolver = _LiteralResolver.for_scope(scope)
     lineage = _environment_read_authority_lineage(aliases, resolver, scope)
     overrides = _missing_overrides(scope, resolver)
     sites: list[_EnvironmentBooleanParserSite] = []
     seen: set[tuple[int, int]] = set()
     for node in scope.nodes:
-        if not isinstance(node, ast.Compare) or len(node.ops) != 1:
-            continue
-        operator = node.ops[0]
-        if not isinstance(operator, (ast.In, ast.NotIn)):
-            continue
-        token_values = resolver.boolean_tokens(node.comparators[0])
-        if token_values is None:
-            continue
-        read = _environment_read_authority_source_for_expression(aliases, resolver, 
-            node.left,
-            lineage,
-        )
-        if read is None:
-            continue
-        identity = (node.lineno, node.col_offset)
-        if identity in seen:
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or (not isinstance((operator := node.ops[0]), (ast.In, ast.NotIn))) or ((token_values := resolver.boolean_tokens(node.comparators[0])) is None) or ((read := _environment_read_authority_source_for_expression(aliases, resolver, node.left, lineage)) is None) or ((identity := (node.lineno, node.col_offset)) in seen):
             continue
         seen.add(identity)
         matched_decision = isinstance(operator, ast.In)
-        source_names = _expression_lineage_names(node.left, read, lineage)
-        absence = _EnvironmentAbsentSemantics.from_parser_context(
-            read,
-            source_names,
-            node.left,
-            overrides,
-            token_values,
-            matched_decision,
-        )
-        sites.append(
-            _EnvironmentBooleanParserSite(
-                file_path=scope.module.file_path,
-                line=node.lineno,
-                symbol=scope.symbol,
-                read_kind=read.kind,
-                environment_key=read.key,
-                token_values=token_values,
-                matched_decision=matched_decision,
-                absence=absence,
-            )
-        )
+        absence = _EnvironmentAbsentSemantics.from_parser_context(read, tuple(dict.fromkeys((name.id for name in ast.walk(node.left) if isinstance(name, ast.Name) and name.id in lineage and (lineage[name.id].identity == read.identity)))), node.left, overrides, token_values, matched_decision)
+        sites.append(_EnvironmentBooleanParserSite(file_path=scope.module.file_path, line=node.lineno, symbol=scope.symbol, read_kind=read.kind, environment_key=read.key, token_values=token_values, matched_decision=matched_decision, absence=absence))
     return tuple(sites)
 
 
 def environment_semantic_name_authority_tokens(value: str) -> frozenset[str]:
-    return frozenset(
-        "environment" if token == "env" else token
-        for token in CLASS_NAME_ALGEBRA.token_set(value)
-    )
+    return frozenset(('environment' if token == 'env' else token for token in CLASS_NAME_ALGEBRA.token_set(value)))
 
 
 def _scope_has_declared_authority_shape(scope: _FunctionScope) -> bool:
-    semantic_tokens = environment_semantic_name_authority_tokens(scope.symbol)
-    if 'environment' not in semantic_tokens or not semantic_tokens & _ENVIRONMENT_BOOLEAN_TOKENS or (not semantic_tokens & _DECLARED_AUTHORITY_TOKENS):
+    if 'environment' not in (semantic_tokens := environment_semantic_name_authority_tokens(scope.symbol)) or not semantic_tokens & _ENVIRONMENT_BOOLEAN_TOKENS or (not semantic_tokens & _DECLARED_AUTHORITY_TOKENS):
         return False
     dynamic_parameters = scope.parameter_names - _INSTANCE_PARAMETER_NAMES
     if not any((environment_semantic_name_authority_tokens(parameter_name) & _ENVIRONMENT_KEY_PARAMETER_TOKENS for parameter_name in dynamic_parameters)) or (not scope.returns_bool and (not semantic_tokens & frozenset(('decision', 'enabled')))):
@@ -820,19 +561,8 @@ class _DeclaredEnvironmentFlagAuthority(SourceLocation):
     selectors: tuple[str, ...]
 
 
-def _declared_environment_flag_authorities(
-    scopes: Iterable[_FunctionScope],
-) -> tuple[_DeclaredEnvironmentFlagAuthority, ...]:
-    return tuple(
-        _DeclaredEnvironmentFlagAuthority(
-            file_path=scope.module.file_path,
-            line=scope.node.lineno,
-            symbol=scope.symbol,
-            selectors=scope.authority_selectors,
-        )
-        for scope in scopes
-        if _scope_has_declared_authority_shape(scope)
-    )
+def _declared_environment_flag_authorities(scopes: Iterable[_FunctionScope]) -> tuple[_DeclaredEnvironmentFlagAuthority, ...]:
+    return tuple((_DeclaredEnvironmentFlagAuthority(file_path=scope.module.file_path, line=scope.node.lineno, symbol=scope.symbol, selectors=scope.authority_selectors) for scope in scopes if _scope_has_declared_authority_shape(scope)))
 
 
 def _authority_for_parser(site: _EnvironmentBooleanParserSite, authorities: tuple[_DeclaredEnvironmentFlagAuthority, ...]) -> _DeclaredEnvironmentFlagAuthority | None:
@@ -848,19 +578,10 @@ def _returned_call(scope: _FunctionScope) -> ast.Call | None:
 
 def _authority_for_selector_chain(chain: tuple[str, ...], authorities: tuple[_DeclaredEnvironmentFlagAuthority, ...]) -> _DeclaredEnvironmentFlagAuthority | None:
     qualified_selector = '.'.join(chain[-2:])
-    qualified_matches = tuple((authority for authority in authorities if qualified_selector in authority.selectors))
-    qualified_match = single_item(qualified_matches)
+    qualified_match = single_item(tuple((authority for authority in authorities if qualified_selector in authority.selectors)))
     return qualified_match if qualified_match is not None else single_item(tuple((authority for authority in authorities if chain[-1] in authority.selectors)))
 
 
-def _expression_uses_parameters(
-    node: ast.AST,
-    parameter_names: frozenset[str],
-) -> bool:
-    return any(
-        isinstance(descendant, ast.Name) and descendant.id in parameter_names
-        for descendant in ast.walk(node)
-    )
 
 
 _FixedKeyAuthorityWrapperSite = declare_record('_FixedKeyAuthorityWrapperSite', [('environment_key', 'str'), ('authority', '_DeclaredEnvironmentFlagAuthority')], _bases=(SourceLocation,))
@@ -870,29 +591,19 @@ _FixedKeyAuthorityWrapperFact = declare_record('_FixedKeyAuthorityWrapperFact', 
 
 
 def _fixed_key_authority_wrapper_fact_for_scope(scope: _FunctionScope) -> _FixedKeyAuthorityWrapperFact | None:
-    call = _returned_call(scope)
-    if call is None:
-        return None
-    selector_chain = ExpressionReference.decoded(call.func).attribute_chain
-    if selector_chain is None:
+    if (call := _returned_call(scope)) is None or (selector_chain := ExpressionReference.decoded(call.func).attribute_chain) is None:
         return None
     key_expression = next((keyword.value for keyword in CallKeywords.of(call.keywords).named if environment_semantic_name_authority_tokens(keyword.name) & _ENVIRONMENT_KEY_PARAMETER_TOKENS), None)
     if call.args:
         key_expression = call.args[0]
-    if key_expression is None or _expression_uses_parameters(key_expression, scope.parameter_names - _INSTANCE_PARAMETER_NAMES):
+    if key_expression is None or any((isinstance(descendant, ast.Name) and descendant.id in scope.parameter_names - _INSTANCE_PARAMETER_NAMES for descendant in ast.walk(key_expression))):
         return None
     environment_key = _LiteralResolver.for_scope(scope).string(key_expression)
     return None if environment_key is None else _FixedKeyAuthorityWrapperFact(file_path=scope.module.file_path, line=scope.node.lineno, symbol=scope.symbol, environment_key=environment_key, selector_chain=selector_chain)
 
 
-def _fixed_key_authority_wrapper_facts(
-    scopes: Iterable[_FunctionScope],
-) -> tuple[_FixedKeyAuthorityWrapperFact, ...]:
-    return tuple(
-        fact
-        for scope in scopes
-        if (fact := scope.fixed_key_authority_wrapper_fact()) is not None
-    )
+def _fixed_key_authority_wrapper_facts(scopes: Iterable[_FunctionScope]) -> tuple[_FixedKeyAuthorityWrapperFact, ...]:
+    return tuple((fact for scope in scopes if (fact := scope.fixed_key_authority_wrapper_fact()) is not None))
 
 
 @dataclass(frozen=True)
@@ -905,11 +616,7 @@ class _EnvironmentBooleanDriftCandidate(SourceLocation):
 
     @property
     def projection_evidence(self) -> SourceLocation:
-        return SourceLocation(
-            self.file_path,
-            self.line,
-            f"{self.symbol}:{self.environment_key}",
-        )
+        return SourceLocation(self.file_path, self.line, f'{self.symbol}:{self.environment_key}')
 
     @property
     def authority_evidence(self) -> SourceLocation | None:
@@ -951,22 +658,6 @@ def _parser_candidate(
     )
 
 
-def _wrapper_candidate(
-    site: _FixedKeyAuthorityWrapperSite,
-) -> _EnvironmentBooleanDriftCandidate:
-    return _EnvironmentBooleanDriftCandidate(
-        file_path=site.file_path,
-        line=site.line,
-        symbol=site.symbol,
-        metrics=FixedKeyEnvironmentAuthorityWrapperMetrics(
-            environment_key=site.environment_key,
-        ),
-        summary_detail=(
-            "is a one-return fixed-key wrapper around existing declared authority "
-            f"`{site.authority.symbol}`"
-        ),
-        authority=site.authority,
-    )
 
 
 @dataclass(frozen=True)
@@ -1018,28 +709,18 @@ def _native_environment_module_projection(source_module: SourceModule, syntax_in
         return None
     try:
         aliases, imports = _native_environment_import_aliases(syntax_index)
-        module_assignments = [syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements()]
-        parsed_module = source_module.parsed_module(ast.Module(body=[*imports, *module_assignments], type_ignores=[]))
+        parsed_module = source_module.parsed_module(ast.Module(body=[*imports, *[syntax_index.statement_for(node) for node in syntax_index.top_level_assignment_statements()]], type_ignores=[]))
         captures = syntax_index.common_captures()
         functions = tuple(sorted(captures.functions, key=lambda node: (node.start_byte, -node.end_byte)))
         direct_method_counts: dict[object, int] = defaultdict(int)
         for function_node in functions:
-            class_node = syntax_index.direct_enclosing_class(function_node)
-            if class_node is not None:
+            if (class_node := syntax_index.direct_enclosing_class(function_node)) is not None:
                 direct_method_counts[class_node] += 1
         class_assignments: dict[object, list[ast.stmt]] = defaultdict(list)
         for assignment in captures.assignments:
-            statement_node = assignment.parent
-            if statement_node is None or statement_node.type != 'expression_statement':
+            if (statement_node := assignment.parent) is None or statement_node.type != 'expression_statement' or (block := statement_node.parent) is None or (block.type != 'block') or ((class_node := block.parent) is None) or (class_node.type != 'class_definition'):
                 continue
-            block = statement_node.parent
-            if block is None or block.type != 'block':
-                continue
-            class_node = block.parent
-            if class_node is None or class_node.type != 'class_definition':
-                continue
-            statement = syntax_index.statement_for(statement_node)
-            if statement not in class_assignments[class_node]:
+            if (statement := syntax_index.statement_for(statement_node)) not in class_assignments[class_node]:
                 class_assignments[class_node].append(statement)
         imported_read_names = frozenset((name for read_kind in EnvironmentReadKind for name in aliases.names_for(read_kind)))
         scopes: list[_FunctionScope] = []
@@ -1070,27 +751,13 @@ def _native_environment_module_projection(source_module: SourceModule, syntax_in
 _EnvironmentBooleanModuleProjectionFamily = declare_member('_EnvironmentBooleanModuleProjectionFamily', (CollectedFamily[_EnvironmentBooleanModuleProjection],), item_type=_EnvironmentBooleanModuleProjection, report_presence_predicate=staticmethod(lambda items, config: any((item.parser_sites or item.authorities or item.wrapper_facts for item in items if isinstance(item, _EnvironmentBooleanModuleProjection)))), source_collector=staticmethod(_native_environment_module_projection), collect=classmethod(lambda cls, parsed_module: [_EnvironmentBooleanModuleProjection.from_scopes(_function_scopes(parsed_module), _EnvironmentImportAliases.from_module(parsed_module.module))]))
 
 
-def _fixed_key_authority_wrapper_sites_from_facts(
-    facts: Iterable[_FixedKeyAuthorityWrapperFact],
-    authorities: tuple[_DeclaredEnvironmentFlagAuthority, ...],
-) -> tuple[_FixedKeyAuthorityWrapperSite, ...]:
+def _fixed_key_authority_wrapper_sites_from_facts(facts: Iterable[_FixedKeyAuthorityWrapperFact], authorities: tuple[_DeclaredEnvironmentFlagAuthority, ...]) -> tuple[_FixedKeyAuthorityWrapperSite, ...]:
     authority_symbols = {authority.symbol for authority in authorities}
     sites: list[_FixedKeyAuthorityWrapperSite] = []
     for fact in facts:
-        if fact.symbol in authority_symbols:
+        if fact.symbol in authority_symbols or (authority := _authority_for_selector_chain(fact.selector_chain, authorities)) is None:
             continue
-        authority = _authority_for_selector_chain(fact.selector_chain, authorities)
-        if authority is None:
-            continue
-        sites.append(
-            _FixedKeyAuthorityWrapperSite(
-                file_path=fact.file_path,
-                line=fact.line,
-                symbol=fact.symbol,
-                environment_key=fact.environment_key,
-                authority=authority,
-            )
-        )
+        sites.append(_FixedKeyAuthorityWrapperSite(file_path=fact.file_path, line=fact.line, symbol=fact.symbol, environment_key=fact.environment_key, authority=authority))
     return tuple(sites)
 
 
@@ -1106,8 +773,7 @@ class EnvironmentBooleanAuthorityDriftDetector(
     supports_focused_report_scope = True
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = tuple((m for m in modules if includes_path(m.path)))
-        if not target_modules:
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))):
             return []
         target_projections = tuple((proj for module in target_modules for proj in collect_family_items(module, _EnvironmentBooleanModuleProjectionFamily)))
         if not any((proj.parser_sites or proj.authorities or proj.wrapper_facts for proj in target_projections)):
@@ -1124,35 +790,16 @@ class EnvironmentBooleanAuthorityDriftDetector(
             collected.extend(collect_family_items(module, _EnvironmentBooleanModuleProjectionFamily))
         return self._normalize_findings([finding for finding in self._findings_from_compact_projections(collected, config) if any((includes_path(Path(loc.file_path)) for loc in finding.evidence))], config)
 
-    finding_spec = high_confidence_spec(
-        PatternId.AUTHORITATIVE_CONTEXT,
-        "Environment booleans should have one declared fail-loud authority",
-        "Local environment reads coupled to ad hoc true/false token collections create independent enabled-state semantics. Missing-value defaults can invert that state, and fixed-key authority wrappers preserve multiple parsing entry points even when a parameterized declared authority already exists.",
-        "one process-boundary environment flag authority that owns declared tokens and absent decisions, followed by typed immutable configuration",
-        "direct environment reads or fixed-key wrappers repeat boolean flag semantics outside the declared authority boundary",
-        (
-            CapabilityTag.AUTHORITATIVE_MAPPING,
-            CapabilityTag.FAIL_LOUD_CONTRACTS,
-            CapabilityTag.PROVENANCE,
-            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-        ),
-        (
-            ObservationTag.BRANCH_DISPATCH,
-            ObservationTag.DATAFLOW_ROOT,
-            ObservationTag.NORMALIZED_AST,
-            ObservationTag.PARTIAL_VIEW,
-        ),
-    )
+    finding_spec = high_confidence_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Environment booleans should have one declared fail-loud authority', 'Local environment reads coupled to ad hoc true/false token collections create independent enabled-state semantics. Missing-value defaults can invert that state, and fixed-key authority wrappers preserve multiple parsing entry points even when a parameterized declared authority already exists.', 'one process-boundary environment flag authority that owns declared tokens and absent decisions, followed by typed immutable configuration', 'direct environment reads or fixed-key wrappers repeat boolean flag semantics outside the declared authority boundary', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.DATAFLOW_ROOT, ObservationTag.NORMALIZED_AST, ObservationTag.PARTIAL_VIEW))
 
     def _findings_from_compact_projections(self, projections: Sequence[_EnvironmentBooleanModuleProjection], config: DetectorConfig) -> list[RefactorFinding]:
         authorities = tuple((authority for projection in projections for authority in projection.authorities))
         candidates = [_parser_candidate(site, authorities) for projection in projections for site in projection.parser_sites]
-        candidates.extend((_wrapper_candidate(site) for site in _fixed_key_authority_wrapper_sites_from_facts((fact for projection in projections for fact in projection.wrapper_facts), authorities)))
+        candidates.extend((_EnvironmentBooleanDriftCandidate(file_path=site.file_path, line=site.line, symbol=site.symbol, metrics=FixedKeyEnvironmentAuthorityWrapperMetrics(environment_key=site.environment_key), summary_detail=f'is a one-return fixed-key wrapper around existing declared authority `{site.authority.symbol}`', authority=site.authority) for site in _fixed_key_authority_wrapper_sites_from_facts((fact for projection in projections for fact in projection.wrapper_facts), authorities)))
         return [self.build_finding(f'`{candidate.symbol}` {candidate.summary_detail} for `{candidate.environment_key}`.', candidate.evidence, relation_context='AST dataflow links a direct Python environment read or fixed-key wrapper to independently owned boolean flag semantics', metrics=candidate.metrics, projection_evidence=candidate.projection_evidence, authority_evidence=candidate.authority_evidence) for candidate in sorted(candidates, key=lambda item: (item.file_path, item.line, item.symbol, item.environment_key))]
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        metrics = finding.metrics
-        if not isinstance(metrics, EnvironmentBooleanDriftMetrics):
+        if not isinstance((metrics := finding.metrics), EnvironmentBooleanDriftMetrics):
             return self.rejected_evaluation('environment-boolean drift finding lacks typed drift evidence', (NeededInput.PROOF,))
         authority_location = finding.authority_evidence
         return self.rejected_evaluation(metrics.recipe_rejection_reason(None), (NeededInput.SOURCE_CHANGE,)) if authority_location is None else self.rejected_evaluation(metrics.recipe_rejection_reason(authority_location.symbol), (metrics.proven_authority_need,))

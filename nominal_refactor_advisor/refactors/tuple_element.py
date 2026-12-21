@@ -33,11 +33,7 @@ class ReturnedTupleSourceAuthority:
 
     @cached_property
     def source_globals(self) -> frozenset[ast.Name]:
-        return frozenset(
-            ModuleLexicalDependencyProjection.from_module(
-                ast.Module(body=[self.binding_frame], type_ignores=[])
-            ).external_name_references
-        )
+        return frozenset(ModuleLexicalDependencyProjection.from_module(ast.Module(body=[self.binding_frame], type_ignores=[])).external_name_references)
 
     @cached_property
     def source_parameter_roots(self) -> frozenset[ast.Name]:
@@ -54,79 +50,31 @@ class ReturnedTupleSourceAuthority:
             ).required_references()
         )
 
-    def expression_source(
-        self,
-        expression: ast.expr,
-        destination: FunctionReturnProjectionTarget,
-    ) -> str:
+    def expression_source(self, expression: ast.expr, destination: FunctionReturnProjectionTarget) -> str:
         if self.source.source_path != destination.source_path:
-            raise ValueError("Tuple element copy requires the same source module")
+            raise ValueError('Tuple element copy requires the same source module')
         if self.source.target.target_id == destination.target.target_id:
-            raise ValueError("Tuple source and destination must be distinct functions")
+            raise ValueError('Tuple source and destination must be distinct functions')
         if type(self.source.node) is not type(destination.node):
-            raise ValueError("Tuple copy requires the same coroutine function kind")
-        dependencies = ClassScopeDependency.from_node(expression)
-        if dependencies:
-            raise ValueError(
-                "Tuple element depends on its original class scope: "
-                + ", ".join(dependencies)
-            )
+            raise ValueError('Tuple copy requires the same coroutine function kind')
+        if (dependencies := ClassScopeDependency.from_node(expression)):
+            raise ValueError('Tuple element depends on its original class scope: ' + ', '.join(dependencies))
         placeholder = destination.required_placeholder()
         projected_expression = copy.deepcopy(expression)
-        projected_destination = copy.deepcopy(
-            destination.node, {id(placeholder): projected_expression}
-        )
-        destination_globals = frozenset(
-            ModuleLexicalDependencyProjection.from_module(
-                ast.Module(body=[projected_destination], type_ignores=[])
-            ).external_name_references
-        )
-        original_roots = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[ast.Expr(value=expression)], type_ignores=[])
-        ).external_name_references
-        source_parameters = (
-            *self.source.node.args.posonlyargs,
-            *self.source.node.args.args,
-        )
-        destination_parameters = (
-            *destination.node.args.posonlyargs,
-            *destination.node.args.args,
-        )
-        if (
-            self.source.owner_qualname != destination.owner_qualname
-            and source_parameters
-            and destination_parameters
-            and source_parameters[0].arg == destination_parameters[0].arg
-            and any(root.id == source_parameters[0].arg for root in original_roots)
-        ):
-            raise ValueError(
-                "Cross-owner tuple copy needs an explicit leading-parameter projection; "
-                "equal receiver spellings do not prove equal receivers"
-            )
-        projected_roots = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[ast.Expr(value=projected_expression)], type_ignores=[])
-        ).external_name_references
-        parameter_names = frozenset(
-            root.id for root in original_roots if root in self.source_parameter_roots
-        )
-        destination_parameter_roots = frozenset(
-            FunctionParameterBindings(
-                projected_destination, parameter_names
-            ).required_references()
-        )
+        projected_destination = copy.deepcopy(destination.node, {id(placeholder): projected_expression})
+        destination_globals = frozenset(ModuleLexicalDependencyProjection.from_module(ast.Module(body=[projected_destination], type_ignores=[])).external_name_references)
+        original_roots = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=expression)], type_ignores=[])).external_name_references
+        source_parameters = (*self.source.node.args.posonlyargs, *self.source.node.args.args)
+        destination_parameters = (*destination.node.args.posonlyargs, *destination.node.args.args)
+        if self.source.owner_qualname != destination.owner_qualname and source_parameters and destination_parameters and (source_parameters[0].arg == destination_parameters[0].arg) and any((root.id == source_parameters[0].arg for root in original_roots)):
+            raise ValueError('Cross-owner tuple copy needs an explicit leading-parameter projection; equal receiver spellings do not prove equal receivers')
+        projected_roots = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=projected_expression)], type_ignores=[])).external_name_references
+        destination_parameter_roots = frozenset(FunctionParameterBindings(projected_destination, frozenset((root.id for root in original_roots if root in self.source_parameter_roots))).required_references())
         for original, projected in zip(original_roots, projected_roots, strict=True):
-            if (
-                original in self.source_parameter_roots
-                and projected not in destination_parameter_roots
-            ):
-                raise ValueError(
-                    f"Tuple parameter {original.id!r} is captured by the destination body"
-                )
+            if original in self.source_parameter_roots and projected not in destination_parameter_roots:
+                raise ValueError(f'Tuple parameter {original.id!r} is captured by the destination body')
             if (original in self.source_globals) != (projected in destination_globals):
-                raise ValueError(
-                    f"Tuple element name {original.id!r} changes its lexical bound/free role; "
-                    "supply its binding projection or destination binding first"
-                )
+                raise ValueError(f'Tuple element name {original.id!r} changes its lexical bound/free role; supply its binding projection or destination binding first')
         start, end = self.geometry.required_node_offsets(expression)
         return self.source_text[start:end]
 
@@ -157,82 +105,29 @@ class CopyReturnedTupleElementsOperation(SourceReprovedOperation):
     destinations: tuple[SourceRewriteTarget, ...]
     return_line: int
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        source = FunctionReturnProjectionTarget.from_return_location(
-            snapshot,
-            source_path=self.target.file_path,
-            function_qualname=self.target.qualname,
-            line=self.return_line,
-        )
-        if source is None:
-            raise ValueError("Tuple source must select one exact function return")
-        expressions = source.required_tuple_elements()
-        if not expressions or len(expressions) != len(self.destinations):
-            raise ValueError(
-                "Each nonempty tuple element needs one ordered destination"
-            )
-        destinations = tuple(
-            self.destination_return(snapshot, target) for target in self.destinations
-        )
-        if len({destination.target.target_id for destination in destinations}) != len(
-            destinations
-        ):
-            raise ValueError("Tuple destinations must be distinct declarations")
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
+        if (source := FunctionReturnProjectionTarget.from_return_location(snapshot, source_path=self.target.file_path, function_qualname=self.target.qualname, line=self.return_line)) is None:
+            raise ValueError('Tuple source must select one exact function return')
+        if not (expressions := source.required_tuple_elements()) or len(expressions) != len(self.destinations):
+            raise ValueError('Each nonempty tuple element needs one ordered destination')
+        destinations = tuple((self.destination_return(snapshot, target) for target in self.destinations))
+        if len({destination.target.target_id for destination in destinations}) != len(destinations):
+            raise ValueError('Tuple destinations must be distinct declarations')
         authority = self.source_authority(snapshot, source, destinations)
         expressions = authority.source.required_tuple_elements()
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source.source_path])
-        return geometry.physical_edits(
-            file_path=source.source_path,
-            replacements=tuple(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=authority.expression_source(
-                        expression, destination
-                    ),
-                )
-                for expression, destination in zip(
-                    expressions, destinations, strict=True
-                )
-                for start, end in (
-                    geometry.required_node_offsets(destination.required_placeholder()),
-                )
-            ),
-            rationale=self.rationale
-            or f"Copy returned tuple elements from {source.function_qualname}.",
-        )
+        return geometry.physical_edits(file_path=source.source_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=authority.expression_source(expression, destination)) for expression, destination in zip(expressions, destinations, strict=True) for start, end in (geometry.required_node_offsets(destination.required_placeholder()),))), rationale=self.rationale or f'Copy returned tuple elements from {source.function_qualname}.')
 
     @staticmethod
-    def destination_return(
-        snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget
-    ) -> FunctionReturnProjectionTarget:
-        function = ResolvedFunctionProjectionTarget.from_rewrite_target(
-            snapshot, target
-        )
-        returned = FunctionReturnProjectionTarget.from_return_location(
-            snapshot,
-            source_path=function.source_path,
-            function_qualname=function.function_qualname,
-            line=function.node.body[-1].lineno,
-        )
-        if returned is None:
-            raise ValueError(
-                "Tuple destination must end in an explicit `return ...` placeholder"
-            )
+    def destination_return(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget) -> FunctionReturnProjectionTarget:
+        function = ResolvedFunctionProjectionTarget.from_rewrite_target(snapshot, target)
+        if (returned := FunctionReturnProjectionTarget.from_return_location(snapshot, source_path=function.source_path, function_qualname=function.function_qualname, line=function.node.body[-1].lineno)) is None:
+            raise ValueError('Tuple destination must end in an explicit `return ...` placeholder')
         returned.required_placeholder()
         return returned
 
-    def source_authority(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        source: FunctionReturnProjectionTarget,
-        destinations: tuple[ResolvedFunctionProjectionTarget, ...],
-    ) -> ReturnedTupleSourceAuthority:
-        return ReturnedTupleSourceAuthority(
-            source, snapshot.sources_by_file_path[source.source_path]
-        )
+    def source_authority(self, snapshot: CodemodSourceSnapshot, source: FunctionReturnProjectionTarget, destinations: tuple[ResolvedFunctionProjectionTarget, ...]) -> ReturnedTupleSourceAuthority:
+        return ReturnedTupleSourceAuthority(source, snapshot.sources_by_file_path[source.source_path])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -262,10 +157,8 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
         edits = authority.geometry.physical_edits(file_path=source.source_path, replacements=replacements, rationale=self.rationale or 'Project tuple reads into the declared receiving frame.')
         rendered = SourceTargetEditor(snapshot.sources_by_file_path, source.target).replacement_source(NominalEditBatch(snapshot, edits).windows)
         frame_source = f'if True:\n{rendered}' if source.node.col_offset else rendered
-        parsed = ast.parse(frame_source)
-        outer = parsed.body[0]
-        frame = outer.body[0] if isinstance(outer, ast.If) else outer
-        if not isinstance(frame, ast.FunctionDef | ast.AsyncFunctionDef):
+        outer = ast.parse(frame_source).body[0]
+        if not isinstance((frame := (outer.body[0] if isinstance(outer, ast.If) else outer)), ast.FunctionDef | ast.AsyncFunctionDef):
             raise ValueError('Rendered binding projection must remain a function declaration')
         original_returns = tuple((node for node in walk_function_body_nodes(source.node.body) if isinstance(node, ast.Return)))
         projected_returns = tuple((node for node in walk_function_body_nodes(frame.body) if isinstance(node, ast.Return)))

@@ -30,69 +30,9 @@ from nominal_refactor_advisor.query_summary_cache import load_many, store_many
 from nominal_refactor_advisor.refactors.converter_chain import _node_end_line, collect_loaded_names, collect_scope_rebindings, extract_annotation_base, extract_pure_attr_chain
 from nominal_refactor_advisor.semantic_match import is_ast
 
-_PLUMBING_OPS: frozenset[str] = frozenset(
-    {
-        "len",
-        "range",
-        "enumerate",
-        "zip",
-        "list",
-        "tuple",
-        "dict",
-        "set",
-        "frozenset",
-        "str",
-        "int",
-        "float",
-        "bool",
-        "min",
-        "max",
-        "sum",
-        "abs",
-        "sorted",
-        "reversed",
-        "iter",
-        "next",
-        "any",
-        "all",
-        "isinstance",
-        "getattr",
-        " hasattr",
-        "hasattr",
-        "append",
-        "extend",
-        "update",
-        "get",
-        "items",
-        "keys",
-        "values",
-        "strip",
-        "split",
-        "rsplit",
-        "join",
-        "format",
-    }
-)
+_PLUMBING_OPS: frozenset[str] = frozenset({'len', 'range', 'enumerate', 'zip', 'list', 'tuple', 'dict', 'set', 'frozenset', 'str', 'int', 'float', 'bool', 'min', 'max', 'sum', 'abs', 'sorted', 'reversed', 'iter', 'next', 'any', 'all', 'isinstance', 'getattr', ' hasattr', 'hasattr', 'append', 'extend', 'update', 'get', 'items', 'keys', 'values', 'strip', 'split', 'rsplit', 'join', 'format'})
 
-_MUTATING_METHOD_TAILS: frozenset[str] = frozenset(
-    {
-        "append",
-        "extend",
-        "insert",
-        "pop",
-        "remove",
-        "clear",
-        "update",
-        "add",
-        "discard",
-        "setdefault",
-        "visit",
-        "record",
-        "record_depth",
-        "observe",
-        "write",
-    }
-)
+_MUTATING_METHOD_TAILS: frozenset[str] = frozenset({'append', 'extend', 'insert', 'pop', 'remove', 'clear', 'update', 'add', 'discard', 'setdefault', 'visit', 'record', 'record_depth', 'observe', 'write'})
 
 _NON_LITERAL_SENTINEL = ast.Pass()
 
@@ -102,12 +42,8 @@ _NON_LITERAL_SENTINEL = ast.Pass()
 # ---------------------------------------------------------------------------
 
 
-def _is_literal_unary_op(op: ast.AST) -> bool:
-    return is_ast(op, (ast.UAdd, ast.USub, ast.Invert))
 
 
-def _is_literal_bin_op(op: ast.AST) -> bool:
-    return is_ast(op, (ast.Add, ast.Sub))
 
 
 def is_pure_literal_expr(node: ast.AST) -> bool:
@@ -120,9 +56,9 @@ def is_pure_literal_expr(node: ast.AST) -> bool:
         case ast.Dict():
             return all((is_pure_literal_expr(k or _NON_LITERAL_SENTINEL) for k in node.keys)) and all((is_pure_literal_expr(v) for v in node.values))
         case ast.UnaryOp():
-            return _is_literal_unary_op(node.op) and is_pure_literal_expr(node.operand)
+            return is_ast(node.op, (ast.UAdd, ast.USub, ast.Invert)) and is_pure_literal_expr(node.operand)
         case ast.BinOp():
-            return _is_literal_bin_op(node.op) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
+            return is_ast(node.op, (ast.Add, ast.Sub)) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
         case _:
             return False
 
@@ -171,24 +107,7 @@ def is_pure_literal_data_callable(node: ast.FunctionDef | ast.AsyncFunctionDef) 
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class StatementRegionMatch:
-    """Aligned shared statement region across 2+ functions or methods."""
-
-    matched_statements: int = 0
-    shared_loc: int = 0
-    removable_loc: int = 0
-    member_spans: tuple[str, ...] = ()
-    common_owner: str = ""
-    live_ins: tuple[str, ...] = ()
-    live_outs: tuple[str, ...] = ()
-    divergent_branches: tuple[str, ...] = ()
-
-    def __bool__(self) -> bool:
-        return self.matched_statements > 0 and self.shared_loc > 0
-
-    def to_payload(self) -> dict[str, object]:
-        return json.loads(json.dumps(asdict(self)))
+StatementRegionMatch = declare_record('StatementRegionMatch', [('matched_statements', 'int', 0), ('shared_loc', 'int', 0), ('removable_loc', 'int', 0), ('member_spans', 'tuple[str, ...]', ()), ('common_owner', 'str', ''), ('live_ins', 'tuple[str, ...]', ()), ('live_outs', 'tuple[str, ...]', ()), ('divergent_branches', 'tuple[str, ...]', ())], namespace={'__bool__': lambda self: self.matched_statements > 0 and self.shared_loc > 0, 'to_payload': lambda self: json.loads(json.dumps(asdict(self)))})
 
 
 NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
@@ -197,14 +116,11 @@ NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
 def _record_call_op(node: ast.AST, out: list[str]) -> None:
     match node:
         case ast.Call():
-            parts = extract_pure_attr_chain(node.func)
-            if parts:
-                tail = parts[-1]
-                if tail not in _PLUMBING_OPS:
+            if (parts := extract_pure_attr_chain(node.func)):
+                if (tail := parts[-1]) not in _PLUMBING_OPS:
                     out.append(tail)
                 return
-            tail_name = _attr_tail(node.func)
-            if tail_name and tail_name not in _PLUMBING_OPS:
+            if (tail_name := _attr_tail(node.func)) and tail_name not in _PLUMBING_OPS:
                 out.append(tail_name)
         case _:
             del node, out
@@ -328,12 +244,8 @@ _IGNORED_DISPATCH_TYPES = frozenset({"object", "Any", "None"})
 _RECEIVER_PARAM_NAMES = frozenset({"self", "cls"})
 
 
-def _is_unmatched_loop_pair(a: _StmtDigest, b: _StmtDigest) -> bool:
-    return False if a.kind not in _LOOP_KINDS else not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names)
 
 
-def _has_divergent_loop_header(a: _StmtDigest, b: _StmtDigest) -> bool:
-    return False if a.kind not in _LOOP_KINDS or not a.header_text or (not b.header_text) else a.header_text != b.header_text
 
 
 def _class_ancestors(index: RepositoryQueryIndex, cls_fqn: str) -> tuple[str, ...]:
@@ -345,47 +257,33 @@ def _score_stmt_match(a: _StmtDigest, b: _StmtDigest, label_a: str, label_b: str
     if a.kind in _COMPOUND_KINDS or b.kind in _COMPOUND_KINDS:
         if a.kind != b.kind:
             return (0, 0, ())
-        if _is_unmatched_loop_pair(a, b):
+        if False if a.kind not in _LOOP_KINDS else not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names):
             return (0, 0, ())
         body_stmts, body_loc, body_div, _pairs = _align_digest_sequences(a.body_children, b.body_children, label_a=label_a, label_b=label_b, record_unmatched=a.kind in ('For', 'While'))
         else_stmts, else_loc, else_div, _epairs = _align_digest_sequences(a.else_children, b.else_children, label_a=label_a, label_b=label_b, record_unmatched=False)
-        total_inner_stmts = body_stmts + else_stmts
-        if total_inner_stmts == 0:
-            if not a.header_ops & b.header_ops and a.header_text != b.header_text:
-                return (0, 0, ())
+        if (total_inner_stmts := (body_stmts + else_stmts)) == 0 and (not a.header_ops & b.header_ops) and (a.header_text != b.header_text):
+            return (0, 0, ())
         div_list: list[str] = []
-        if _has_divergent_loop_header(a, b):
+        if False if a.kind not in _LOOP_KINDS or not a.header_text or (not b.header_text) else a.header_text != b.header_text:
             div_list.append(f'loop header L{a.start_line} `{a.header_text[:44]}` vs L{b.start_line} `{b.header_text[:44]}`')
         div_list.extend(body_div)
         div_list.extend(else_div)
         return (1 + total_inner_stmts, 1 + body_loc + else_loc, tuple(div_list[:6]))
     if not (a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)):
         return (0, 0, ())
-    shared_ops = a.all_ops & b.all_ops
     shared_lhs = a.lhs_names & b.lhs_names
-    return (0, 0, ()) if not shared_ops and (not shared_lhs) else (1, min(a.span_loc, b.span_loc), ())
+    return (0, 0, ()) if not a.all_ops & b.all_ops and (not shared_lhs) else (1, min(a.span_loc, b.span_loc), ())
 
 
-def _align_digest_sequences(
-    seq_a: Sequence[_StmtDigest],
-    seq_b: Sequence[_StmtDigest],
-    *,
-    label_a: str,
-    label_b: str,
-    record_unmatched: bool,
-) -> tuple[int, int, tuple[str, ...], tuple[tuple[int, int, int, int, tuple[str, ...]], ...]]:
+def _align_digest_sequences(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtDigest], *, label_a: str, label_b: str, record_unmatched: bool) -> tuple[int, int, tuple[str, ...], tuple[tuple[int, int, int, int, tuple[str, ...]], ...]]:
     """DP statement-sequence alignment maximizing `shared_loc * 4 + matched_stmts`."""
     na = len(seq_a)
     nb = len(seq_b)
     if na == 0 or nb == 0:
         return (0, 0, (), ())
-
     pair_cache: dict[tuple[int, int], tuple[int, int, tuple[str, ...]]] = {}
     dp = [[0] * (nb + 1) for _ in range(na + 1)]
-    next_step: list[list[tuple[int, int, bool]]] = [
-        [(0, 0, False)] * (nb + 1) for _ in range(na + 1)
-    ]
-
+    next_step: list[list[tuple[int, int, bool]]] = [[(0, 0, False)] * (nb + 1) for _ in range(na + 1)]
     for i in range(na - 1, -1, -1):
         da = seq_a[i]
         for j in range(nb - 1, -1, -1):
@@ -396,14 +294,12 @@ def _align_digest_sequences(
                 step = (i, j + 1, False)
             m_stmts, m_loc, m_div = _score_stmt_match(da, seq_b[j], label_a, label_b)
             if m_stmts > 0:
-                pair_cache[(i, j)] = (m_stmts, m_loc, m_div)
-                cand = (m_loc * 4 + m_stmts) + dp[i + 1][j + 1]
-                if cand >= best:
+                pair_cache[i, j] = (m_stmts, m_loc, m_div)
+                if (cand := (m_loc * 4 + m_stmts + dp[i + 1][j + 1])) >= best:
                     best = cand
                     step = (i + 1, j + 1, True)
             dp[i][j] = best
             next_step[i][j] = step
-
     pairs: list[tuple[int, int, int, int, tuple[str, ...]]] = []
     matched_a: set[int] = set()
     matched_b: set[int] = set()
@@ -412,37 +308,33 @@ def _align_digest_sequences(
     while i < na and j < nb:
         ni, nj, matched = next_step[i][j]
         if matched:
-            m_stmts, m_loc, m_div = pair_cache[(i, j)]
+            m_stmts, m_loc, m_div = pair_cache[i, j]
             pairs.append((i, j, m_stmts, m_loc, m_div))
             matched_a.add(i)
             matched_b.add(j)
-        i, j = ni, nj
-
-    total_stmts = sum(p[2] for p in pairs)
-    total_loc = sum(p[3] for p in pairs)
+        i, j = (ni, nj)
+    total_stmts = sum((p[2] for p in pairs))
+    total_loc = sum((p[3] for p in pairs))
     div_notes: list[str] = []
     for _ia, _jb, _ms, _ml, p_div in pairs:
         for note in p_div:
             if note not in div_notes:
                 div_notes.append(note)
-
     if record_unmatched and pairs:
-        first_a, last_a = pairs[0][0], pairs[-1][0]
-        first_b, last_b = pairs[0][1], pairs[-1][1]
+        first_a, last_a = (pairs[0][0], pairs[-1][0])
+        first_b, last_b = (pairs[0][1], pairs[-1][1])
         for ia in range(first_a, last_a + 1):
             if ia not in matched_a and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS):
-                div_notes.append(_short_divergent_summary(f"only {label_a}", seq_a[ia]))
+                div_notes.append(_short_divergent_summary(f'only {label_a}', seq_a[ia]))
         for jb in range(first_b, last_b + 1):
             if jb not in matched_b and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS):
-                div_notes.append(_short_divergent_summary(f"only {label_b}", seq_b[jb]))
-
+                div_notes.append(_short_divergent_summary(f'only {label_b}', seq_b[jb]))
     return (total_stmts, total_loc, tuple(div_notes[:8]), tuple(pairs))
 
 
 def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtDigest], pairs: Sequence[tuple[int, int, int, int, tuple[str, ...]]]) -> Sequence[tuple[int, int, int, int, tuple[str, ...]]]:
     """Select the contiguous slice of aligned top-level pairs maximizing shared LOC minus huge unmatched gaps."""
-    n = len(pairs)
-    if n <= 1:
+    if (n := len(pairs)) <= 1:
         return pairs
     best_score = -10 ** 9
     best_slice = (0, n)
@@ -452,9 +344,7 @@ def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_Stm
             cum_shared += pairs[end][3]
             ia0, jb0 = (pairs[start][0], pairs[start][1])
             ia1, jb1 = (pairs[end][0], pairs[end][1])
-            unmatched_gap = max(0, min(seq_a[ia1].end_line - seq_a[ia0].start_line + 1, seq_b[jb1].end_line - seq_b[jb0].start_line + 1) - cum_shared)
-            score = cum_shared * 10 - unmatched_gap * 4
-            if score > best_score:
+            if (score := (cum_shared * 10 - max(0, min(seq_a[ia1].end_line - seq_a[ia0].start_line + 1, seq_b[jb1].end_line - seq_b[jb0].start_line + 1) - cum_shared) * 4)) > best_score:
                 best_score = score
                 best_slice = (start, end + 1)
     return pairs[best_slice[0]:best_slice[1]]
@@ -463,19 +353,16 @@ def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_Stm
 def _record_mutated_receiver(node: ast.AST, out: set[str]) -> None:
     match node:
         case ast.AugAssign():
-            parts = extract_pure_attr_chain(node.target)
-            if parts:
+            if (parts := extract_pure_attr_chain(node.target)):
                 out.add(parts[0])
             else:
                 out.update(collect_loaded_names(node.target))
         case ast.Assign():
             for tgt in node.targets:
-                parts = extract_pure_attr_chain(tgt)
-                if len(parts) != 1:
+                if len((parts := extract_pure_attr_chain(tgt))) != 1:
                     out.update(collect_loaded_names(tgt))
         case ast.Call():
-            rec = _extract_mutated_attr_receiver(node.func)
-            if rec:
+            if (rec := _extract_mutated_attr_receiver(node.func)):
                 out.add(rec)
         case _:
             del node, out
@@ -499,26 +386,23 @@ def _extract_mutated_attr_receiver(func: ast.AST) -> str:
 @_extract_mutated_attr_receiver.register
 def _mutated_attr_receiver(func: ast.Attribute) -> str:
     if func.attr not in _MUTATING_METHOD_TAILS:
-        return ""
-    direct = extract_pure_attr_chain(func.value)
-    if direct:
+        return ''
+    if (direct := extract_pure_attr_chain(func.value)):
         return direct[0]
     sub = _extract_subscript_base(func.value)
-    return sub[0] if sub else ""
+    return sub[0] if sub else ''
 
 
 def _record_top_unconditional_kills(stmt: ast.AST, stmt_loads: frozenset[str], killed: list[str]) -> None:
     match stmt:
         case ast.Assign():
             for tgt in stmt.targets:
-                parts = extract_pure_attr_chain(tgt)
-                if len(parts) == 1 and parts[0] not in stmt_loads:
+                if len((parts := extract_pure_attr_chain(tgt))) == 1 and parts[0] not in stmt_loads:
                     killed.append(parts[0])
         case ast.AnnAssign():
             if not optional_values(stmt):
                 return
-            parts = extract_pure_attr_chain(stmt.target)
-            if len(parts) == 1 and parts[0] not in stmt_loads:
+            if len((parts := extract_pure_attr_chain(stmt.target))) == 1 and parts[0] not in stmt_loads:
                 killed.append(parts[0])
         case _:
             del stmt, stmt_loads, killed
@@ -535,60 +419,39 @@ def _record_ast_return_loads(node: ast.Return, out: set[str]) -> None:
         out.update(collect_loaded_names(val))
 
 
-def _compute_region_liveness(
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    core_stmts: Sequence[ast.stmt],
-    start_idx: int,
-    end_idx: int,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _compute_region_liveness(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, core_stmts: Sequence[ast.stmt], start_idx: int, end_idx: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Compute `(live_ins, live_outs)` for `core_stmts[start_idx:end_idx]` inside `fn_node`."""
-    params: list[str] = [
-        *(a.arg for a in fn_node.args.posonlyargs),
-        *(a.arg for a in fn_node.args.args),
-        *(a.arg for a in fn_node.args.kwonlyargs),
-    ]
+    params: list[str] = [*(a.arg for a in fn_node.args.posonlyargs), *(a.arg for a in fn_node.args.args), *(a.arg for a in fn_node.args.kwonlyargs)]
     if fn_node.args.vararg:
         params.append(fn_node.args.vararg.arg)
     if fn_node.args.kwarg:
         params.append(fn_node.args.kwarg.arg)
-
     before_stmts = core_stmts[:start_idx]
     region_stmts = core_stmts[start_idx:end_idx]
     after_stmts = core_stmts[end_idx:]
-
     defined_before = set(params) | set(collect_scope_rebindings(before_stmts))
-
-    # Walk top-level region statements in order to find vars read before being overwritten
     overwritten_top: set[str] = set()
     live_in_set: set[str] = set()
     for stmt in region_stmts:
-        # Collect loads in RHS / control header before killing simple top-level LHS rebinding
         stmt_loads = collect_loaded_names(stmt)
         for ident in stmt_loads:
             if ident in defined_before and ident not in overwritten_top:
                 live_in_set.add(ident)
         stmt_kills: list[str] = []
         _record_top_unconditional_kills(stmt, stmt_loads, stmt_kills)
-        for killed in stmt_kills:
-            overwritten_top.add(killed)
-
+        overwritten_top.update(stmt_kills)
     written_in_region = set(collect_scope_rebindings(region_stmts))
     for r_stmt in region_stmts:
         for child in ast.walk(r_stmt):
             _record_mutated_receiver(child, written_in_region)
-    written_in_region.discard("self")
-    written_in_region.discard("cls")
-
+    written_in_region.discard('self')
+    written_in_region.discard('cls')
     read_after = set(collect_loaded_names(*after_stmts)) if after_stmts else set()
     for r_stmt in region_stmts:
         for child in ast.walk(r_stmt):
             _record_return_loads(child, read_after)
-
-    live_out_set = written_in_region & read_after
-
-    # Preserve deterministic source/declaration ordering
     ordered_ins = [p for p in params if p in live_in_set] + sorted(live_in_set - set(params))
-    ordered_outs = sorted(live_out_set)
+    ordered_outs = sorted(written_in_region & read_after)
     return (tuple(ordered_ins), tuple(ordered_outs))
 
 
@@ -671,47 +534,34 @@ class _CallableLocator(ast.NodeVisitor):
     visit_AsyncFunctionDef = _visit_fn
 
 
-def resolve_common_family_owner(
-    index: RepositoryQueryIndex,
-    scope_fqns: Sequence[str],
-) -> str:
+def resolve_common_family_owner(index: RepositoryQueryIndex, scope_fqns: Sequence[str]) -> str:
     """Resolve the tightest common owner (enclosing class, shared MRO base, or module/package)."""
     enclosing_classes: list[str] = []
     modules: list[str] = []
     for fqn in scope_fqns:
-        parent = fqn.rsplit(".", 1)[0] if "." in fqn else fqn
-        if parent in index.classes_by_fqn:
+        if (parent := (fqn.rsplit('.', 1)[0] if '.' in fqn else fqn)) in index.classes_by_fqn:
             enclosing_classes.append(parent)
             modules.append(index.classes_by_fqn[parent].owner_module)
         elif parent in index.modules_by_name:
             modules.append(parent)
         else:
-            # Try longest module prefix
-            parts = fqn.split(".")
+            parts = fqn.split('.')
             for k in range(len(parts) - 1, 0, -1):
-                cand = ".".join(parts[:k])
-                if cand in index.modules_by_name:
+                if (cand := '.'.join(parts[:k])) in index.modules_by_name:
                     modules.append(cand)
                     break
-
-    unique_classes = list(dict.fromkeys(enclosing_classes))
-    if len(unique_classes) == 1 and len(enclosing_classes) == len(scope_fqns):
+    if len((unique_classes := list(dict.fromkeys(enclosing_classes)))) == 1 and len(enclosing_classes) == len(scope_fqns):
         return unique_classes[0]
     if len(unique_classes) >= 2 and len(enclosing_classes) == len(scope_fqns):
-        mro_sets = [
-            frozenset(_class_ancestors(index, cls_fqn))
-            for cls_fqn in unique_classes
-        ]
-        common_anc = set.intersection(*(set(s) for s in mro_sets)) if mro_sets else set()
-        if common_anc:
+        mro_sets = [frozenset(_class_ancestors(index, cls_fqn)) for cls_fqn in unique_classes]
+        if (common_anc := (set.intersection(*(set(s) for s in mro_sets)) if mro_sets else set())):
             for anc in _class_ancestors(index, unique_classes[0]):
                 if anc in common_anc:
                     return anc
-    unique_mods = list(dict.fromkeys(modules))
-    if len(unique_mods) == 1:
+    if len((unique_mods := list(dict.fromkeys(modules)))) == 1:
         return unique_mods[0]
     if len(unique_mods) >= 2:
-        split_mods = [m.split(".") for m in unique_mods]
+        split_mods = [m.split('.') for m in unique_mods]
         prefix: list[str] = []
         for segs in zip(*split_mods):
             if len(set(segs)) == 1:
@@ -719,20 +569,16 @@ def resolve_common_family_owner(
             else:
                 break
         if prefix:
-            return ".".join(prefix)
-    return unique_mods[0] if unique_mods else ""
+            return '.'.join(prefix)
+    return unique_mods[0] if unique_mods else ''
 
 
-def _split_scope_module_and_qualname(
-    index: RepositoryQueryIndex,
-    scope_fqn: str,
-) -> tuple[str, str]:
-    parts = scope_fqn.split(".")
+def _split_scope_module_and_qualname(index: RepositoryQueryIndex, scope_fqn: str) -> tuple[str, str]:
+    parts = scope_fqn.split('.')
     for k in range(len(parts) - 1, 0, -1):
-        cand = ".".join(parts[:k])
-        if cand in index.modules_by_name:
-            return cand, ".".join(parts[k:])
-    return "", ""
+        if (cand := '.'.join(parts[:k])) in index.modules_by_name:
+            return (cand, '.'.join(parts[k:]))
+    return ('', '')
 
 
 _MAX_LOCATOR_CACHE_ENTRIES = 64
@@ -753,13 +599,9 @@ def _store_locator_cache_entry(
 
 def _resolve_scope_ast(index: RepositoryQueryIndex, scope_fqn: str, locator_cache: dict[str, tuple[str, _CallableLocator]]) -> tuple[str, str, ast.FunctionDef | ast.AsyncFunctionDef] | None:
     mod_name, local_qn = _split_scope_module_and_qualname(index, scope_fqn)
-    if not mod_name or not local_qn:
+    if not mod_name or not local_qn or (not (src_path := index.module_source_path(mod_name))):
         return None
-    src_path = index.module_source_path(mod_name)
-    if not src_path:
-        return None
-    cached = locator_cache.get(src_path)
-    if cached is None:
+    if (cached := locator_cache.get(src_path)) is None:
         loc = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         cached = (index.relpath(src_path), loc)
         _store_locator_cache_entry(locator_cache, src_path, cached)
@@ -773,8 +615,7 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
     cache = locator_cache if locator_cache is not None else {}
     resolved: list[tuple[str, str, str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
     for fqn in member_scope_fqns:
-        found = _resolve_scope_ast(index, fqn, cache)
-        if found is None:
+        if (found := _resolve_scope_ast(index, fqn, cache)) is None:
             continue
         rel_file, local_qn, fn_node = found
         if is_pure_literal_data_callable(fn_node):
@@ -788,14 +629,11 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
     core_b = list(_strip_docstring(fn_b.body))
     seq_a = tuple((_digest_stmt(s) for s in core_a))
     seq_b = tuple((_digest_stmt(s) for s in core_b))
-    label_a = qn_a.rsplit('.', 1)[-1]
-    label_b = qn_b.rsplit('.', 1)[-1]
-    if label_a == label_b:
+    if (label_a := qn_a.rsplit('.', 1)[-1]) == (label_b := qn_b.rsplit('.', 1)[-1]):
         label_a = qn_a
         label_b = qn_b
     _tot_s, _tot_l, _div, raw_pairs = _align_digest_sequences(seq_a, seq_b, label_a=label_a, label_b=label_b, record_unmatched=True)
-    window = _select_dense_pair_window(seq_a, seq_b, raw_pairs)
-    if not window:
+    if not (window := _select_dense_pair_window(seq_a, seq_b, raw_pairs)):
         return NO_STATEMENT_REGION_MATCH
     matched_stmts = sum((p[2] for p in window))
     shared_loc = sum((p[3] for p in window))
@@ -811,18 +649,15 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
         core_k = list(_strip_docstring(fn_k.body))
         seq_k = tuple((_digest_stmt(s) for s in core_k))
         _ks, _kl, _kd, pairs_k = _align_digest_sequences(seq_a[ia0:ia1 + 1], seq_k, label_a=label_a, label_b=qn_k.rsplit('.', 1)[-1], record_unmatched=False)
-        win_k = _select_dense_pair_window(seq_a[ia0:ia1 + 1], seq_k, pairs_k)
-        if win_k:
+        if (win_k := _select_dense_pair_window(seq_a[ia0:ia1 + 1], seq_k, pairs_k)):
             jk0, jk1 = (win_k[0][1], win_k[-1][1])
             spans.append(f'{rel_k}:{seq_k[jk0].start_line}-{seq_k[jk1].end_line}')
             valid_count += 1
     valid_count += max(len(resolved) - 6, 0)
     shared_ins = [x for x in ins_a if x in set(ins_b)]
-    extra_ins = [x for x in (*ins_a, *ins_b) if x not in set(shared_ins)]
-    live_ins = tuple((shared_ins + extra_ins)[:14])
+    live_ins = tuple((shared_ins + [x for x in (*ins_a, *ins_b) if x not in set(shared_ins)])[:14])
     shared_outs = [x for x in outs_a if x in set(outs_b)]
-    extra_outs = [x for x in (*outs_a, *outs_b) if x not in set(shared_outs)]
-    live_outs = tuple((shared_outs + extra_outs)[:12])
+    live_outs = tuple((shared_outs + [x for x in (*outs_a, *outs_b) if x not in set(shared_outs)])[:12])
     matched_ia = {p[0] for p in window}
     matched_jb = {p[1] for p in window}
     div_notes: list[str] = []
@@ -831,15 +666,11 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
             if note not in div_notes:
                 div_notes.append(note)
     for ia in range(ia0, ia1 + 1):
-        if ia not in matched_ia and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS):
-            note = _short_divergent_summary(f'only {label_a}', seq_a[ia])
-            if note not in div_notes:
-                div_notes.append(note)
+        if ia not in matched_ia and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_a}', seq_a[ia])) not in div_notes):
+            div_notes.append(note)
     for jb in range(jb0, jb1 + 1):
-        if jb not in matched_jb and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS):
-            note = _short_divergent_summary(f'only {label_b}', seq_b[jb])
-            if note not in div_notes:
-                div_notes.append(note)
+        if jb not in matched_jb and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS) and ((note := _short_divergent_summary(f'only {label_b}', seq_b[jb])) not in div_notes):
+            div_notes.append(note)
     common_owner = resolve_common_family_owner(index, [r[0] for r in resolved])
     return StatementRegionMatch(matched_statements=matched_stmts, shared_loc=shared_loc, removable_loc=shared_loc * max(valid_count - 1, 1), member_spans=tuple(spans), common_owner=common_owner, live_ins=live_ins, live_outs=live_outs, divergent_branches=tuple(div_notes[:8]))
 
@@ -847,85 +678,50 @@ def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqn
 _STATEMENT_REGION_MEMORY_CACHE_LIMIT = 4096
 _STATEMENT_REGION_MEMORY_CACHE: dict[str, StatementRegionMatch] = {}
 _STATEMENT_REGION_CACHE_BUCKET = "statement_region_match_v1"
-_STATEMENT_REGION_CODE_DIGEST = hashlib.blake2b(
-    Path(__file__).read_bytes(), digest_size=8
-).hexdigest()
+_STATEMENT_REGION_CODE_DIGEST = hashlib.blake2b(Path(__file__).read_bytes(), digest_size=8).hexdigest()
 
 
 _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT = 2048
 _CALLABLE_SOURCE_DIGEST_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 
 
-def _callable_source_digests_for_module(
-    index: RepositoryQueryIndex,
-    mod_name: str,
-    src_path: str,
-    file_digest: str,
-    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
-) -> dict[str, str]:
+def _callable_source_digests_for_module(index: RepositoryQueryIndex, mod_name: str, src_path: str, file_digest: str, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> dict[str, str]:
     cache_id = (src_path, file_digest)
-    cached = _CALLABLE_SOURCE_DIGEST_CACHE.get(cache_id)
-    if cached is not None:
+    if (cached := _CALLABLE_SOURCE_DIGEST_CACHE.get(cache_id)) is not None:
         return cached
-    locator_entry = locator_cache.get(src_path) if locator_cache is not None else None
-    if locator_entry is not None:
+    if (locator_entry := (locator_cache.get(src_path) if locator_cache is not None else None)) is not None:
         locator = locator_entry[1]
     else:
         locator = _CallableLocator.from_parsed_module(index.module_parsed_source(mod_name))
         if locator_cache is not None:
             _store_locator_cache_entry(locator_cache, src_path, (index.relpath(src_path), locator))
-    snapshot = index.module_source_snapshot(mod_name)
-    source_lines = snapshot.source_text.text.splitlines()
+    source_lines = index.module_source_snapshot(mod_name).source_text.text.splitlines()
     digests: dict[str, str] = {}
     for local_qn, fn_node in locator.by_qualname.items():
         start = max(int(fn_node.lineno) - 1, 0)
         end = int(fn_node.end_lineno or fn_node.lineno)
-        segment = "\n".join(source_lines[start:end])
-        digests[local_qn] = hashlib.blake2b(
-            f"{fn_node.lineno}:{end}:{segment}".encode("utf-8"),
-            digest_size=12,
-        ).hexdigest()
+        segment = '\n'.join(source_lines[start:end])
+        digests[local_qn] = hashlib.blake2b(f'{fn_node.lineno}:{end}:{segment}'.encode('utf-8'), digest_size=12).hexdigest()
     if len(_CALLABLE_SOURCE_DIGEST_CACHE) >= _CALLABLE_SOURCE_DIGEST_CACHE_LIMIT:
         _CALLABLE_SOURCE_DIGEST_CACHE.pop(next(iter(_CALLABLE_SOURCE_DIGEST_CACHE)))
     _CALLABLE_SOURCE_DIGEST_CACHE[cache_id] = digests
     return digests
 
 
-def _statement_region_cluster_cache_key(
-    index: RepositoryQueryIndex,
-    member_scope_fqns: Sequence[str],
-    *,
-    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
-) -> str:
+def _statement_region_cluster_cache_key(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> str:
     entries: list[tuple[str, str, str, str, str]] = []
     for fqn in member_scope_fqns:
         mod_name, local_qn = _split_scope_module_and_qualname(index, fqn)
         if not mod_name or not local_qn:
-            entries.append((fqn, "", "", "", ""))
+            entries.append((fqn, '', '', '', ''))
             continue
-        src_path = index.module_source_path(mod_name)
-        if not src_path:
-            entries.append((fqn, mod_name, local_qn, "", ""))
+        if not (src_path := index.module_source_path(mod_name)):
+            entries.append((fqn, mod_name, local_qn, '', ''))
             continue
         snapshot = index.module_source_snapshot(mod_name)
-        callable_digests = _callable_source_digests_for_module(
-            index,
-            mod_name,
-            src_path,
-            snapshot.source_text.digest,
-            locator_cache=locator_cache,
-        )
-        member_digest = callable_digests.get(local_qn) or snapshot.source_text.digest
-        entries.append(
-            (fqn, mod_name, local_qn, index.relpath(src_path), member_digest)
-        )
-    return hashlib.blake2b(
-        pickle.dumps(
-            (_STATEMENT_REGION_CODE_DIGEST, tuple(entries)),
-            protocol=pickle.HIGHEST_PROTOCOL,
-        ),
-        digest_size=16,
-    ).hexdigest()
+        member_digest = _callable_source_digests_for_module(index, mod_name, src_path, snapshot.source_text.digest, locator_cache=locator_cache).get(local_qn) or snapshot.source_text.digest
+        entries.append((fqn, mod_name, local_qn, index.relpath(src_path), member_digest))
+    return hashlib.blake2b(pickle.dumps((_STATEMENT_REGION_CODE_DIGEST, tuple(entries)), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
 
 
 def _remember_statement_region(cache_key: str, match: StatementRegionMatch) -> None:
@@ -934,24 +730,6 @@ def _remember_statement_region(cache_key: str, match: StatementRegionMatch) -> N
     _STATEMENT_REGION_MEMORY_CACHE[cache_key] = match
 
 
-def _encode_cached_statement_region(
-    cache_key: str,
-    match: StatementRegionMatch,
-) -> bytes:
-    return pickle.dumps(
-        (
-            cache_key,
-            match.matched_statements,
-            match.shared_loc,
-            match.removable_loc,
-            match.member_spans,
-            match.common_owner,
-            match.live_ins,
-            match.live_outs,
-            match.divergent_branches,
-        ),
-        protocol=pickle.HIGHEST_PROTOCOL,
-    )
 
 
 def _decode_cached_statement_region(cache_key: str, payload: bytes) -> StatementRegionMatch | None:
@@ -962,46 +740,29 @@ def _decode_cached_statement_region(cache_key: str, payload: bytes) -> Statement
     return None if saved_key != cache_key else StatementRegionMatch(matched_statements=int(matched_statements), shared_loc=int(shared_loc), removable_loc=int(removable_loc), member_spans=tuple(member_spans), common_owner=str(common_owner), live_ins=tuple(live_ins), live_outs=tuple(live_outs), divergent_branches=tuple(divergent_branches))
 
 
-def match_cluster_statement_regions_cached(
-    index: RepositoryQueryIndex,
-    cluster_member_fqns_list: Sequence[Sequence[str]],
-    *,
-    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
-    cache_dir: Path | None = None,
-) -> tuple[StatementRegionMatch, ...]:
+def match_cluster_statement_regions_cached(index: RepositoryQueryIndex, cluster_member_fqns_list: Sequence[Sequence[str]], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> tuple[StatementRegionMatch, ...]:
     """Batched per-cluster statement-region matching keyed by member module digests."""
     if not cluster_member_fqns_list:
         return ()
     cache = locator_cache if locator_cache is not None else {}
-    keys = [
-        _statement_region_cluster_cache_key(index, fqns, locator_cache=cache)
-        for fqns in cluster_member_fqns_list
-    ]
+    keys = [_statement_region_cluster_cache_key(index, fqns, locator_cache=cache) for fqns in cluster_member_fqns_list]
     resolved: dict[str, StatementRegionMatch] = {}
     disk_lookup_keys: list[str] = []
     seen_disk: set[str] = set()
     for key in keys:
-        mem_hit = _STATEMENT_REGION_MEMORY_CACHE.get(key)
-        if mem_hit is not None:
+        if (mem_hit := _STATEMENT_REGION_MEMORY_CACHE.get(key)) is not None:
             resolved[key] = mem_hit
         elif key not in seen_disk:
             seen_disk.add(key)
             disk_lookup_keys.append(key)
-
     if disk_lookup_keys and cache_dir is not None:
-        blobs = load_many(
-            cache_dir,
-            [(_STATEMENT_REGION_CACHE_BUCKET, key) for key in disk_lookup_keys],
-        )
+        blobs = load_many(cache_dir, [(_STATEMENT_REGION_CACHE_BUCKET, key) for key in disk_lookup_keys])
         for key in disk_lookup_keys:
-            blob = blobs.get((_STATEMENT_REGION_CACHE_BUCKET, key))
-            if blob is None:
+            if (blob := blobs.get((_STATEMENT_REGION_CACHE_BUCKET, key))) is None:
                 continue
-            decoded = _decode_cached_statement_region(key, blob)
-            if decoded is not None:
+            if (decoded := _decode_cached_statement_region(key, blob)) is not None:
                 _remember_statement_region(key, decoded)
                 resolved[key] = decoded
-
     rows_to_store: list[tuple[str, str, bytes]] = []
     for key, fqns in zip(keys, cluster_member_fqns_list, strict=True):
         if key in resolved:
@@ -1010,16 +771,10 @@ def match_cluster_statement_regions_cached(
         _remember_statement_region(key, computed)
         resolved[key] = computed
         if cache_dir is not None:
-            rows_to_store.append(
-                (
-                    _STATEMENT_REGION_CACHE_BUCKET,
-                    key,
-                    _encode_cached_statement_region(key, computed),
-                )
-            )
+            rows_to_store.append((_STATEMENT_REGION_CACHE_BUCKET, key, pickle.dumps((key, computed.matched_statements, computed.shared_loc, computed.removable_loc, computed.member_spans, computed.common_owner, computed.live_ins, computed.live_outs, computed.divergent_branches), protocol=pickle.HIGHEST_PROTOCOL)))
     if rows_to_store and cache_dir is not None:
         store_many(cache_dir, rows_to_store)
-    return tuple(resolved[key] for key in keys)
+    return tuple((resolved[key] for key in keys))
 
 
 # ---------------------------------------------------------------------------
@@ -1028,11 +783,9 @@ def match_cluster_statement_regions_cached(
 
 
 def _record_union_base(expr: ast.AST, out: list[str]) -> None:
-    parts = extract_annotation_base(expr)
-    if not parts:
+    if not (parts := extract_annotation_base(expr)):
         return
-    leaf = parts[-1]
-    if leaf not in _IGNORED_DISPATCH_TYPES and leaf not in out:
+    if (leaf := parts[-1]) not in _IGNORED_DISPATCH_TYPES and leaf not in out:
         out.append(leaf)
 
 
@@ -1052,8 +805,7 @@ def _extract_union_types(expr: object, out: list[str]) -> None:
                 return
             _record_union_base(expr, out)
         case ast.Subscript():
-            head = extract_pure_attr_chain(expr.value)
-            if head and head[-1] == 'Union':
+            if (head := extract_pure_attr_chain(expr.value)) and head[-1] == 'Union':
                 for elt in _subscript_union_elts(expr.slice):
                     _extract_union_types(elt, out)
                 return
@@ -1086,8 +838,7 @@ def _extract_register_decorator(dec: ast.AST) -> tuple[str, tuple[str, ...]]:
             parts = extract_pure_attr_chain(dec)
             return (parts[-2], ()) if len(parts) >= 2 and parts[-1] == 'register' else ('', ())
         case ast.Call():
-            parts = extract_pure_attr_chain(dec.func)
-            if len(parts) >= 2 and parts[-1] == 'register':
+            if len((parts := extract_pure_attr_chain(dec.func))) >= 2 and parts[-1] == 'register':
                 types: list[str] = []
                 for arg in dec.args:
                     _extract_union_types(arg, types)
@@ -1114,8 +865,7 @@ def _count_ast_statements(stmts: Sequence[ast.stmt]) -> int:
 
 
 def _first_receiver_annotation_types(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
-    all_pos = [*fn_node.args.posonlyargs, *fn_node.args.args]
-    for arg in all_pos:
+    for arg in [*fn_node.args.posonlyargs, *fn_node.args.args]:
         if arg.arg in _RECEIVER_PARAM_NAMES:
             continue
         types: list[str] = []
@@ -1149,31 +899,14 @@ class SingledispatchMatrixRow(QueryReportRow):
                 type_counts[rt] += 1
         op_total = len(self.operations)
         foreign_set = frozenset(self.foreign_types)
-        cov = ", ".join(
-            f"{rt}[{type_counts[rt]}/{op_total}{'*' if rt in foreign_set else ''}]"
-            for rt in self.receiver_types
-        )
-        cells = ", ".join(
-            f"{op}({','.join(rtypes)})" for op, rtypes in self.matrix_cells[:6]
-        )
+        cov = ', '.join((f"{rt}[{type_counts[rt]}/{op_total}{('*' if rt in foreign_set else '')}]" for rt in self.receiver_types))
+        cells = ', '.join((f"{op}({','.join(rtypes)})" for op, rtypes in self.matrix_cells[:6]))
         if len(self.matrix_cells) > 6:
-            cells += f", +{len(self.matrix_cells) - 6} ops"
-        foreign_note = " (*=foreign type -> local decoder + typed views)" if foreign_set else ""
-        return f"{op_total} ops x {len(self.receiver_types)} types [{cov}]{foreign_note}; matrix: {cells}"
+            cells += f', +{len(self.matrix_cells) - 6} ops'
+        return f"{op_total} ops x {len(self.receiver_types)} types [{cov}]{(' (*=foreign type -> local decoder + typed views)' if foreign_set else '')}; matrix: {cells}"
 
     def to_payload(self) -> dict[str, object]:
-        return super().to_payload() | {
-            "owner_module": self.owner_module,
-            "rel_file": self.rel_file,
-            "operations": list(self.operations),
-            "receiver_types": list(self.receiver_types),
-            "foreign_types": list(self.foreign_types),
-            "matrix": {op: list(rtypes) for op, rtypes in self.matrix_cells},
-            "source_spans": list(self.source_spans),
-            "repeated_statements": self.repeated_statements,
-            "shared_work_loc": self.shared_work_loc,
-            "caller_count": self.caller_count,
-        }
+        return super().to_payload() | {'owner_module': self.owner_module, 'rel_file': self.rel_file, 'operations': list(self.operations), 'receiver_types': list(self.receiver_types), 'foreign_types': list(self.foreign_types), 'matrix': {op: list(rtypes) for op, rtypes in self.matrix_cells}, 'source_spans': list(self.source_spans), 'repeated_statements': self.repeated_statements, 'shared_work_loc': self.shared_work_loc, 'caller_count': self.caller_count}
 
 
 def _coalesce_line_spans(rel_file: str, intervals: Sequence[tuple[int, int]], *, max_gap: int = 8) -> tuple[str, ...]:
@@ -1264,8 +997,7 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
                             reg_types.append(rt)
                 if reg_types:
                     handlers_by_op[reg_op].append(_DispatchHandlerInfo(op_name=reg_op, receiver_types=tuple(reg_types), handler_name=fn_node.name, start_line=dec_start, end_line=end_ln, stmt_count=stmt_cnt))
-        active_ops = [op for op in base_ops if handlers_by_op.get(op)]
-        if len(active_ops) < 3:
+        if len((active_ops := [op for op in base_ops if handlers_by_op.get(op)])) < 3:
             continue
         types_by_op: dict[str, frozenset[str]] = {op: frozenset((rt for h in handlers_by_op[op] for rt in h.receiver_types)) for op in active_ops}
         ops_by_type: dict[str, set[str]] = defaultdict(set)
@@ -1317,8 +1049,7 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
                     for rt in h.receiver_types:
                         if rt not in op_types_seen:
                             op_types_seen.append(rt)
-                op_types_ordered = tuple((rt for rt in ordered_types if rt in op_types_seen))
-                matrix_cells.append((op, op_types_ordered))
+                matrix_cells.append((op, tuple((rt for rt in ordered_types if rt in op_types_seen))))
                 distinct_callers.update((c for c in callers_by_short_op.get(op, ()) if not c.endswith(f'.{op}')))
             shared_work_loc = max(int(round(raw_loc * 0.68)), len(comp_ops) * 4)
             spans = _coalesce_line_spans(rel_file, intervals)

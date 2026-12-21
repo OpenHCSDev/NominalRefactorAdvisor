@@ -34,36 +34,23 @@ from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.source_identity import SourceRoot
 
 _VALUE_TAKING_GLOBAL_FLAGS: frozenset[str] = frozenset({"--root", "--cache-dir", "--with"})
-_VERB_NAME_PATTERN = re.compile(
-    r'^\s*verb_name(?:\s*:[^=]+)?\s*=\s*["\']([^"\']+)["\']',
-    re.MULTILINE,
-)
+_VERB_NAME_PATTERN = re.compile('^\\s*verb_name(?:\\s*:[^=]+)?\\s*=\\s*["\\\']([^"\\\']+)["\\\']', re.MULTILINE)
 
 
 @lru_cache(maxsize=1)
 def _query_verb_module_index() -> dict[str, str]:
     """Map each `QueryVerb.verb_name` to its module path without importing verb modules."""
-
-    package_name = QueryVerb.__registry_config__.discovery_package
-    if not package_name:
+    if not (package_name := QueryVerb.__registry_config__.discovery_package):
         return {}
-    verbs_dir = Path(__file__).resolve().parent / "query_verbs"
-    mapping: dict[str, str] = {}
-    for module_path in sorted(verbs_dir.glob("*.py")):
-        source = module_path.read_text(encoding="utf-8")
-        for match in _VERB_NAME_PATTERN.finditer(source):
-            mapping[match.group(1)] = f"{package_name}.{module_path.stem}"
-    return mapping
+    verbs_dir = Path(__file__).resolve().parent / 'query_verbs'
+    return {match.group(1): f'{package_name}.{module_path.stem}' for module_path in sorted(verbs_dir.glob('*.py')) for match in _VERB_NAME_PATTERN.finditer(module_path.read_text(encoding='utf-8'))}
 
 
 def resolve_query_verb(verb_name: str) -> type[QueryVerb] | None:
     """Load only the module declaring `verb_name`, avoiding full query-verb discovery."""
-
-    loaded = dict.get(QueryVerb.__registry__, verb_name)
-    if loaded is not None:
+    if (loaded := dict.get(QueryVerb.__registry__, verb_name)) is not None:
         return loaded
-    module_name = _query_verb_module_index().get(verb_name)
-    if module_name is None:
+    if (module_name := _query_verb_module_index().get(verb_name)) is None:
         return None
     importlib.import_module(module_name)
     return dict.get(QueryVerb.__registry__, verb_name)
@@ -71,16 +58,14 @@ def resolve_query_verb(verb_name: str) -> type[QueryVerb] | None:
 
 def _extract_requested_verb(argv: Sequence[str]) -> str | None:
     """Return the first positional verb token in `argv`, or None when top-level help is requested."""
-
     idx = 0
     while idx < len(argv):
-        token = argv[idx]
-        if token in ("-h", "--help"):
+        if (token := argv[idx]) in ('-h', '--help'):
             return None
         if token in _VALUE_TAKING_GLOBAL_FLAGS:
             idx += 2
             continue
-        if token.startswith("-"):
+        if token.startswith('-'):
             idx += 1
             continue
         return token
@@ -88,12 +73,7 @@ def _extract_requested_verb(argv: Sequence[str]) -> str | None:
 
 
 def _verbs_for_argv(argv: Sequence[str]) -> dict[str, type[QueryVerb]]:
-    requested = _extract_requested_verb(argv)
-    if requested is not None:
-        verb_cls = resolve_query_verb(requested)
-        if verb_cls is not None:
-            return {verb_cls.verb_name: verb_cls}
-    return registered_query_verbs()
+    return {verb_cls.verb_name: verb_cls} if (requested := _extract_requested_verb(argv)) is not None and (verb_cls := resolve_query_verb(requested)) is not None else registered_query_verbs()
 
 
 def registered_query_verbs() -> dict[str, type[QueryVerb]]:
@@ -113,15 +93,7 @@ class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
         raise ValueError((message or f"Query argument error (exit {status})").strip())
 
 
-_QUERY_HELP_DESCRIPTION = (
-    "Answer questions about Python code from a cached static index without importing\n"
-    "the target code. Cold loads build the index; warm queries reuse it. Use --timing\n"
-    "for actual load/cache measurements. Progress goes to stderr; JSON stays on stdout.\n"
-    "Ask here before opening files or grepping.\n"
-    "Use each verb's --help for its target and scope options.\n\n"
-    + render_sections((UNDERSTAND,))
-    + "\n\nEvery verb, with its own --help:"
-)
+_QUERY_HELP_DESCRIPTION = "Answer questions about Python code from a cached static index without importing\nthe target code. Cold loads build the index; warm queries reuse it. Use --timing\nfor actual load/cache measurements. Progress goes to stderr; JSON stays on stdout.\nAsk here before opening files or grepping.\nUse each verb's --help for its target and scope options.\n\n" + render_sections((UNDERSTAND,)) + '\n\nEvery verb, with its own --help:'
 
 
 def _build_query_parser(
@@ -151,20 +123,15 @@ def _build_query_parser(
     return parser
 
 
-def parse_query_argv(
-    argv: Sequence[str],
-) -> tuple[type[QueryVerb], argparse.Namespace]:
+def parse_query_argv(argv: Sequence[str]) -> tuple[type[QueryVerb], argparse.Namespace]:
     """Parse `nra query` argv without exiting and resolve its `QueryVerb` class."""
-
     verbs = _verbs_for_argv(argv)
-    parser = _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser)
-    args = parser.parse_args(list(argv))
-    verb_cls = verbs.get(args.verb or "")
-    if verb_cls is None:
-        raise ValueError(f"Unknown query verb: {args.verb!r}")
+    args = _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser).parse_args(list(argv))
+    if (verb_cls := verbs.get(args.verb or '')) is None:
+        raise ValueError(f'Unknown query verb: {args.verb!r}')
     normalize(args)
     verb_cls.resolve_root(args)
-    return verb_cls, args
+    return (verb_cls, args)
 
 
 def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> QueryResult | None:
@@ -182,40 +149,19 @@ def _scope_matching_nothing(index: RepositoryQueryIndex, subtrees: Sequence[str]
     return None
 
 
-def execute_query_with_index(
-    index: RepositoryQueryIndex,
-    verb_cls: type[QueryVerb],
-    args: argparse.Namespace,
-    siblings: Sequence[RepositoryQueryIndex] = (),
-) -> QueryResult:
+def execute_query_with_index(index: RepositoryQueryIndex, verb_cls: type[QueryVerb], args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]=()) -> QueryResult:
     """Execute one parsed `QueryVerb` against a preloaded `RepositoryQueryIndex`,
     then report the named declarations' uses inside each sibling index."""
-
-    empty_scope = _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))
-    if empty_scope is not None:
+    if (empty_scope := _scope_matching_nothing(index, verb_cls.scoped_subtrees(args))) is not None:
         return empty_scope
-    record_ghost_hit(f"nra:query:{verb_cls.verb_name}", repo="NominalRefactorAdvisor")
-    # Bases outside the scan are read through the target repository's venv, for CLI and MCP alike.
+    record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
     with InstalledModule.in_repo(index.root.resolve()):
         direct = verb_cls.execute_for_siblings(index, args, siblings) if siblings else None
-        result = (
-            direct
-            if direct is not None
-            else with_sibling_uses(
-                verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args)
-            )
-        )
+        result = direct if direct is not None else with_sibling_uses(verb_cls.execute(index, args), index, siblings, verb_cls.target_tokens(args))
     if verb_cls.suppresses_read_footer(args):
         return result
     read = [index.coverage, *(sibling.coverage for sibling in siblings)]
-    return result.extended(
-        [
-            "",
-            f"READ: {'; '.join(read)}"
-            + ("" if siblings else " (add --with ROOT to count a consumer repository's uses)"),
-        ],
-        read_roots=read,
-    )
+    return result.extended(['', f"READ: {'; '.join(read)}" + ('' if siblings else " (add --with ROOT to count a consumer repository's uses)")], read_roots=read)
 
 
 def _run_query_through_heavy_server(
@@ -253,8 +199,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
     verbs = _verbs_for_argv(argv)
     parser = _build_query_parser(verbs)
     args = parser.parse_args(list(argv))
-    verb_cls = verbs.get(args.verb or '')
-    if not verb_cls:
+    if not (verb_cls := verbs.get(args.verb or '')):
         parser.print_help()
         return 2
     try:
@@ -270,8 +215,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
         with QueryProgress.run():
             if not resolved_with_roots:
                 fast_t0 = time.perf_counter()
-                fast_hit = verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))
-                if fast_hit is not None:
+                if (fast_hit := verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))) is not None:
                     fast_result, coverage = fast_hit
                     record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
                     if not verb_cls.suppresses_read_footer(args):
@@ -289,8 +233,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
                 siblings = load_sibling_indexes(tuple((str(root) for root in resolved_with_roots)), include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
             except (ValueError, OSError, SyntaxError) as error:
                 parser.error(str(error))
-            skipped_foreign = (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))
-            if skipped_foreign:
+            if (skipped_foreign := (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))):
                 print(f'[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax (e.g. {skipped_foreign[0].format_notice()}); pass --root <owned_file_or_dir> to scope to owned sources', file=sys.stderr)
             QueryProgress.phase(f'Resolving {args.verb} query')
             result = execute_query_with_index(index, verb_cls, args, siblings)

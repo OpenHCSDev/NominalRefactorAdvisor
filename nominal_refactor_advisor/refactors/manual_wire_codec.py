@@ -37,9 +37,7 @@ _WIRE_RECORD_NAME = "WireRecord"
 _COERCED_WIRE_RECORD_NAME = "CoercedWireRecord"
 _EXACT_FLOAT_WIRE_RECORD_NAME = "ExactFloatWireRecord"
 _WIRE_VALUE_NAME = "WireValue"
-_SELF_REGISTERING_WIRE_BASES = frozenset(
-    {_COERCED_WIRE_RECORD_NAME, _EXACT_FLOAT_WIRE_RECORD_NAME, _WIRE_VALUE_NAME, "StrictWireRecord"}
-)
+_SELF_REGISTERING_WIRE_BASES = frozenset({_COERCED_WIRE_RECORD_NAME, _EXACT_FLOAT_WIRE_RECORD_NAME, _WIRE_VALUE_NAME, 'StrictWireRecord'})
 _SUPPORTED_COERCED_SCALARS = frozenset({"bool", "int", "float", "str", "Path"})
 _SUMMARY_SYMBOL_RE = re.compile(r"^`([A-Za-z_][A-Za-z0-9_.]*)\.([A-Za-z_][A-Za-z0-9_]*)` ")
 
@@ -66,10 +64,7 @@ class _DeclaredDataclassField:
 
     def verify_subscript_required(self, class_name: str) -> None:
         if self.default_exprs:
-            raise NeedsInput(
-                f"`{class_name}.from_wire` requires key `{self.name}` via subscript while the field has a default",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{class_name}.from_wire` requires key `{self.name}` via subscript while the field has a default', NeededInput.SOURCE_CHANGE)
 
 
 def _declared_dataclass_fields(class_node: ast.ClassDef) -> tuple[_DeclaredDataclassField, ...]:
@@ -77,32 +72,17 @@ def _declared_dataclass_fields(class_node: ast.ClassDef) -> tuple[_DeclaredDatac
     for stmt in class_node.body:
         match stmt:
             case ast.AnnAssign(target=ast.Name(id=field_name), annotation=ann, value=val):
-                ann_names = {
-                    node.id for node in ast.walk(ann) if isinstance(node, ast.Name)
-                }
-                if "ClassVar" in ann_names or "InitVar" in ann_names:
+                if 'ClassVar' in (ann_names := {node.id for node in ast.walk(ann) if isinstance(node, ast.Name)}) or 'InitVar' in ann_names:
                     continue
-                default_exprs = () if val is None else (val,)
-                result.append(
-                    _DeclaredDataclassField(
-                        name=field_name,
-                        annotation=ann,
-                        default_exprs=default_exprs,
-                    )
-                )
+                result.append(_DeclaredDataclassField(name=field_name, annotation=ann, default_exprs=() if val is None else (val,)))
     return tuple(result)
 
 
-def _inherits_any_named_base(
-    class_index: CompactClassFamilyIndex,
-    indexed: CompactIndexedClass,
-    target_names: frozenset[str],
-) -> bool:
+def _inherits_any_named_base(class_index: CompactClassFamilyIndex, indexed: CompactIndexedClass, target_names: frozenset[str]) -> bool:
     for sym in (indexed.symbol, *class_index.ancestor_symbols(indexed.symbol)):
-        ancestor = class_index.class_for(sym)
-        if ancestor is not None and ancestor.simple_name in target_names:
+        if (ancestor := class_index.class_for(sym)) is not None and ancestor.simple_name in target_names:
             return True
-    return any(base.rsplit(".", 1)[-1] in target_names for base in indexed.declared_base_names)
+    return any((base.rsplit('.', 1)[-1] in target_names for base in indexed.declared_base_names))
 
 
 def _module_binds_name(module_node: ast.Module, name: str) -> bool:
@@ -153,28 +133,11 @@ class DeriveWireRecordProof:
     def rationale(self) -> str:
         return self.detail
 
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         result: list[NominalSourceEdit] = []
         if self.import_statement:
-            result.append(
-                ModuleImportMutation.from_source(
-                    file_path=self.file_path,
-                    import_source=self.import_statement,
-                    rationale=rationale,
-                )
-            )
-        geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
-        result.append(
-            geometry.nominal_edit(
-                file_path=self.file_path,
-                replacements=self.replacements,
-                rationale=rationale,
-            )
-        )
+            result.append(ModuleImportMutation.from_source(file_path=self.file_path, import_source=self.import_statement, rationale=rationale))
+        result.append(SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=self.replacements, rationale=rationale))
         return tuple(result)
 
 
@@ -186,16 +149,8 @@ class _WireCodecRepairRule(ABC, metaclass=AutoRegisterMeta):
 
     @classmethod
     @abstractmethod
-    def prove(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        file_path: str,
-        module_node: ast.Module,
-        source_text: str,
-        class_indexed: CompactIndexedClass,
-        class_node: ast.ClassDef,
-        method_node: ast.FunctionDef,
-    ) -> DeriveWireRecordProof: ...
+    def prove(cls, snapshot: CodemodSourceSnapshot, file_path: str, module_node: ast.Module, source_text: str, class_indexed: CompactIndexedClass, class_node: ast.ClassDef, method_node: ast.FunctionDef) -> DeriveWireRecordProof:
+        ...
 
 
 class _RedundantCoerceWireFieldRepair(_WireCodecRepairRule):
@@ -205,12 +160,10 @@ class _RedundantCoerceWireFieldRepair(_WireCodecRepairRule):
 
     @classmethod
     def prove(cls, snapshot: CodemodSourceSnapshot, file_path: str, module_node: ast.Module, source_text: str, class_indexed: CompactIndexedClass, class_node: ast.ClassDef, method_node: ast.FunctionDef) -> DeriveWireRecordProof:
-        class_index = snapshot.compact_class_index
-        if not _inherits_any_named_base(class_index, class_indexed, frozenset({_COERCED_WIRE_RECORD_NAME, _EXACT_FLOAT_WIRE_RECORD_NAME})):
+        if not _inherits_any_named_base((class_index := snapshot.compact_class_index), class_indexed, frozenset({_COERCED_WIRE_RECORD_NAME, _EXACT_FLOAT_WIRE_RECORD_NAME})):
             raise NeedsInput(f'`{class_node.name}` does not inherit `CoercedWireRecord`; migrate its wire codec in source', NeededInput.SOURCE_CHANGE)
         fields_by_name = {f.name: f for f in _declared_dataclass_fields(class_node)}
-        body = [stmt for idx, stmt in enumerate(method_node.body) if not (idx == 0 and _is_docstring_stmt(stmt))]
-        if len(body) < 2:
+        if len((body := [stmt for idx, stmt in enumerate(method_node.body) if not (idx == 0 and _is_docstring_stmt(stmt))])) < 2:
             raise NeedsInput(f'`{class_node.name}._coerce_wire_field` does not follow the field-guard + super() pattern', NeededInput.SOURCE_CHANGE)
         *guards, tail = body
         match tail:
@@ -222,20 +175,15 @@ class _RedundantCoerceWireFieldRepair(_WireCodecRepairRule):
         matched_fields: list[str] = []
         for guard in guards:
             field_name, nested_expr = cls._extract_nested_from_wire_guard(guard, class_node.name)
-            declared = fields_by_name.get(field_name)
-            if declared is None:
+            if (declared := fields_by_name.get(field_name)) is None:
                 raise NeedsInput(f'`{class_node.name}._coerce_wire_field` switches on undeclared field `{field_name}`', NeededInput.SOURCE_CHANGE)
-            ann_source = ast.unparse(declared.annotation)
-            nested_source = ast.unparse(nested_expr)
-            if ann_source != nested_source:
+            if (ann_source := ast.unparse(declared.annotation)) != (nested_source := ast.unparse(nested_expr)):
                 raise NeedsInput(f'`{class_node.name}.{field_name}` is annotated `{ann_source}` rather than `{nested_source}`; align the field type in source', NeededInput.SOURCE_CHANGE)
             nested_symbol = class_resolver.symbol_for(module_name=class_indexed.module_name, reference_parts=tuple(nested_source.split('.')))
-            nested_indexed = class_index.class_for(nested_symbol) if nested_symbol is not None else None
-            if nested_indexed is None or not _inherits_any_named_base(class_index, nested_indexed, _SELF_REGISTERING_WIRE_BASES):
+            if (nested_indexed := (class_index.class_for(nested_symbol) if nested_symbol is not None else None)) is None or not _inherits_any_named_base(class_index, nested_indexed, _SELF_REGISTERING_WIRE_BASES):
                 raise NeedsInput(f'`{nested_source}` does not inherit `CoercedWireRecord`/`WireValue`; make the field type own its wire form in source', NeededInput.SOURCE_CHANGE)
             matched_fields.append(field_name)
-        geometry = SourceTextGeometry(source_text)
-        start, end, text = _statement_delete_offsets(geometry, method_node, class_node.body, frozenset({id(method_node)}))
+        start, end, text = _statement_delete_offsets(SourceTextGeometry(source_text), method_node, class_node.body, frozenset({id(method_node)}))
         return DeriveWireRecordProof(file_path=file_path, method_symbol=f'{class_node.name}.{method_node.name}', import_statement='', replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text),), detail=f"Delete redundant `{class_node.name}._coerce_wire_field` for {', '.join((repr(f) for f in matched_fields))}; `CoercedWireRecord` already derives decoding from the field's declared wire type.")
 
     @classmethod
@@ -298,8 +246,7 @@ class _PureFromWireRepair(_WireCodecRepairRule):
         if not _has_exact_two_positional_args(method_node.args):
             raise NeedsInput(f'`{class_node.name}.from_wire` takes extra arguments beyond `(cls, raw)`; cannot derive directly from `CoercedWireRecord`', NeededInput.SOURCE_CHANGE)
         raw_param = method_node.args.args[1].arg
-        body = [stmt for idx, stmt in enumerate(method_node.body) if not (idx == 0 and _is_docstring_stmt(stmt))]
-        if len(body) != 1:
+        if len((body := [stmt for idx, stmt in enumerate(method_node.body) if not (idx == 0 and _is_docstring_stmt(stmt))])) != 1:
             raise NeedsInput(f'`{class_node.name}.from_wire` has custom preprocessing statements; migrate wire decoding in source', NeededInput.SOURCE_CHANGE)
         match body[0]:
             case ast.Return(value=ast.Call(func=ast.Name(id='cls'), args=[], keywords=keywords)) if keywords:
@@ -320,8 +267,7 @@ class _PureFromWireRepair(_WireCodecRepairRule):
             missing = sorted(set(fields_by_name) - seen_kw_names)
             raise NeedsInput(f"`{class_node.name}.from_wire` omits declared field(s) {', '.join(missing)}", NeededInput.SOURCE_CHANGE)
         class_index = snapshot.compact_class_index
-        coerced_base = _find_scanned_class_by_name(class_index, _COERCED_WIRE_RECORD_NAME)
-        if coerced_base is None:
+        if (coerced_base := _find_scanned_class_by_name(class_index, _COERCED_WIRE_RECORD_NAME)) is None:
             raise NeedsInput(f'no unique `{_COERCED_WIRE_RECORD_NAME}` base class found in this repository', NeededInput.SOURCE_CHANGE)
         if any((kw.arg == 'metaclass' for kw in class_node.keywords)):
             raise NeedsInput(f'`{class_node.name}` declares a custom metaclass; add `{_COERCED_WIRE_RECORD_NAME}` in source', NeededInput.SOURCE_CHANGE)
@@ -332,59 +278,29 @@ class _PureFromWireRepair(_WireCodecRepairRule):
             if coerced_base.module_name != class_indexed.module_name and (not _module_binds_name(module_node, _COERCED_WIRE_RECORD_NAME)):
                 import_stmt = f'from {coerced_base.module_name} import {_COERCED_WIRE_RECORD_NAME}'
             hdr_start, hdr_end = _class_header_offsets(geometry, class_node)
-            new_bases = [*(ast.unparse(b) for b in class_node.bases), _COERCED_WIRE_RECORD_NAME]
-            new_keywords = [ast.unparse(kw) for kw in class_node.keywords]
-            raw_edits.append((hdr_start, hdr_end, _format_class_header(class_node, new_bases, new_keywords)))
+            raw_edits.append((hdr_start, hdr_end, _format_class_header(class_node, [*(ast.unparse(b) for b in class_node.bases), _COERCED_WIRE_RECORD_NAME], [ast.unparse(kw) for kw in class_node.keywords])))
         del_start, del_end, del_text = _statement_delete_offsets(geometry, method_node, class_node.body, frozenset({id(method_node)}))
         raw_edits.append((del_start, del_end, del_text))
         raw_edits.sort(key=lambda item: (item[0], item[1]))
         return DeriveWireRecordProof(file_path=file_path, method_symbol=f'{class_node.name}.{method_node.name}', import_statement=import_stmt, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=s, end_offset=e, replacement_source=t) for s, e, t in raw_edits)), detail=f'Inherit `{_COERCED_WIRE_RECORD_NAME}` on `{class_node.name}` and delete the redundant 1-to-1 scalar `from_wire` unpacker.')
 
     @staticmethod
-    def _verify_pure_scalar_field_unpack(
-        class_name: str,
-        raw_param: str,
-        field_decl: _DeclaredDataclassField,
-        value_expr: ast.expr,
-    ) -> None:
-        ann_name = _annotation_simple_name(field_decl.annotation)
-        if ann_name not in _SUPPORTED_COERCED_SCALARS:
-            raise NeedsInput(
-                f"`{class_name}.{field_decl.name}` has non-scalar annotation `{ast.unparse(field_decl.annotation)}`; "
-                "verify `CoercedWireRecord` compatibility in source",
-                NeededInput.SOURCE_CHANGE,
-            )
+    def _verify_pure_scalar_field_unpack(class_name: str, raw_param: str, field_decl: _DeclaredDataclassField, value_expr: ast.expr) -> None:
+        if (ann_name := _annotation_simple_name(field_decl.annotation)) not in _SUPPORTED_COERCED_SCALARS:
+            raise NeedsInput(f'`{class_name}.{field_decl.name}` has non-scalar annotation `{ast.unparse(field_decl.annotation)}`; verify `CoercedWireRecord` compatibility in source', NeededInput.SOURCE_CHANGE)
         match value_expr:
-            case ast.Call(
-                func=ast.Name(id=coercer_name),
-                args=[inner_expr],
-                keywords=[],
-            ) if coercer_name == ann_name:
+            case ast.Call(func=ast.Name(id=coercer_name), args=[inner_expr], keywords=[]) if coercer_name == ann_name:
                 pass
             case _:
-                raise NeedsInput(
-                    f"`{class_name}.from_wire` applies custom transform `{ast.unparse(value_expr)}` "
-                    f"to `{field_decl.name}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'`{class_name}.from_wire` applies custom transform `{ast.unparse(value_expr)}` to `{field_decl.name}`', NeededInput.SOURCE_CHANGE)
         match inner_expr:
-            case ast.Call(
-                func=ast.Attribute(value=ast.Name(id=recv), attr="get"),
-                args=[ast.Constant(value=str() as key_name), default_expr],
-                keywords=[],
-            ) if recv == raw_param and key_name == field_decl.name:
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=recv), attr='get'), args=[ast.Constant(value=str() as key_name), default_expr], keywords=[]) if recv == raw_param and key_name == field_decl.name:
                 field_decl.verify_get_default(class_name, default_expr)
                 return
-            case ast.Subscript(
-                value=ast.Name(id=recv),
-                slice=ast.Constant(value=str() as key_name),
-            ) if recv == raw_param and key_name == field_decl.name:
+            case ast.Subscript(value=ast.Name(id=recv), slice=ast.Constant(value=str() as key_name)) if recv == raw_param and key_name == field_decl.name:
                 field_decl.verify_subscript_required(class_name)
                 return
-        raise NeedsInput(
-            f"`{class_name}.from_wire` reads `{field_decl.name}` via non-standard expression `{ast.unparse(inner_expr)}`",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'`{class_name}.from_wire` reads `{field_decl.name}` via non-standard expression `{ast.unparse(inner_expr)}`', NeededInput.SOURCE_CHANGE)
 
 
 class _CustomWireMethodRepair(_WireCodecRepairRule):
@@ -401,75 +317,30 @@ _PureToWireRepair = declare_member('_PureToWireRepair', (_CustomWireMethodRepair
 _PureFromPayloadRepair = declare_member('_PureFromPayloadRepair', (_CustomWireMethodRepair,), method_name='from_payload')
 
 
-def _prove_manual_wire_codec(
-    snapshot: CodemodSourceSnapshot,
-    target: SourceRewriteTarget,
-    method_name: str,
-) -> DeriveWireRecordProof:
+def _prove_manual_wire_codec(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, method_name: str) -> DeriveWireRecordProof:
     _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
     file_path = digest.file_path
     module_node = snapshot.module_nodes_by_file_path.get(file_path)
     source_text = snapshot.sources_by_file_path.get(file_path)
     if module_node is None or source_text is None:
-        raise NeedsInput(f"source for {file_path} is unavailable", NeededInput.PROOF)
+        raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
     class_node: ast.ClassDef | None = None
     if isinstance(target_node, ast.ClassDef):
         class_node = target_node
     else:
         for node in ast.walk(module_node):
-            if isinstance(node, ast.ClassDef) and any(
-                item is target_node for item in node.body
-            ):
+            if isinstance(node, ast.ClassDef) and any((item is target_node for item in node.body)):
                 class_node = node
                 break
     if class_node is None:
-        raise NeedsInput(
-            f"enclosing dataclass for `{method_name}` not found in {file_path}",
-            NeededInput.PROOF,
-        )
-    method_node = next(
-        (
-            stmt
-            for stmt in class_node.body
-            if isinstance(stmt, ast.FunctionDef) and stmt.name == method_name
-        ),
-        None,
-    )
-    if method_node is None:
-        raise NeedsInput(
-            f"method `{class_node.name}.{method_name}` not found",
-            NeededInput.PROOF,
-        )
-    class_indexed = next(
-        (
-            indexed
-            for indexed in snapshot.compact_class_index.classes_by_symbol.values()
-            if indexed.file_path == file_path
-            and indexed.simple_name == class_node.name
-            and abs(indexed.line - class_node.lineno) <= 5
-        ),
-        None,
-    )
-    if class_indexed is None:
-        raise NeedsInput(
-            f"could not resolve `{class_node.name}` in compact class index",
-            NeededInput.PROOF,
-        )
-    rule = _WireCodecRepairRule.__registry__.get(method_name)
-    if rule is None:
-        raise NeedsInput(
-            f"no wire-codec derivation rule registered for `{method_name}`",
-            NeededInput.SOURCE_CHANGE,
-        )
-    return rule.prove(
-        snapshot,
-        file_path,
-        module_node,
-        source_text,
-        class_indexed,
-        class_node,
-        method_node,
-    )
+        raise NeedsInput(f'enclosing dataclass for `{method_name}` not found in {file_path}', NeededInput.PROOF)
+    if (method_node := next((stmt for stmt in class_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name == method_name), None)) is None:
+        raise NeedsInput(f'method `{class_node.name}.{method_name}` not found', NeededInput.PROOF)
+    if (class_indexed := next((indexed for indexed in snapshot.compact_class_index.classes_by_symbol.values() if indexed.file_path == file_path and indexed.simple_name == class_node.name and (abs(indexed.line - class_node.lineno) <= 5)), None)) is None:
+        raise NeedsInput(f'could not resolve `{class_node.name}` in compact class index', NeededInput.PROOF)
+    if (rule := _WireCodecRepairRule.__registry__.get(method_name)) is None:
+        raise NeedsInput(f'no wire-codec derivation rule registered for `{method_name}`', NeededInput.SOURCE_CHANGE)
+    return rule.prove(snapshot, file_path, module_node, source_text, class_indexed, class_node, method_node)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -489,8 +360,4 @@ class DeriveWireRecordOperation(RepositorySourceReprovedOperation):
 
 
 
-__all__ = (
-    "DeriveWireRecordOperation",
-    "DeriveWireRecordProof",
-    "ManualWireCodecFindingRecipeSynthesizer",
-)
+__all__ = ('DeriveWireRecordOperation', 'DeriveWireRecordProof', 'ManualWireCodecFindingRecipeSynthesizer')

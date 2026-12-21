@@ -21,7 +21,6 @@ class LiteralSequence(ForeignAdapter):
     @classmethod
     def decoded(cls, node: object) -> LiteralSequence:
         """Total: `_OpaqueSequence` adapts `object`."""
-
         return cast(LiteralSequence, super().decoded(node))
 
     elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
@@ -30,15 +29,12 @@ class LiteralSequence(ForeignAdapter):
 
     def holds(self, element: object) -> bool:
         """Whether `element` is one of the literal's own elements."""
-
         return False
 
     @property
     def literals(self) -> tuple[ast.Constant, ...] | None:
         """Every element when all are string constants, else None."""
-
-        elements = self.elements
-        if elements is None:
+        if (elements := self.elements) is None:
             return None
         literals: list[ast.Constant] = []
         for node in elements:
@@ -109,15 +105,11 @@ class ForeignFamily(DeclaredFamily, metaclass=ForeignFamilyMeta):
     @classmethod
     def member_names(cls) -> frozenset[str]:
         """Qualified names of the classes this family answers for."""
-
-        return frozenset(
-            f"{member.__module__}.{member.__qualname__}" for member in cls.members
-        )
+        return frozenset((f'{member.__module__}.{member.__qualname__}' for member in cls.members))
 
     @classmethod
     def within(cls, nodes: Iterable[object]) -> Iterator[Self]:
         """Lazily keep the members of this family, in order; the one `isinstance`."""
-
         return (node for node in nodes if isinstance(node, cls))
 
 
@@ -367,23 +359,20 @@ class AssignmentStatement(ForeignAdapter):
     @property
     def values(self) -> tuple[ast.expr, ...]:
         """The assigned expression, or none for a bare annotation."""
-
-        return tuple(child for child in (self.value,) if child is not None)
+        return tuple((child for child in (self.value,) if child is not None))
 
     annotation = ConstantProperty[ast.expr | None](None)
 
     @property
     def annotations(self) -> tuple[ast.expr, ...]:
         """Declared annotations, without making consumers inspect an optional field."""
-
-        return tuple(value for value in (self.annotation,) if value is not None)
+        return tuple((value for value in (self.annotation,) if value is not None))
 
     @property
     def single_name(self) -> str | None:
         """The identifier when exactly one target is a bare name."""
-
         match self.targets:
-            case (target,):
+            case [target]:
                 return ExpressionReference.decoded(target).identifier
             case _:
                 return None

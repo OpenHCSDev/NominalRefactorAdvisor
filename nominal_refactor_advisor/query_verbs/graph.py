@@ -36,8 +36,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        mod = index.find_module(args.target)
-        if not mod:
+        if not (mod := index.find_module(args.target)):
             return QueryResult.not_found('module', args.target, index.root, suggestions=index.suggest_modules(args.target))
         upstream, downstream = index.internal_graph(include_local=args.include_local)
         direct_up = upstream.get(mod.import_name, ())
@@ -56,8 +55,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
         cycle_class_payload: dict[str, object] | None = None
         if cycle_scc:
             lines.append(f"  CYCLE SCC ({len(cycle_scc)} modules): {', '.join(cycle_scc)}")
-            sym_graph = SymbolDependencyGraph.from_query_index(index)
-            classification = sym_graph.classify_file_scc(cycle_scc)
+            classification = SymbolDependencyGraph.from_query_index(index).classify_file_scc(cycle_scc)
             lines.append(f'  symbol-level cycle check: {classification.summary_line()}')
             cycle_class_payload = {'is_colocation_only': classification.is_colocation_only, 'semantic_symbol_sccs': [list(s) for s in classification.semantic_symbol_sccs]}
             scc_set = frozenset(cycle_scc)
@@ -67,8 +65,7 @@ class DepsQueryVerb(UnscopedQueryVerb):
             scc_markers: dict[str, frozenset[str]] = {}
             by_name = index.modules_by_name
             for m_name in cycle_scc:
-                rec = by_name.get(m_name)
-                if rec is None:
+                if (rec := by_name.get(m_name)) is None:
                     continue
                 if rec.type_aliases:
                     scc_aliases[m_name] = frozenset(rec.type_aliases)
@@ -82,11 +79,9 @@ class DepsQueryVerb(UnscopedQueryVerb):
                     for imported_name in imported_names:
                         if '*' in imported_name:
                             continue
-                        submod = f'{target}.{imported_name}'
-                        if submod in scc_set and submod != m_name:
+                        if (submod := f'{target}.{imported_name}') in scc_set and submod != m_name:
                             scc_edge_imports_mut[m_name, submod].append(TopLevelImportEdge(target=submod, lineno=lineno, members=(imported_name,), is_import_from=True))
-            cut_edges = rank_scc_cut_edges(scc_modules=cycle_scc, adj=scc_adj, edge_imports={pair: tuple(items) for pair, items in scc_edge_imports_mut.items()}, type_aliases_by_module=scc_aliases, marker_classes_by_module=scc_markers, limit=5)
-            if cut_edges:
+            if (cut_edges := rank_scc_cut_edges(scc_modules=cycle_scc, adj=scc_adj, edge_imports={pair: tuple(items) for pair, items in scc_edge_imports_mut.items()}, type_aliases_by_module=scc_aliases, marker_classes_by_module=scc_markers, limit=5)):
                 lines.append(f'  cheapest cut edges ({len(cut_edges)}):')
                 for edge in cut_edges:
                     lines.append(f'    {edge.format_prescription()}')

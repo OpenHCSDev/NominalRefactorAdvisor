@@ -8,7 +8,7 @@ measure class. Parsing uses the running interpreter: run with the project's Pyth
 file the parser cannot read is reported as Unparsed and contributes nothing.
 """
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 
@@ -287,20 +287,7 @@ class Tally:
         return {measure.family_name: self.counts[measure] for measure in measures} | {"code_lines": self.code_lines}
 
 
-@dataclass(frozen=True)
-class ParseOutcome(ABC):
-    path: str
-    code_lines: int
-
-    def measured(self) -> tuple[Measured, ...]:
-        return ()
-
-    def unparsed(self) -> tuple[Unparsed, ...]:
-        return ()
-
-    def record_measure_attribution(self, origin, foundation, attribution, args, path):
-        """Record attribution for this parse outcome."""
-        pass
+ParseOutcome = declare_record('ParseOutcome', [('path', 'str'), ('code_lines', 'int')], _bases=(ABC,), namespace={'measured': lambda self: (), 'unparsed': lambda self: (), 'record_measure_attribution': lambda self, origin, foundation, attribution, args, path: None})
 
 
 @dataclass(frozen=True)

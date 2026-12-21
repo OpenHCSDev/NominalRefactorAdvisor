@@ -20,29 +20,15 @@ from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
 
 
-def open_wal_sqlite(
-    db_path: Path,
-    *,
-    timeout: float = 30.0,
-    busy_timeout_ms: int = 30_000,
-    isolation_level: str | None = None,
-    synchronous: str = "NORMAL",
-    ensure_wal: bool = True,
-) -> sqlite3.Connection:
+def open_wal_sqlite(db_path: Path, *, timeout: float=30.0, busy_timeout_ms: int=30000, isolation_level: str | None=None, synchronous: str='NORMAL', ensure_wal: bool=True) -> sqlite3.Connection:
     """Open a SQLite connection with shared WAL and busy-timeout pragmas."""
-
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(
-        db_path,
-        timeout=timeout,
-        isolation_level=isolation_level,
-    )
-    connection.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+    connection = sqlite3.connect(db_path, timeout=timeout, isolation_level=isolation_level)
+    connection.execute(f'PRAGMA busy_timeout={busy_timeout_ms}')
     if ensure_wal:
-        mode_row = connection.execute("PRAGMA journal_mode").fetchone()
-        if mode_row is None or str(mode_row[0]).lower() != "wal":
-            connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute(f"PRAGMA synchronous={synchronous}")
+        if (mode_row := connection.execute('PRAGMA journal_mode').fetchone()) is None or str(mode_row[0]).lower() != 'wal':
+            connection.execute('PRAGMA journal_mode=WAL')
+        connection.execute(f'PRAGMA synchronous={synchronous}')
     return connection
 
 
@@ -103,7 +89,7 @@ class SqliteSemanticHashStore(SemanticHashStore):
 
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
         db_path = self.db_path
-        if not create and not db_path.is_file():
+        if not create and (not db_path.is_file()):
             return None
         key = self._conn_key()
         connection = self._conns.get(key)
@@ -111,27 +97,14 @@ class SqliteSemanticHashStore(SemanticHashStore):
             if connection is None:
                 if create:
                     self.cache_dir.mkdir(parents=True, exist_ok=True)
-                connection = sqlite3.connect(
-                    db_path,
-                    timeout=self._CONNECT_TIMEOUT_SECONDS,
-                    isolation_level=None,
-                )
-                connection.execute("PRAGMA busy_timeout=30000")
+                connection = sqlite3.connect(db_path, timeout=self._CONNECT_TIMEOUT_SECONDS, isolation_level=None)
+                connection.execute('PRAGMA busy_timeout=30000')
                 self._conns[key] = connection
             if create and key not in self._initialized_dbs:
-                mode_row = connection.execute("PRAGMA journal_mode").fetchone()
-                if mode_row is None or str(mode_row[0]).lower() != "wal":
-                    connection.execute("PRAGMA journal_mode=WAL")
-                connection.execute("PRAGMA synchronous=NORMAL")
-                connection.execute(
-                    "CREATE TABLE IF NOT EXISTS semantic_hashes ("
-                    "source_signature TEXT NOT NULL, "
-                    "python_version TEXT NOT NULL, "
-                    "schema_version INTEGER NOT NULL, "
-                    "semantic_hash TEXT NOT NULL, "
-                    "PRIMARY KEY (source_signature, python_version, schema_version)"
-                    ") WITHOUT ROWID"
-                )
+                if (mode_row := connection.execute('PRAGMA journal_mode').fetchone()) is None or str(mode_row[0]).lower() != 'wal':
+                    connection.execute('PRAGMA journal_mode=WAL')
+                connection.execute('PRAGMA synchronous=NORMAL')
+                connection.execute('CREATE TABLE IF NOT EXISTS semantic_hashes (source_signature TEXT NOT NULL, python_version TEXT NOT NULL, schema_version INTEGER NOT NULL, semantic_hash TEXT NOT NULL, PRIMARY KEY (source_signature, python_version, schema_version)) WITHOUT ROWID')
                 self._initialized_dbs.add(key)
         except (sqlite3.Error, OSError):
             self._drop_connection(key)
@@ -156,25 +129,16 @@ class SqliteSemanticHashStore(SemanticHashStore):
         )
 
     def load_many(self, source_signatures: Sequence[str]) -> dict[str, str]:
-        unique_signatures = tuple(dict.fromkeys(source_signatures))
-        if not unique_signatures:
+        if not (unique_signatures := tuple(dict.fromkeys(source_signatures))):
             return {}
-        connection = self._connect(create=False)
-        if connection is None:
+        if (connection := self._connect(create=False)) is None:
             return {}
         py_ver, schema_ver = self._scope_key()
         found: dict[str, str] = {}
         try:
             for offset in range(0, len(unique_signatures), self._LOOKUP_CHUNK_SIZE):
-                chunk = unique_signatures[offset : offset + self._LOOKUP_CHUNK_SIZE]
-                placeholders = ",".join("?" for _ in chunk)
-                rows = connection.execute(
-                    "SELECT source_signature, semantic_hash FROM semantic_hashes "
-                    f"WHERE python_version = ? AND schema_version = ? "
-                    f"AND source_signature IN ({placeholders})",
-                    (py_ver, schema_ver, *chunk),
-                )
-                for signature, semantic_hash in rows:
+                chunk = unique_signatures[offset:offset + self._LOOKUP_CHUNK_SIZE]
+                for signature, semantic_hash in connection.execute(f"SELECT source_signature, semantic_hash FROM semantic_hashes WHERE python_version = ? AND schema_version = ? AND source_signature IN ({','.join(('?' for _ in chunk))})", (py_ver, schema_ver, *chunk)):
                     found[signature] = semantic_hash
         except sqlite3.Error:
             self._drop_connection(self._conn_key())
@@ -185,28 +149,17 @@ class SqliteSemanticHashStore(SemanticHashStore):
         return self.load_many((source_signature,)).get(source_signature)
 
     def store_many(self, entries: Sequence[tuple[str, str]]) -> None:
-        if not entries:
-            return
-        connection = self._connect(create=True)
-        if connection is None:
+        if not entries or (connection := self._connect(create=True)) is None:
             return
         py_ver, schema_ver = self._scope_key()
-        rows = [
-            (source_signature, py_ver, schema_ver, semantic_hash)
-            for source_signature, semantic_hash in entries
-        ]
+        rows = [(source_signature, py_ver, schema_ver, semantic_hash) for source_signature, semantic_hash in entries]
         try:
-            connection.execute("BEGIN IMMEDIATE")
-            connection.executemany(
-                "INSERT OR REPLACE INTO semantic_hashes "
-                "(source_signature, python_version, schema_version, semantic_hash) "
-                "VALUES (?, ?, ?, ?)",
-                rows,
-            )
-            connection.execute("COMMIT")
+            connection.execute('BEGIN IMMEDIATE')
+            connection.executemany('INSERT OR REPLACE INTO semantic_hashes (source_signature, python_version, schema_version, semantic_hash) VALUES (?, ?, ?, ?)', rows)
+            connection.execute('COMMIT')
         except sqlite3.Error:
             try:
-                connection.execute("ROLLBACK")
+                connection.execute('ROLLBACK')
             except sqlite3.Error:
                 pass
             self._drop_connection(self._conn_key())
@@ -251,8 +204,7 @@ class AdvisorCacheLayout:
         return explicit if explicit is not None else RuntimeLayout.actual_user_home() / '.cache' / self.application_cache_dir_name
 
     def persistent_cache_home(self) -> Path:
-        explicit_cache_home = self.configured_cache_home()
-        if explicit_cache_home is not None:
+        if (explicit_cache_home := self.configured_cache_home()) is not None:
             return explicit_cache_home
         xdg_cache_home = os.environ.get(self.xdg_cache_home_name)
         return Path(xdg_cache_home) / self.application_cache_dir_name if xdg_cache_home else Path.home() / '.cache' / self.application_cache_dir_name
@@ -334,9 +286,7 @@ class AdvisorCacheRetention:
 
     def sweep(self, active_cache_base: Path) -> AdvisorCacheMaintenanceReport:
         """Enforce the retention bounds, unless another process is already sweeping."""
-
-        lock_descriptor = self._acquire_lock()
-        if lock_descriptor is None:
+        if (lock_descriptor := self._acquire_lock()) is None:
             return AdvisorCacheMaintenanceReport(skipped=True)
         try:
             try:
@@ -477,23 +427,11 @@ class AdvisorCacheRetention:
                     continue
         return total_bytes, file_count
 
-    def _prune_root_files(
-        self,
-        root: Path,
-        *,
-        target_bytes: int,
-        current_bytes: int,
-        target_files: int | None = None,
-        current_files: int = 0,
-    ) -> tuple[int, int]:
+    def _prune_root_files(self, root: Path, *, target_bytes: int, current_bytes: int, target_files: int | None=None, current_files: int=0) -> tuple[int, int]:
         candidates: list[tuple[float, int, Path]] = []
         for directory_path, _, file_names in os.walk(root, followlinks=False):
             for file_name in file_names:
-                if file_name.endswith((
-                    ".lock", ".tmp",
-                    ".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm",
-                    ".db", ".db-wal", ".db-shm",
-                )):
+                if file_name.endswith(('.lock', '.tmp', '.sqlite', '.sqlite3', '.sqlite-wal', '.sqlite-shm', '.db', '.db-wal', '.db-shm')):
                     continue
                 file_path = Path(directory_path) / file_name
                 try:
@@ -504,12 +442,8 @@ class AdvisorCacheRetention:
         removed_file_count = 0
         removed_bytes = 0
         for _, file_size, file_path in sorted(candidates):
-            bytes_ok = current_bytes - removed_bytes <= target_bytes
-            files_ok = (
-                target_files is None
-                or current_files - removed_file_count <= target_files
-            )
-            if bytes_ok and files_ok:
+            files_ok = target_files is None or current_files - removed_file_count <= target_files
+            if current_bytes - removed_bytes <= target_bytes and files_ok:
                 break
             try:
                 file_path.unlink()
@@ -517,7 +451,7 @@ class AdvisorCacheRetention:
                 continue
             removed_file_count += 1
             removed_bytes += file_size
-        return removed_file_count, removed_bytes
+        return (removed_file_count, removed_bytes)
 
     @staticmethod
     def _remove_root(root: Path) -> bool:
@@ -530,54 +464,39 @@ class AdvisorCacheRetention:
 
 # The detached sweep imports the same package copy as its parent (`ChildSearchPath.this_package`), so it is right
 # under `nra --from CHECKOUT` too.
-_SWEEP_IN_CHILD = """
-import sys
-from pathlib import Path
-from nominal_refactor_advisor.cache_paths import AdvisorCacheRetention
-AdvisorCacheRetention(Path(sys.argv[1])).sweep(Path(sys.argv[2]))
-"""
+_SWEEP_IN_CHILD = '\nimport sys\nfrom pathlib import Path\nfrom nominal_refactor_advisor.cache_paths import AdvisorCacheRetention\nAdvisorCacheRetention(Path(sys.argv[1])).sweep(Path(sys.argv[2]))\n'
 
 
 def maintain_default_cache() -> None:
     """Touch the shared default cache; once an interval, sweep it in the background."""
-
-    cache_home = advisor_cache_layout.persistent_cache_home()
-    AdvisorCacheRetention(cache_home).maintain(
-        advisor_cache_layout.persistent_cache_base()
-    )
+    AdvisorCacheRetention(advisor_cache_layout.persistent_cache_home()).maintain(advisor_cache_layout.persistent_cache_base())
 
 
 def default_parse_cache_dir() -> Path:
     """Return the shared persistent AST cache directory."""
-
     return advisor_cache_layout.parse_cache_dir()
 
 
 def default_analysis_cache_dir() -> Path:
     """Return the shared persistent finding cache directory."""
-
     return advisor_cache_layout.analysis_cache_dir()
 
 
 def default_semantic_descent_cache_dir() -> Path:
     """Return the shared semantic-descent graph cache directory."""
-
     return advisor_cache_layout.semantic_descent_cache_dir()
 
 
 def default_query_index_cache_dir() -> Path:
     """Return the shared persistent `nra query` index cache directory."""
-
     return advisor_cache_layout.query_index_cache_dir()
 
 
 def analysis_cache_sibling(parse_cache_dir: Path) -> Path:
     """Return the finding cache directory paired with one AST cache directory."""
-
     return advisor_cache_layout.analysis_sibling(parse_cache_dir)
 
 
 def semantic_descent_cache_sibling(parse_cache_dir: Path) -> Path:
     """Return the semantic-descent cache directory paired with one AST cache."""
-
     return advisor_cache_layout.semantic_descent_sibling(parse_cache_dir)

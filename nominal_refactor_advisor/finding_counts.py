@@ -27,50 +27,21 @@ class FindingSummary(SemanticRecord):
 
     @classmethod
     def empty(cls) -> FindingSummary:
-        return cls(
-            finding_count=0,
-            pattern_counts=(),
-            detector_counts=(),
-        )
+        return cls(finding_count=0, pattern_counts=(), detector_counts=())
 
     @classmethod
-    def from_findings(
-        cls,
-        findings: list[RefactorFinding] | tuple[RefactorFinding, ...],
-    ) -> FindingSummary:
-        return cls(
-            finding_count=len(findings),
-            pattern_counts=tuple(
-                FindingPatternCount(pattern_id, count)
-                for pattern_id, count in sorted(
-                    Counter(int(finding.pattern_id) for finding in findings).items()
-                )
-            ),
-            detector_counts=finding_detector_counts_authority_detector_counts(findings),
-        )
+    def from_findings(cls, findings: list[RefactorFinding] | tuple[RefactorFinding, ...]) -> FindingSummary:
+        return cls(finding_count=len(findings), pattern_counts=tuple((FindingPatternCount(pattern_id, count) for pattern_id, count in sorted(Counter((int(finding.pattern_id) for finding in findings)).items()))), detector_counts=finding_detector_counts_authority_detector_counts(findings))
 
     def detector_count(self, detector_id: str) -> int:
-        return next(
-            (
-                detector_count.count
-                for detector_count in self.detector_counts
-                if detector_count.detector_id == detector_id
-            ),
-            0,
-        )
+        return next((detector_count.count for detector_count in self.detector_counts if detector_count.detector_id == detector_id), 0)
 
     def detector_counts_text(self) -> str:
-        return ", ".join(
-            (
-                f"{detector_count.detector_id}={detector_count.count}"
-                for detector_count in self.detector_counts
-            )
-        )
+        return ', '.join((f'{detector_count.detector_id}={detector_count.count}' for detector_count in self.detector_counts))
 
     def top_pattern_histogram(self, *, limit: int=12) -> str:
         """Compact top-pattern count histogram (`P23: 233 | P111: 126 | ...`)."""
-        ranked = sorted(self.pattern_counts, key=lambda item: (-item.count, item.pattern_id))
-        if not ranked:
+        if not (ranked := sorted(self.pattern_counts, key=lambda item: (-item.count, item.pattern_id))):
             return ''
         head = ' | '.join((f'P{item.pattern_id}: {item.count}' for item in ranked[:limit]))
         remaining = len(ranked) - limit

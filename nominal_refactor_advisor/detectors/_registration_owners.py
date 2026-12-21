@@ -32,24 +32,8 @@ class HandRolledRegistrationDetector(
 
     supports_focused_report_scope = True
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_classes = [
-            (indexed_class, roles)
-            for module in modules
-            if includes_path(module.path)
-            for indexed_class in CompactModuleClassHeader.from_module(module).classes
-            if (
-                roles := RegistrationRole.played(
-                    indexed_class.registry_facts.stores_created_class,
-                    indexed_class.registry_facts.stores_subclass,
-                )
-            )
-        ]
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_classes = [(indexed_class, roles) for module in modules if includes_path(module.path) for indexed_class in CompactModuleClassHeader.from_module(module).classes if (roles := RegistrationRole.played(indexed_class.registry_facts.stores_created_class, indexed_class.registry_facts.stores_subclass))]
         if not target_classes:
             return []
         target_classes.sort(key=lambda pair: pair[0].symbol)
@@ -57,49 +41,24 @@ class HandRolledRegistrationDetector(
         scope_cache: dict[tuple[str, Path | None], RegistrationOwners] = {}
         candidates: list[HandRolledRegistration] = []
         for indexed_class, roles in target_classes:
-            key = (
-                indexed_class.module_name.split(".")[0],
-                DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path)),
-            )
-            scope = scope_cache.get(key)
-            if scope is None:
-                scope = RegistrationOwners.for_package(
-                    all_headers,
-                    indexed_class.module_name,
-                    Path(indexed_class.file_path),
-                )
+            key = (indexed_class.module_name.split('.')[0], DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path)))
+            if (scope := scope_cache.get(key)) is None:
+                scope = RegistrationOwners.for_package(all_headers, indexed_class.module_name, Path(indexed_class.file_path))
                 scope_cache[key] = scope
-            owners = ranked(
-                scope.candidates(frozenset({indexed_class.symbol}), roles, 0)
-            )
-            if owners:
-                candidates.append(
-                    HandRolledRegistration(indexed_class, roles[0], owners, scope)
-                )
-        return self._normalize_findings(
-            self._findings_for_candidates(candidates, config), config
-        )
+            if (owners := ranked(scope.candidates(frozenset({indexed_class.symbol}), roles, 0))):
+                candidates.append(HandRolledRegistration(indexed_class, roles[0], owners, scope))
+        return self._normalize_findings(self._findings_for_candidates(candidates, config), config)
 
-    finding_spec = finding_spec_template(
-        PatternId.AUTO_REGISTER_META,
-        "A class registers its family by hand while a dependency already owns registration",
-        "The class stores each class it creates (as a metaclass) or each subclass (from `__init_subclass__`) into a mapping itself. A package the project already depends on declares a class whose creation path does the same, read from its installed source. Keeping both keeps two registration algorithms whose uniqueness and inheritance rules drift apart.",
-        "the installed owner, composed by the family root; the local registration deleted",
-        "a scanned class whose creation path stores the created class into a mapping, beside an installed class whose creation path does",
-        (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.MANUAL_REGISTRATION, ObservationTag.CLASS_FAMILY),
-    )
+    finding_spec = finding_spec_template(PatternId.AUTO_REGISTER_META, 'A class registers its family by hand while a dependency already owns registration', 'The class stores each class it creates (as a metaclass) or each subclass (from `__init_subclass__`) into a mapping itself. A package the project already depends on declares a class whose creation path does the same, read from its installed source. Keeping both keeps two registration algorithms whose uniqueness and inheritance rules drift apart.', 'the installed owner, composed by the family root; the local registration deleted', 'a scanned class whose creation path stores the created class into a mapping, beside an installed class whose creation path does', (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.MANUAL_REGISTRATION, ObservationTag.CLASS_FAMILY))
 
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[HandRolledRegistration, ...]:
         candidates: list[HandRolledRegistration] = []
         for indexed_class in sorted(context.class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
             facts = indexed_class.registry_facts
-            roles = RegistrationRole.played(facts.stores_created_class, facts.stores_subclass)
-            if not roles:
+            if not (roles := RegistrationRole.played(facts.stores_created_class, facts.stores_subclass)):
                 continue
             scope = context.cached((RegistrationOwners, indexed_class.module_name.split('.')[0], DeclaredRoot.nearest_pyproject(Path(indexed_class.file_path))), lambda: RegistrationOwners.for_package(context.projections, indexed_class.module_name, Path(indexed_class.file_path)))
-            owners = ranked(scope.candidates(frozenset({indexed_class.symbol}), roles, 0))
-            if owners:
+            if (owners := ranked(scope.candidates(frozenset({indexed_class.symbol}), roles, 0))):
                 candidates.append(HandRolledRegistration(indexed_class, roles[0], owners, scope))
         return tuple(candidates)
 

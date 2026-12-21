@@ -72,36 +72,19 @@ class MemberReaderIndex:
 
     @classmethod
     def from_modules(cls, modules: Sequence[ParsedModule]) -> MemberReaderIndex:
-        return cls._build_index(
-            (mod.module_name, _module_attr_reads(mod))
-            for mod in modules
-            if not _is_test_module(mod)
-        )
+        return cls._build_index(((mod.module_name, _module_attr_reads(mod)) for mod in modules if not _is_test_module(mod)))
 
     @classmethod
     def from_modules_for_names(cls, modules: Sequence[ParsedModule], wanted_names: frozenset[str]) -> MemberReaderIndex:
         return cls(readers_by_member={}) if not wanted_names else cls._build_index(((mod.module_name, _module_attr_reads(mod) & wanted_names) for mod in modules if not _is_test_module(mod) and any((name in mod.source for name in wanted_names))))
 
-    def external_reader_modules(
-        self,
-        member_names: Sequence[str],
-        owner_module: str,
-    ) -> tuple[str, ...]:
+    def external_reader_modules(self, member_names: Sequence[str], owner_module: str) -> tuple[str, ...]:
         """Return sorted production modules outside `owner_module` reading any member."""
-        found: set[str] = set()
-        for name in member_names:
-            for mod_name in self.readers_by_member.get(name, ()):
-                if mod_name != owner_module:
-                    found.add(mod_name)
-        return tuple(sorted(found))
+        return tuple(sorted({mod_name for name in member_names for mod_name in self.readers_by_member.get(name, ()) if mod_name != owner_module}))
 
     def relocation_hint_for_members(self, member_names: Sequence[str], owner_module: str, *, local_fix_label: str) -> str:
         """Return a relocation prescription when all external readers live outside owner's package."""
-        cleaned = tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))
-        if not cleaned:
-            return ''
-        external_mods = self.external_reader_modules(cleaned, owner_module)
-        if not external_mods:
+        if not (cleaned := tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))) or not (external_mods := self.external_reader_modules(cleaned, owner_module)):
             return ''
         owner_pkg = package_of_module(owner_module)
         reader_pkgs: set[str] = set()

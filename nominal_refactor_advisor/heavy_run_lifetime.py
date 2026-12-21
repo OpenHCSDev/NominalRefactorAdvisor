@@ -62,13 +62,7 @@ class DrainingCoordinator(CoordinatorLifetime):
     published: Path
 
     def require_admission(self) -> None:
-        raise CoordinatorDraining(
-            f'NRA runtime changed from {self.root} to {self.published}; '
-            'this coordinator is draining accepted work. This request was not submitted. '
-            'Start a new command through the published nra launcher.',
-            root=self.root,
-            published=self.published,
-        )
+        raise CoordinatorDraining(f'NRA runtime changed from {self.root} to {self.published}; this coordinator is draining accepted work. This request was not submitted. Start a new command through the published nra launcher.', root=self.root, published=self.published)
 
     def keep_alive(self, *, active: bool, lingering: bool) -> bool:
         return active

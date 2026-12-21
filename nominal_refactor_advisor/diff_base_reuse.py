@@ -28,59 +28,32 @@ from nominal_refactor_advisor.result_reuse import ReuseKey
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 
 
-def relative_module_sources_digest(
-    modules: ParsedModuleSet,
-    roots: tuple[Path, ...],
-) -> str:
+def relative_module_sources_digest(modules: ParsedModuleSet, roots: tuple[Path, ...]) -> str:
     """Checkout-relative digest of parsed module sources so worktrees share merge-base keys."""
-
     digest = hashlib.blake2s(digest_size=16)
-    rel_paths = checkout_relative_paths(
-        tuple(module.path for module in modules),
-        roots,
-    )
-    entries = sorted(
-        (
-            rel_path,
-            module.module_name,
-            module.source_signature,
-        )
-        for rel_path, module in zip(rel_paths, modules, strict=True)
-    )
-    for entry in entries:
-        digest.update(("\0".join(entry) + "\n").encode("utf-8"))
+    rel_paths = checkout_relative_paths(tuple((module.path for module in modules)), roots)
+    for entry in sorted(((rel_path, module.module_name, module.source_signature) for rel_path, module in zip(rel_paths, modules, strict=True))):
+        digest.update(('\x00'.join(entry) + '\n').encode('utf-8'))
     return digest.hexdigest()
 
 
-def relative_declaration_files_digest(
-    modules: ParsedModuleSet,
-    repo_root: Path,
-    declaration_names: tuple[str, ...],
-) -> str:
+def relative_declaration_files_digest(modules: ParsedModuleSet, repo_root: Path, declaration_names: tuple[str, ...]) -> str:
     """Digest project declaration files with repo-relative labels inside `repo_root`."""
-
     resolved_root = repo_root.resolve()
-    directories = {
-        directory
-        for module in modules
-        for directory in Path(module.resolved_file_path).parents
-    }
+    directories = {directory for module in modules for directory in Path(module.resolved_file_path).parents}
     entries: list[tuple[str, bytes]] = []
     for directory in directories:
         for name in declaration_names:
-            declaration = directory / name
-            if not declaration.is_file():
+            if not (declaration := (directory / name)).is_file():
                 continue
             try:
-                label = f"repo:{declaration.relative_to(resolved_root).as_posix()}"
+                label = f'repo:{declaration.relative_to(resolved_root).as_posix()}'
             except ValueError:
-                label = f"abs:{declaration.as_posix()}"
-            entries.append(
-                (label, hashlib.blake2s(declaration.read_bytes(), digest_size=16).digest())
-            )
+                label = f'abs:{declaration.as_posix()}'
+            entries.append((label, hashlib.blake2s(declaration.read_bytes(), digest_size=16).digest()))
     digest = hashlib.blake2s(digest_size=16)
     for label, content_digest in sorted(entries):
-        digest.update(f"{label}\0".encode())
+        digest.update(f'{label}\x00'.encode())
         digest.update(content_digest)
     return digest.hexdigest()
 
@@ -137,82 +110,44 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
 
     def latest_slot_identity(self) -> tuple[object, ...]:
         """Commit-agnostic identity shared across `origin/main` moves for the same report root."""
-        return (
-            self.commit.analysis_roots,
-            self.commit.declarations,
-            self.commit.config,
-            self.commit.source_policy,
-            self.commit.python_version,
-            self.commit.code,
-            self.report_root,
-        )
+        return (self.commit.analysis_roots, self.commit.declarations, self.commit.config, self.commit.source_policy, self.commit.python_version, self.commit.code, self.report_root)
 
     @cached_property
     def latest_slot_token(self) -> str:
-        return hashlib.blake2s(
-            repr(self.latest_slot_identity()).encode("utf-8"),
-            digest_size=16,
-        ).hexdigest()
+        return hashlib.blake2s(repr(self.latest_slot_identity()).encode('utf-8'), digest_size=16).hexdigest()
 
     def ancestor_report_roots(self) -> tuple[str | None, ...]:
         """Return strictly broader covering report-root labels, nearest-first, ending with whole-commit `None`."""
         if self.report_root is None:
             return ()
-        normalized = self.report_root.replace("\\", "/").strip("/")
-        if not normalized or normalized == ".":
+        if not (normalized := self.report_root.replace('\\', '/').strip('/')) or normalized == '.':
             return (None,)
-        parts = [part for part in normalized.split("/") if part and part != "."]
-        ancestors: list[str | None] = [
-            "/".join(parts[:depth]) for depth in range(len(parts) - 1, 0, -1)
-        ]
+        parts = [part for part in normalized.split('/') if part and part != '.']
+        ancestors: list[str | None] = ['/'.join(parts[:depth]) for depth in range(len(parts) - 1, 0, -1)]
         ancestors.append(None)
         return tuple(ancestors)
 
     def covering_keys(self) -> tuple[DiffRootBaselineKey, ...]:
         """Return strictly broader baseline keys on the same commit whose findings cover this root."""
-        return tuple(
-            DiffRootBaselineKey(commit=self.commit, report_root=ancestor)
-            for ancestor in self.ancestor_report_roots()
-        )
+        return tuple((DiffRootBaselineKey(commit=self.commit, report_root=ancestor) for ancestor in self.ancestor_report_roots()))
 
-    def resolve_from_covering_root(
-        self,
-        load_covering: Callable[[DiffRootBaselineKey], Sequence[RefactorFinding] | None],
-    ) -> tuple[RefactorFinding, ...] | None:
+    def resolve_from_covering_root(self, load_covering: Callable[[DiffRootBaselineKey], Sequence[RefactorFinding] | None]) -> tuple[RefactorFinding, ...] | None:
         """Slice findings from the nearest cached covering ancestor or whole-commit baseline."""
         if self.report_root is None:
             return None
         for covering_key in self.covering_keys():
-            covering_findings = load_covering(covering_key)
-            if covering_findings is not None:
-                return filter_normalized_findings_for_report_root(
-                    covering_findings, self.report_root
-                )
+            if (covering_findings := load_covering(covering_key)) is not None:
+                return filter_normalized_findings_for_report_root(covering_findings, self.report_root)
         return None
 
-    def resolve_latest_prior_from_covering_root(
-        self,
-        load_covering_prior: Callable[
-            [DiffRootBaselineKey],
-            tuple[DiffRootBaselineKey, Sequence[RefactorFinding]] | None,
-        ],
-    ) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
+    def resolve_latest_prior_from_covering_root(self, load_covering_prior: Callable[[DiffRootBaselineKey], tuple[DiffRootBaselineKey, Sequence[RefactorFinding]] | None]) -> tuple[DiffRootBaselineKey, tuple[RefactorFinding, ...]] | None:
         """Slice findings from the nearest covering ancestor or whole-commit prior baseline."""
         if self.report_root is None:
             return None
         for covering_key in self.covering_keys():
-            covering_prior = load_covering_prior(covering_key)
-            if covering_prior is not None:
+            if (covering_prior := load_covering_prior(covering_key)) is not None:
                 saved_covering_key, covering_findings = covering_prior
-                return (
-                    DiffRootBaselineKey(
-                        commit=saved_covering_key.commit,
-                        report_root=self.report_root,
-                    ),
-                    filter_normalized_findings_for_report_root(
-                        covering_findings, self.report_root
-                    ),
-                )
+                return (DiffRootBaselineKey(commit=saved_covering_key.commit, report_root=self.report_root), filter_normalized_findings_for_report_root(covering_findings, self.report_root))
         return None
 
     def resolve_from_whole_commit(self, load_whole_commit: Callable[[], Sequence[RefactorFinding] | None]) -> tuple[RefactorFinding, ...] | None:
@@ -225,41 +160,24 @@ class DiffRootBaselineKey(_DiffFindingsBaselineKey):
 DiffDetectorBaselineKey = declare_record('DiffDetectorBaselineKey', [('commit', 'DiffCommitBaselineKey'), ('detector_id', 'str'), ('report_root', 'str | None', None)], _bases=(_DiffFindingsBaselineKey,))
 
 
-def filter_normalized_findings_for_report_root(
-    findings: Sequence[RefactorFinding],
-    report_root: str,
-) -> tuple[RefactorFinding, ...]:
+def filter_normalized_findings_for_report_root(findings: Sequence[RefactorFinding], report_root: str) -> tuple[RefactorFinding, ...]:
     """Slice normalized repo-relative findings for a single report-root label."""
-
-    normalized_root = report_root.replace("\\", "/").strip("/")
-    if not normalized_root or normalized_root == ".":
+    if not (normalized_root := report_root.replace('\\', '/').strip('/')) or normalized_root == '.':
         return tuple(findings)
-    prefix = f"{normalized_root}/"
+    prefix = f'{normalized_root}/'
     matched: list[RefactorFinding] = []
     for finding in findings:
         for item in finding.evidence:
-            candidate = item.file_path.replace("\\", "/").lstrip("./")
-            if candidate == normalized_root or candidate.startswith(prefix):
+            if (candidate := item.file_path.replace('\\', '/').lstrip('./')) == normalized_root or candidate.startswith(prefix):
                 matched.append(finding)
                 break
     return tuple(matched)
 
 
 
-def _eligible_carry_forward_detectors(
-    config: DetectorConfig,
-    *,
-    same_report_roots: bool,
-) -> tuple[tuple[type[IssueDetector], tuple[type[CollectedFamily], ...]], ...]:
+def _eligible_carry_forward_detectors(config: DetectorConfig, *, same_report_roots: bool) -> tuple[tuple[type[IssueDetector], tuple[type[CollectedFamily], ...]], ...]:
     selected = config.selected_detector_types(default_detector_types_for_analysis())
-    eligible: list[tuple[type[IssueDetector], tuple[type[CollectedFamily], ...]]] = []
-    for detector_type in selected:
-        families = detector_type.carry_forward_projection_families(
-            same_report_roots=same_report_roots
-        )
-        if families:
-            eligible.append((detector_type, families))
-    return tuple(eligible)
+    return tuple(((detector_type, families) for detector_type in selected if (families := detector_type.carry_forward_projection_families(same_report_roots=same_report_roots))))
 
 
 _FORMATTING_HASH_CACHE_LIMIT = 2048
@@ -288,8 +206,7 @@ def carry_forward_formatting_hash(source: str) -> str:
             indent_depth = max(0, indent_depth - 1)
             payload = f'{token.type}:'.encode()
         else:
-            line_delta = token.start[0] - prev_end_line if indent_depth > 0 and prev_end_line is not None else 0
-            payload = f'{token.type}:{line_delta}:{token.start[1]}:{token.end[0] - token.start[0]}:{token.end[1]}:{len(token.string)}:{token.string}'.encode()
+            payload = f'{token.type}:{(token.start[0] - prev_end_line if indent_depth > 0 and prev_end_line is not None else 0)}:{token.start[1]}:{token.end[0] - token.start[0]}:{token.end[1]}:{len(token.string)}:{token.string}'.encode()
             prev_end_line = token.end[0]
         digest.update(len(payload).to_bytes(8, byteorder='big'))
         digest.update(payload)
@@ -303,27 +220,23 @@ def _non_comment_code_lines_might_match(source_a: str, source_b: str) -> bool:
     sources without backslash line-continuations can only share a formatting hash if
     their non-empty lines stripped of `#` comments and trailing spaces are identical.
     """
-
     lines_a: list[str] = []
     for raw_line in source_a.splitlines():
-        if raw_line.endswith("\\"):
+        if raw_line.endswith('\\'):
             return True
-        stripped = raw_line.split("#", 1)[0].rstrip()
-        if stripped:
+        if (stripped := raw_line.split('#', 1)[0].rstrip()):
             lines_a.append(stripped)
     lines_b: list[str] = []
     for raw_line in source_b.splitlines():
-        if raw_line.endswith("\\"):
+        if raw_line.endswith('\\'):
             return True
-        stripped = raw_line.split("#", 1)[0].rstrip()
-        if stripped:
+        if (stripped := raw_line.split('#', 1)[0].rstrip()):
             lines_b.append(stripped)
     return lines_a == lines_b
 
 
 def _carry_forward_formatting_hash_for_module(module: ParsedModule) -> str:
-    cached = _FORMATTING_HASH_BY_SIGNATURE.get(module.source_signature)
-    if cached is not None:
+    if (cached := _FORMATTING_HASH_BY_SIGNATURE.get(module.source_signature)) is not None:
         return cached
     computed = carry_forward_formatting_hash(module.source)
     if len(_FORMATTING_HASH_BY_SIGNATURE) >= _FORMATTING_HASH_CACHE_LIMIT:
@@ -352,30 +265,10 @@ _FAMILY_MATCH_MODULO_LINES = _FamilyDiffMatchResult(is_clean=True, is_exact=Fals
 _FAMILY_MATCH_DIFFER = _FamilyDiffMatchResult(is_clean=False, is_exact=False)
 
 
-_ABSOLUTE_LINE_FIELD_NAMES = frozenset(
-    {
-        "line",
-        "end_line",
-        "lineno",
-        "end_lineno",
-        "col",
-        "col_offset",
-        "end_col_offset",
-        "start_line_index",
-        "end_line_index",
-    }
-)
-_LINE_SPAN_FIELD_PAIRS = (
-    ("line", "end_line"),
-    ("lineno", "end_lineno"),
-    ("start_line_index", "end_line_index"),
-)
+_ABSOLUTE_LINE_FIELD_NAMES = frozenset({'line', 'end_line', 'lineno', 'end_lineno', 'col', 'col_offset', 'end_col_offset', 'start_line_index', 'end_line_index'})
+_LINE_SPAN_FIELD_PAIRS = (('line', 'end_line'), ('lineno', 'end_lineno'), ('start_line_index', 'end_line_index'))
 
 
-def _is_absolute_line_field(field_name: str) -> bool:
-    return field_name in _ABSOLUTE_LINE_FIELD_NAMES or field_name.endswith(
-        ("_line", "_lineno")
-    )
 
 
 @singledispatch
@@ -419,25 +312,17 @@ def _normalize_top_level_definitions(entries: object) -> object:
 
 
 @_normalize_top_level_definitions.register(tuple)
-def _normalize_top_level_definitions_tuple(
-    entries: tuple[object, ...],
-) -> tuple[object, ...]:
-    return tuple(_normalize_top_level_definition_entry(entry) for entry in entries)
+def _normalize_top_level_definitions_tuple(entries: tuple[object, ...]) -> tuple[object, ...]:
+    return tuple((_normalize_top_level_definition_entry(entry) for entry in entries))
 
 
-def _normalize_record_fields(
-    record_type: type[object],
-    field_names: tuple[str, ...],
-    fmap: dict[str, object],
-) -> tuple[object, ...]:
+def _normalize_record_fields(record_type: type[object], field_names: tuple[str, ...], fmap: dict[str, object]) -> tuple[object, ...]:
     out: list[object] = [record_type, *_line_span_entries(fmap)]
     for name in field_names:
         val = fmap[name]
-        if _is_absolute_line_field(name) and (
-            val is None or _exact_int_or_none(val) is not None
-        ):
+        if (name in _ABSOLUTE_LINE_FIELD_NAMES or name.endswith(('_line', '_lineno'))) and (val is None or _exact_int_or_none(val) is not None):
             continue
-        if name == "top_level_definitions":
+        if name == 'top_level_definitions':
             out.append((name, _normalize_top_level_definitions(val)))
             continue
         out.append((name, _normalize_value_for_line_shift(val)))
@@ -474,19 +359,13 @@ def _normalize_list_for_line_shift(obj: list[object]) -> tuple[object, ...]:
 
 
 @_normalize_value_for_line_shift.register(frozenset)
-def _normalize_frozenset_for_line_shift(
-    obj: frozenset[object],
-) -> frozenset[object]:
-    return frozenset(_normalize_value_for_line_shift(item) for item in obj)
+def _normalize_frozenset_for_line_shift(obj: frozenset[object]) -> frozenset[object]:
+    return frozenset((_normalize_value_for_line_shift(item) for item in obj))
 
 
 @_normalize_value_for_line_shift.register(dict)
-def _normalize_dict_for_line_shift(
-    obj: dict[object, object],
-) -> tuple[tuple[object, object], ...]:
-    return tuple(
-        (key, _normalize_value_for_line_shift(val)) for key, val in obj.items()
-    )
+def _normalize_dict_for_line_shift(obj: dict[object, object]) -> tuple[tuple[object, object], ...]:
+    return tuple(((key, _normalize_value_for_line_shift(val)) for key, val in obj.items()))
 
 
 def _family_items_match_status_across_diff(family: type[CollectedFamily], differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]], *, skip_disk_cache_read: bool=False) -> _FamilyDiffMatchResult:
@@ -494,9 +373,7 @@ def _family_items_match_status_across_diff(family: type[CollectedFamily], differ
     status = _FAMILY_MATCH_EXACT
     for head_module, base_module in ordered_pairs:
         if head_module is not None and base_module is not None:
-            head_batch = head_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read)
-            base_batch = base_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read)
-            if head_batch.matches_batch(base_batch):
+            if (head_batch := head_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read)).matches_batch((base_batch := base_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read))):
                 continue
             if _normalize_value_for_line_shift(head_batch.items) == _normalize_value_for_line_shift(base_batch.items):
                 status = _FAMILY_MATCH_MODULO_LINES
@@ -507,18 +384,8 @@ def _family_items_match_status_across_diff(family: type[CollectedFamily], differ
     return status
 
 
-def _family_items_match_across_diff(
-    family: type[CollectedFamily],
-    differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
-    *,
-    skip_disk_cache_read: bool = False,
-) -> bool:
-    return (
-        _family_items_match_status_across_diff(
-            family, differing_pairs, skip_disk_cache_read=skip_disk_cache_read
-        )
-        .is_exact
-    )
+def _family_items_match_across_diff(family: type[CollectedFamily], differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]], *, skip_disk_cache_read: bool=False) -> bool:
+    return _family_items_match_status_across_diff(family, differing_pairs, skip_disk_cache_read=skip_disk_cache_read).is_exact
 
 
 def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModuleSet, target_modules: ParsedModuleSet, source_findings_raw: Sequence[RefactorFinding], source_scope: AnalysisPathScope, target_scope: AnalysisPathScope, config: DetectorConfig, source_findings_repo_root: Path | None=None, exclude_detector_ids: frozenset[str]=frozenset()) -> Mapping[str, tuple[RefactorFinding, ...]]:
@@ -531,8 +398,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
     """
     if source_scope.analysis_roots != target_scope.analysis_roots:
         return {}
-    same_report_roots = source_scope.report_roots == target_scope.report_roots
-    if not same_report_roots and (not all((source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots))):
+    if not (same_report_roots := (source_scope.report_roots == target_scope.report_roots)) and (not all((source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots))):
         return {}
     eligible = _eligible_carry_forward_detectors(config, same_report_roots=same_report_roots)
     if exclude_detector_ids:
@@ -544,9 +410,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
     semantic_differing_list: list[tuple[ParsedModule | None, ParsedModule | None]] = []
     formatting_only_list: list[tuple[ParsedModule, ParsedModule]] = []
     for path in source_by_path.keys() | target_by_path.keys():
-        source_module = source_by_path.get(path)
-        target_module = target_by_path.get(path)
-        if source_module is target_module:
+        if (source_module := source_by_path.get(path)) is (target_module := target_by_path.get(path)):
             continue
         if source_module is None or target_module is None:
             semantic_differing_list.append((source_module, target_module))
@@ -576,56 +440,48 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
                 semantic_clean_families.update(report_local_families)
                 semantic_exact_families.update(report_local_families)
             else:
-                target_diff_modules = tuple((module for pair in target_semantic_pairs for module in pair if module is not None))
-                if target_diff_modules:
+                if (target_diff_modules := tuple((module for pair in target_semantic_pairs for module in pair if module is not None))):
                     CollectedFamilyCacheContext.preload_families_batches(target_diff_modules, tuple(report_local_families))
                 for family in report_local_families:
-                    match_status = _family_items_match_status_across_diff(family, target_semantic_pairs, skip_disk_cache_read=bool(target_diff_modules))
-                    if match_status.is_clean:
+                    if (match_status := _family_items_match_status_across_diff(family, target_semantic_pairs, skip_disk_cache_read=bool(target_diff_modules))).is_clean:
                         semantic_clean_families.add(family)
                         if match_status.is_exact:
                             semantic_exact_families.add(family)
         surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in eligible if all((family in semantic_clean_families for family in detector_families if family in report_local_families))))
         diff_modules = tuple((module for pair in semantic_differing_pairs for module in pair if module is not None))
         checked_repo_wide: set[type[CollectedFamily]] = set()
-        repo_wide_fanout: Counter[type[CollectedFamily]] = Counter((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families))
-        if repo_wide_fanout and diff_modules:
+        if (repo_wide_fanout := Counter((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families))) and diff_modules:
             gate_family, gate_count = repo_wide_fanout.most_common(1)[0]
             if gate_count >= 8:
                 CollectedFamilyCacheContext.preload_families_batches(diff_modules, (gate_family,))
                 checked_repo_wide.add(gate_family)
-                match_status = _family_items_match_status_across_diff(gate_family, semantic_differing_pairs, skip_disk_cache_read=True)
-                if match_status.is_clean:
+                if (match_status := _family_items_match_status_across_diff(gate_family, semantic_differing_pairs, skip_disk_cache_read=True)).is_clean:
                     semantic_clean_families.add(gate_family)
                     if match_status.is_exact:
                         semantic_exact_families.add(gate_family)
                 else:
                     surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if gate_family not in detector_families))
         shared_fanout: Counter[type[CollectedFamily]] = Counter((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families and family not in checked_repo_wide))
-        shared_repo_wide = tuple((family for family, count in shared_fanout.most_common() if count >= 2))
-        if shared_repo_wide:
+        if (shared_repo_wide := tuple((family for family, count in shared_fanout.most_common() if count >= 2))):
             if diff_modules:
                 CollectedFamilyCacheContext.preload_families_batches(diff_modules, shared_repo_wide)
             for family in shared_repo_wide:
                 if not any((family in detector_families for _, detector_families in surviving_eligible)):
                     continue
                 checked_repo_wide.add(family)
-                match_status = _family_items_match_status_across_diff(family, semantic_differing_pairs, skip_disk_cache_read=bool(diff_modules))
-                if match_status.is_clean:
+                if (match_status := _family_items_match_status_across_diff(family, semantic_differing_pairs, skip_disk_cache_read=bool(diff_modules))).is_clean:
                     semantic_clean_families.add(family)
                     if match_status.is_exact:
                         semantic_exact_families.add(family)
                 else:
                     surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if family not in detector_families))
-        remaining_repo_wide = tuple(dict.fromkeys((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families and family not in checked_repo_wide)))
-        if remaining_repo_wide:
+        if (remaining_repo_wide := tuple(dict.fromkeys((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families and family not in checked_repo_wide)))):
             if diff_modules:
                 CollectedFamilyCacheContext.preload_families_batches(diff_modules, remaining_repo_wide)
             for family in remaining_repo_wide:
                 if not any((family in detector_families for _, detector_families in surviving_eligible)):
                     continue
-                match_status = _family_items_match_status_across_diff(family, semantic_differing_pairs, skip_disk_cache_read=bool(diff_modules))
-                if match_status.is_clean:
+                if (match_status := _family_items_match_status_across_diff(family, semantic_differing_pairs, skip_disk_cache_read=bool(diff_modules))).is_clean:
                     semantic_clean_families.add(family)
                     if match_status.is_exact:
                         semantic_exact_families.add(family)
@@ -662,10 +518,8 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
     if detectors_touching_formatting_only:
         formatting_pairs_wide: tuple[tuple[ParsedModule | None, ParsedModule | None], ...] = formatting_only_pairs
         target_formatting_pairs = tuple((pair for pair in formatting_pairs_wide if any((module is not None and target_scope.includes_report_file_path(module.resolved_file_path) for module in pair))))
-        families_to_verify = tuple(dict.fromkeys((family for detector_id in detectors_touching_formatting_only for family in semantic_unchanged_by_id[detector_id])))
-        if families_to_verify:
-            fmt_modules = tuple((module for pair in formatting_only_pairs for module in pair))
-            CollectedFamilyCacheContext.preload_families_batches(fmt_modules, families_to_verify)
+        if (families_to_verify := tuple(dict.fromkeys((family for detector_id in detectors_touching_formatting_only for family in semantic_unchanged_by_id[detector_id])))):
+            CollectedFamilyCacheContext.preload_families_batches(tuple((module for pair in formatting_only_pairs for module in pair)), families_to_verify)
         formatting_clean_families = frozenset((family for family in families_to_verify if _family_items_match_across_diff(family, target_formatting_pairs if family.focused_report_local_only else formatting_pairs_wide)))
         for detector_id in detectors_touching_formatting_only:
             if not all((family in formatting_clean_families for family in semantic_unchanged_by_id[detector_id])):

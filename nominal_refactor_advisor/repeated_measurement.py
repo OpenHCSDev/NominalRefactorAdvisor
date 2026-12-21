@@ -43,35 +43,20 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
-MUTATING_CALLS = frozenset(
-    {
-        "backward", "step", "zero_grad", "load_state_dict", "requires_grad_", "copy_", "fill_",
-        "zero_", "add_", "sub_", "mul_", "div_", "clamp_", "normal_", "uniform_", "set_",
-        "resize_", "register_buffer", "register_parameter",
-    }
-)
+MUTATING_CALLS = frozenset({'backward', 'step', 'zero_grad', 'load_state_dict', 'requires_grad_', 'copy_', 'fill_', 'zero_', 'add_', 'sub_', 'mul_', 'div_', 'clamp_', 'normal_', 'uniform_', 'set_', 'resize_', 'register_buffer', 'register_parameter'})
 """Calls that change what a later measurement would read."""
 
-CONTAINER_MUTATORS = frozenset(
-    {"append", "extend", "insert", "update", "add", "pop", "remove", "clear", "setdefault",
-     "discard", "put", "write", "popitem", "sort", "reverse"}
-)
+CONTAINER_MUTATORS = frozenset({'append', 'extend', 'insert', 'update', 'add', 'pop', 'remove', 'clear', 'setdefault', 'discard', 'put', 'write', 'popitem', 'sort', 'reverse'})
 """Methods that change the container they are called on."""
 
-UNRESOLVED_NAMES = frozenset(
-    name
-    for container in (list, dict, set, str, bytes, tuple, frozenset, object)
-    for name in dir(container)
-) | {"to", "cpu", "cuda", "item", "numpy", "detach", "clone", "float", "half", "view"}
+UNRESOLVED_NAMES = frozenset((name for container in (list, dict, set, str, bytes, tuple, frozenset, object) for name in dir(container))) | {'to', 'cpu', 'cuda', 'item', 'numpy', 'detach', 'clone', 'float', 'half', 'view'}
 """Names a builtin container or tensor also answers: a call spelling one is not resolved to the
 repository function that happens to share it."""
 
 INFERENCE_SCOPES = frozenset({"no_grad", "inference_mode", "eval_mode"})
 """Contexts and decorators that run their body without training: a measurement's mark."""
 
-IMPLICIT_PARAMETERS = frozenset(
-    kind.receiver for kind in DispatchReceiver.__subclasses__() if not inspect.isabstract(kind)
-)
+IMPLICIT_PARAMETERS = frozenset((kind.receiver for kind in DispatchReceiver.__subclasses__() if not inspect.isabstract(kind)))
 """The receivers `DispatchReceiver` declares (`self`, `cls`): what a method measures is its other
 parameters, and every method shares its receiver."""
 
@@ -336,10 +321,8 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
                 _visit_children(_node)
                 if not _current:
                     return
-                reference = ExpressionReference.decoded(_node.func)
-                chain = reference.attribute_chain or ()
-                name = chain[-1] if chain else ''
-                if not name:
+                chain = ExpressionReference.decoded(_node.func).attribute_chain or ()
+                if not (name := (chain[-1] if chain else '')):
                     return
                 owner = chain[0] if len(chain) == 2 and chain[0][:1].isupper() else ''
                 arguments, has_receiver = _arguments(_node)
@@ -368,8 +351,7 @@ def _root(expression: str) -> str:
 
 
 def _returns_value_probe(node: ast.AST):
-    node = as_ast(node, ast.Return)
-    if node is None:
+    if (node := as_ast(node, ast.Return)) is None:
         return False
     _result = False
     match node.value:
@@ -421,12 +403,7 @@ class MeasurementGraph:
         self.by_name: dict[str, list[FunctionFacts]] = defaultdict(list)
         for facts in self.functions:
             self.by_name[facts.name].append(facts)
-        # Held functions keep every event alive. Per-occurrence target lookup must
-        # not force display text; measurement history still uses value equality.
-        self._targets = {
-            id(event): tuple(event.targets(self.by_name))
-            for facts in self.functions for event in facts.events
-        }
+        self._targets = {id(event): tuple(event.targets(self.by_name)) for facts in self.functions for event in facts.events}
         callers: dict[str, set[str]] = defaultdict(set)
         measuring_callers: dict[str, set[str]] = defaultdict(set)
         for facts in self.functions:
@@ -435,7 +412,6 @@ class MeasurementGraph:
                     callers[callee.qualname].add(facts.qualname)
                     if event.passed_from(facts):
                         measuring_callers[callee.qualname].add(facts.qualname)
-
         self.mutating = {facts.qualname for facts in self.functions if facts.mutates}
         pending = deque(self.mutating)
         while pending:
@@ -443,12 +419,7 @@ class MeasurementGraph:
                 if caller not in self.mutating:
                     self.mutating.add(caller)
                     pending.append(caller)
-
-        self.reaches: dict[str, frozenset[str]] = {
-            facts.qualname: frozenset({facts.qualname})
-            for facts in self.functions
-            if facts.measures and facts.qualname not in self.mutating
-        }
+        self.reaches: dict[str, frozenset[str]] = {facts.qualname: frozenset({facts.qualname}) for facts in self.functions if facts.measures and facts.qualname not in self.mutating}
         pending = deque(self.reaches)
         while pending:
             callee_name = pending.popleft()
@@ -456,8 +427,7 @@ class MeasurementGraph:
                 if caller in self.mutating:
                     continue
                 before = self.reaches.get(caller, frozenset())
-                after = before | self.reaches[callee_name]
-                if after != before:
+                if (after := (before | self.reaches[callee_name])) != before:
                     self.reaches[caller] = after
                     pending.append(caller)
 
@@ -466,11 +436,7 @@ class MeasurementGraph:
 
     def reached_by(self, event: Event) -> frozenset[str]:
         """The measurements an event reaches through its known implementations."""
-        return frozenset(
-            measurement
-            for callee in self._targets[id(event)]
-            for measurement in self.reaches.get(callee.qualname, ())
-        )
+        return frozenset((measurement for callee in self._targets[id(event)] for measurement in self.reaches.get(callee.qualname, ())))
 
 
 RepeatedMeasurement = declare_record('RepeatedMeasurement', [('file', 'str'), ('function', 'str'), ('argument', 'str'), ('first', 'Event'), ('second', 'Event'), ('measurements', 'tuple[str, ...]'), ('pattern_id', 'ClassVar[PatternId]', PatternId.REPEATED_PURE_MEASUREMENT)], _bases=(DiffGateFinding,), namespace={'detector_id': 'repeated_pure_measurement', 'title': 'The same pure measurement is taken twice on an unchanged value', 'why': "Both calls reach the same measurement with the same input and nothing writes it between them, so the second recomputes the first; memoizing at the measurement's owner, keyed on what changes its input, removes every repeat at once (Paper1 Thm 4.6).", 'capability_gap': 'memoize the measurement at its owner, keyed on what changes its input', 'capability_tags': (CapabilityTag.SHARED_ALGORITHM_AUTHORITY,), 'observation_tags': (ObservationTag.METHOD_ROLE,), 'summary': property(lambda self: f"{self.argument} measured again in `{self.function}`: line {self.second.line} `{_short(self.second.text)}` after line {self.first.line} `{_short(self.first.text)}`, with no write between; both reach {', '.join((f'`{m}`' for m in self.measurements))}. Memoize at that owner, keyed on what changes its input."), 'evidence': property(lambda self: (SourceLocation(self.file, self.second.line, self.function), SourceLocation(self.file, self.first.line, self.function)))})
@@ -480,12 +446,6 @@ def _short(text: str) -> str:
     return text if len(text) <= 70 else f"{text[:67]}..."
 
 
-def _dominates(earlier: Event, later: Event) -> bool:
-    """Whether every run reaching `later` passed `earlier`: its block path is a prefix, outside
-    any loop body (a measurement repeated per iteration is the loop's to answer)."""
-    return later.path[: len(earlier.path)] == earlier.path and all(
-        label != "loop" for _node, label in earlier.path[len(later.path) :]
-    )
 
 
 def measurement_history_clear(entries: dict[str, tuple[Event, frozenset[str]]], roots: dict[str, set[str]]) -> None:
@@ -504,11 +464,7 @@ def measurement_history_remember(entries: dict[str, tuple[Event, frozenset[str]]
     roots.setdefault(_root(argument), set()).add(argument)
 
 
-def repeated_measurements(
-    graph: MeasurementGraph,
-    *,
-    only_files: frozenset[str] | None = None,
-) -> list[RepeatedMeasurement]:
+def repeated_measurements(graph: MeasurementGraph, *, only_files: frozenset[str] | None=None) -> list[RepeatedMeasurement]:
     """Repeated readings with unchanged explicit inputs and no intervening known state effect."""
     repeats: list[RepeatedMeasurement] = []
     for facts in graph.functions:
@@ -527,14 +483,8 @@ def repeated_measurements(
                 continue
             if _from_one_earlier_call(handed, _history_entries):
                 first, first_reached = _history_entries[handed[0]]
-                if first_reached & reached and _dominates(first, event):
-                    repeats.append(
-                        RepeatedMeasurement(
-                            facts.file, facts.qualname,
-                            ", ".join(f"`{argument}`" for argument in handed),
-                            first, event, tuple(sorted(first_reached & reached)),
-                        )
-                    )
+                if first_reached & reached and (event.path[:len(first.path)] == first.path and all((label != 'loop' for _node, label in first.path[len(event.path):]))):
+                    repeats.append(RepeatedMeasurement(facts.file, facts.qualname, ', '.join((f'`{argument}`' for argument in handed)), first, event, tuple(sorted(first_reached & reached))))
             for argument in handed:
                 measurement_history_remember(_history_entries, _history_roots, argument, event, reached)
     return repeats
@@ -549,11 +499,7 @@ def _from_one_earlier_call(handed: tuple[str, ...], last: Mapping[str, tuple[Eve
 
 def collect_functions(modules: Iterable[tuple[str, str, ast.Module]]) -> list[FunctionFacts]:
     """Facts for every function in `modules` (repository-relative path, module name, tree)."""
-    functions: list[FunctionFacts] = []
-    for file, module_name, tree in modules:
-        collector = _function_collector(tree, file, module_name)
-        functions.extend(collector)
-    return functions
+    return [_item for file, module_name, tree in modules for _item in _function_collector(tree, file, module_name)]
 
 
 _INFERENCE_SOURCE_MARKERS = (*INFERENCE_SCOPES, ".eval(")
@@ -563,40 +509,22 @@ MeasurementFunctionFactsFamily = declare_member('MeasurementFunctionFactsFamily'
 
 
 def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[FunctionFacts]:
-    module_list = list(modules)
-    if not module_list:
+    if not (module_list := list(modules)):
         return []
-    CollectedFamilyCacheContext.preload_family_batches(
-        module_list, MeasurementFunctionFactsFamily
-    )
-    facts: list[FunctionFacts] = []
-    for module in module_list:
-        facts.extend(module.family_batch(MeasurementFunctionFactsFamily).items)
-    return facts
+    CollectedFamilyCacheContext.preload_family_batches(module_list, MeasurementFunctionFactsFamily)
+    return [_item for module in module_list for _item in module.family_batch(MeasurementFunctionFactsFamily).items]
 
 
-def _reachable_measurement_facts(
-    parsed: Sequence[tuple[str, ParsedModule]],
-    changed: frozenset[str],
-    candidate_paths: frozenset[str],
-    candidate_facts: list[FunctionFacts],
-) -> tuple[list[FunctionFacts], frozenset[str]]:
+def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], changed: frozenset[str], candidate_paths: frozenset[str], candidate_facts: list[FunctionFacts]) -> tuple[list[FunctionFacts], frozenset[str]]:
     """Load the sound backward-reachable closure of modules that can reach any
     measuring function, plus all `changed` modules. Every repeat in the full repo
     must also appear in this subgraph (omitted modules can only add mutations)."""
-
     loaded_paths: set[str] = set(candidate_paths)
     facts: list[FunctionFacts] = list(candidate_facts)
-    changed_unloaded = [
-        module for path, module in parsed if path in changed and path not in loaded_paths
-    ]
-    if changed_unloaded:
-        loaded_paths.update(path for path, _ in parsed if path in changed)
+    if (changed_unloaded := [module for path, module in parsed if path in changed and path not in loaded_paths]):
+        loaded_paths.update((path for path, _ in parsed if path in changed))
         facts.extend(_cached_module_function_facts(changed_unloaded))
-
     active_names: set[str] = {fn.name for fn in candidate_facts if fn.measures}
-    # Close `active_names` over wrapper functions already inside `candidate_facts`
-    # before scanning `remaining`, so callers of those wrappers are never missed.
     changed_seed = True
     while changed_seed:
         changed_seed = False
@@ -604,23 +532,18 @@ def _reachable_measurement_facts(
             if fn.name in active_names:
                 continue
             for event in fn.events:
-                if (
-                    isinstance(event, CallEvent)
-                    and event.name in active_names
-                    and event.passed_from(fn)
-                ):
+                if isinstance(event, CallEvent) and event.name in active_names and event.passed_from(fn):
                     active_names.add(fn.name)
                     changed_seed = True
                     break
     frontier_names: set[str] = set(active_names)
     remaining = [(path, module) for path, module in parsed if path not in loaded_paths]
-
     while frontier_names and remaining:
         matched_modules: list[ParsedModule] = []
         still_remaining: list[tuple[str, ParsedModule]] = []
         for path, module in remaining:
             src = module.source
-            if any(name in src for name in frontier_names):
+            if any((name in src for name in frontier_names)):
                 loaded_paths.add(path)
                 matched_modules.append(module)
             else:
@@ -635,55 +558,34 @@ def _reachable_measurement_facts(
             if fn.name in active_names:
                 continue
             for event in fn.events:
-                if (
-                    isinstance(event, CallEvent)
-                    and event.name in active_names
-                    and event.passed_from(fn)
-                ):
+                if isinstance(event, CallEvent) and event.name in active_names and event.passed_from(fn):
                     active_names.add(fn.name)
                     next_frontier.add(fn.name)
                     break
         frontier_names = next_frontier
-
-    return facts, frozenset(loaded_paths)
+    return (facts, frozenset(loaded_paths))
 
 
 def repeated_measurements_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[RepeatedMeasurement, ...]:
     """The repeats in changed files where either call's line is absent from the base copy: the
     measurement graph is built over every module, the report kept to what the diff wrote."""
     parsed = list(modules)
-    if not changed:
-        return ()
-    inference_candidates = [(path, module) for path, module in parsed if any((marker in module.source for marker in _INFERENCE_SOURCE_MARKERS))]
-    if not inference_candidates:
+    if not changed or not (inference_candidates := [(path, module) for path, module in parsed if any((marker in module.source for marker in _INFERENCE_SOURCE_MARKERS))]):
         return ()
     candidate_facts = _cached_module_function_facts((module for _, module in inference_candidates))
     if not any((facts.measures for facts in candidate_facts)):
         return ()
     candidate_paths = frozenset((path for path, _ in inference_candidates))
-    changed_mod_names = frozenset((module.module_name for path, module in parsed if path in changed))
-    if not changed_mod_names:
+    if not (changed_mod_names := frozenset((module.module_name for path, module in parsed if path in changed))):
         return ()
     narrow_facts, loaded_paths = _reachable_measurement_facts(parsed, changed, candidate_paths, candidate_facts)
-    narrow_graph = MeasurementGraph(narrow_facts)
-    narrow_repeats = repeated_measurements(narrow_graph, only_files=changed_mod_names)
-    if not narrow_repeats:
+    if not (narrow_repeats := repeated_measurements(MeasurementGraph(narrow_facts), only_files=changed_mod_names)):
         return ()
-    if len(loaded_paths) < len(parsed):
-        remaining_facts = _cached_module_function_facts((module for path, module in parsed if path not in loaded_paths))
-        graph = MeasurementGraph((*narrow_facts, *remaining_facts))
-        candidates = repeated_measurements(graph, only_files=changed_mod_names)
-    else:
-        candidates = narrow_repeats
+    candidates = repeated_measurements(MeasurementGraph((*narrow_facts, *_cached_module_function_facts((module for path, module in parsed if path not in loaded_paths)))), only_files=changed_mod_names) if len(loaded_paths) < len(parsed) else narrow_repeats
     mod_to_rel = {module.module_name: path for path, module in parsed}
     lines = {path: module.source.splitlines() for path, module in parsed if path in changed}
     base_lines = {path: frozenset((line.strip() for line in source.splitlines())) for path, source in base_sources.items()}
 
     def written(path: str, line: int) -> bool:
         return lines[path][line - 1].strip() not in base_lines.get(path, frozenset())
-    results: list[RepeatedMeasurement] = []
-    for repeat in candidates:
-        rel_path = mod_to_rel.get(repeat.file, repeat.file)
-        if rel_path in lines and (written(rel_path, repeat.first.line) or written(rel_path, repeat.second.line)):
-            results.append(repeat if repeat.file == rel_path else replace(repeat, file=rel_path))
-    return tuple(results)
+    return tuple((repeat if repeat.file == rel_path else replace(repeat, file=rel_path) for repeat in candidates if (rel_path := mod_to_rel.get(repeat.file, repeat.file)) in lines and (written(rel_path, repeat.first.line) or written(rel_path, repeat.second.line))))

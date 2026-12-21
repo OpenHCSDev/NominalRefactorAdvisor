@@ -37,13 +37,9 @@ class PythonEnumBaseKind(AttributedStrEnum):
     @classmethod
     def for_qualified_name(cls, qualified_name: str) -> Self:
         try:
-            return next(
-                member for member in cls if member.qualified_name == qualified_name
-            )
+            return next((member for member in cls if member.qualified_name == qualified_name))
         except StopIteration as error:
-            raise ValueError(
-                f"{qualified_name!r} is not an exact standard-library enum base"
-            ) from error
+            raise ValueError(f'{qualified_name!r} is not an exact standard-library enum base') from error
 
     def plain_enum_declaration(self, indexed):
         return not indexed.method_names if self is PythonEnumBaseKind.ENUM else False
@@ -55,14 +51,7 @@ class PythonEnumMemberValueABC(ABC):
     __slots__ = ()
 
     @abstractmethod
-    def native_value(
-        self,
-        base: PythonEnumBaseKind,
-        name: str,
-        count: int,
-        previous_values: tuple[object, ...],
-        values_by_name: Mapping[str, object],
-    ) -> object:
+    def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
         raise NotImplementedError
 
 
@@ -146,22 +135,11 @@ class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
         values_by_name: dict[str, object] = {}
         previous_values: list[object] = []
         for count, member in enumerate(self.members):
-            value = member.value.native_value(
-                self.base,
-                member.name,
-                count,
-                tuple(previous_values),
-                values_by_name,
-            )
+            value = member.value.native_value(self.base, member.name, count, tuple(previous_values), values_by_name)
             values_by_name[member.name] = value
             previous_values.append(value)
-        enum_type = self.base.native_type(
-            f"_NRA_{self.identity.replace('.', '_')}",
-            values_by_name,
-        )
-        members = enum_type.__members__
-        if tuple(members) != tuple(member.name for member in self.members):
-            raise ValueError("Enum construction did not preserve declared member names")
+        if tuple((members := self.base.native_type(f"_NRA_{self.identity.replace('.', '_')}", values_by_name).__members__)) != tuple((member.name for member in self.members)):
+            raise ValueError('Enum construction did not preserve declared member names')
         for member in members.values():
             hash(member)
         return members
@@ -174,9 +152,7 @@ class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
         try:
             return self.native_members_by_name[member_name]
         except KeyError as error:
-            raise ValueError(
-                f"Enum declaration has no member {member_name!r}"
-            ) from error
+            raise ValueError(f'Enum declaration has no member {member_name!r}') from error
 
     def plain_enum_declaration(self, indexed):
         return self.base.plain_enum_declaration(indexed)
@@ -186,21 +162,11 @@ class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
 class PythonEnumBaseAuthority:
     """Recognize enum bases from their resolved or source-level names."""
 
-    base_names: frozenset[str] = frozenset(
-        member.native_type.__name__ for member in PythonEnumBaseKind
-    )
-    inherited_member_names: frozenset[str] = frozenset(
-        member_name
-        for enum_type in (Enum, Flag, IntEnum, IntFlag, StrEnum)
-        for ancestor_type in enum_type.__mro__
-        for member_name in vars(ancestor_type)
-    )
+    base_names: frozenset[str] = frozenset((member.native_type.__name__ for member in PythonEnumBaseKind))
+    inherited_member_names: frozenset[str] = frozenset((member_name for enum_type in (Enum, Flag, IntEnum, IntFlag, StrEnum) for ancestor_type in enum_type.__mro__ for member_name in vars(ancestor_type)))
 
     def matches(self, base_name: str | None) -> bool:
-        return (
-            base_name is not None
-            and base_name.rsplit(".", maxsplit=1)[-1] in self.base_names
-        )
+        return base_name is not None and base_name.rsplit('.', maxsplit=1)[-1] in self.base_names
 
     def matches_any(self, base_names: Iterable[str | None]) -> bool:
         return any(self.matches(base_name) for base_name in base_names)
@@ -217,97 +183,56 @@ class PythonEnumBaseAuthority:
 
     def require_base(self, qualified_name: str) -> PythonEnumBaseKind:
         """Select the exact standard-library base through its nominal declaration."""
-
         return PythonEnumBaseKind.for_qualified_name(qualified_name)
 
-    def declaration_from_node(
-        self,
-        node: ast.ClassDef,
-        *,
-        identity: str,
-        qualified_reference: QualifiedReferenceResolver,
-    ) -> PythonEnumDeclarationAuthority:
+    def declaration_from_node(self, node: ast.ClassDef, *, identity: str, qualified_reference: QualifiedReferenceResolver) -> PythonEnumDeclarationAuthority:
         """Derive closed key equality from one exact standard Enum class body."""
-
         if node.decorator_list or node.keywords or len(node.bases) != 1:
-            raise ValueError("Enum key proof requires one undecorated direct base")
-        qualified_base = qualified_reference(node.bases[0], frozenset())
-        if qualified_base is None:
-            raise ValueError("Enum base binding remains unresolved")
+            raise ValueError('Enum key proof requires one undecorated direct base')
+        if (qualified_base := qualified_reference(node.bases[0], frozenset())) is None:
+            raise ValueError('Enum base binding remains unresolved')
         base = self.require_base(qualified_base)
         declarations: list[PythonEnumMemberDeclaration] = []
         declared_names: set[str] = set()
         member_statements: list[ast.Assign | ast.AnnAssign] = []
         for statement in node.body:
-            if (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-                and type(statement.value.value) is str
-            ):
+            if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and (type(statement.value.value) is str):
                 continue
             if not isinstance(statement, ast.Assign | ast.AnnAssign):
-                raise ValueError("Enum key proof requires a closed member-only body")
+                raise ValueError('Enum key proof requires a closed member-only body')
             member_statements.append(statement)
-        # A bare annotation declares no member.
-        for statement, assigned in StatementValues.keyed(
-            (statement, statement) for statement in member_statements
-        ).supplied:
+        for statement, assigned in StatementValues.keyed(((statement, statement) for statement in member_statements)).supplied:
             match statement:
-                case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(
-                    target=ast.Name(id=name)
-                ):
+                case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
                     pass
                 case _:
-                    raise ValueError("Enum member binding remains ambiguous")
+                    raise ValueError('Enum member binding remains ambiguous')
             value = assigned.value
-            if name.startswith("_") or not self.permits_new_member(name):
-                raise ValueError(
-                    "Enum key proof rejects configuration and hook bindings"
-                )
+            if name.startswith('_') or not self.permits_new_member(name):
+                raise ValueError('Enum key proof rejects configuration and hook bindings')
             member_value: PythonEnumMemberValueABC
             try:
-                member_value = PythonEnumLiteralMemberValue(
-                    LiteralExpressionEffects(value).hashable_value
-                )
+                member_value = PythonEnumLiteralMemberValue(LiteralExpressionEffects(value).hashable_value)
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
                 if isinstance(value, ast.Name) and value.id in declared_names:
                     member_value = PythonEnumAliasMemberValue(value.id)
-                elif (
-                    isinstance(value, ast.Call)
-                    and not value.args
-                    and not value.keywords
-                    and qualified_reference(value.func, frozenset(declared_names))
-                    == "enum.auto"
-                ):
+                elif isinstance(value, ast.Call) and (not value.args) and (not value.keywords) and (qualified_reference(value.func, frozenset(declared_names)) == 'enum.auto'):
                     member_value = PythonEnumAutoMemberValue()
                 else:
-                    raise ValueError("Enum member value semantics remain open")
+                    raise ValueError('Enum member value semantics remain open')
             declarations.append(PythonEnumMemberDeclaration(name, member_value))
             declared_names.add(name)
         if len(declarations) < 2:
-            raise ValueError("Enum key proof requires at least two declared members")
+            raise ValueError('Enum key proof requires at least two declared members')
         return PythonEnumDeclarationAuthority(identity, base, tuple(declarations))
 
     def permits_new_member(self, member_name: str) -> bool:
         """Reject additions that would replace standard enum behavior."""
-
         return member_name not in self.inherited_member_names
 
-    def declared_member_names(
-        self,
-        bindings: Iterable[tuple[str, bool]],
-    ) -> tuple[str, ...]:
+    def declared_member_names(self, bindings: Iterable[tuple[str, bool]]) -> tuple[str, ...]:
         """Derive runtime enum members from direct named value bindings."""
-
-        return tuple(
-            sorted(
-                name
-                for name, has_value in bindings
-                if has_value
-                if not name.startswith("_")
-                if self.permits_new_member(name)
-            )
-        )
+        return tuple(sorted((name for name, has_value in bindings if has_value if not name.startswith('_') if self.permits_new_member(name))))
 
 
 PYTHON_ENUM_BASE_AUTHORITY = PythonEnumBaseAuthority()

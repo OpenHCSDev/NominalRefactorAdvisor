@@ -62,18 +62,12 @@ _SED_PAGE = re.compile(r"\d+(?:,\d+)?p")
 _ANSWER_LINES = 40
 _ANSWER_SECONDS = 8
 _NOT_SOURCE = frozenset({"node_modules", "__pycache__", "venv", "site-packages", "build", "dist"})
-_VALUE_FLAGS = frozenset(
-    {"-t", "--type", "-A", "-B", "-C", "-m", "--max-count", "-g", "--glob", "--include",
-     "--exclude", "--exclude-dir", "-T", "-f"}
-)
+_VALUE_FLAGS = frozenset({'-t', '--type', '-A', '-B', '-C', '-m', '--max-count', '-g', '--glob', '--include', '--exclude', '--exclude-dir', '-T', '-f'})
 _REGEX_SPACE = re.compile(r"\\s[*+]?|\\w[*+]|\.\*")
 _REGEX_GROUPING = re.compile(r"\\b|\\[()]|[()^$]")
 _DECLARATION_WORDS = frozenset({"def", "class", "async"})
 _DOTTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
-_CODEMOD = AgentTask(
-    "Rename, move, extract or rebase across every site, proved first",
-    "nra codemod --help",
-)
+_CODEMOD = AgentTask('Rename, move, extract or rebase across every site, proved first', 'nra codemod --help')
 
 
 Hint = declare_record('Hint', [('target', 'str'), ('tasks', 'tuple[tuple[AgentTask, str], ...]')], namespace={'line': lambda self: f"NRA (static, cached, sub-second) for `{self.target}`: {'; '.join((f'{task.question} `{command}`' for task, command in self.tasks))}.", 'decision': lambda self, text: {'additionalContext': text}, 'already_said': lambda self, seen: self.target in seen, 'combined': lambda self, later: later.overriding(self), 'overriding': lambda self, earlier: earlier})
@@ -126,41 +120,28 @@ PagedRead = declare_record('PagedRead', _bases=(IdentifierSearch,), namespace={'
 def _nra_answer(arguments: Sequence[str], cwd: Path) -> str:
     """The first lines of what `nra ARGUMENTS` prints in `cwd`, so a refusal arrives with its
     answer; empty when NRA cannot answer within a few seconds."""
-    nra = Path(sys.argv[0]).with_name("nra")
-    executable = str(nra) if nra.exists() else shutil.which("nra")
-    if executable is None:
-        return ""
+    nra = Path(sys.argv[0]).with_name('nra')
+    if (executable := (str(nra) if nra.exists() else shutil.which('nra'))) is None:
+        return ''
     try:
-        printed = subprocess.run(
-            (executable, *arguments),
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=_ANSWER_SECONDS,
-            check=False,
-        ).stdout
+        printed = subprocess.run((executable, *arguments), cwd=cwd, capture_output=True, text=True, timeout=_ANSWER_SECONDS, check=False).stdout
     except subprocess.TimeoutExpired:
         return f"(`nra {' '.join(arguments)}` took over {_ANSWER_SECONDS}s; run it yourself.)"
     lines = printed.splitlines()
-    shown = "\n".join(lines[:_ANSWER_LINES])
-    more = f"\n... {len(lines) - _ANSWER_LINES} more lines" if len(lines) > _ANSWER_LINES else ""
+    shown = '\n'.join(lines[:_ANSWER_LINES])
+    more = f'\n... {len(lines) - _ANSWER_LINES} more lines' if len(lines) > _ANSWER_LINES else ''
     return f"`nra {' '.join(arguments)}`:\n{shown}{more}"
 
 
 def _searched_names(pattern: str) -> tuple[str, ...]:
     """The Python names a pattern made only of names searches for (`X`, `def X`, `a.b`,
     alternations, regex anchors and groups around them), else ()."""
-    unescaped = pattern.replace("\\|", "|").replace("\\.", ".")
-    text = _REGEX_GROUPING.sub("", _REGEX_SPACE.sub(" ", unescaped))
+    text = _REGEX_GROUPING.sub('', _REGEX_SPACE.sub(' ', pattern.replace('\\|', '|').replace('\\.', '.')))
     names: list[str] = []
-    for alternative in text.split("|"):
+    for alternative in text.split('|'):
         words = [word for word in alternative.split()]
         name_words = words[1:] if words[:1] and words[0] in _DECLARATION_WORDS else words
-        name_words = name_words[1:] if name_words[:1] == ["def"] else name_words
-        if len(name_words) != 1:
-            return ()
-        name = name_words[0]
-        if not _DOTTED_NAME.fullmatch(name) or keyword.iskeyword(name):
+        if len((name_words := (name_words[1:] if name_words[:1] == ['def'] else name_words))) != 1 or not _DOTTED_NAME.fullmatch((name := name_words[0])) or keyword.iskeyword(name):
             return ()
         names.append(name)
     return tuple(names)
@@ -186,30 +167,15 @@ def _python_file(value: object) -> str:
 
 
 def _read_hint(path: str) -> Hint:
-    return Hint(
-        path,
-        (
-            (FILE_CONTEXT, FILE_CONTEXT.command.replace("path/to/file.py", path)),
-            (FIND_SYMBOL, FIND_SYMBOL.command),
-            (CLASS_SHAPE, CLASS_SHAPE.command),
-        ),
-    )
+    return Hint(path, ((FILE_CONTEXT, FILE_CONTEXT.command.replace('path/to/file.py', path)), (FIND_SYMBOL, FIND_SYMBOL.command), (CLASS_SHAPE, CLASS_SHAPE.command)))
 
 
 def _search_hint(pattern: str, where: str, cwd: Path) -> Hint:
-    searched = _searched_names(pattern)
-    if searched:
+    if (searched := _searched_names(pattern)):
         return IdentifierSearch(where, (), searched, cwd)
     names = [word for word in _IDENTIFIER.findall(pattern) if word not in _PATTERN_KEYWORDS]
-    name = names[-1].rpartition(".")[2] if names else "NAME"
-    return Hint(
-        f"{pattern} in {where}",
-        (
-            (FIND_SYMBOL, FIND_SYMBOL.command.replace("Class.method", name)),
-            (FIELD_ACCESSES, FIELD_ACCESSES.command.replace("name", name, 1)),
-            (EXISTING_OWNER, EXISTING_OWNER.command),
-        ),
-    )
+    name = names[-1].rpartition('.')[2] if names else 'NAME'
+    return Hint(f'{pattern} in {where}', ((FIND_SYMBOL, FIND_SYMBOL.command.replace('Class.method', name)), (FIELD_ACCESSES, FIELD_ACCESSES.command.replace('name', name, 1)), (EXISTING_OWNER, EXISTING_OWNER.command)))
 
 
 class ReadUse(ToolUse):
@@ -278,8 +244,7 @@ class BashUse(ToolUse):
                     if _searches_python(words[1:], pattern, paths, cwd, git=program == 'git grep') or (upstream_python and (not paths)):
                         source = 'the repository' if program == 'git grep' else "the pipeline's input"
                         hints.append(_search_hint(pattern, ' '.join(paths) or source, cwd))
-                files = [path for path in arguments.operands if path.endswith('.py')]
-                if files and _pages_by_line(words):
+                if (files := [path for path in arguments.operands if path.endswith('.py')]) and _pages_by_line(words):
                     hints.append(PagedRead(files[0], (), (), cwd))
                 elif program in _SHELL_READERS and files:
                     hints.append(_read_hint(files[0]))
@@ -315,21 +280,20 @@ def _shell_pipelines(command: str) -> list[list[list[str]]]:
 def _unwrapped(words: Sequence[str]) -> list[str]:
     """A command with `xargs [flags]` and `git [-C dir] grep` unwrapped to the search it runs,
     the program reduced to its name (`git grep` for git's)."""
-    rest = [Path(words[0]).name, *words[1:]]
-    if rest[0] == "xargs":
+    if (rest := [Path(words[0]).name, *words[1:]])[0] == 'xargs':
         tail = rest[1:]
         for _ in range(len(tail)):
-            if not tail[:1] or not tail[0].startswith("-"):
+            if not tail[:1] or not tail[0].startswith('-'):
                 break
-            tail = tail[2:] if tail[0] in ("-I", "-n", "-P", "-d", "-L", "-s") else tail[1:]
+            tail = tail[2:] if tail[0] in ('-I', '-n', '-P', '-d', '-L', '-s') else tail[1:]
         rest = _unwrapped(tail) if tail else rest
-    if rest[0] == "git":
+    if rest[0] == 'git':
         tail = rest[1:]
         for _ in range(len(tail)):
-            if tail[:1] not in (["-C"], ["-c"]):
+            if tail[:1] not in (['-C'], ['-c']):
                 break
             tail = tail[2:]
-        rest = ["git grep", *tail[1:]] if tail[:1] == ["grep"] else rest
+        rest = ['git grep', *tail[1:]] if tail[:1] == ['grep'] else rest
     return rest
 
 
@@ -440,22 +404,18 @@ class HookEvent:
 
 def answer(event: HookEvent, memory: SessionMemory) -> str:
     """The hook's stdout for one tool call: one `additionalContext` line, or nothing."""
-
-    use = ToolUse.of(event.tool_name)
-    if use is None:
-        return ""
-    hint = use.hint(event.tool_input, Path(event.cwd or "."))
+    if (use := ToolUse.of(event.tool_name)) is None:
+        return ''
+    hint = use.hint(event.tool_input, Path(event.cwd or '.'))
     seen = memory.seen()
     if hint is None or hint.already_said(seen):
-        return ""
+        return ''
     memory.remember(hint.target)
     text = hint.line()
-    if "@staleness" not in seen:
-        memory.remember("@staleness")
+    if '@staleness' not in seen:
+        memory.remember('@staleness')
         text += staleness_note()
-    return json.dumps(
-        {"hookSpecificOutput": {"hookEventName": event.hook_event_name, **hint.decision(text)}}
-    )
+    return json.dumps({'hookSpecificOutput': {'hookEventName': event.hook_event_name, **hint.decision(text)}})
 
 
 def install(settings: Path, command: str) -> str:
@@ -483,23 +443,15 @@ def install(settings: Path, command: str) -> str:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog=HOOK_COMMAND,
-        description="Put the NRA command in view when an agent reads, greps or edits Python",
-    )
-    parser.add_argument(
-        "action", nargs="?", default="answer", choices=("answer", "install"),
-        help="answer: read one hook event on stdin (default); install: register in settings",
-    )
-    parser.add_argument("--settings", type=Path, default=SETTINGS)
-    args = parser.parse_args(argv)
-    if args.action == "install":
+def main(argv: Sequence[str] | None=None) -> int:
+    parser = argparse.ArgumentParser(prog=HOOK_COMMAND, description='Put the NRA command in view when an agent reads, greps or edits Python')
+    parser.add_argument('action', nargs='?', default='answer', choices=('answer', 'install'), help='answer: read one hook event on stdin (default); install: register in settings')
+    parser.add_argument('--settings', type=Path, default=SETTINGS)
+    if (args := parser.parse_args(argv)).action == 'install':
         executable = shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).absolute())
         print(install(args.settings, executable))
         return 0
-    event = HookEvent.decode(json.loads(sys.stdin.read() or "{}"))
-    output = answer(event, SessionMemory.of(event.session_id))
-    if output:
+    event = HookEvent.decode(json.loads(sys.stdin.read() or '{}'))
+    if (output := answer(event, SessionMemory.of(event.session_id))):
         print(output)
     return 0

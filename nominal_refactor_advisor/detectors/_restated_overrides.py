@@ -34,14 +34,7 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
 @ScanCache.cached
-def _base_restated_override_slot() -> list[
-    tuple[
-        tuple[CompactModuleClassProjection, ...],
-        CompactClassFamilyIndex,
-        dict[str, RestatedOverrideCandidate],
-    ]
-    | None
-]:
+def _base_restated_override_slot() -> list[tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, dict[str, RestatedOverrideCandidate]] | None]:
     return [None]
 
 
@@ -58,8 +51,6 @@ class OwnDictKeyReadSite(RestatingSite):
 OwnDictKeyReadModule = declare_record('OwnDictKeyReadModule', [('sites', 'tuple[OwnDictKeyReadSite, ...]')], _bases=(RestatingSiteModule,))
 
 
-def _constant_string_key(expr: ast.expr) -> str:
-    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier() else ''
 
 
 def _is_own_namespace_expr(expr: ast.expr) -> bool:
@@ -71,8 +62,7 @@ def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
     keys: dict[str, int] = {}
 
     def _record_key_expr(expr: ast.expr, lineno: int) -> None:
-        key = _constant_string_key(expr)
-        if key and key not in keys:
+        if (key := (expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.isidentifier() else '')) and key not in keys:
             keys[key] = lineno
     for _node in iter_ast_preorder(_root):
         match _node:
@@ -96,17 +86,10 @@ class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
-        if "__dict__" not in parsed_module.source and "vars(" not in parsed_module.source:
+        if '__dict__' not in parsed_module.source and 'vars(' not in parsed_module.source:
             return
-        collector = _own_dict_key_read_collector(parsed_module.module, parsed_module)
-        for key_name, lineno in sorted(collector.items()):
-            yield OwnDictKeyReadSite(
-                file_path=parsed_module.file_path,
-                lineno=lineno,
-                symbol=parsed_module.module_name,
-                group=key_name,
-                detail=(key_name,),
-            )
+        for key_name, lineno in sorted(_own_dict_key_read_collector(parsed_module.module, parsed_module).items()):
+            yield OwnDictKeyReadSite(file_path=parsed_module.file_path, lineno=lineno, symbol=parsed_module.module_name, group=key_name, detail=(key_name,))
 
 
 class RestatedOverrideDetector(
@@ -119,13 +102,8 @@ class RestatedOverrideDetector(
 ):
     """A class restating a member it would inherit unchanged."""
 
-    module_projection_families = (
-        CompactModuleClassProjectionFamily,
-        OwnDictKeyReadProjectionFamily,
-    )
-    compact_shared_group_context_builder = staticmethod(
-        CompactClassRepositoryContext.from_projection_groups
-    )
+    module_projection_families = (CompactModuleClassProjectionFamily, OwnDictKeyReadProjectionFamily)
+    compact_shared_group_context_builder = staticmethod(CompactClassRepositoryContext.from_projection_groups)
 
     @classmethod
     def focused_context_modules_by_family(
@@ -149,42 +127,14 @@ class RestatedOverrideDetector(
         )
         return {OwnDictKeyReadProjectionFamily: own_dict_mods}
 
-    finding_spec = finding_spec_template(
-        PatternId.RESTATED_OVERRIDE,
-        "A class restates a member it would inherit",
-        "The class declares a member exactly as the next class in its order that declares it: the same declaration, bound to the same names, reading nothing of the class it sits in. Without the copy every lookup reaches the inherited one, so the copy is a second statement of one answer that has to be kept in step with it.",
-        "the class without the restated member",
-        "a member whose class-body normal form equals the next declaring class's, with neither reading its class",
-        (CapabilityTag.MRO_ORDERING,),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.RESTATED_OVERRIDE, 'A class restates a member it would inherit', 'The class declares a member exactly as the next class in its order that declares it: the same declaration, bound to the same names, reading nothing of the class it sits in. Without the copy every lookup reaches the inherited one, so the copy is a second statement of one answer that has to be kept in step with it.', 'the class without the restated member', "a member whose class-body normal form equals the next declaring class's, with neither reading its class", (CapabilityTag.MRO_ORDERING,), (ObservationTag.CLASS_FAMILY,))
 
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> tuple[RestatedOverrideCandidate, ...]:
         return self._filter_candidates(projections_by_family, self._candidates_from_compact_context(CompactClassRepositoryContext.require(context), config))
 
-    def _filter_candidates(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        candidates: tuple[RestatedOverrideCandidate, ...],
-    ) -> tuple[RestatedOverrideCandidate, ...]:
-        own_dict_modules = OwnDictKeyReadProjectionFamily.modules_in(
-            projections_by_family
-        )
-        own_dict_keys = frozenset(
-            site.group for mod in own_dict_modules for site in mod.sites
-        )
-        if not own_dict_keys:
-            return candidates
-        filtered: list[RestatedOverrideCandidate] = []
-        for candidate in candidates:
-            kept = tuple(
-                (name, inherited)
-                for name, inherited in candidate.restated
-                if name not in own_dict_keys
-            )
-            if kept:
-                filtered.append(replace(candidate, restated=kept))
-        return tuple(filtered)
+    def _filter_candidates(self, projections_by_family: CompactProjectionGroups, candidates: tuple[RestatedOverrideCandidate, ...]) -> tuple[RestatedOverrideCandidate, ...]:
+        own_dict_modules = OwnDictKeyReadProjectionFamily.modules_in(projections_by_family)
+        return candidates if not (own_dict_keys := frozenset((site.group for mod in own_dict_modules for site in mod.sites))) else tuple((replace(candidate, restated=kept) for candidate in candidates if (kept := tuple(((name, inherited) for name, inherited in candidate.restated if name not in own_dict_keys)))))
 
     def _candidate_for_class(
         self, verdicts: ClassOverlapVerdicts, indexed: CompactIndexedClass
@@ -196,8 +146,7 @@ class RestatedOverrideDetector(
         verdicts = self._verdicts(context)
         if ScanCache.active() is not None:
             slot = _base_restated_override_slot()
-            base_entry = slot[0]
-            if base_entry is not None:
+            if (base_entry := slot[0]) is not None:
                 base_projs, base_index, base_by_symbol = base_entry
                 base_by_path = {p.file_path: p for p in base_projs}
                 cur_projs = tuple(context.projections)
@@ -226,60 +175,29 @@ class RestatedOverrideDetector(
                     classes = context.class_index.classes_by_symbol
                     by_symbol = {sym: replace(cand, indexed=line_shifted[sym]) if sym in line_shifted else cand for sym, cand in base_by_symbol.items() if sym in classes and sym not in affected}
                     for sym in affected:
-                        indexed = classes.get(sym)
-                        if indexed is None:
+                        if (indexed := classes.get(sym)) is None:
                             continue
                         if (candidate := self._candidate_for_class(verdicts, indexed)):
                             by_symbol[sym] = candidate
                     return tuple(sorted(by_symbol.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
         by_symbol_full = {indexed.symbol: candidate for indexed in context.class_index.classes_by_symbol.values() if (candidate := self._candidate_for_class(verdicts, indexed)) is not None}
-        if ScanCache.active() is not None:
-            slot = _base_restated_override_slot()
-            if slot[0] is None:
-                slot[0] = (tuple(context.projections), context.class_index, by_symbol_full)
+        if ScanCache.active() is not None and (slot := _base_restated_override_slot())[0] is None:
+            slot[0] = (tuple(context.projections), context.class_index, by_symbol_full)
         return tuple(sorted(by_symbol_full.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
 
     def _finding_for_candidate(self, candidate: RestatedOverrideCandidate) -> RefactorFinding:
-        return self.build_finding(
-            f"`{candidate.indexed.qualname}` declares "
-            + ", ".join(
-                f"`{name}` exactly as `{inherited.rpartition('.')[2]}` does"
-                for name, inherited in candidate.restated
-            )
-            + ": lookup reaches the same declaration without it.",
-            candidate.evidence,
-        )
+        return self.build_finding(f'`{candidate.indexed.qualname}` declares ' + ', '.join((f"`{name}` exactly as `{inherited.rpartition('.')[2]}` does" for name, inherited in candidate.restated)) + ': lookup reaches the same declaration without it.', candidate.evidence)
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "deleting a restated member needs source context and its class",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
+            return self.rejected_evaluation('deleting a restated member needs source context and its class', (NeededInput.PROOF,))
+        index = context.execution_snapshot().overlap_class_index
         symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
-        indexed = None if symbol is None else index.classes_by_symbol.get(symbol)
-        if indexed is None:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` left the source",
-                (NeededInput.PROOF,),
-            )
+        if (indexed := (None if symbol is None else index.classes_by_symbol.get(symbol))) is None:
+            return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
-        return self.prove_operation_for_finding(
-            finding, context, operation, "The class inherits the same declaration: every lookup reaches an identical copy.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
-        )
+        return self.prove_operation_for_finding(finding, context, operation, 'The class inherits the same declaration: every lookup reaches an identical copy.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 
-__all__ = (
-    "OwnDictKeyReadModule",
-    "OwnDictKeyReadProjectionFamily",
-    "OwnDictKeyReadSite",
-    "RestatedOverrideCandidate",
-    "RestatedOverrideDetector",
-)
+__all__ = ('OwnDictKeyReadModule', 'OwnDictKeyReadProjectionFamily', 'OwnDictKeyReadSite', 'RestatedOverrideCandidate', 'RestatedOverrideDetector')

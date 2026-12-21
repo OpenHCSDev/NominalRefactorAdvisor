@@ -17,74 +17,28 @@ ImportStatement: TypeAlias = ast.Import | ast.ImportFrom
 
 
 def _runtime_import_statements(module: ast.Module) -> tuple[ImportStatement, ...]:
-    return tuple(
-        statement
-        for statement in module.body
-        if isinstance(statement, (ast.Import, ast.ImportFrom))
-    )
+    return tuple((statement for statement in module.body if isinstance(statement, (ast.Import, ast.ImportFrom))))
 
 
-def _type_checking_import_statements(
-    module: ast.Module,
-) -> tuple[ImportStatement, ...]:
-    return tuple(
-        statement
-        for guard in TypeCheckingGuardProjection.from_module(module).guards
-        for statement in guard.body
-        if isinstance(statement, (ast.Import, ast.ImportFrom))
-    )
+def _type_checking_import_statements(module: ast.Module) -> tuple[ImportStatement, ...]:
+    return tuple((statement for guard in TypeCheckingGuardProjection.from_module(module).guards for statement in guard.body if isinstance(statement, (ast.Import, ast.ImportFrom))))
 
 
-def _runtime_module_reference(
-    import_graph: SourceModuleImportGraph,
-    importing_file_path: str,
-    imported_file_path: str,
-    imported_name: str,
-) -> str:
-    return import_graph.required_import_module_reference(
-        importing_file_path=importing_file_path,
-        imported_file_path=imported_file_path,
-        imported_name=imported_name,
-    )
+def _runtime_module_reference(import_graph: SourceModuleImportGraph, importing_file_path: str, imported_file_path: str, imported_name: str) -> str:
+    return import_graph.required_import_module_reference(importing_file_path=importing_file_path, imported_file_path=imported_file_path, imported_name=imported_name)
 
 
-def _guarded_module_reference(
-    import_graph: SourceModuleImportGraph,
-    importing_file_path: str,
-    imported_file_path: str,
-    imported_name: str,
-) -> str:
-    module_reference = import_graph.import_module_reference(
-        importing_file_path=importing_file_path,
-        imported_file_path=imported_file_path,
-        imported_name=imported_name,
-    )
-    if module_reference is None:
-        raise ValueError(
-            f"No canonical import exists for {imported_name!r} from "
-            f"{imported_file_path!r} into {importing_file_path!r}"
-        )
+def _guarded_module_reference(import_graph: SourceModuleImportGraph, importing_file_path: str, imported_file_path: str, imported_name: str) -> str:
+    if (module_reference := import_graph.import_module_reference(importing_file_path=importing_file_path, imported_file_path=imported_file_path, imported_name=imported_name)) is None:
+        raise ValueError(f'No canonical import exists for {imported_name!r} from {imported_file_path!r} into {importing_file_path!r}')
     return module_reference
 
 
 class ModuleImportScope(AttributedStrEnum):
     """Execution scope carried by every import requirement and mutation."""
 
-    RUNTIME = (
-        "runtime",
-        0,
-        False,
-        _runtime_import_statements,
-        _runtime_module_reference,
-    )
-    TYPE_CHECKING = (
-        "type_checking",
-        1,
-        True,
-        _type_checking_import_statements,
-        _guarded_module_reference,
-    )
-
+    RUNTIME = ('runtime', 0, False, _runtime_import_statements, _runtime_module_reference)
+    TYPE_CHECKING = ('type_checking', 1, True, _type_checking_import_statements, _guarded_module_reference)
     _canonical_rank: int
     _is_guarded: bool
     _statement_projection: Callable[[ast.Module], tuple[ImportStatement, ...]]
@@ -93,59 +47,37 @@ class ModuleImportScope(AttributedStrEnum):
     @property
     def canonical_rank(self) -> int:
         """Return source order without creating a second priority registry."""
-
         return self._canonical_rank
 
     @property
     def is_guarded(self) -> bool:
         """Return whether imports execute only for static type checking."""
-
         return self._is_guarded
 
     def import_statements(self, module: ast.Module) -> tuple[ImportStatement, ...]:
         """Project imports belonging to this declaration-owned scope."""
-
         return self._statement_projection(module)
 
     def bindings(self, module: ast.Module) -> Iterator[str]:
         """The name each alias of this scope's imports binds, once per alias."""
-
         for statement in self.import_statements(module):
             yield from ImportBoundNameProjection(statement).names()
 
     @staticmethod
-    def bound_in(
-        module: ast.Module, names: Iterable[str]
-    ) -> Iterator[tuple[ModuleImportScope, tuple[str, ...]]]:
+    def bound_in(module: ast.Module, names: Iterable[str]) -> Iterator[tuple[ModuleImportScope, tuple[str, ...]]]:
         """Each scope whose imports bind some of `names`, with those names."""
-
         requested = tuple(dict.fromkeys(names))
         for scope in ModuleImportScope:
             bound = frozenset(scope.bindings(module))
-            matched = tuple(name for name in requested if name in bound)
-            if matched:
-                yield scope, matched
+            if (matched := tuple((name for name in requested if name in bound))):
+                yield (scope, matched)
 
-    def required_module_reference(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        importing_file_path: str,
-        imported_file_path: str,
-        imported_name: str,
-    ) -> str:
+    def required_module_reference(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, imported_file_path: str, imported_name: str) -> str:
         """Resolve an import path with the cycle policy carried by this scope."""
-
-        return self._module_reference_resolver(
-            import_graph,
-            importing_file_path,
-            imported_file_path,
-            imported_name,
-        )
+        return self._module_reference_resolver(import_graph, importing_file_path, imported_file_path, imported_name)
 
     def is_satisfied_by(self, available_scope: ModuleImportScope) -> bool:
         """Return whether an existing import is visible wherever this scope is."""
-
         return self.is_guarded or not available_scope.is_guarded
 
 
@@ -173,16 +105,8 @@ class TypeCheckingGuardProjection:
         )
 
     @classmethod
-    def _references(
-        cls,
-        module: ast.Module,
-    ) -> tuple[TypeCheckingGuardReference, ...]:
-        return tuple(
-            reference
-            for statement in module.body
-            if isinstance(statement, (ast.Import, ast.ImportFrom))
-            for reference in cls._references_for_statement(statement)
-        )
+    def _references(cls, module: ast.Module) -> tuple[TypeCheckingGuardReference, ...]:
+        return tuple((reference for statement in module.body if isinstance(statement, (ast.Import, ast.ImportFrom)) for reference in cls._references_for_statement(statement)))
 
     @staticmethod
     def _references_for_statement(statement: ImportStatement) -> tuple[TypeCheckingGuardReference, ...]:

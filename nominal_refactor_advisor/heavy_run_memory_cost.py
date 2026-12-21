@@ -40,12 +40,11 @@ class HeavyJobMemoryCost(WorkerMemoryCost):
 
     def remember_peak(self, peak: int) -> None:
         """Snap upward immediately on a higher clean peak; decay gently downward
-        when clean runs stay well below an older spike so a one-off cold-seed run
-        cannot pin the scheduler forecast at multiple GiB forever."""
+            when clean runs stay well below an older spike so a one-off cold-seed run
+            cannot pin the scheduler forecast at multiple GiB forever."""
         if peak <= 0:
             return
-        current = self.measured_kib()
-        if current <= 0 or peak >= current:
+        if (current := self.measured_kib()) <= 0 or peak >= current:
             recorded = peak
         else:
             num = self._DOWNWARD_DECAY_NUMERATOR
@@ -81,8 +80,7 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
 
     def forecast_kib(self, parent_resident_kib: int) -> int:
         """Use this workload's remembered peak, or its lane's bounded cold forecast."""
-        measured = self.measured_kib()
-        if measured > 0:
+        if (measured := self.measured_kib()) > 0:
             return max(parent_resident_kib * 6 // 5, measured)
         cold_floor = max(parent_resident_kib * 6 // 5, self.cold_cap_kib)
         if not self.shares_repo_peak:
@@ -97,13 +95,10 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
 def repository_of(directory: str) -> str:
     """The repository a directory belongs to, as its git common directory: every worktree of one
     repository answers the same. A directory outside any repository is its own."""
-
     for candidate in (Path(directory), *Path(directory).parents):
-        dot_git = candidate / ".git"
-        if dot_git.is_dir():
+        if (dot_git := (candidate / '.git')).is_dir():
             return str(dot_git.resolve())
         if dot_git.is_file():
-            pointer = dot_git.read_text().partition("gitdir:")[2].strip()
-            git_dir = (candidate / pointer).resolve()
-            return str(git_dir.parent.parent if git_dir.parent.name == "worktrees" else git_dir)
+            git_dir = (candidate / dot_git.read_text().partition('gitdir:')[2].strip()).resolve()
+            return str(git_dir.parent.parent if git_dir.parent.name == 'worktrees' else git_dir)
     return directory

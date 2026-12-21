@@ -36,9 +36,8 @@ class DeclaredCarrierExpansionComponent:
 
     @property
     def carrier_class_symbol(self) -> str:
-        carrier_symbols = {edge.carrier_class_symbol for edge in self.root_edges}
-        if len(carrier_symbols) != 1:
-            raise ValueError("carrier expansion has no unique nominal carrier")
+        if len((carrier_symbols := {edge.carrier_class_symbol for edge in self.root_edges})) != 1:
+            raise ValueError('carrier expansion has no unique nominal carrier')
         return next(iter(carrier_symbols))
 
     @property
@@ -78,102 +77,27 @@ class DeclaredCarrierExpansionComponent:
         }
 
 
-CarrierExpansionAuthorityPredicate: TypeAlias = Callable[
-    ["DeclaredCarrierExpansionAuthorityProof"],
-    bool,
-]
+CarrierExpansionAuthorityPredicate: TypeAlias = Callable[['DeclaredCarrierExpansionAuthorityProof'], bool]
 
 
 class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
     """One failed proof obligation for collapsing a carrier expansion graph."""
 
-    UNPROVEN_CARRIER_PRODUCT = (
-        "unproven_carrier_product",
-        "the carrier does not have one closed nominal product authority",
-        lambda proof: proof.carrier_authority is None,
-    )
-    INCOMPLETE_PRODUCT_PROJECTION = (
-        "incomplete_product_projection",
-        "an edge does not project the complete carrier product",
-        lambda proof: proof.carrier_authority is not None
-        and any(
-            frozenset(field_names)
-            != frozenset(proof.carrier_authority.field_names)
-            for field_names in proof.projected_field_names_by_edge
-        ),
-    )
-    AMBIGUOUS_ROOT_CARRIER = (
-        "ambiguous_root_carrier",
-        "a root call expands more than one candidate carrier",
-        lambda proof: bool(proof.ambiguous_root_call_identities),
-    )
-    INCOMPLETE_PRODUCT_CONSUMPTION = (
-        "incomplete_product_consumption",
-        "a participant does not consume every projected carrier field",
-        lambda proof: bool(proof.incompletely_consuming_participant_symbols),
-    )
-    CONFLICTING_CALL_MAPPING = (
-        "conflicting_call_mapping",
-        "the same participant is reached through competing field mappings",
-        lambda proof: bool(proof.conflicting_mapping_symbols),
-    )
-    COMPETING_CARRIER_AUTHORITY = (
-        "competing_carrier_authority",
-        "a participant belongs to expansion graphs for competing carriers",
-        lambda proof: bool(proof.competing_carrier_participant_symbols),
-    )
-    REBINDING_OR_MUTATION = (
-        "rebinding_or_mutation",
-        "a projected field parameter is rebound or mutated in the component",
-        lambda proof: bool(proof.mutated_parameter_symbols),
-    )
-    MISSING_PARTICIPANT_DECLARATION = (
-        "missing_participant_declaration",
-        "a component participant lacks one declaration and execution flow",
-        lambda proof: bool(
-            proof.callable_component.missing_declaration_symbols
-        ),
-    )
-    UNRESOLVED_CONSUMER = (
-        "unresolved_consumer",
-        "a possible participant call cannot be resolved nominally",
-        lambda proof: bool(proof.callable_component.unresolved_consumer_symbols),
-    )
-    INCOMPLETE_CALL_FAMILY = (
-        "incomplete_call_family",
-        "not every incoming call belongs to the atomic component",
-        lambda proof: bool(
-            proof.callable_component.incomplete_call_family_symbols
-        ),
-    )
-    ESCAPING_CALLABLE_REFERENCE = (
-        "escaping_callable_reference",
-        "a participant callable escapes direct nominal invocation",
-        lambda proof: bool(proof.callable_component.escaping_callable_symbols),
-    )
-    SIGNATURE_SEMANTICS_HAZARD = (
-        "signature_semantics_hazard",
-        "a participant has declaration-time or observed signature semantics",
-        lambda proof: bool(proof.callable_component.signature_hazard_symbols),
-    )
-    PUBLIC_OR_EXTERNAL_BOUNDARY_NOT_CLOSED = (
-        "public_or_external_boundary_not_closed",
-        "a participant is not a repository-private callable boundary",
-        lambda proof: bool(proof.callable_component.open_boundary_symbols),
-    )
-    INCOMPLETE_METHOD_FAMILY = (
-        "incomplete_method_family",
-        "an override-related method declaration lies outside the component",
-        lambda proof: bool(
-            proof.callable_component.incomplete_method_family_symbols
-        ),
-    )
-    NON_POSITIVE_BATCH_COMPRESSION = (
-        "non_positive_batch_compression",
-        "the whole atomic batch does not pay positive compression rent",
-        lambda proof: proof.batch_compression_delta <= 0,
-    )
-
+    UNPROVEN_CARRIER_PRODUCT = ('unproven_carrier_product', 'the carrier does not have one closed nominal product authority', lambda proof: proof.carrier_authority is None)
+    INCOMPLETE_PRODUCT_PROJECTION = ('incomplete_product_projection', 'an edge does not project the complete carrier product', lambda proof: proof.carrier_authority is not None and any((frozenset(field_names) != frozenset(proof.carrier_authority.field_names) for field_names in proof.projected_field_names_by_edge)))
+    AMBIGUOUS_ROOT_CARRIER = ('ambiguous_root_carrier', 'a root call expands more than one candidate carrier', lambda proof: bool(proof.ambiguous_root_call_identities))
+    INCOMPLETE_PRODUCT_CONSUMPTION = ('incomplete_product_consumption', 'a participant does not consume every projected carrier field', lambda proof: bool(proof.incompletely_consuming_participant_symbols))
+    CONFLICTING_CALL_MAPPING = ('conflicting_call_mapping', 'the same participant is reached through competing field mappings', lambda proof: bool(proof.conflicting_mapping_symbols))
+    COMPETING_CARRIER_AUTHORITY = ('competing_carrier_authority', 'a participant belongs to expansion graphs for competing carriers', lambda proof: bool(proof.competing_carrier_participant_symbols))
+    REBINDING_OR_MUTATION = ('rebinding_or_mutation', 'a projected field parameter is rebound or mutated in the component', lambda proof: bool(proof.mutated_parameter_symbols))
+    MISSING_PARTICIPANT_DECLARATION = ('missing_participant_declaration', 'a component participant lacks one declaration and execution flow', lambda proof: bool(proof.callable_component.missing_declaration_symbols))
+    UNRESOLVED_CONSUMER = ('unresolved_consumer', 'a possible participant call cannot be resolved nominally', lambda proof: bool(proof.callable_component.unresolved_consumer_symbols))
+    INCOMPLETE_CALL_FAMILY = ('incomplete_call_family', 'not every incoming call belongs to the atomic component', lambda proof: bool(proof.callable_component.incomplete_call_family_symbols))
+    ESCAPING_CALLABLE_REFERENCE = ('escaping_callable_reference', 'a participant callable escapes direct nominal invocation', lambda proof: bool(proof.callable_component.escaping_callable_symbols))
+    SIGNATURE_SEMANTICS_HAZARD = ('signature_semantics_hazard', 'a participant has declaration-time or observed signature semantics', lambda proof: bool(proof.callable_component.signature_hazard_symbols))
+    PUBLIC_OR_EXTERNAL_BOUNDARY_NOT_CLOSED = ('public_or_external_boundary_not_closed', 'a participant is not a repository-private callable boundary', lambda proof: bool(proof.callable_component.open_boundary_symbols))
+    INCOMPLETE_METHOD_FAMILY = ('incomplete_method_family', 'an override-related method declaration lies outside the component', lambda proof: bool(proof.callable_component.incomplete_method_family_symbols))
+    NON_POSITIVE_BATCH_COMPRESSION = ('non_positive_batch_compression', 'the whole atomic batch does not pay positive compression rent', lambda proof: proof.batch_compression_delta <= 0)
     _explanation: str
     _predicate: CarrierExpansionAuthorityPredicate
 
@@ -185,28 +109,7 @@ class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
         return self._predicate(proof)
 
 
-@dataclass(frozen=True)
-class DeclaredCarrierExpansionAuthorityProof(CarrierCollapseAuthorityProof):
-    """Fail-closed authority proof for one maximal carrier expansion graph."""
-
-    carrier_authority: CompactProductAuthority | None
-    ambiguous_root_call_identities: tuple[CompactFunctionCallIdentity, ...]
-    competing_carrier_participant_symbols: tuple[str, ...]
-    mutated_parameter_symbols: tuple[str, ...]
-
-    @cached_property
-    def violations(self) -> tuple[DeclaredCarrierExpansionAuthorityViolation, ...]:
-        return tuple(
-            violation
-            for violation in DeclaredCarrierExpansionAuthorityViolation
-            if violation.is_violated_by(self)
-        )
-
-    @property
-    def is_proven(self) -> bool:
-        return not any(
-            violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation
-        )
+DeclaredCarrierExpansionAuthorityProof = declare_record('DeclaredCarrierExpansionAuthorityProof', [('carrier_authority', 'CompactProductAuthority | None'), ('ambiguous_root_call_identities', 'tuple[CompactFunctionCallIdentity, ...]'), ('competing_carrier_participant_symbols', 'tuple[str, ...]'), ('mutated_parameter_symbols', 'tuple[str, ...]')], _bases=(CarrierCollapseAuthorityProof,), namespace={'violations': cached_property(lambda self: tuple((violation for violation in DeclaredCarrierExpansionAuthorityViolation if violation.is_violated_by(self)))), 'is_proven': property(lambda self: not any((violation.is_violated_by(self) for violation in DeclaredCarrierExpansionAuthorityViolation)))})
 
 
 @dataclass(frozen=True)
@@ -249,11 +152,7 @@ class DeclaredCarrierExpansionBuilder(
 
     @cached_property
     def expansions(self) -> tuple[DeclaredCarrierExpansion, ...]:
-        return tuple(
-            expansion
-            for call in self.repository.resolved_function_calls
-            for expansion in self._call_expansions(call)
-        )
+        return tuple((expansion for call in self.repository.resolved_function_calls for expansion in self._call_expansions(call)))
 
     @cached_property
     def outgoing_calls_by_owner_symbol(
@@ -431,12 +330,10 @@ class DeclaredCarrierExpansionBuilder(
             return ()
         bindings_by_carrier: dict[tuple[LexicalValueReference, str], list[CarrierCollapseFieldBinding]] = {}
         for parameter_name, argument in call.bound_value_uses.items():
-            value_reference = argument.lexical_reference
-            if value_reference is None or not value_reference.attribute_path:
+            if (value_reference := argument.lexical_reference) is None or not value_reference.attribute_path:
                 continue
             carrier_reference = LexicalValueReference(value_reference.root_name, value_reference.attribute_path[:-1])
-            carrier_class_symbol = self.repository.declared_bound_value_class_symbol(call.context, carrier_reference, argument.position)
-            if carrier_class_symbol is None:
+            if (carrier_class_symbol := self.repository.declared_bound_value_class_symbol(call.context, carrier_reference, argument.position)) is None:
                 continue
             bindings_by_carrier.setdefault((carrier_reference, carrier_class_symbol), []).append(CarrierCollapseFieldBinding(field_name=value_reference.terminal_name, parameter_name=parameter_name, value_reference=value_reference))
         return tuple((DeclaredCarrierExpansion(carrier_class_symbol=carrier_class_symbol, carrier_reference=carrier_reference, resolved_call=call, field_bindings=tuple(field_bindings)) for (carrier_reference, carrier_class_symbol), field_bindings in bindings_by_carrier.items() if len(field_bindings) >= self.minimum_field_count and len({binding.field_name for binding in field_bindings}) == len(field_bindings)))
@@ -447,13 +344,11 @@ class DeclaredCarrierExpansionBuilder(
         forwarding_edges: dict[tuple[str, CompactFlowPosition, tuple[tuple[str, str], ...]], ForwardedCarrierExpansion] = {}
         while pending:
             caller_symbol, caller_mapping = pending.popleft()
-            participant = (caller_symbol, caller_mapping)
-            if participant in visited:
+            if (participant := (caller_symbol, caller_mapping)) in visited:
                 continue
             visited.add(participant)
             for call in self.outgoing_calls_by_owner_symbol.get(caller_symbol, ()):
-                edge = self._forwarded_edge(call, caller_mapping)
-                if edge is None:
+                if (edge := self._forwarded_edge(call, caller_mapping)) is None:
                     continue
                 forwarding_edges[edge.resolved_call.context.owner_symbol, edge.resolved_call.call.position, edge.field_mapping] = edge
                 pending.append((edge.callee_symbol, edge.field_mapping))
@@ -488,8 +383,7 @@ class DeclaredCarrierExpansionBuilder(
             return None
         parameters_by_origin: dict[LexicalValueReference, set[str]] = defaultdict(set)
         for parameter_name, argument in call.bound_value_uses.items():
-            reference = argument.lexical_reference
-            if reference is None:
+            if (reference := argument.lexical_reference) is None:
                 continue
             origin = argument.origin_in(call.context.flow).exact_origin
             parameters_by_origin[reference].add(parameter_name)
@@ -497,8 +391,7 @@ class DeclaredCarrierExpansionBuilder(
                 parameters_by_origin[origin].add(parameter_name)
         field_bindings = []
         for field_name, caller_parameter_name in caller_mapping:
-            parameter_names = parameters_by_origin.get(LexicalValueReference(caller_parameter_name), set())
-            if len(parameter_names) != 1:
+            if len((parameter_names := parameters_by_origin.get(LexicalValueReference(caller_parameter_name), set()))) != 1:
                 return None
             field_bindings.append(CarrierCollapseFieldBinding(field_name=field_name, parameter_name=next(iter(parameter_names)), value_reference=LexicalValueReference(caller_parameter_name)))
         return None if len({binding.parameter_name for binding in field_bindings}) != len(field_bindings) else ForwardedCarrierExpansion(resolved_call=call, field_bindings=tuple(field_bindings))

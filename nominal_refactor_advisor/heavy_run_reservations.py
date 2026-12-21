@@ -166,11 +166,9 @@ class AdmissionLane(ABC):
 
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         """Decide whether live host leases and memory admit one new claim in this lane."""
-        same_pool = tuple((item for item in live if self.shares_slot_pool_with(item.lane)))
-        if len(same_pool) >= self.slot_limit() or any((item.channel == channel for item in same_pool)):
+        if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)):
             return False
-        has_active_counted = bool(live)
-        required = budget.required_spare_kib(self, forecast_kib, has_active_counted=has_active_counted)
+        required = budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
         return self.budget_kib(memory) - self.reserved_growth_kib(live) >= required
 
 
@@ -290,8 +288,7 @@ class HostMemoryReservations:
         self._sweep_stale_pending()
         live: list[MemoryReservation] = []
         for path in self.root.glob('*.lease'):
-            reservation = self._read(path)
-            if reservation.owner.is_alive() is False:
+            if (reservation := self._read(path)).owner.is_alive() is False:
                 path.unlink()
             else:
                 live.append(reservation)
@@ -310,8 +307,7 @@ class HostMemoryReservations:
     def claim(self, execution_id: str, repository: str, forecast_kib: int, *, lane: AdmissionLane=HeavyAuditLane(), directory: str='', read_memory: Callable[[], HostMemory]=HostMemory.read, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         with self._locked():
             live = self._live()
-            effective_lane = lane.effective_for(forecast_kib)
-            if not effective_lane.permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, live, read_memory(), budget=budget):
+            if not (effective_lane := lane.effective_for(forecast_kib)).permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, live, read_memory(), budget=budget):
                 return False
             if self._path(execution_id).exists():
                 raise RuntimeError(f'Execution {execution_id} already owns a memory reservation')
@@ -320,25 +316,21 @@ class HostMemoryReservations:
 
     def delegate(self, execution_id: str, owner: ProcessIdentity) -> None:
         with self._locked():
-            reservation = self._read(self._path(execution_id))
-            if not reservation.owner.is_current():
+            if not (reservation := self._read(self._path(execution_id))).owner.is_current():
                 raise RuntimeError(f'Execution {execution_id}: only its owner can delegate capacity')
             self._write(replace(reservation, owner=owner))
 
     def observe(self, execution_id: str, owner: ProcessIdentity, remaining_kib: int) -> None:
         with self._locked():
-            # Another helper may already have reaped this dead owner's reservation.
             if owner.is_alive() is False:
                 return
-            reservation = self._read(self._path(execution_id))
-            if reservation.owner != owner:
+            if (reservation := self._read(self._path(execution_id))).owner != owner:
                 raise RuntimeError(f'Execution {execution_id}: memory observation changed owner')
             self._write(replace(reservation, remaining_kib=remaining_kib))
 
     def release(self, execution_id: str, owner: ProcessIdentity) -> None:
         with self._locked():
-            path = self._path(execution_id)
-            if not path.exists() and owner.is_alive() is False:
+            if not (path := self._path(execution_id)).exists() and owner.is_alive() is False:
                 return
             if self._read(path).owner != owner:
                 raise RuntimeError(f'Execution {execution_id}: capacity release changed owner')

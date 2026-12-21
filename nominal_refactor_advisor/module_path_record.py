@@ -19,8 +19,7 @@ class ModulePathRecord(SourceFileIdentity):
     @cached_property
     def module_path_identity(self) -> PythonModulePathIdentity:
         """The source-independent identity retained by source projections, held by
-        the parse so a projection of unchanged modules re-derives none of it."""
-
+            the parse so a projection of unchanged modules re-derives none of it."""
         return PythonModulePathIdentity.from_retained_name(self.path, self.module_name)
 
     def retain_module_identity(self, identity: PythonModulePathIdentity) -> Self:

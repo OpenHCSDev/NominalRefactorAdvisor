@@ -22,28 +22,15 @@ from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule,
 
 
 @cache
-def _adapter_family_property_sets(
-    families: tuple[type[ForeignAdapter], ...],
-) -> tuple[tuple[type[ForeignAdapter], frozenset[str]], ...]:
-    return tuple(
-        (family, frozenset(AdapterPropertyBodies(family).property_names))
-        for family in families
-    )
+def _adapter_family_property_sets(families: tuple[type[ForeignAdapter], ...]) -> tuple[tuple[type[ForeignAdapter], frozenset[str]], ...]:
+    return tuple(((family, frozenset(AdapterPropertyBodies(family).property_names)) for family in families))
 
 
 @cache
-def _projection_for_loaded_class(
-    projector: type,
-    families: tuple[type[ForeignAdapter], ...],
-) -> StaticProjection | None:
-    questions = StaticProjection.questions_of(projector)
-    if not questions:
+def _projection_for_loaded_class(projector: type, families: tuple[type[ForeignAdapter], ...]) -> StaticProjection | None:
+    if not (questions := StaticProjection.questions_of(projector)):
         return None
-    matched = tuple(
-        family
-        for family, property_names in _adapter_family_property_sets(families)
-        if questions <= property_names
-    )
+    matched = tuple((family for family, property_names in _adapter_family_property_sets(families) if questions <= property_names))
     return StaticProjection(projector, matched[0]) if len(matched) == 1 else None
 
 
@@ -62,13 +49,9 @@ class StaticProjection:
     @classmethod
     def declared_for(cls, qualified_name: str) -> Self | None:
         """The projection when the loaded class's public callables all match one family."""
-
-        projector = cls.class_named(qualified_name)
-        if projector is None:
+        if (projector := cls.class_named(qualified_name)) is None:
             return None
-        projection = _projection_for_loaded_class(
-            projector, ForeignAdapter.concrete_families()
-        )
+        projection = _projection_for_loaded_class(projector, ForeignAdapter.concrete_families())
         return cls(projection.projector, projection.family) if projection is not None else None
 
     @staticmethod
@@ -86,12 +69,7 @@ class StaticProjection:
 
     @staticmethod
     def questions_of(projector: type) -> frozenset[str]:
-        return frozenset(
-            name
-            for name, declared in vars(projector).items()
-            if not name.startswith("_")
-            and isinstance(declared, staticmethod | classmethod)
-        )
+        return frozenset((name for name, declared in vars(projector).items() if not name.startswith('_') and isinstance(declared, staticmethod | classmethod)))
 
     @cached_property
     def questions(self) -> frozenset[str]:
@@ -100,14 +78,7 @@ class StaticProjection:
 
 def named_bindings(parsed_module: ParsedModule) -> dict[str, CompactNominalBinding]:
     """Final name bindings, read past star imports; callers prove the star imports."""
-
-    return (
-        ModuleNominalBindingAuthority(parsed_module)
-        .snapshot_before(
-            None, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION
-        )
-        .bindings_by_name
-    )
+    return ModuleNominalBindingAuthority(parsed_module).snapshot_before(None, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).bindings_by_name
 
 
 def star_imported_modules(parsed_module: ParsedModule) -> tuple[str, ...]:
@@ -160,18 +131,10 @@ class StaticProjectionSites:
     def bound_names(self) -> frozenset[str]:
         """Names this module binds that reach the projector class.
 
-        A star import cannot silently rebind a name when every star-imported
-        module is loaded and either lacks the name or holds the same class.
-        """
-
-        return frozenset(
-            name
-            for name, binding in named_bindings(self.parsed_module).items()
-            if name not in self.shadowing_names
-            and StaticProjection.class_named(binding.qualified_name)
-            is self.projection.projector
-            and self.star_imports_keep(name)
-        )
+            A star import cannot silently rebind a name when every star-imported
+            module is loaded and either lacks the name or holds the same class.
+            """
+        return frozenset((name for name, binding in named_bindings(self.parsed_module).items() if name not in self.shadowing_names and StaticProjection.class_named(binding.qualified_name) is self.projection.projector and self.star_imports_keep(name)))
 
     def star_imports_keep(self, name: str) -> bool:
         projector = self.projection.projector
@@ -209,14 +172,7 @@ class StaticProjectionSites:
     @cached_property
     def import_statements(self) -> dict[str, ast.ImportFrom]:
         """The from-import statement that binds each retired name."""
-
-        return {
-            name: statement
-            for statement in ast.walk(self.parsed_module.module)
-            if isinstance(statement, ast.ImportFrom)
-            for name in ImportBoundNameProjection(statement).names()
-            if name in self.bound_names
-        }
+        return {name: statement for statement in ast.walk(self.parsed_module.module) if isinstance(statement, ast.ImportFrom) for name in ImportBoundNameProjection(statement).names() if name in self.bound_names}
 
     @cached_property
     def unused_import_statements(self) -> tuple[ast.ImportFrom, ...]:
@@ -317,12 +273,7 @@ class StaticProjectionAuthority(SourceRewriteAuthority):
     @cached_property
     def retired_names(self) -> tuple[str, ...]:
         """Projector bindings nothing reads, here or in a module importing them from here."""
-
-        return tuple(
-            name
-            for name in self.found.retired_names
-            if name not in self.imported_from_here
-        )
+        return tuple((name for name in self.found.retired_names if name not in self.imported_from_here))
 
     @cached_property
     def imported_from_here(self) -> frozenset[str]:
@@ -333,53 +284,33 @@ class StaticProjectionAuthority(SourceRewriteAuthority):
     other_modules: tuple[ParsedModule, ...] = ()
 
 
-def _module_may_bind_loaded_projection(
-    parsed_module: ParsedModule,
-    families: tuple[type[ForeignAdapter], ...],
-) -> bool:
+def _module_may_bind_loaded_projection(parsed_module: ParsedModule, families: tuple[type[ForeignAdapter], ...]) -> bool:
     """Sound over-approximation of whether module bindings can reach any loaded projection."""
-
     own_module = sys.modules.get(parsed_module.module_name)
     identity = parsed_module.module_path_identity
     has_loaded_module_alias = False
     has_attribute_assign = False
     pending: list[ast.stmt] = list(parsed_module.module.body)
     while pending:
-        statement = pending.pop()
-        match statement:
+        match (statement := pending.pop()):
             case ast.ImportFrom(module=imported_module, level=level, names=aliases):
-                resolved = identity.resolve_import_from_module(
-                    imported_module=imported_module,
-                    level=level,
-                )
-                if resolved:
-                    mod = sys.modules.get(resolved)
-                    if mod is not None:
-                        for alias in aliases:
-                            if alias.name == "*":
-                                continue
-                            cls_target = StaticProjection.class_in_module(mod, alias.name)
-                            if cls_target is not None:
-                                if (
-                                    _projection_for_loaded_class(cls_target, families)
-                                    is not None
-                                ):
-                                    return True
-                            elif isinstance(vars(mod).get(alias.name), types.ModuleType):
-                                has_loaded_module_alias = True
+                if (resolved := identity.resolve_import_from_module(imported_module=imported_module, level=level)) and (mod := sys.modules.get(resolved)) is not None:
+                    for alias in aliases:
+                        if alias.name == '*':
+                            continue
+                        if (cls_target := StaticProjection.class_in_module(mod, alias.name)) is not None:
+                            if _projection_for_loaded_class(cls_target, families) is not None:
+                                return True
+                        elif isinstance(vars(mod).get(alias.name), types.ModuleType):
+                            has_loaded_module_alias = True
             case ast.Import(names=aliases):
                 for alias in aliases:
-                    top = alias.name.partition(".")[0]
+                    top = alias.name.partition('.')[0]
                     if alias.name in sys.modules or top in sys.modules:
                         has_loaded_module_alias = True
             case ast.ClassDef(name=class_name):
-                if own_module is not None:
-                    cls_target = StaticProjection.class_in_module(own_module, class_name)
-                    if (
-                        cls_target is not None
-                        and _projection_for_loaded_class(cls_target, families) is not None
-                    ):
-                        return True
+                if own_module is not None and (cls_target := StaticProjection.class_in_module(own_module, class_name)) is not None and (_projection_for_loaded_class(cls_target, families) is not None):
+                    return True
             case ast.Assign(value=value):
                 if isinstance(value, ast.Attribute):
                     has_attribute_assign = True
@@ -389,9 +320,7 @@ def _module_may_bind_loaded_projection(
             case ast.If(body=body, orelse=orelse):
                 pending.extend(body)
                 pending.extend(orelse)
-            case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(
-                body=body, handlers=handlers, orelse=orelse, finalbody=finalbody
-            ):
+            case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
                 pending.extend(body)
                 for handler in handlers:
                     pending.extend(handler.body)
@@ -414,8 +343,7 @@ class StaticProjectionCallModuleFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
-        projections = cls.loaded_projections(parsed_module)
-        if not projections:
+        if not (projections := cls.loaded_projections(parsed_module)):
             return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         matched_nodes: list[tuple[ast.Call | ast.ImportFrom, str, str]] = []
         for projection in projections:
@@ -435,8 +363,7 @@ class StaticProjectionCallModuleFamily(
     @staticmethod
     def loaded_projections(parsed_module: ParsedModule) -> tuple[StaticProjection, ...]:
         """The projections of the classes this module's own bindings reach."""
-        families = ForeignAdapter.concrete_families()
-        if not families or not _module_may_bind_loaded_projection(parsed_module, families):
+        if not (families := ForeignAdapter.concrete_families()) or not _module_may_bind_loaded_projection(parsed_module, families):
             return ()
         bindings = named_bindings(parsed_module)
         return tuple({projection.projector: projection for projection in map(StaticProjection.declared_for, sorted({binding.qualified_name for binding in bindings.values()})) if projection is not None}.values())

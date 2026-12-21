@@ -24,29 +24,18 @@ class ClassReferenceRole(StrEnum):
     @property
     def distinguishes_identity(self) -> bool:
         """The use answers differently for two classes even when their bodies agree."""
-
-        return self in (
-            ClassReferenceRole.TYPE_TEST,
-            ClassReferenceRole.CLASS_PATTERN,
-            ClassReferenceRole.TYPE_KEY,
-        )
+        return self in (ClassReferenceRole.TYPE_TEST, ClassReferenceRole.CLASS_PATTERN, ClassReferenceRole.TYPE_KEY)
 
     def tells_twins_apart(self, parent: ast.AST | None) -> bool:
         """The read answers differently once two twin classes are one class: a
-        class used as a key, or an exact `type(x) is C` test. An `isinstance` or
-        `issubclass` test (its argument, or a member of its tuple) and a class
-        pattern answer for both twins, as merging them intends."""
-
-        return self is ClassReferenceRole.TYPE_KEY or (
-            self is ClassReferenceRole.TYPE_TEST
-            and not any(CallExpression.within((parent,)))
-            and not any(ElementDisplay.within((parent,)))
-        )
+            class used as a key, or an exact `type(x) is C` test. An `isinstance` or
+            `issubclass` test (its argument, or a member of its tuple) and a class
+            pattern answer for both twins, as merging them intends."""
+        return self is ClassReferenceRole.TYPE_KEY or (self is ClassReferenceRole.TYPE_TEST and (not any(CallExpression.within((parent,)))) and (not any(ElementDisplay.within((parent,)))))
 
     @property
     def binds_fields(self) -> bool:
         """The read builds the class or matches against its fields."""
-
         return self in (ClassReferenceRole.CONSTRUCTION, ClassReferenceRole.CLASS_PATTERN)
 
     def positional_bindings(self, parent: ast.AST | None) -> int:
@@ -84,38 +73,21 @@ def reads_as_type(index: int, nodes: Sequence[ast.AST], parents: Sequence[int]) 
     """Whether the node at `index` sits in a type: an annotation, or the class
     of a `type[...]` form, which calling builds a `type`, never the class; the
     class comes back out of either only through a decoder."""
-
     child = nodes[index]
     position = parents[index]
     while position >= 0:
-        parent = nodes[position]
-        if (
-            (isinstance(parent, (ast.arg, ast.AnnAssign)) and parent.annotation is child)
-            or (
-                isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and parent.returns is child
-            )
-            or (isinstance(parent, ast.TypeVar) and parent.bound is child)
-            or (isinstance(parent, ast.TypeAlias) and parent.value is child)
-            or (
-                isinstance(parent, ast.Subscript)
-                and parent.slice is child
-                and isinstance(parent.value, ast.Name)
-                and parent.value.id == "type"
-            )
-        ):
+        if isinstance((parent := nodes[position]), (ast.arg, ast.AnnAssign)) and parent.annotation is child or (isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)) and parent.returns is child) or (isinstance(parent, ast.TypeVar) and parent.bound is child) or (isinstance(parent, ast.TypeAlias) and parent.value is child) or (isinstance(parent, ast.Subscript) and parent.slice is child and isinstance(parent.value, ast.Name) and (parent.value.id == 'type')):
             return True
         if isinstance(parent, ast.stmt):
             return False
-        child, position = parent, parents[position]
+        child, position = (parent, parents[position])
     return False
 
 
 def subclass_test_subject(node: ast.expr, parent: ast.AST | None, grandparent: ast.AST | None) -> ast.expr | None:
     """The class an `issubclass` call asks about, when `node` is what it is
     tested against, alone or in a tuple; a class's ancestry decides the answer."""
-    call = grandparent if isinstance(parent, ast.Tuple) else parent
-    if not (_is_builtin_call(call, 'issubclass') and len(call.args) == 2):
+    if not (_is_builtin_call((call := (grandparent if isinstance(parent, ast.Tuple) else parent)), 'issubclass') and len(call.args) == 2):
         return None
     tested = call.args[1]
     return call.args[0] if tested is node or (isinstance(tested, ast.Tuple) and tested is parent) else None
@@ -156,14 +128,8 @@ class CompactScriptScope(NamedTuple):
     class_references: tuple[CompactClassReference, ...]
 
 
-_GENERIC_ALIAS_ROOTS = frozenset(
-    ("builtins", "typing", "typing_extensions", "collections")
-)
+_GENERIC_ALIAS_ROOTS = frozenset(('builtins', 'typing', 'typing_extensions', 'collections'))
 
 
 def _is_builtin_call(node: ast.AST | None, name: str) -> bool:
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == name
-    )
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == name)

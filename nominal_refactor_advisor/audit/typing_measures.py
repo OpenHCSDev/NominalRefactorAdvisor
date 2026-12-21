@@ -28,9 +28,7 @@ class TypingImports(MroDispatch):
     bindings conservatively disqualify a name rather than inferring its flow.
     """
 
-    typing_modules: typing.ClassVar[dict[str, types.ModuleType]] = {
-        module.__name__: module for module in (typing, typing_extensions)
-    }
+    typing_modules: typing.ClassVar[dict[str, types.ModuleType]] = {module.__name__: module for module in (typing, typing_extensions)}
 
     def __init__(self, declarations: set[ast.AST]) -> None:
         self.declarations = declarations
@@ -45,11 +43,7 @@ class TypingImports(MroDispatch):
     @handles(ast.Import)
     def modules(self, node: ast.Import) -> None:
         for item in node.names:
-            self.bind(
-                node,
-                item.asname or item.name.split(".")[0],
-                self.typing_modules.get(item.name, Untyped),
-            )
+            self.bind(node, item.asname or item.name.split('.')[0], self.typing_modules.get(item.name, Untyped))
 
     @handles(ast.ImportFrom)
     def members(self, node: ast.ImportFrom) -> None:
@@ -94,10 +88,7 @@ class TypingImports(MroDispatch):
     @classmethod
     def declares(cls, value: object) -> bool:
         """Whether a bound value is one of the typing modules or a member they declare."""
-        return any(
-            value is module or any(value is member for member in vars(module).values())
-            for module in cls.typing_modules.values()
-        )
+        return any((value is module or any((value is member for member in vars(module).values())) for module in cls.typing_modules.values()))
 
     @classmethod
     def of(cls, tree: ast.Module) -> dict[str, object]:

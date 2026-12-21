@@ -16,21 +16,18 @@ from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', type=OperationIdentity.parse)
     parser.add_argument('--receipt-home', type=Path, required=True)
     args = parser.parse_args(argv)
-    journal = ReceiptJournal(args.receipt_home)
-    if journal.owner(args.operation) != RuntimeRef.running():
+    if (journal := ReceiptJournal(args.receipt_home)).owner(args.operation) != RuntimeRef.running():
         raise RuntimeError('Receipt rendering requires its recorded interpreter')
     if journal.source(args.operation) != ChildSearchPath.package_directory():
         raise RuntimeError('Receipt rendering requires its recorded source declarations')
     receipt = journal.read(args.operation)
-    observed = json.load(sys.stdin)
-    if observed is not None:
-        record = ExecutionRecord.from_dict(observed)
-        if record.subject_id != args.operation.hex:
+    if (observed := json.load(sys.stdin)) is not None:
+        if (record := ExecutionRecord.from_dict(observed)).subject_id != args.operation.hex:
             raise ValueError('The observed result belongs to another operation')
         if not ExecutionStatus(record.status).is_terminal:
             raise ValueError('The observed result is not terminal')

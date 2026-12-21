@@ -43,18 +43,7 @@ class ReceiptKind(StrEnum):
         return member
 
 
-@dataclass(frozen=True)
-class Receipt(SemanticRecord):
-    """One fact behind a score: its kind, how many units, what it says, where."""
-
-    kind: ReceiptKind
-    detail: str
-    evidence: tuple[SourceLocation, ...]
-    count: int = 1
-
-    @json_report_property()
-    def weight(self) -> float:
-        return self.kind.weight * self.count
+Receipt = declare_record('Receipt', [('kind', 'ReceiptKind'), ('detail', 'str'), ('evidence', 'tuple[SourceLocation, ...]'), ('count', 'int', 1)], _bases=(SemanticRecord,), namespace={'weight': json_report_property()(lambda self: self.kind.weight * self.count)})
 
 
 KeywordCuredReceipt = declare_record('KeywordCuredReceipt', [('constructed', 'tuple[str, ...]', ())], _bases=(Receipt,))
@@ -75,8 +64,7 @@ class ScoredByReceipts:
     @property
     def refusals(self) -> tuple[Receipt, ...]:
         """The guards that fired: each names an input the move needs."""
-
-        return tuple(receipt for receipt in self.receipts if receipt.kind.guards)
+        return tuple((receipt for receipt in self.receipts if receipt.kind.guards))
 
     @json_report_property()
     def permitted(self) -> bool:
@@ -93,15 +81,7 @@ class ScoredByReceipts:
     @property
     def reordered(self) -> tuple[str, ...]:
         """The classes whose dataclass fields the move reorders."""
-
-        return tuple(
-            dict.fromkeys(
-                symbol
-                for receipt in self.receipts
-                if isinstance(receipt, ReorderingReceipt)
-                for symbol in receipt.reordered
-            )
-        )
+        return tuple(dict.fromkeys((symbol for receipt in self.receipts if isinstance(receipt, ReorderingReceipt) for symbol in receipt.reordered)))
 
 
 __all__ = ("KeywordCuredReceipt", "Receipt", "ReceiptKind", "ReorderingReceipt", "ScoredByReceipts")

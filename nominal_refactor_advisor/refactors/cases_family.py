@@ -36,14 +36,7 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
-BOOLEAN_CALLS = frozenset(
-    (
-        *BuiltinCallName.type_test_names(),
-        BuiltinCallName.BOOL,
-        BuiltinCallName.CALLABLE,
-        BuiltinCallName.HASATTR,
-    )
-)
+BOOLEAN_CALLS = frozenset((*BuiltinCallName.type_test_names(), BuiltinCallName.BOOL, BuiltinCallName.CALLABLE, BuiltinCallName.HASATTR))
 
 
 class CallbackName(Question):
@@ -71,7 +64,6 @@ class Comparison(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def of(cls, op: ast.cmpop) -> type[Comparison]:
         """The boundary: the member decoding one parsed operator."""
-
         return cls.__registry__[type(op)]
 
     @staticmethod
@@ -133,13 +125,8 @@ IsComparison = declare_member('IsComparison', (IdentityComparison,), node=ast.Is
 IsNotComparison = declare_member('IsNotComparison', (IdentityComparison,), node=ast.IsNot, inverse=ast.Is, apply=staticmethod(operator.is_not))
 
 
-def handback(
-    module: ParsedModule,
-    node: ast.AST,
-    reason: str,
-    need: NeededInput = NeededInput.OPERATION,
-) -> NeedsInput:
-    return NeedsInput(f"handback: {module.file_path}:{node.lineno}: {reason}", need)
+def handback(module: ParsedModule, node: ast.AST, reason: str, need: NeededInput=NeededInput.OPERATION) -> NeedsInput:
+    return NeedsInput(f'handback: {module.file_path}:{node.lineno}: {reason}', need)
 
 
 ENUM_BODY_STATEMENT_UNMODELED = "enum body statement is neither member, field, nor method"
@@ -171,15 +158,10 @@ def docstring(statements: list[ast.stmt]) -> ast.Expr | None:
 
 def class_bindings(module: ParsedModule, node: ast.ClassDef) -> ModuleNominalBindingSnapshot:
     """The module bindings a class body's decorators resolve through."""
-
     return ModuleNominalBindingAuthority(module).snapshot_before(node.lineno)
 
 
-ENUM_METHOD_DECORATORS = (
-    PROPERTY_DECORATOR,
-    CLASS_METHOD_DECORATOR,
-    STATIC_METHOD_DECORATOR,
-)
+ENUM_METHOD_DECORATORS = (PROPERTY_DECORATOR, CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR)
 """The native decorators an enum method may carry onto the family."""
 
 
@@ -188,21 +170,11 @@ def is_name(node: ast.AST | None, names: Iterable[str]) -> bool:
 
 
 def loaded_names(nodes: Iterable[ast.AST]) -> frozenset[str]:
-    return frozenset(
-        node.id
-        for root in nodes
-        for node in ast.walk(root)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-    )
+    return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
 
 
 def stored_names(nodes: Iterable[ast.AST]) -> frozenset[str]:
-    return frozenset(
-        node.id
-        for root in nodes
-        for node in ast.walk(root)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del)
-    )
+    return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del)))
 
 
 def module_bound_names(module: ast.Module) -> frozenset[str]:
@@ -227,16 +199,7 @@ def literal_constant(value: object) -> bool:
 
 def negated(node: ast.expr) -> ast.expr:
     """``not node`` read as a test, with one comparison inverted where exact."""
-
-    if isinstance(node, ast.Constant):
-        return ast.Constant(not node.value)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        return node.operand
-    if isinstance(node, ast.Compare) and len(node.ops) == 1:
-        inverse = Comparison.of(node.ops[0]).inverse
-        if inverse is not None:
-            return ast.Compare(node.left, [inverse()], list(node.comparators))
-    return ast.UnaryOp(ast.Not(), node)
+    return ast.Constant(not node.value) if isinstance(node, ast.Constant) else node.operand if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) else ast.Compare(node.left, [inverse()], list(node.comparators)) if isinstance(node, ast.Compare) and len(node.ops) == 1 and ((inverse := Comparison.of(node.ops[0]).inverse) is not None) else ast.UnaryOp(ast.Not(), node)
 
 
 def rebuilt(node: ast.AST, renames: dict[int, str]) -> ast.AST:
@@ -260,26 +223,7 @@ def rebuilt(node: ast.AST, renames: dict[int, str]) -> ast.AST:
 
 def plain_lambda(node: ast.expr) -> bool:
     """A lambda of positional names whose body binds no name of its own."""
-
-    return (
-        isinstance(node, ast.Lambda)
-        and not node.args.posonlyargs
-        and not variadic_parameters(node.args)
-        and not node.args.kwonlyargs
-        and not node.args.defaults
-        and not any(
-            isinstance(
-                part,
-                ast.Lambda
-                | ast.NamedExpr
-                | ast.ListComp
-                | ast.SetComp
-                | ast.DictComp
-                | ast.GeneratorExp,
-            )
-            for part in ast.walk(node.body)
-        )
-    )
+    return isinstance(node, ast.Lambda) and (not node.args.posonlyargs) and (not variadic_parameters(node.args)) and (not node.args.kwonlyargs) and (not node.args.defaults) and (not any((isinstance(part, ast.Lambda | ast.NamedExpr | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) for part in ast.walk(node.body))))
 
 
 def applied(function: ast.Lambda, arguments: list[str]) -> str:
@@ -323,21 +267,17 @@ def member_type(root: str, source: str) -> str:
 
     String annotations are rewritten inside their quotes.
     """
-
-    tree = ast.parse(source, mode="eval")
+    tree = ast.parse(source, mode='eval')
     lines = SourceLines(source)
     parents = AstParentIndex.of(tree).parent_by_node
     replacements: list[tuple[int, int, str]] = []
     for part in type_positions(tree.body):
         if is_name(part, [root]):
-            parent = parents.get(part)
-            if isinstance(parent, ast.Subscript) and is_name(parent.value, ["type"]):
+            if isinstance((parent := parents.get(part)), ast.Subscript) and is_name(parent.value, ['type']):
                 continue
-            replacements.append((*lines.offsets(part), f"type[{root}]"))
-        elif isinstance(part, ast.Constant) and isinstance(part.value, str):
-            inner = member_type(root, part.value)
-            if inner != part.value:
-                replacements.append((*lines.offsets(part), f'"{inner}"'))
+            replacements.append((*lines.offsets(part), f'type[{root}]'))
+        elif isinstance(part, ast.Constant) and isinstance(part.value, str) and ((inner := member_type(root, part.value)) != part.value):
+            replacements.append((*lines.offsets(part), f'"{inner}"'))
     for start, end, text in sorted(replacements, reverse=True):
         source = source[:start] + text + source[end:]
     return source
@@ -371,8 +311,7 @@ class Folding:
 
     def truth(self, node: ast.expr) -> ast.expr:
         """``node`` read only for its truth, with every decided part folded."""
-        known = self.literal(node)
-        if known is not UNKNOWN:
+        if (known := self.literal(node)) is not UNKNOWN:
             return ast.Constant(bool(known))
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return negated(self.truth(node.operand))
@@ -380,8 +319,7 @@ class Folding:
             conjunction = isinstance(node.op, ast.And)
             parts: list[ast.expr] = []
             for value in node.values:
-                part = self.truth(value)
-                if isinstance(part, ast.Constant):
+                if isinstance((part := self.truth(value)), ast.Constant):
                     if bool(part.value) != conjunction:
                         return ast.Constant(not conjunction)
                     continue
@@ -391,10 +329,8 @@ class Folding:
 
     def compare(self, node: ast.Compare) -> ast.expr:
         operands = [self.value(node.left), *map(self.value, node.comparators)]
-        if all((isinstance(operand, ast.Constant) for operand in operands)):
-            known = self.evaluated_chain([operand.value for operand in operands if isinstance(operand, ast.Constant)], node.ops)
-            if known is not UNKNOWN:
-                return ast.Constant(bool(known))
+        if all((isinstance(operand, ast.Constant) for operand in operands)) and (known := self.evaluated_chain([operand.value for operand in operands if isinstance(operand, ast.Constant)], node.ops)) is not UNKNOWN:
+            return ast.Constant(bool(known))
         if len(node.ops) == 1 and isinstance(node.ops[0], ast.Is | ast.IsNot | ast.Eq | ast.NotEq):
             left, right = operands
             for constant, other in ((left, right), (right, left)):
@@ -405,8 +341,7 @@ class Folding:
     @staticmethod
     def evaluated_chain(values: list[object], ops: list[ast.cmpop]) -> object:
         for left, op, right in zip(values, ops, values[1:]):
-            result = Comparison.of(op).evaluated(left, right)
-            if result is UNKNOWN:
+            if (result := Comparison.of(op).evaluated(left, right)) is UNKNOWN:
                 return UNKNOWN
             if not result:
                 return False
@@ -427,8 +362,7 @@ class Folding:
         return self.chain(statement, 'if') if isinstance(statement, ast.If) and self.decides(statement) else ([], False) if isinstance(statement, ast.Expr) and id(statement.value) in self.renames and (literal_value(ast.parse(self.renames[id(statement.value)], mode='eval').body) is not UNKNOWN) else (self.rewrite.statements_source(self.module, [statement], [(node, self.renames[id(node)]) for node in outermost(statement, self.renames)]).rstrip('\n').split('\n'), isinstance(statement, ast.Return | ast.Raise))
 
     def chain(self, statement: ast.If, keyword: str) -> tuple[list[str], bool]:
-        test = self.truth(statement.test)
-        if isinstance(test, ast.Constant):
+        if isinstance((test := self.truth(statement.test)), ast.Constant):
             chosen = statement.body if test.value else statement.orelse
             if not test.value and len(chosen) == 1 and isinstance(chosen[0], ast.If):
                 return self.chain(chosen[0], keyword)
@@ -453,77 +387,36 @@ def indented(lines: list[str], prefix: str = "    ") -> list[str]:
 
 def outermost(root: ast.AST, renames: dict[int, str]) -> Iterator[ast.AST]:
     """The renamed nodes under ``root`` that no other renamed node encloses."""
-
     pending = [root]
     while pending:
-        node = pending.pop()
-        if id(node) in renames:
+        if id((node := pending.pop())) in renames:
             yield node
             continue
         pending.extend(ast.iter_child_nodes(node))
 
 
-def parameter_sources(
-    arguments: ast.arguments,
-    first: str | None,
-    annotation_text: Callable[[ast.expr], str],
-    default_text: Callable[[ast.expr], str],
-) -> list[str]:
+def parameter_sources(arguments: ast.arguments, first: str | None, annotation_text: Callable[[ast.expr], str], default_text: Callable[[ast.expr], str]) -> list[str]:
     """Each parameter as Black renders it, the first renamed to ``first``.
 
     ``annotation_text`` renders an annotation, ``default_text`` a default value:
     a default is a value, never a type to rewrite.
     """
-
     positional = [*arguments.posonlyargs, *arguments.args]
-    defaults: list[ast.expr | None] = [None] * (
-        len(positional) - len(arguments.defaults)
-    )
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(arguments.defaults))
     defaults.extend(arguments.defaults)
     sources: list[str] = []
     for index, (argument, default) in enumerate(zip(positional, defaults)):
-        name = first if index == 0 and first is not None else argument.arg
-        sources.append(
-            argument_source(
-                name, argument.annotation, default, annotation_text, default_text
-            )
-        )
+        sources.append(argument_source(first if index == 0 and first is not None else argument.arg, argument.annotation, default, annotation_text, default_text))
         if index + 1 == len(arguments.posonlyargs):
-            sources.append("/")
+            sources.append('/')
     if arguments.vararg is not None:
-        sources.append(
-            "*"
-            + argument_source(
-                arguments.vararg.arg,
-                arguments.vararg.annotation,
-                None,
-                annotation_text,
-                default_text,
-            )
-        )
+        sources.append('*' + argument_source(arguments.vararg.arg, arguments.vararg.annotation, None, annotation_text, default_text))
     elif arguments.kwonlyargs:
-        sources.append("*")
+        sources.append('*')
     for argument, kw_default in zip(arguments.kwonlyargs, arguments.kw_defaults):
-        sources.append(
-            argument_source(
-                argument.arg,
-                argument.annotation,
-                kw_default,
-                annotation_text,
-                default_text,
-            )
-        )
+        sources.append(argument_source(argument.arg, argument.annotation, kw_default, annotation_text, default_text))
     if arguments.kwarg is not None:
-        sources.append(
-            "**"
-            + argument_source(
-                arguments.kwarg.arg,
-                arguments.kwarg.annotation,
-                None,
-                annotation_text,
-                default_text,
-            )
-        )
+        sources.append('**' + argument_source(arguments.kwarg.arg, arguments.kwarg.annotation, None, annotation_text, default_text))
     return sources
 
 
@@ -554,68 +447,19 @@ def signature(name: str, parameters: list[str], returns: str | None, indent: str
     return [line] if len(indent) + len(line) <= line_length else [f'def {name}(', *(f'    {parameter},' for parameter in parameters), f'){suffix}:']
 
 
-def authored_header(
-    module: ParsedModule,
-    function: ast.FunctionDef,
-    first: str | None,
-    annotation_text: Callable[[ast.expr], str],
-) -> list[str]:
+def authored_header(module: ParsedModule, function: ast.FunctionDef, first: str | None, annotation_text: Callable[[ast.expr], str]) -> list[str]:
     """``function``'s own ``def`` header lines, as its author laid them out, with
     the receiver renamed to ``first`` and each annotation rendered by
     ``annotation_text``."""
-
     geometry = SourceTextGeometry(module.source)
     start = geometry.required_node_offsets(function)[0]
     arguments = function.args
-    receiver = (
-        None
-        if first is None
-        else next(iter([*arguments.posonlyargs, *arguments.args]), None)
-    )
-    renamed = (
-        []
-        if receiver is None or receiver.arg == first
-        else [
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=geometry.required_node_offsets(receiver)[0],
-                end_offset=geometry.required_node_offsets(receiver)[0]
-                + len(receiver.arg),
-                replacement_source=first,
-            )
-        ]
-    )
-    annotations = [
-        annotation
-        for annotation in (
-            *(
-                argument.annotation
-                for argument in (
-                    *arguments.posonlyargs,
-                    *arguments.args,
-                    arguments.vararg,
-                    *arguments.kwonlyargs,
-                    arguments.kwarg,
-                )
-                if argument is not None
-            ),
-            function.returns,
-        )
-        if annotation is not None
-    ]
-    retyped = [
-        SourceTextSpanReplacement.from_offsets(
-            start_offset=geometry.required_node_offsets(annotation)[0],
-            end_offset=geometry.required_node_offsets(annotation)[1],
-            replacement_source=annotation_text(annotation),
-        )
-        for annotation in annotations
-        if annotation_text(annotation) != segment(module, annotation)
-    ]
-    text = geometry.source_with_replacements_in_span(
-        start, header_end(module.source, start), [*renamed, *retyped]
-    )
-    head, *rest = text.split("\n")
-    indent = " " * function.col_offset
+    receiver = None if first is None else next(iter([*arguments.posonlyargs, *arguments.args]), None)
+    renamed = [] if receiver is None or receiver.arg == first else [SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(receiver)[0], end_offset=geometry.required_node_offsets(receiver)[0] + len(receiver.arg), replacement_source=first)]
+    annotations = [annotation for annotation in (*(argument.annotation for argument in (*arguments.posonlyargs, *arguments.args, arguments.vararg, *arguments.kwonlyargs, arguments.kwarg) if argument is not None), function.returns) if annotation is not None]
+    retyped = [SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(annotation)[0], end_offset=geometry.required_node_offsets(annotation)[1], replacement_source=annotation_text(annotation)) for annotation in annotations if annotation_text(annotation) != segment(module, annotation)]
+    head, *rest = geometry.source_with_replacements_in_span(start, header_end(module.source, start), [*renamed, *retyped]).split('\n')
+    indent = ' ' * function.col_offset
     return [head, *(line.removeprefix(indent) for line in rest)]
 
 
@@ -696,12 +540,7 @@ class CaseModel:
     @property
     def decided_names(self) -> frozenset[str]:
         """Attributes every member answers with a literal: reads a fold decides."""
-
-        return frozenset(
-            name
-            for name in (*(datum.name for datum in self.data), *self.folded)
-            if all(name in self.literals[member.name] for member in self.enum.members)
-        )
+        return frozenset((name for name in (*(datum.name for datum in self.data), *self.folded) if all((name in self.literals[member.name] for member in self.enum.members))))
 
     @property
     def decided_reads(self) -> frozenset[str]:
@@ -725,7 +564,6 @@ class CasesFamily(Cases):
 
     def admitted(self, enum: EnumDeclaration) -> EnumDeclaration:
         """Every method has a place: on the root, or split across the members."""
-
         return enum
 
     def claims(self, snapshot: CodemodSourceSnapshot) -> tuple[AuthorityClaim, ...]:
@@ -774,17 +612,13 @@ class CasesFamily(Cases):
     @staticmethod
     def imported_root(model: CaseModel) -> str | None:
         """The local name the enum's module binds the declared root to, if any."""
-
         declared = model.declared
-        module = model.enum.module
-        if module.module_name == declared.module:
+        if (module := model.enum.module).module_name == declared.module:
             return declared.name
         for statement in module.module.body:
             if not isinstance(statement, ast.ImportFrom):
                 continue
-            source = module.module_path_identity.resolve_import_from_module(
-                imported_module=statement.module, level=statement.level
-            )
+            source = module.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
             for alias in statement.names:
                 if source == declared.module and alias.name == declared.name:
                     return ImportBoundNameProjection(statement).alias_bound_name(alias)
@@ -792,17 +626,10 @@ class CasesFamily(Cases):
 
     def root_base(self, model: CaseModel) -> str:
         """The declared root as the family's module names it once imported."""
-
-        local = self.imported_root(model)
-        if local is not None:
+        if (local := self.imported_root(model)) is not None:
             return local
         if model.declared.name in module_bound_names(model.enum.module.module):
-            raise handback(
-                model.enum.module,
-                model.enum.node,
-                f"{model.declared.name}, the declared family root, is already"
-                " bound here",
-            )
+            raise handback(model.enum.module, model.enum.node, f'{model.declared.name}, the declared family root, is already bound here')
         return model.declared.name
 
     # -- the enum read as a family -------------------------------------------------
@@ -878,164 +705,66 @@ class CasesFamily(Cases):
         return model
 
     @staticmethod
-    def inlined(
-        model: CaseModel, snapshot: CodemodSourceSnapshot
-    ) -> dict[str, dict[str, ast.Lambda]]:
+    def inlined(model: CaseModel, snapshot: CodemodSourceSnapshot) -> dict[str, dict[str, ast.Lambda]]:
         """Data every member answers with a lambda, only called by the enum itself.
 
-        Members are classes now, so each call becomes that member's lambda body
-        and the data goes: a stored function beside its one caller restates it.
-        Reads are matched by attribute name.
-        """
-
+            Members are classes now, so each call becomes that member's lambda body
+            and the data goes: a stored function beside its one caller restates it.
+            Reads are matched by attribute name.
+            """
         enum_nodes = {id(node) for node in ast.walk(model.enum.node)}
         inlined: dict[str, dict[str, ast.Lambda]] = {}
         for datum in model.data:
-            functions = {
-                member.name: model.expressions[member.name][datum.stored]
-                for member in model.enum.members
-            }
-            if not all(map(plain_lambda, functions.values())):
+            if not all(map(plain_lambda, (functions := {member.name: model.expressions[member.name][datum.stored] for member in model.enum.members}).values())):
                 continue
-            lambdas = {
-                name: function
-                for name, function in functions.items()
-                if isinstance(function, ast.Lambda)
-            }
-            arities = {len(function.args.args) for function in lambdas.values()}
-            if len(arities) != 1:
+            lambdas = {name: function for name, function in functions.items() if isinstance(function, ast.Lambda)}
+            if len((arities := {len(function.args.args) for function in lambdas.values()})) != 1:
                 continue
             arity = arities.pop()
             names = {datum.name, datum.stored}
-            if all(
-                id(node) in enum_nodes
-                and (
-                    not isinstance(node.ctx, ast.Load)
-                    or (
-                        isinstance(parent, ast.Call)
-                        and parent.func is node
-                        and len(parent.args) == arity
-                        and not parent.keywords
-                        and not any(
-                            isinstance(argument, ast.Starred)
-                            for argument in parent.args
-                        )
-                    )
-                )
-                for module in snapshot.parsed_modules
-                for parent in ast.walk(module.module)
-                for node in ast.iter_child_nodes(parent)
-                if isinstance(node, ast.Attribute) and node.attr in names
-            ):
+            if all((id(node) in enum_nodes and (not isinstance(node.ctx, ast.Load) or (isinstance(parent, ast.Call) and parent.func is node and (len(parent.args) == arity) and (not parent.keywords) and (not any((isinstance(argument, ast.Starred) for argument in parent.args))))) for module in snapshot.parsed_modules for parent in ast.walk(module.module) for node in ast.iter_child_nodes(parent) if isinstance(node, ast.Attribute) and node.attr in names)):
                 inlined[datum.name] = lambdas
         return inlined
 
-    def data(
-        self, enum: EnumDeclaration, declared: DeclaredRoot
-    ) -> tuple[list[Datum], dict[str, dict[str, ast.expr]]]:
+    def data(self, enum: EnumDeclaration, declared: DeclaredRoot) -> tuple[list[Datum], dict[str, dict[str, ast.expr]]]:
         """``value`` then each field ``__new__`` stores, with every member's expression."""
-
         module = enum.module
         for member in enum.members:
-            if not (
-                member.arguments
-                and isinstance(member.arguments[0], ast.Constant)
-                and isinstance(member.arguments[0].value, str)
-            ):
-                raise handback(
-                    module,
-                    member.node,
-                    f"member {member.name}'s value is not a string literal;"
-                    f" {declared.name} carries a str {declared.value}",
-                )
-        annotations = {
-            statement.target.id: ast.unparse(statement.annotation)
-            for statement in enum.node.body
-            if isinstance(statement, ast.AnnAssign)
-            and isinstance(statement.target, ast.Name)
-        }
-        new = enum.new
-        if new is None:
-            if not all(len(member.arguments) == 1 for member in enum.members):
-                raise handback(module, enum.node, "tuple members without __new__")
-            return [Datum("value", "str", "value")], {
-                member.name: {"value": member.arguments[0]} for member in enum.members
-            }
+            if not (member.arguments and isinstance(member.arguments[0], ast.Constant) and isinstance(member.arguments[0].value, str)):
+                raise handback(module, member.node, f"member {member.name}'s value is not a string literal; {declared.name} carries a str {declared.value}")
+        annotations = {statement.target.id: ast.unparse(statement.annotation) for statement in enum.node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)}
+        if (new := enum.new) is None:
+            if not all((len(member.arguments) == 1 for member in enum.members)):
+                raise handback(module, enum.node, 'tuple members without __new__')
+            return ([Datum('value', 'str', 'value')], {member.name: {'value': member.arguments[0]} for member in enum.members})
         body = new.body
         parameters = [argument.arg for argument in new.args.args[1:]]
         stores: dict[str, str] = {}
-        if not (
-            len(body) >= 2
-            and isinstance(body[0], ast.Assign)
-            and len(body[0].targets) == 1
-            and isinstance(body[0].targets[0], ast.Name)
-            and isinstance(body[-1], ast.Return)
-            and is_name(body[-1].value, [body[0].targets[0].id])
-        ):
-            raise handback(module, new, "__new__ is not create, store fields, return")
+        if not (len(body) >= 2 and isinstance(body[0], ast.Assign) and (len(body[0].targets) == 1) and isinstance(body[0].targets[0], ast.Name) and isinstance(body[-1], ast.Return) and is_name(body[-1].value, [body[0].targets[0].id])):
+            raise handback(module, new, '__new__ is not create, store fields, return')
         created = body[0].targets[0].id
         for statement in body[1:-1]:
-            if not (
-                isinstance(statement, ast.Assign)
-                and len(statement.targets) == 1
-                and isinstance(statement.targets[0], ast.Attribute)
-                and is_name(statement.targets[0].value, [created])
-                and is_name(statement.value, parameters)
-                and isinstance(statement.value, ast.Name)
-            ):
-                raise handback(
-                    module, statement, "__new__ statement does not store one parameter"
-                )
+            if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Attribute) and is_name(statement.targets[0].value, [created]) and is_name(statement.value, parameters) and isinstance(statement.value, ast.Name)):
+                raise handback(module, statement, '__new__ statement does not store one parameter')
             stores[statement.value.id] = statement.targets[0].attr
-        if set(stores) != set(parameters) or "_value_" not in stores.values():
-            raise handback(
-                module,
-                new,
-                "__new__ does not store every parameter once, value included",
-            )
-        value_parameter = next(
-            name for name, attribute in stores.items() if attribute == "_value_"
-        )
+        if set(stores) != set(parameters) or '_value_' not in stores.values():
+            raise handback(module, new, '__new__ does not store every parameter once, value included')
+        value_parameter = next((name for name, attribute in stores.items() if attribute == '_value_'))
         if parameters[0] != value_parameter:
-            raise handback(
-                module, new, "the member value is not __new__'s first parameter"
-            )
-        annotations_by_parameter = {
-            argument.arg: (
-                next(
-                    (
-                        ast.unparse(declared_annotation)
-                        for declared_annotation in declared_annotations(argument)
-                    ),
-                    None,
-                )
-            )
-            for argument in new.args.args[1:]
-        }
-        data = [Datum("value", annotations_by_parameter[value_parameter], "value")]
-        data.extend(
-            Datum(
-                stores[parameter],
-                annotations.get(stores[parameter], annotations_by_parameter[parameter]),
-                stores[parameter],
-            )
-            for parameter in parameters[1:]
-        )
+            raise handback(module, new, "the member value is not __new__'s first parameter")
+        annotations_by_parameter = {argument.arg: next((ast.unparse(declared_annotation) for declared_annotation in declared_annotations(argument)), None) for argument in new.args.args[1:]}
+        data = [Datum('value', annotations_by_parameter[value_parameter], 'value')]
+        data.extend((Datum(stores[parameter], annotations.get(stores[parameter], annotations_by_parameter[parameter]), stores[parameter]) for parameter in parameters[1:]))
         expressions: dict[str, dict[str, ast.expr]] = {}
         for member in enum.members:
             fields = dict(member.fields)
-            values: dict[str, ast.expr] = {"value": member.arguments[0]}
+            values: dict[str, ast.expr] = {'value': member.arguments[0]}
             for parameter in parameters[1:]:
-                expression = fields[parameter]
-                if expression is None:
-                    raise handback(
-                        module,
-                        member.node,
-                        f"member {member.name} leaves {parameter} unset",
-                    )
+                if (expression := fields[parameter]) is None:
+                    raise handback(module, member.node, f'member {member.name} leaves {parameter} unset')
                 values[stores[parameter]] = expression
             expressions[member.name] = values
-        return data, expressions
+        return (data, expressions)
 
     @staticmethod
     def forwarded(enum: EnumDeclaration, data: list[Datum]) -> dict[str, str]:
@@ -1096,8 +825,7 @@ class CasesFamily(Cases):
 
     def evaluated(self, model: CaseModel, member: Member, receiver: str, node: ast.expr) -> object:
         """``node``'s exact value for ``member``, or UNKNOWN."""
-        known = self.member_literal(model, member, receiver, node)
-        if known is not UNKNOWN:
+        if (known := self.member_literal(model, member, receiver, node)) is not UNKNOWN:
             return known
         if isinstance(node, ast.Constant):
             return node.value
@@ -1107,8 +835,7 @@ class CasesFamily(Cases):
         if isinstance(node, ast.BoolOp):
             result: object = UNKNOWN
             for value in node.values:
-                result = self.evaluated(model, member, receiver, value)
-                if result is UNKNOWN:
+                if (result := self.evaluated(model, member, receiver, value)) is UNKNOWN:
                     return UNKNOWN
                 if bool(result) != isinstance(node.op, ast.And):
                     return result
@@ -1123,30 +850,22 @@ class CasesFamily(Cases):
         if isinstance(node, ast.Attribute) and is_name(node.value, [receiver]) and isinstance(node.ctx, ast.Load):
             return model.literals[member.name].get(model.attribute_name(node.attr), UNKNOWN)
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and is_name(node.left, [receiver]):
-            members = self.member_refs(model, node.comparators[0], receiver)
-            if members is None:
+            if (members := self.member_refs(model, node.comparators[0], receiver)) is None:
                 return UNKNOWN
-            operation = node.ops[0]
-            if isinstance(operation, ast.Is | ast.Eq | ast.In):
+            if isinstance((operation := node.ops[0]), ast.Is | ast.Eq | ast.In):
                 return member.name in members
             if isinstance(operation, ast.IsNot | ast.NotEq | ast.NotIn):
                 return member.name not in members
         return UNKNOWN
 
     @staticmethod
-    def member_refs(
-        model: CaseModel, node: ast.AST, receiver: str
-    ) -> frozenset[str] | None:
+    def member_refs(model: CaseModel, node: ast.AST, receiver: str) -> frozenset[str] | None:
         """Members ``node`` names: ``E.X``, ``cls.X`` or ``self.X``, alone or in a literal."""
-
-        return CasesFamily.member_refs_with(model, node, (model.enum.name, receiver, "cls"))
+        return CasesFamily.member_refs_with(model, node, (model.enum.name, receiver, 'cls'))
 
     @staticmethod
-    def member_refs_with(
-        model: CaseModel, node: ast.AST, prefixes: Iterable[str]
-    ) -> frozenset[str] | None:
+    def member_refs_with(model: CaseModel, node: ast.AST, prefixes: Iterable[str]) -> frozenset[str] | None:
         """Members ``node`` names under any of ``prefixes``, alone or in a literal."""
-
         return _member_ref_collector(node, model.class_names, frozenset(prefixes))
 
     @staticmethod
@@ -1172,24 +891,21 @@ class CasesFamily(Cases):
         if function.name in model.folded or function.name in model.forwarded.values():
             return None
         if len(references) > 1 or len(decorators) != len(references):
-            spelled = tuple((reference.qualified_name for reference in references))
-            raise handback(module, function, f'enum method decorated {spelled}')
+            raise handback(module, function, f'enum method decorated {tuple((reference.qualified_name for reference in references))}')
         static = decorators == (STATIC_METHOD_DECORATOR,)
         receiver = None if static else function.args.args[0].arg
         first = None if static else 'cls'
-        header_decorator = ['@staticmethod'] if static else ['@classmethod']
         parameters = parameter_sources(function.args, first, lambda node: member_type(model.enum.name, segment(module, node)), lambda node: segment(module, node))
         returns = next((member_type(model.enum.name, segment(module, declared_annotation)) for declared_annotation in declared_annotations(function)), None)
         authored = authored_header(module, function, first, lambda node: member_type(model.enum.name, segment(module, node)))
-        header = [*header_decorator, *(authored if all((len(f'    {line}') <= model.declared.line_length for line in authored)) else signature(function.name, parameters, returns, '    ', model.declared.line_length))]
+        header = [*(['@staticmethod'] if static else ['@classmethod']), *(authored if all((len(f'    {line}') <= model.declared.line_length for line in authored)) else signature(function.name, parameters, returns, '    ', model.declared.line_length))]
         statements = body_without_docstring(function.body)
         documentation = docstring(function.body)
         renames = self.method_renames(model, function, receiver, decorators == (CLASS_METHOD_DECORATOR,))
         applications = [node for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (receiver is not None) and is_name(node.func.value, [receiver]) and (model.attribute_name(node.func.attr) in model.inlined)]
         bodies: dict[str, list[str]] = {}
         for member in model.enum.members:
-            folding = Folding(module, rewrite, (lambda node, member=member: self.member_literal(model, member, receiver, node)) if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,) else lambda node: UNKNOWN, renames | {id(call): applied(model.inlined[model.attribute_name(call.func.attr)][member.name], [ast.unparse(rebuilt(argument, renames)) for argument in call.args]) for call in applications if isinstance(call.func, ast.Attribute)}, self.boolean_names(function))
-            bodies[member.name], _ends = folding.block(statements)
+            bodies[member.name], _ends = Folding(module, rewrite, (lambda node, member=member: self.member_literal(model, member, receiver, node)) if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,) else lambda node: UNKNOWN, renames | {id(call): applied(model.inlined[model.attribute_name(call.func.attr)][member.name], [ast.unparse(rebuilt(argument, renames)) for argument in call.args]) for call in applications if isinstance(call.func, ast.Attribute)}, self.boolean_names(function)).block(statements)
         return MethodBodies(function.name, header, bodies, None if applications else Folding(module, rewrite, lambda node: UNKNOWN, renames, self.boolean_names(function)).block(statements)[0], [] if documentation is None else rewrite.statements_source(module, [documentation]).rstrip('\n').split('\n'))
 
     def method_renames(
@@ -1299,127 +1015,48 @@ class CasesFamily(Cases):
                     method_sites: list[Site] = []
                     if held and (not class_bindings(module, owner).decorated_by(function, (STATIC_METHOD_DECORATOR,))) and function.args.args:
                         method_sites = list(self.function_sites(module, owner, function, function.args.args[0].arg, held, fields, decided, model, names.enum))
-                    covered = frozenset((id(node) for site in method_sites for statement in site.statements for node in ast.walk(statement)))
-                    self.refuse_member_comparisons(module, function, model, names, covered)
+                    self.refuse_member_comparisons(module, function, model, names, frozenset((id(node) for site in method_sites for statement in site.statements for node in ast.walk(statement))))
                     found.extend(method_sites)
         for site in found:
             site.ask(answer)
         return found
 
-    def refuse_member_comparisons(
-        self,
-        module: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        model: CaseModel,
-        names: ModuleNames,
-        covered: frozenset[int] = frozenset(),
-    ) -> None:
+    def refuse_member_comparisons(self, module: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, model: CaseModel, names: ModuleNames, covered: frozenset[int]=frozenset()) -> None:
         for node in ast.walk(function):
             if isinstance(node, ast.If | ast.While | ast.IfExp | ast.match_case):
-                tests = (
-                    [node.guard] if isinstance(node, ast.match_case) else [node.test]
-                )
-                for test in tests:
+                for test in [node.guard] if isinstance(node, ast.match_case) else [node.test]:
                     for part in ast.walk(test) if test is not None else ():
                         if id(part) in covered:
                             continue
-                        if (
-                            isinstance(part, ast.Attribute)
-                            and is_name(part.value, names.enum)
-                            and part.attr in model.class_names
-                        ):
-                            raise handback(
-                                module,
-                                part,
-                                f"member {part.attr} compared outside the family",
-                            )
+                        if isinstance(part, ast.Attribute) and is_name(part.value, names.enum) and (part.attr in model.class_names):
+                            raise handback(module, part, f'member {part.attr} compared outside the family')
 
-    def function_sites(
-        self,
-        module: ParsedModule,
-        owner: ast.ClassDef,
-        function: ast.FunctionDef,
-        receiver: str,
-        held: set[str],
-        fields: dict[str, ast.AnnAssign],
-        decided: frozenset[str],
-        model: CaseModel,
-        enum_names: frozenset[str],
-    ) -> Iterator[Site]:
+    def function_sites(self, module: ParsedModule, owner: ast.ClassDef, function: ast.FunctionDef, receiver: str, held: set[str], fields: dict[str, ast.AnnAssign], decided: frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> Iterator[Site]:
         body = body_without_docstring(function.body)
 
         def reads(statement: ast.stmt) -> str | None:
             for node in ast.walk(statement):
-                tests = (
-                    [node.test]
-                    if isinstance(node, ast.If | ast.While | ast.IfExp)
-                    else []
-                )
-                for test in tests:
+                for test in [node.test] if isinstance(node, ast.If | ast.While | ast.IfExp) else []:
                     for part in ast.walk(test):
-                        if (
-                            isinstance(part, ast.Attribute)
-                            and part.attr in decided
-                            and isinstance(part.value, ast.Attribute)
-                            and part.value.attr in held
-                            and is_name(part.value.value, [receiver])
-                        ):
+                        if isinstance(part, ast.Attribute) and part.attr in decided and isinstance(part.value, ast.Attribute) and (part.value.attr in held) and is_name(part.value.value, [receiver]):
                             return part.value.attr
-                        compared = _match_held_member_compare(
-                            part, receiver, held, model, enum_names
-                        )
-                        if compared is not None:
+                        if (compared := _match_held_member_compare(part, receiver, held, model, enum_names)) is not None:
                             return compared[0]
             return None
-
         index = 0
         while index < len(body):
-            held_field = reads(body[index])
-            if held_field is None:
+            if (held_field := reads(body[index])) is None:
                 index += 1
                 continue
             if not isinstance(body[index], ast.If):
-                raise handback(
-                    module,
-                    body[index],
-                    "member data decided inside a compound statement",
-                )
+                raise handback(module, body[index], 'member data decided inside a compound statement')
             end = index + 1
-            while (
-                end < len(body)
-                and isinstance(body[end], ast.If)
-                and reads(body[end]) == held_field
-            ):
+            while end < len(body) and isinstance(body[end], ast.If) and (reads(body[end]) == held_field):
                 end += 1
-            # A returning run moves whole with the rest of the function, which
-            # only runs when the run did not return: together they are one
-            # decision. A guard keeps the rest on its class as the tail method.
-            # Otherwise each if decides its own fact and becomes its own method,
-            # so no override repeats a sibling's answer to another decision.
-            returning = any(
-                isinstance(node, ast.Return)
-                for statement in body[index:end]
-                for node in ast.walk(statement)
-            )
-            if returning and not Site.guards(body, index, end):
+            if (returning := any((isinstance(node, ast.Return) for statement in body[index:end] for node in ast.walk(statement)))) and (not Site.guards(body, index, end)):
                 end = len(body)
-            for start, stop in (
-                [(index, end)]
-                if returning
-                else [(position, position + 1) for position in range(index, end)]
-            ):
-                yield Site.decoded(
-                    module,
-                    owner,
-                    function,
-                    receiver,
-                    held_field,
-                    fields,
-                    body,
-                    start,
-                    stop,
-                    enum_names=enum_names,
-                )
+            for start, stop in [(index, end)] if returning else [(position, position + 1) for position in range(index, end)]:
+                yield Site.decoded(module, owner, function, receiver, held_field, fields, body, start, stop, enum_names=enum_names)
             index = end
 
     # -- the family source ---------------------------------------------------------
@@ -1455,8 +1092,7 @@ class CasesFamily(Cases):
             for name in model.folded:
                 lines.append(f'    {name} = {model.literals[member.name][name]!r}')
             for method in rewrite_methods:
-                body = method.override(member, model.enum.members)
-                if body is not None:
+                if (body := method.override(member, model.enum.members)) is not None:
                     lines.append('')
                     lines.extend(method.source(body, False))
             if len(lines) == 1:
@@ -1466,35 +1102,17 @@ class CasesFamily(Cases):
 
     @staticmethod
     def assignment(module: ParsedModule, name: str, expression: ast.expr) -> list[str]:
-        segment = ast.get_source_segment(module.source, expression)
-        if segment is None:
+        if (segment := ast.get_source_segment(module.source, expression)) is None:
             segment = ast.unparse(expression)
-        first, *rest = segment.split("\n")
-        return (
-            [f"{name} = {first}", *textwrap.dedent("\n".join(rest)).split("\n")]
-            if rest
-            else [f"{name} = {first}"]
-        )
+        first, *rest = segment.split('\n')
+        return [f'{name} = {first}', *textwrap.dedent('\n'.join(rest)).split('\n')] if rest else [f'{name} = {first}']
 
     # -- reads of the enum everywhere else -----------------------------------------
 
-    def rewrite_reads(
-        self,
-        rewrite: Rewrite,
-        module: ParsedModule,
-        names: ModuleNames,
-        model: CaseModel,
-        handled: set[int],
-    ) -> None:
+    def rewrite_reads(self, rewrite: Rewrite, module: ParsedModule, names: ModuleNames, model: CaseModel, handled: set[int]) -> None:
         """Member references, annotations and iteration; the root keeps the enum's name."""
-
         parents = module.fact(ModuleNodeIndex).parents
-        annotations = {
-            id(node): annotation
-            for annotated in ast.walk(module.module)
-            for annotation in annotations_of(annotated)
-            for node in type_positions(annotation)
-        }
+        annotations = {id(node): annotation for annotated in ast.walk(module.module) for annotation in annotations_of(annotated) for node in type_positions(annotation)}
         bound = module_bound_names(module.module)
         local_names = set(names.enum)
         if module is model.enum.module:
@@ -1502,123 +1120,55 @@ class CasesFamily(Cases):
         for node in ast.walk(module.module):
             if id(node) in handled:
                 continue
-            if (
-                id(node) in annotations
-                and isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-            ):
-                text = (
-                    member_type(model.enum.name, node.value)
-                    if model.enum.name in local_names
-                    else node.value
-                )
-                if text != node.value:
+            if id(node) in annotations and isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if (text := (member_type(model.enum.name, node.value) if model.enum.name in local_names else node.value)) != node.value:
                     rewrite.replace(module, node, f'"{text}"')
                     handled.add(id(node))
                 continue
             if not is_name(node, local_names):
                 continue
-            parent = parents.get(node)
-            if (
-                isinstance(parent, ast.Attribute)
-                and parent.attr in model.class_names
-                and id(parent) not in handled
-            ):
+            if isinstance((parent := parents.get(node)), ast.Attribute) and parent.attr in model.class_names and (id(parent) not in handled):
                 member_class = model.class_names[parent.attr]
                 if module is not model.enum.module and member_class in bound:
-                    raise handback(
-                        module,
-                        parent,
-                        f"{member_class} is already bound in this module",
-                    )
+                    raise handback(module, parent, f'{member_class} is already bound in this module')
                 rewrite.replace(module, parent, member_class)
                 handled.add(id(parent))
                 continue
             if id(node) in annotations:
-                if isinstance(parent, ast.Subscript) and is_name(
-                    parent.value, ["type"]
-                ):
+                if isinstance(parent, ast.Subscript) and is_name(parent.value, ['type']):
                     continue
-                rewrite.replace(module, node, f"type[{node.id}]")
+                rewrite.replace(module, node, f'type[{node.id}]')
                 continue
             if self.iterated(node, parent):
-                rewrite.replace(module, node, f"{node.id}.__subclasses__()")
+                rewrite.replace(module, node, f'{node.id}.__subclasses__()')
                 continue
-            if (
-                isinstance(parent, ast.Call)
-                and parent.func is node
-                and len(parent.args) == 1
-                and not isinstance(parent.args[0], ast.Starred)
-                and not parent.keywords
-            ):
-                # An enum call decodes a value and passes a member through; the
-                # declared decoder is only declared for values.
+            if isinstance(parent, ast.Call) and parent.func is node and (len(parent.args) == 1) and (not isinstance(parent.args[0], ast.Starred)) and (not parent.keywords):
                 if not provably_text(parent.args[0], parent, parents):
-                    raise handback(
-                        module,
-                        parent,
-                        f"{node.id}(...) also passes a member through, and"
-                        f" {model.declared.decoder} is declared for values: decode"
-                        " the argument once where it enters",
-                    )
-                rewrite.replace(module, node, f"{node.id}.{model.declared.decoder}")
+                    raise handback(module, parent, f'{node.id}(...) also passes a member through, and {model.declared.decoder} is declared for values: decode the argument once where it enters')
+                rewrite.replace(module, node, f'{node.id}.{model.declared.decoder}')
                 continue
-            if isinstance(parent, ast.Call) and (
-                parent.func is node
-                or (is_name(parent.func, BuiltinCallName.type_test_names()))
-            ):
-                raise handback(
-                    module,
-                    node,
-                    f"enum {node.id} called or instance-checked; members are classes now",
-                )
+            if isinstance(parent, ast.Call) and (parent.func is node or is_name(parent.func, BuiltinCallName.type_test_names())):
+                raise handback(module, node, f'enum {node.id} called or instance-checked; members are classes now')
 
-    def rewrite_called(
-        self,
-        rewrite: Rewrite,
-        snapshot: CodemodSourceSnapshot,
-        model: CaseModel,
-        handled: set[int],
-    ) -> None:
+    def rewrite_called(self, rewrite: Rewrite, snapshot: CodemodSourceSnapshot, model: CaseModel, handled: set[int]) -> None:
         """A property that is not data per member becomes a method; its reads, calls.
 
-        Reads are matched by attribute name, so no other class may declare the name.
-        """
-
+            Reads are matched by attribute name, so no other class may declare the name.
+            """
         if not model.called:
             return
         for module in snapshot.parsed_modules:
             for node in ast.walk(module.module):
-                if (
-                    isinstance(node, ast.ClassDef)
-                    and node is not model.enum.node
-                    and any(
-                        isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
-                        and statement.name in model.called
-                        or isinstance(statement, ast.AnnAssign | ast.Assign)
-                        and stored_names([statement]) & model.called
-                        for statement in node.body
-                    )
-                ):
-                    raise handback(
-                        module,
-                        node,
-                        f"{node.name} also declares one of {sorted(model.called)}",
-                    )
+                if isinstance(node, ast.ClassDef) and node is not model.enum.node and any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in model.called or (isinstance(statement, ast.AnnAssign | ast.Assign) and stored_names([statement]) & model.called) for statement in node.body)):
+                    raise handback(module, node, f'{node.name} also declares one of {sorted(model.called)}')
         for module in snapshot.parsed_modules:
             parents = module.fact(ModuleNodeIndex).parents
             for node in ast.walk(module.module):
-                if (
-                    isinstance(node, ast.Attribute)
-                    and node.attr in model.called
-                    and isinstance(node.ctx, ast.Load)
-                    and id(node) not in handled
-                ):
-                    parent = parents.get(node)
-                    if isinstance(parent, ast.Call) and parent.func is node:
-                        raise handback(module, node, f"{node.attr} is already called")
+                if isinstance(node, ast.Attribute) and node.attr in model.called and isinstance(node.ctx, ast.Load) and (id(node) not in handled):
+                    if isinstance((parent := parents.get(node)), ast.Call) and parent.func is node:
+                        raise handback(module, node, f'{node.attr} is already called')
                     end = rewrite.geometry(module).required_node_offsets(node)[1]
-                    rewrite.span(module, end, end, "()")
+                    rewrite.span(module, end, end, '()')
                     handled.add(id(node))
 
 
@@ -1631,13 +1181,10 @@ def provably_text(argument: ast.expr, call: ast.Call, parents: dict[ast.AST, ast
 def declared_type(name: str, node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.expr | None:
     """The type ``name`` is declared with where ``node`` reads it: a parameter's
     annotation, or the value type of the mapping a ``match`` captured it from."""
-    parent = parents.get(node)
-    if parent is None:
+    if (parent := parents.get(node)) is None:
         return None
-    if isinstance(parent, ast.match_case):
-        subject = parents.get(parent)
-        if (isinstance(subject, ast.Match) and any((isinstance(pattern, ast.MatchMapping) and any((isinstance(value, ast.MatchAs) and (not match_patterns(value)) and (value.name == name) for value in pattern.patterns)) for pattern in ast.walk(parent.pattern)))) and isinstance(subject.subject, ast.Name):
-            return mapping_value_type(declared_type(subject.subject.id, subject, parents))
+    if isinstance(parent, ast.match_case) and (isinstance((subject := parents.get(parent)), ast.Match) and any((isinstance(pattern, ast.MatchMapping) and any((isinstance(value, ast.MatchAs) and (not match_patterns(value)) and (value.name == name) for value in pattern.patterns)) for pattern in ast.walk(parent.pattern)))) and isinstance(subject.subject, ast.Name):
+        return mapping_value_type(declared_type(subject.subject.id, subject, parents))
     if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
         arguments = parent.args
         return next((parameter.annotation for parameter in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs) if parameter.arg == name), None)
@@ -1653,40 +1200,18 @@ def mapping_value_type(annotation: ast.expr | None) -> ast.expr | None:
     return None
 
 
-TYPE_WRAPPERS = frozenset(
-    {"Annotated", "ClassVar", "Final", "Literal", "Optional", "Union", "None"}
-)
+TYPE_WRAPPERS = frozenset({'Annotated', 'ClassVar', 'Final', 'Literal', 'Optional', 'Union', 'None'})
 
 
 def held_type(annotation: ast.expr) -> ast.expr:
     """The type an annotation holds: ``Annotated`` metadata and ``| None`` dropped,
     a string annotation read as its expression."""
-
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
         try:
-            return held_type(ast.parse(annotation.value, mode="eval").body)
+            return held_type(ast.parse(annotation.value, mode='eval').body)
         except SyntaxError:
             return annotation
-    if (
-        isinstance(annotation, ast.Subscript)
-        and (
-            is_name(annotation.value, ["Annotated"])
-            or isinstance(annotation.value, ast.Attribute)
-            and annotation.value.attr == "Annotated"
-        )
-        and isinstance(annotation.slice, ast.Tuple)
-        and annotation.slice.elts
-    ):
-        return held_type(annotation.slice.elts[0])
-    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
-        sides = [
-            side
-            for side in (annotation.left, annotation.right)
-            if not CompactValueExpression.project(side).value_is_none_literal
-        ]
-        if len(sides) == 1:
-            return held_type(sides[0])
-    return annotation
+    return held_type(annotation.slice.elts[0]) if isinstance(annotation, ast.Subscript) and (is_name(annotation.value, ['Annotated']) or (isinstance(annotation.value, ast.Attribute) and annotation.value.attr == 'Annotated')) and isinstance(annotation.slice, ast.Tuple) and annotation.slice.elts else held_type(sides[0]) if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr) and (len((sides := [side for side in (annotation.left, annotation.right) if not CompactValueExpression.project(side).value_is_none_literal])) == 1) else annotation
 
 
 def scope_walk(scope: ast.AST) -> Iterator[ast.AST]:
@@ -1714,9 +1239,7 @@ def may_carry_value(annotation: ast.expr) -> bool:
     )
 
 
-CONTAINERS = frozenset(
-    {"tuple", "list", "set", "frozenset", "Sequence", "Iterable", "Collection"}
-)
+CONTAINERS = frozenset({'tuple', 'list', 'set', 'frozenset', 'Sequence', 'Iterable', 'Collection'})
 
 
 class DeclaredType(ABC):
@@ -1742,9 +1265,7 @@ class DeclaredType(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def rename_member_read(
-        self, reads: ValueReads, read: MemberValueRead, subject: ast.Attribute
-    ) -> None:
+    def rename_member_read(self, reads: ValueReads, read: MemberValueRead, subject: ast.Attribute) -> None:
         """Rename `read` when this type says `subject` holds an enum member."""
         raise NotImplementedError
 
@@ -1757,30 +1278,22 @@ class Typed(DeclaredType):
     annotation: ast.expr
 
     def declared_class(self, types: DeclaredTypes) -> DeclaredClass:
-        held = held_type(self.annotation)
-        if not isinstance(held, ast.Name):
+        if not isinstance((held := held_type(self.annotation)), ast.Name):
             return UNKNOWN_CLASS
-        found = types.classes.get(held.id, [])
-        if len(found) != 1:
+        if len((found := types.classes.get(held.id, []))) != 1:
             return UNKNOWN_CLASS
         module, node = found[0]
         return KnownClass(module, node)
 
     def _elements(self) -> tuple[bool, list[ast.expr]]:
         """Whether the container is a tuple, and its element annotations (none if not one)."""
-
-        held = held_type(self.annotation)
-        if not (isinstance(held, ast.Subscript) and is_name(held.value, CONTAINERS)):
-            return False, []
+        if not (isinstance((held := held_type(self.annotation)), ast.Subscript) and is_name(held.value, CONTAINERS)):
+            return (False, [])
         elements = held.slice.elts if isinstance(held.slice, ast.Tuple) else [held.slice]
-        return is_name(held.value, ["tuple"]), elements
+        return (is_name(held.value, ['tuple']), elements)
 
     def _variadic(self, elements: list[ast.expr]) -> bool:
-        return (
-            len(elements) == 2
-            and isinstance(elements[1], ast.Constant)
-            and elements[1].value is Ellipsis
-        )
+        return len(elements) == 2 and isinstance(elements[1], ast.Constant) and (elements[1].value is Ellipsis)
 
     def element(self) -> DeclaredType:
         is_tuple, elements = self._elements()
@@ -1793,9 +1306,7 @@ class Typed(DeclaredType):
     def otherwise(self, alternative: DeclaredType) -> DeclaredType:
         return self
 
-    def rename_member_read(
-        self, reads: ValueReads, read: MemberValueRead, subject: ast.Attribute
-    ) -> None:
+    def rename_member_read(self, reads: ValueReads, read: MemberValueRead, subject: ast.Attribute) -> None:
         if reads.holds_member(self.module, self.annotation):
             read.rename()
 
@@ -1875,9 +1386,7 @@ class Scope(ABC):
     """Where a read sits, which decides what a bare name in it is declared as."""
 
     @abstractmethod
-    def name_type(
-        self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int
-    ) -> DeclaredType:
+    def name_type(self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int) -> DeclaredType:
         raise NotImplementedError
 
 
@@ -1888,51 +1397,28 @@ class FunctionScope(Scope):
     function: ast.FunctionDef | ast.AsyncFunctionDef
 
     @staticmethod
-    def arguments_of(
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> list[ast.arg]:
-        return [
-            *function.args.posonlyargs,
-            *function.args.args,
-            *function.args.kwonlyargs,
-        ]
+    def arguments_of(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg]:
+        return [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
 
-    def name_type(
-        self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int
-    ) -> DeclaredType:
+    def name_type(self, types: DeclaredTypes, module: ParsedModule, node: ast.Name, depth: int) -> DeclaredType:
         function = self.function
-        arguments = self.arguments_of(function)
-        for argument in arguments:
+        for argument in self.arguments_of(function):
             if argument.arg == node.id:
                 for annotation in declared_annotations(argument):
                     return Typed(module, annotation)
                 return UNKNOWN_TYPE
-        bindings = [
-            binding
-            for binding in scope_walk(function)
-            if node.id
-            in stored_names(
-                [binding.target]
-                if isinstance(binding, ast.For | ast.comprehension | ast.AnnAssign)
-                else binding.targets if isinstance(binding, ast.Assign) else []
-            )
-        ]
-        if len(bindings) != 1:
+        if len((bindings := [binding for binding in scope_walk(function) if node.id in stored_names([binding.target] if isinstance(binding, ast.For | ast.comprehension | ast.AnnAssign) else binding.targets if isinstance(binding, ast.Assign) else [])])) != 1:
             return UNKNOWN_TYPE
-        (binding,) = bindings
+        binding, = bindings
         if isinstance(binding, ast.AnnAssign):
             return Typed(module, binding.annotation)
         if isinstance(binding, ast.Assign):
             if len(binding.targets) != 1:
                 return UNKNOWN_TYPE
-            target, value = binding.targets[0], binding.value
+            target, value = (binding.targets[0], binding.value)
             if isinstance(target, ast.Name):
                 return types.of(module, value, self, depth + 1)
-            if (
-                isinstance(target, ast.Tuple)
-                and isinstance(value, ast.Tuple)
-                and len(target.elts) == len(value.elts)
-            ):
+            if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) and (len(target.elts) == len(value.elts)):
                 for element, source in zip(target.elts, value.elts):
                     if is_name(element, [node.id]):
                         return types.of(module, source, self, depth + 1)
@@ -1969,9 +1455,7 @@ class Enclosure(ABC):
     """The body a def statement sits in, which decides the scope it opens."""
 
     @abstractmethod
-    def scope_for(
-        self, function: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> FunctionScope:
+    def scope_for(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> FunctionScope:
         raise NotImplementedError
 
 
@@ -2074,41 +1558,19 @@ class ValueReads:
         return frozenset() if names is None else names.enum
 
     def holds_member(self, module: ParsedModule, annotation: ast.expr | None) -> bool:
-        return annotation is not None and is_name(
-            held_type(annotation), self.enum_names(module)
-        )
+        return annotation is not None and is_name(held_type(annotation), self.enum_names(module))
 
     @cached_property
     def declarations(self) -> list[tuple[ParsedModule, ast.ClassDef, ast.AnnAssign]]:
-        return [
-            (module, owner, statement)
-            for module in self.snapshot.parsed_modules
-            for owner in ast.walk(module.module)
-            if isinstance(owner, ast.ClassDef)
-            for statement in owner.body
-            if isinstance(statement, ast.AnnAssign)
-            and isinstance(statement.target, ast.Name)
-        ]
+        return [(module, owner, statement) for module in self.snapshot.parsed_modules for owner in ast.walk(module.module) if isinstance(owner, ast.ClassDef) for statement in owner.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)]
 
     @cached_property
     def held_fields(self) -> frozenset[str]:
-        return frozenset(
-            statement.target.id
-            for module, _owner, statement in self.declarations
-            if isinstance(statement.target, ast.Name)
-            and self.holds_member(module, statement.annotation)
-        )
+        return frozenset((statement.target.id for module, _owner, statement in self.declarations if isinstance(statement.target, ast.Name) and self.holds_member(module, statement.annotation)))
 
     @cached_property
     def ambiguous_fields(self) -> frozenset[str]:
-        return frozenset(
-            statement.target.id
-            for module, _owner, statement in self.declarations
-            if isinstance(statement.target, ast.Name)
-            and statement.target.id in self.held_fields
-            and not self.holds_member(module, statement.annotation)
-            and may_carry_value(statement.annotation)
-        )
+        return frozenset((statement.target.id for module, _owner, statement in self.declarations if isinstance(statement.target, ast.Name) and statement.target.id in self.held_fields and (not self.holds_member(module, statement.annotation)) and may_carry_value(statement.annotation)))
 
     def held_subjects(self, module: ParsedModule) -> frozenset[int]:
         """Nodes of ``module`` that hold a member: typed names and own fields."""
@@ -2198,24 +1660,14 @@ class ValueReads:
                 )
 
     def rewrite(self, rewrite: Rewrite, handled: set[int]) -> None:
-        attribute = self.model.declared.value
-        if attribute == "value":
+        if (attribute := self.model.declared.value) == 'value':
             return
         for module in self.snapshot.parsed_modules:
             held = self.held_subjects(module)
             scopes = DeclaredTypes.scopes(module)
             for node in ast.walk(module.module):
-                if (
-                    isinstance(node, ast.Attribute)
-                    and node.attr == "value"
-                    and isinstance(node.ctx, ast.Load)
-                    and id(node) not in handled
-                ):
-                    self.rename_if_member(
-                        MemberValueRead(rewrite, module, node, attribute, handled),
-                        held,
-                        scopes.get(id(node), MODULE_SCOPE),
-                    )
+                if isinstance(node, ast.Attribute) and node.attr == 'value' and isinstance(node.ctx, ast.Load) and (id(node) not in handled):
+                    self.rename_if_member(MemberValueRead(rewrite, module, node, attribute, handled), held, scopes.get(id(node), MODULE_SCOPE))
 
 
 @dataclass(frozen=True)
@@ -2270,8 +1722,7 @@ def _member_ref_collector(_root, class_names: dict[str, str], prefixes: frozense
             return
         names: list[str] = []
         for element in elements:
-            member_name = _member_attr_name_visitor_fn(element, _class_names, _prefixes)
-            if not member_name:
+            if not (member_name := _member_attr_name_visitor_fn(element, _class_names, _prefixes)):
                 return
             names.append(member_name)
         result = frozenset(names)
@@ -2350,19 +1801,14 @@ def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: froze
             _op_visitor_matched, _op_visitor_negated, _op_visitor_membership = _compare_op_kind_visitor(node.ops[0])
             if not _op_visitor_matched:
                 return match
-            left_field = _held_field_name_visitor_fn(node.left, receiver, held)
-            if left_field:
-                members = CasesFamily.member_refs_with(model, node.comparators[0], enum_names)
-                if members is not None:
+            if (left_field := _held_field_name_visitor_fn(node.left, receiver, held)):
+                if (members := CasesFamily.member_refs_with(model, node.comparators[0], enum_names)) is not None:
                     match = (left_field, members, _op_visitor_negated)
                 return match
             if _op_visitor_membership:
                 return match
-            right_field = _held_field_name_visitor_fn(node.comparators[0], receiver, held)
-            if right_field:
-                members = CasesFamily.member_refs_with(model, node.left, enum_names)
-                if members is not None:
-                    match = (right_field, members, _op_visitor_negated)
+            if (right_field := _held_field_name_visitor_fn(node.comparators[0], receiver, held)) and (members := CasesFamily.member_refs_with(model, node.left, enum_names)) is not None:
+                match = (right_field, members, _op_visitor_negated)
     return match
 
 
@@ -2439,46 +1885,24 @@ class Site:
         self.method = answer(MethodName(self.module, self.node))
 
     def field_read(self, node: ast.AST) -> bool:
-        return (
-            isinstance(node, ast.Attribute)
-            and node.attr == self.field_name
-            and is_name(node.value, [self.receiver])
-        )
+        return isinstance(node, ast.Attribute) and node.attr == self.field_name and is_name(node.value, [self.receiver])
 
     def literal(self, model: CaseModel, member: Member) -> Callable[[ast.AST], object]:
         held_only = frozenset({self.field_name})
 
         def read(node: ast.AST) -> object:
             if isinstance(node, ast.Attribute) and self.field_read(node.value):
-                return model.literals[member.name].get(
-                    model.attribute_name(node.attr), UNKNOWN
-                )
-            if self.enum_names:
-                compared = _match_held_member_compare(
-                    node, self.receiver, held_only, model, self.enum_names
-                )
-                if compared is not None:
-                    _field, members, negated = compared
-                    return (
-                        member.name not in members
-                        if negated
-                        else member.name in members
-                    )
+                return model.literals[member.name].get(model.attribute_name(node.attr), UNKNOWN)
+            if self.enum_names and (compared := _match_held_member_compare(node, self.receiver, held_only, model, self.enum_names)) is not None:
+                _field, members, negated = compared
+                return member.name not in members if negated else member.name in members
             return UNKNOWN
-
         return read
 
     def _field_read_roots(self) -> Iterable[ast.AST]:
         raise NotImplementedError
 
-    def _plan_install(
-        self,
-        family: CasesFamily,
-        model: CaseModel,
-        rewrite: Rewrite,
-        answer: Answers,
-        field_attr_renames: dict[int, str],
-    ) -> _InstalledSitePlan:
+    def _plan_install(self, family: CasesFamily, model: CaseModel, rewrite: Rewrite, answer: Answers, field_attr_renames: dict[int, str]) -> _InstalledSitePlan:
         raise NotImplementedError
 
     def _takes_only_receiver(self) -> bool:
@@ -2488,35 +1912,20 @@ class Site:
         )
 
     def install(self, family: CasesFamily, model: CaseModel, rewrite: Rewrite, answer: Answers, handled: set[int]) -> MethodBodies:
-        collector = _field_attribute_renames_collector(self._field_read_roots(), self, model)
-        plan = self._plan_install(family, model, rewrite, answer, collector)
+        plan = self._plan_install(family, model, rewrite, answer, _field_attribute_renames_collector(self._field_read_roots(), self, model))
         resolve: Callable[[str], str] = lambda annotation: self.resolvable(model, annotation)
         returns = resolve(plan.raw_return_type)
         header = ['@classmethod', *signature(self.method, ['cls', *plan.build_header_params(resolve, returns)], returns, '    ', model.declared.line_length)]
-        bodies: dict[str, list[str]] = {}
-        for member in model.enum.members:
-            folding = Folding(self.module, rewrite, self.literal(model, member), plan.fold_renames, plan.fold_booleans)
-            bodies[member.name] = plan.fold_member(folding)
-        call = self.family_call(plan.call_returns, plan.call_arguments, plan.call_col_offset)
-        plan.replace_span(call)
+        bodies: dict[str, list[str]] = {member.name: plan.fold_member(Folding(self.module, rewrite, self.literal(model, member), plan.fold_renames, plan.fold_booleans)) for member in model.enum.members}
+        plan.replace_span(self.family_call(plan.call_returns, plan.call_arguments, plan.call_col_offset))
         handled.update((id(node) for statement in plan.handled_statements for node in ast.walk(statement)))
         return MethodBodies(self.method, header, bodies, plan.generic)
 
     def resolvable(self, model: CaseModel, annotation: str) -> str:
         """``annotation``, if every name in it is bound where the family lives."""
-
-        bound = (
-            module_bound_names(model.enum.module.module)
-            | {model.enum.name}
-            | set(dir(builtins))
-        )
-        missing = sorted(loaded_names([ast.parse(annotation, mode="eval")]) - bound)
-        if missing:
-            raise handback(
-                self.module,
-                self.node,
-                f"annotation {annotation!r} names {missing}, unbound in the family's module",
-            )
+        bound = module_bound_names(model.enum.module.module) | {model.enum.name} | set(dir(builtins))
+        if (missing := sorted(loaded_names([ast.parse(annotation, mode='eval')]) - bound)):
+            raise handback(self.module, self.node, f"annotation {annotation!r} names {missing}, unbound in the family's module")
         return member_type(model.enum.name, annotation)
 
     def family_call(self, returns: bool, arguments: list[str], col_offset: int) -> str:
@@ -2551,8 +1960,7 @@ class Block(Site):
         renames: dict[int, str] = dict(field_attr_renames)
         parameters: dict[str, str] = {}
         arguments: dict[str, str] = {}
-        prefix = self.body[:self.start]
-        bound_before = stored_names(prefix) | {argument.arg for argument in (*self.function.args.args[1:], *self.function.args.kwonlyargs)}
+        bound_before = stored_names(self.body[:self.start]) | {argument.arg for argument in (*self.function.args.args[1:], *self.function.args.kwonlyargs)}
         boolean_names = family.boolean_names(self.function)
         local_annotations = {argument.arg: argument.annotation for argument in (*self.function.args.args[1:], *self.function.args.kwonlyargs)}
         parents = AstParentIndex.of(ast.Module(body=list(statements), type_ignores=[])).parent_by_node
@@ -2561,8 +1969,7 @@ class Block(Site):
                 if id(node) in renames:
                     continue
                 if self.field_read(node):
-                    parent = parents.get(node)
-                    if not (isinstance(parent, ast.Attribute) and id(parent) in renames):
+                    if not (isinstance((parent := parents.get(node)), ast.Attribute) and id(parent) in renames):
                         renames[id(node)] = 'cls'
                 elif isinstance(node, ast.Attribute) and is_name(node.value, self.enum_names) and (node.attr in model.class_names):
                     renames[id(node)] = model.class_names[node.attr]
@@ -2573,12 +1980,10 @@ class Block(Site):
                     parameters.setdefault(node.attr, ast.unparse(self.fields[node.attr].annotation))
                     arguments.setdefault(node.attr, f'{self.receiver}.{node.attr}')
                 elif is_name(node, [self.receiver]):
-                    parent = parents.get(node)
-                    if not (isinstance(parent, ast.Attribute) and (id(parent) in renames or self.field_read(parent))):
+                    if not (isinstance((parent := parents.get(node)), ast.Attribute) and (id(parent) in renames or self.field_read(parent))):
                         raise handback(module, node, f'branch reads {self.receiver} itself')
                 elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (node.id in bound_before):
-                    annotation = local_annotations.get(node.id)
-                    if annotation is not None:
+                    if (annotation := local_annotations.get(node.id)) is not None:
                         parameters.setdefault(node.id, ast.unparse(annotation))
                     elif node.id in boolean_names:
                         parameters.setdefault(node.id, 'bool')
@@ -2586,8 +1991,7 @@ class Block(Site):
                         raise handback(module, node, f'branch reads local {node.id!r} of undeclared type')
                     arguments.setdefault(node.id, node.id)
         family_bound = module_bound_names(model.enum.module.module) | set(dir(builtins))
-        free = loaded_names(statements) - stored_names(statements) - set(parameters) - {self.receiver} - family_bound
-        if free:
+        if (free := (loaded_names(statements) - stored_names(statements) - set(parameters) - {self.receiver} - family_bound)):
             raise handback(module, self.node, f"branch reads {sorted(free)}, unbound in the family's module")
         if 'cls' in parameters:
             raise handback(module, self.node, 'branch parameters collide')
@@ -2596,9 +2000,7 @@ class Block(Site):
 
         def replace_block(call: str) -> None:
             geometry = rewrite.geometry(module)
-            start = geometry.line_offsets[statements[0].lineno - 1]
-            end = geometry.required_node_offsets(statements[-1])[1]
-            rewrite.span(module, start, end, textwrap.indent(call, ' ' * statements[0].col_offset).rstrip('\n'))
+            rewrite.span(module, geometry.line_offsets[statements[0].lineno - 1], geometry.required_node_offsets(statements[-1])[1], textwrap.indent(call, ' ' * statements[0].col_offset).rstrip('\n'))
         return _InstalledSitePlan(raw_return_type=ast.unparse(self.function.returns) if returns and self.function.returns is not None else 'None', build_header_params=lambda resolve, _returns: [f'{name}: {resolve(annotation)}' for name, annotation in parameters.items()], fold_renames=renames, fold_booleans=booleans, fold_member=lambda folding: folding.block(statements)[0], generic=generic, call_returns=returns, call_arguments=list(arguments.values()), call_col_offset=statements[0].col_offset, replace_span=replace_block, handled_statements=statements)
 
 
@@ -2635,8 +2037,7 @@ class Guard(Site):
         if any((statement.name == self.tail for statement in self.owner.body if isinstance(statement, ast.FunctionDef))):
             raise handback(module, guard, f'{self.owner.name} already declares {self.tail}')
         generic = [f'if {ast.unparse(rebuilt(guard.test, field_attr_renames))}:', '    return', f'return {self.callback}()']
-        callable_name = next((ImportBoundNameProjection(statement).alias_bound_name(alias) for statement in model.enum.module.module.body if isinstance(statement, ast.ImportFrom) and statement.module in {'typing', 'collections.abc'} for alias in statement.names if alias.name == 'Callable'), None)
-        if callable_name is None:
+        if (callable_name := next((ImportBoundNameProjection(statement).alias_bound_name(alias) for statement in model.enum.module.module.body if isinstance(statement, ast.ImportFrom) and statement.module in {'typing', 'collections.abc'} for alias in statement.names if alias.name == 'Callable'), None)) is None:
             rewrite.ensure_import(model.enum.module, 'collections.abc', ('Callable',))
             callable_name = 'Callable'
         tail_source = rewrite.statements_source(module, rest)
@@ -2644,14 +2045,11 @@ class Guard(Site):
         tail = textwrap.indent('\n'.join(signature(self.tail, [self.receiver], None if self.function.returns is None else ast.unparse(self.function.returns), indent, model.declared.line_length)) + '\n' + textwrap.indent(tail_source, '    '), indent)
 
         def fold_guard(folding: Folding) -> list[str]:
-            test = folding.truth(guard.test)
-            if not isinstance(test, ast.Constant):
+            if not isinstance((test := folding.truth(guard.test)), ast.Constant):
                 raise handback(module, guard, 'guard is not decided by member data alone')
             return ['return'] if test.value else [f'return {self.callback}()']
 
         def replace_guard(call: str) -> None:
             geometry = rewrite.geometry(module)
-            start = geometry.line_offsets[guard.lineno - 1]
-            end = geometry.required_node_offsets(self.function)[1]
-            rewrite.span(module, start, end, textwrap.indent(call, ' ' * guard.col_offset) + '\n' + tail.rstrip('\n'))
+            rewrite.span(module, geometry.line_offsets[guard.lineno - 1], geometry.required_node_offsets(self.function)[1], textwrap.indent(call, ' ' * guard.col_offset) + '\n' + tail.rstrip('\n'))
         return _InstalledSitePlan(raw_return_type='None' if self.function.returns is None else ast.unparse(self.function.returns), build_header_params=lambda _resolve, returns: [f'{self.callback}: {callable_name}[[], {returns}]'], fold_renames={}, fold_booleans=frozenset(), fold_member=fold_guard, generic=generic, call_returns=True, call_arguments=[f'{self.receiver}.{self.tail}'], call_col_offset=guard.col_offset, replace_span=replace_guard, handled_statements=self.body[self.start:])

@@ -28,52 +28,14 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
 
 _HF_MODEL_CLASS_PREFIXES = ("AutoModel",)
-_HF_MODEL_CLASS_SUFFIXES = (
-    "ForCausalLM",
-    "ForImageTextToText",
-    "ForConditionalGeneration",
-    "ForVision2Seq",
-    "ForSequenceClassification",
-    "ForTokenClassification",
-    "ForMaskedLM",
-    "ForQuestionAnswering",
-    "PreTrainedModel",
-)
+_HF_MODEL_CLASS_SUFFIXES = ('ForCausalLM', 'ForImageTextToText', 'ForConditionalGeneration', 'ForVision2Seq', 'ForSequenceClassification', 'ForTokenClassification', 'ForMaskedLM', 'ForQuestionAnswering', 'PreTrainedModel')
 _DIRECT_DEVICE_LOAD_KWARGS = frozenset({"device_map", "low_cpu_mem_usage"})
-_HASH_BUILDER_NAMES = frozenset(
-    {
-        "blake2b",
-        "blake2s",
-        "sha256",
-        "sha1",
-        "md5",
-        "sha512",
-        "_digest_into",
-        "hexdigest",
-    }
-)
-_HASH_FEED_NAMES = frozenset(
-    {
-        "_digest_into",
-        "update",
-        "blake2b",
-        "blake2s",
-        "sha256",
-        "sha1",
-        "md5",
-        "tobytes",
-    }
-)
-_ON_DEVICE_REDUCTION_ATTRS = frozenset(
-    {"sum", "vector_norm", "norm", "mean", "amax", "amin"}
-)
+_HASH_BUILDER_NAMES = frozenset({'blake2b', 'blake2s', 'sha256', 'sha1', 'md5', 'sha512', '_digest_into', 'hexdigest'})
+_HASH_FEED_NAMES = frozenset({'_digest_into', 'update', 'blake2b', 'blake2s', 'sha256', 'sha1', 'md5', 'tobytes'})
+_ON_DEVICE_REDUCTION_ATTRS = frozenset({'sum', 'vector_norm', 'norm', 'mean', 'amax', 'amin'})
 _EXEMPT_STATE_DICT_HASH_OWNERS = frozenset({"digest_state_dict"})
 
 
-def _is_hf_model_loader_name(name: str) -> bool:
-    return name.startswith(_HF_MODEL_CLASS_PREFIXES) or name.endswith(
-        _HF_MODEL_CLASS_SUFFIXES
-    )
 
 
 class _PretrainedLoadVisitor(ast.NodeVisitor):
@@ -91,64 +53,45 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.generic_visit(node)
-        loaded = self._pretrained_by_id.get(id(node.value))
-        if not loaded:
+        if not (loaded := self._pretrained_by_id.get(id(node.value))):
             return
         for target in node.targets:
-            target_id = ExpressionReference.decoded(target).identifier
-            if target_id:
+            if (target_id := ExpressionReference.decoded(target).identifier):
                 self._assigned_pretrained[target_id] = loaded
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.generic_visit(node)
         for value in optional_values(node.value):
-            loaded = self._pretrained_by_id.get(id(value))
-            if not loaded:
+            if not (loaded := self._pretrained_by_id.get(id(value))):
                 return
-            target_id = ExpressionReference.decoded(node.target).identifier
-            if target_id:
+            if (target_id := ExpressionReference.decoded(node.target).identifier):
                 self._assigned_pretrained[target_id] = loaded
 
     def _record_from_pretrained(self, node: ast.Call, receiver_id: int) -> None:
-        chain = ExpressionReference.decoded(node.func).attribute_chain
-        if not chain or len(chain) < 2:
-            return
-        loader_name = chain[-2]
-        if not _is_hf_model_loader_name(loader_name):
+        if not (chain := ExpressionReference.decoded(node.func).attribute_chain) or len(chain) < 2 or (not ((loader_name := chain[-2]).startswith(_HF_MODEL_CLASS_PREFIXES) or loader_name.endswith(_HF_MODEL_CLASS_SUFFIXES))):
             return
         if not frozenset(CallKeywords.of(node.keywords).names) & _DIRECT_DEVICE_LOAD_KWARGS:
             self._pretrained_by_id[id(node)] = (node, loader_name)
 
     def _record_device_transfer(self, node: ast.Call, receiver_id: int) -> None:
-        chained = self._pretrained_by_id.get(receiver_id)
-        if chained:
+        if (chained := self._pretrained_by_id.get(receiver_id)):
             call_node, loader_name = chained
-            self.hits.append((call_node, f"{loader_name}.from_pretrained(...).to(...)"))
+            self.hits.append((call_node, f'{loader_name}.from_pretrained(...).to(...)'))
             return
-        chain = ExpressionReference.decoded(node.func).attribute_chain
-        if chain and len(chain) == 2:
-            assigned = self._assigned_pretrained.get(chain[0])
-            if assigned:
-                call_node, loader_name = assigned
-                self.hits.append(
-                    (call_node, f"{loader_name}.from_pretrained(...) -> {chain[0]}.to(...)")
-                )
+        if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) == 2 and (assigned := self._assigned_pretrained.get(chain[0])):
+            call_node, loader_name = assigned
+            self.hits.append((call_node, f'{loader_name}.from_pretrained(...) -> {chain[0]}.to(...)'))
 
     def visit_Call(self, node: ast.Call) -> None:
         self.generic_visit(node)
-        attr_info = self._attr_by_id.get(id(node.func))
-        if not attr_info:
+        if not (attr_info := self._attr_by_id.get(id(node.func))):
             return
         attr_name, receiver_id = attr_info
-        handler = _PRETRAINED_CALL_HANDLERS.get(attr_name)
-        if handler is not None:
+        if (handler := _PRETRAINED_CALL_HANDLERS.get(attr_name)) is not None:
             handler(self, node, receiver_id)
 
 
-_PRETRAINED_CALL_HANDLERS = {
-    "from_pretrained": _PretrainedLoadVisitor._record_from_pretrained,
-    "to": _PretrainedLoadVisitor._record_device_transfer,
-}
+_PRETRAINED_CALL_HANDLERS = {'from_pretrained': _PretrainedLoadVisitor._record_from_pretrained, 'to': _PretrainedLoadVisitor._record_device_transfer}
 
 
 class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
@@ -185,22 +128,8 @@ class CpuStagedPretrainedLoadDetector(SingleFamilyRestatedFactDetector):
 
     module_projection_family = CpuStagedPretrainedLoadSiteFamily
 
-    restated = RestatedFact(
-        fact="This `.from_pretrained(...).to(device)` call omits `device_map=` and `low_cpu_mem_usage=True`, materializing multi-GB model weights on host CPU RAM before copying them to the accelerator (IMPL-13 / BOUND-2).",
-        owner="Direct accelerator model loading belongs to `from_pretrained(..., low_cpu_mem_usage=True, device_map={'': str(device)})` (or the repo's shared model loader).",
-        factoring=(
-            "Pass `low_cpu_mem_usage=True, device_map={'': str(device)}` directly to `.from_pretrained(...)` "
-            "and drop the trailing `.to(device)` call (or call the repo's shared direct-GPU loader)."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.CPU_STAGED_PRETRAINED_LOAD,
-        "Pretrained model staged on CPU before `.to(device)`",
-        "direct-device loading via `low_cpu_mem_usage=True, device_map={'': str(device)}`",
-        "HuggingFace model `from_pretrained(...).to(device)` call omitting `device_map` and `low_cpu_mem_usage`",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
-        (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
-    )
+    restated = RestatedFact(fact='This `.from_pretrained(...).to(device)` call omits `device_map=` and `low_cpu_mem_usage=True`, materializing multi-GB model weights on host CPU RAM before copying them to the accelerator (IMPL-13 / BOUND-2).', owner="Direct accelerator model loading belongs to `from_pretrained(..., low_cpu_mem_usage=True, device_map={'': str(device)})` (or the repo's shared model loader).", factoring="Pass `low_cpu_mem_usage=True, device_map={'': str(device)}` directly to `.from_pretrained(...)` and drop the trailing `.to(device)` call (or call the repo's shared direct-GPU loader).")
+    finding_spec = restated.spec(PatternId.CPU_STAGED_PRETRAINED_LOAD, 'Pretrained model staged on CPU before `.to(device)`', "direct-device loading via `low_cpu_mem_usage=True, device_map={'': str(device)}`", 'HuggingFace model `from_pretrained(...).to(device)` call omitting `device_map` and `low_cpu_mem_usage`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f"`{sites[0].symbol}` stages pretrained weights on host CPU ({_listed((detail for site in sites for detail in site.detail))}) without `device_map=` or `low_cpu_mem_usage=True` — load straight onto the target device with `low_cpu_mem_usage=True, device_map={{'': str(device)}}`."
@@ -213,8 +142,7 @@ def _loop_tensor_hash_probe(_roots: Iterable[ast.AST]):
         for _node in iter_ast_preorder(_root):
             match _node:
                 case ast.Call():
-                    terminal = ExpressionReference.decoded(_node.func).terminal_name or ''
-                    if terminal in _HASH_FEED_NAMES:
+                    if (terminal := (ExpressionReference.decoded(_node.func).terminal_name or '')) in _HASH_FEED_NAMES:
                         has_hash_feed = True
                     if terminal in _ON_DEVICE_REDUCTION_ATTRS:
                         has_on_device_reduction = True
@@ -231,8 +159,7 @@ def _state_dict_hash_visitor(_roots: Iterable[ast.AST]):
                     if (ExpressionReference.decoded(_node.func).terminal_name or '') in _HASH_BUILDER_NAMES:
                         has_hash_builder = True
                 case ast.For():
-                    iter_source = ast.unparse(_node.iter)
-                    if '.state_dict()' in iter_source:
+                    if '.state_dict()' in (iter_source := ast.unparse(_node.iter)):
                         _probe_has_hash_feed, _probe_has_on_device_reduction = _loop_tensor_hash_probe(_node.body)
                         if _probe_has_hash_feed and (not _probe_has_on_device_reduction):
                             raw_hash_loops.append((_node, iter_source))
@@ -271,30 +198,11 @@ class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
 
     module_projection_family = StateDictCpuHashSiteFamily
 
-    restated = RestatedFact(
-        fact="Iterating `model.state_dict()` to hash raw tensor bytes copies multi-GB model weights from CUDA to CPU on every run instead of indexing immutable weight files by content digest (IMPL-13 / BOUND-2).",
-        owner="Model-weight cache identity belongs to a file-digest index over the checkpoint files (`FileDigestIndexCache`) or a batched on-device reduction.",
-        factoring=(
-            "Replace the `for ..., tensor in model.state_dict().items()` byte-hashing loop with "
-            "`FileDigestIndexCache` over the checkpoint safetensors/weight files (or an on-device batched reduction)."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.STATE_DICT_CPU_HASH,
-        "Raw tensor-byte hashing over `model.state_dict()` loop",
-        "checkpoint file-digest indexing (`FileDigestIndexCache`) instead of CUDA->CPU state_dict byte hashing",
-        "hashing function iterating `.state_dict()` and feeding raw tensors into a digest without on-device reduction",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE),
-        (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
-    )
+    restated = RestatedFact(fact='Iterating `model.state_dict()` to hash raw tensor bytes copies multi-GB model weights from CUDA to CPU on every run instead of indexing immutable weight files by content digest (IMPL-13 / BOUND-2).', owner='Model-weight cache identity belongs to a file-digest index over the checkpoint files (`FileDigestIndexCache`) or a batched on-device reduction.', factoring='Replace the `for ..., tensor in model.state_dict().items()` byte-hashing loop with `FileDigestIndexCache` over the checkpoint safetensors/weight files (or an on-device batched reduction).')
+    finding_spec = restated.spec(PatternId.STATE_DICT_CPU_HASH, 'Raw tensor-byte hashing over `model.state_dict()` loop', 'checkpoint file-digest indexing (`FileDigestIndexCache`) instead of CUDA->CPU state_dict byte hashing', 'hashing function iterating `.state_dict()` and feeding raw tensors into a digest without on-device reduction', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f'`{sites[0].symbol}` iterates `{_listed((detail for site in sites for detail in site.detail))}` and feeds raw tensor bytes into a hasher on CPU — replace with `FileDigestIndexCache` over the checkpoint files or an on-device scalar reduction.'
 
 
-__all__ = [
-    "CpuStagedPretrainedLoadDetector",
-    "CpuStagedPretrainedLoadSiteFamily",
-    "StateDictCpuHashDetector",
-    "StateDictCpuHashSiteFamily",
-]
+__all__ = ['CpuStagedPretrainedLoadDetector', 'CpuStagedPretrainedLoadSiteFamily', 'StateDictCpuHashDetector', 'StateDictCpuHashSiteFamily']

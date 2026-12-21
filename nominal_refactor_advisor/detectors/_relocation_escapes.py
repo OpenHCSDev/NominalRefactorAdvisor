@@ -82,8 +82,7 @@ class NumberedSiblingDetector(
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         target_modules = tuple((module for module in modules if includes_path(module.path)))
-        target_sites = [site for module in target_modules for site in NumberedDefinitionSiteFamily.sites(module)]
-        if not target_sites:
+        if not (target_sites := [site for module in target_modules for site in NumberedDefinitionSiteFamily.sites(module)]):
             return []
         target_class_stems = frozenset((site.group for site in target_sites if site.is_class_site))
         function_names_by_module = {module.module_name: frozenset(NumberedDefinitionSiteFamily.facts(module).function_names) for module in target_modules}
@@ -92,12 +91,9 @@ class NumberedSiblingDetector(
         if target_class_stems:
             target_paths = frozenset((module.path for module in target_modules))
             for module in modules:
-                if 'class ' not in module.source:
+                if 'class ' not in module.source or not any((stem in module.source for stem in target_class_stems)):
                     continue
-                if not any((stem in module.source for stem in target_class_stems)):
-                    continue
-                batch = module.in_memory_family_batch(NumberedDefinitionSiteFamily)
-                if batch is not None and batch.items:
+                if (batch := module.in_memory_family_batch(NumberedDefinitionSiteFamily)) is not None and batch.items:
                     mod_rec = batch.items[0]
                     class_names.update((name for name in mod_rec.facts.class_names if name in target_class_stems))
                     if module.path not in target_paths:
@@ -110,38 +106,16 @@ class NumberedSiblingDetector(
         context = DefinitionNames(class_names=frozenset(class_names), function_names_by_module=function_names_by_module)
         return [finding for finding in self.findings_from_sites(all_sites, context) if any((includes_path(Path(loc.file_path)) for loc in finding.evidence))]
 
-    def joined(
-        self, modules: Sequence[ScanModule[NumberedDefinitionSite, ModuleDefinitionNames]]
-    ) -> DefinitionNames:
-        return DefinitionNames(
-            class_names=frozenset(
-                name for module in modules for name in module.facts.class_names
-            ),
-            function_names_by_module={
-                module.module_name: frozenset(module.facts.function_names) for module in modules
-            },
-        )
+    def joined(self, modules: Sequence[ScanModule[NumberedDefinitionSite, ModuleDefinitionNames]]) -> DefinitionNames:
+        return DefinitionNames(class_names=frozenset((name for module in modules for name in module.facts.class_names)), function_names_by_module={module.module_name: frozenset(module.facts.function_names) for module in modules})
 
-    restated = RestatedFact(
-        fact="The counter says the name was already taken: a second declaration stands beside the first under the same words, so the name no longer tells a reader or a consumer which one answers, and whatever the two share is declared twice.",
-        owner="The owner is the existing declaration. The numbered one is the same thing (use the first), a member of its family (derive from it, named for what differs), or a different thing (named for what it is).",
-        factoring="Compare each numbered definition with the one it numbers. Identical bodies fold into the first. Bodies that differ in one value become one definition with that value declared per member. A generator that would emit a taken name asks for an owner instead of counting.",
-    )
-    finding_spec = restated.spec(
-        PatternId.NUMBERED_SIBLING,
-        "Definition numbered beside an existing one",
-        "one declaration per name: the numbered definition folded into, derived from, or named apart from the one it numbers",
-        "a class named as a class the scan declares plus a counter of two or more that does not derive from it, or a function so named in the module that declares the unnumbered one",
-        (CapabilityTag.NOMINAL_IDENTITY,),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    restated = RestatedFact(fact='The counter says the name was already taken: a second declaration stands beside the first under the same words, so the name no longer tells a reader or a consumer which one answers, and whatever the two share is declared twice.', owner='The owner is the existing declaration. The numbered one is the same thing (use the first), a member of its family (derive from it, named for what differs), or a different thing (named for what it is).', factoring='Compare each numbered definition with the one it numbers. Identical bodies fold into the first. Bodies that differ in one value become one definition with that value declared per member. A generator that would emit a taken name asks for an owner instead of counting.')
+    finding_spec = restated.spec(PatternId.NUMBERED_SIBLING, 'Definition numbered beside an existing one', 'one declaration per name: the numbered definition folded into, derived from, or named apart from the one it numbers', 'a class named as a class the scan declares plus a counter of two or more that does not derive from it, or a function so named in the module that declares the unnumbered one', (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.CLASS_FAMILY,))
 
     def restates(self, site: NumberedDefinitionSite, context: DefinitionNames) -> bool:
         return site.numbers_existing(context)
 
-    def restater_of(
-        self, site: NumberedDefinitionSite, context: DefinitionNames
-    ) -> tuple[str, str, str]:
+    def restater_of(self, site: NumberedDefinitionSite, context: DefinitionNames) -> tuple[str, str, str]:
         return site.restater()
 
     def describe(self, sites: Sequence[NumberedDefinitionSite], context: DefinitionNames) -> str:
@@ -170,10 +144,8 @@ class SingleSiteFamilyDetector(
     supports_focused_report_scope = True
 
     @staticmethod
-    def _interface(
-        site: SingleSiteFamilySite, class_index: CompactClassFamilyIndex
-    ) -> frozenset[str]:
-        symbols = tuple(f"{site.module_name}.{name}" for name in (site.group, *site.detail))
+    def _interface(site: SingleSiteFamilySite, class_index: CompactClassFamilyIndex) -> frozenset[str]:
+        symbols = tuple((f'{site.module_name}.{name}' for name in (site.group, *site.detail)))
         providers: dict[str, set[str]] = defaultdict(set)
         seen: set[str] = set()
         for symbol in symbols:
@@ -181,30 +153,20 @@ class SingleSiteFamilyDetector(
                 if declaration.symbol in seen:
                     continue
                 seen.add(declaration.symbol)
-                owner = class_index.class_for(declaration.symbol)
-                if owner is not None:
+                if (owner := class_index.class_for(declaration.symbol)) is not None:
                     for name in owner.method_names:
-                        if not (name.startswith("__") and name.endswith("__")):
+                        if not (name.startswith('__') and name.endswith('__')):
                             providers[name].add(owner.symbol)
-        candidates = tuple(name for name, owners in providers.items() if len(owners) >= 2)
+        candidates = tuple((name for name, owners in providers.items() if len(owners) >= 2))
         selected: dict[str, set[str]] = defaultdict(set)
         answers = _CallableFamilyOwner()
         for symbol in symbols:
             for name in candidates:
                 selected[name].update(class_index.member_in_mro(symbol, name).answer(answers))
-        return frozenset(name for name, owners in selected.items() if len(owners) >= 2)
+        return frozenset((name for name, owners in selected.items() if len(owners) >= 2))
 
-    def _projected_sites(
-        self,
-        modules: Sequence[ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]],
-        class_index: CompactClassFamilyIndex,
-    ) -> list[SingleSiteFamilySite]:
-        return [
-            projected
-            for module in modules
-            for site in module.sites
-            if (projected := site.projected(self._interface(site, class_index), module.facts)) is not None
-        ]
+    def _projected_sites(self, modules: Sequence[ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]], class_index: CompactClassFamilyIndex) -> list[SingleSiteFamilySite]:
+        return [projected for module in modules for site in module.sites if (projected := site.projected(self._interface(site, class_index), module.facts)) is not None]
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         modules = SingleSiteFamilySiteFamily.modules_in(projections_by_family)
@@ -212,9 +174,7 @@ class SingleSiteFamilyDetector(
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        target_modules = tuple((SingleSiteFamilySiteFamily.item_type(module_name=module.module_name, sites=tuple(SingleSiteFamilySiteFamily.sites(module)), facts=SingleSiteFamilySiteFamily.facts(module)) for module in modules if includes_path(module.path) and 'class ' in module.source))
-        target_sites = self._projected_sites(target_modules, class_index)
-        if not target_sites:
+        if not (target_sites := self._projected_sites(tuple((SingleSiteFamilySiteFamily.item_type(module_name=module.module_name, sites=tuple(SingleSiteFamilySiteFamily.sites(module)), facts=SingleSiteFamilySiteFamily.facts(module)) for module in modules if includes_path(module.path) and 'class ' in module.source)), class_index)):
             return []
         needed_confined: set[str] = set()
         needed_attr_counts: set[str] = set()
@@ -254,19 +214,8 @@ class SingleSiteFamilyDetector(
             dict(attr_reads_by_name),
         )
 
-    restated = RestatedFact(
-        fact="Every member is built or registered solely for 1–2 call sites, so the family restates a local branch or literal membership set as declarations instead of serving multiple consumers or living on an existing owner.",
-        owner="The owner is whatever already holds the decided value: the class that declares the optional or tagged field, or a family the scan already declares for this decision that other sites use.",
-        factoring="Move each consumer's work onto the owner of the value the constructing function tests, as a method named for the work, or decode into the existing family. Where no owner exists, the branch or literal set at the consumer is the direct form: delete the family.",
-    )
-    finding_spec = restated.spec(
-        PatternId.SINGLE_SITE_FAMILY,
-        "Class family built and asked at one site",
-        "the decision on the owner of the decided value, or a family that more than one site asks",
-        "a module-level family constructed and asked at one site, a module-local `AutoRegisterMeta`/`__registry__` dispatch family queried at 1–2 sites or carrying 2+ empty key-only siblings, or a 2-member `from_optional` wrapper whose interface is read at most twice repo-wide",
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
-        (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH),
-    )
+    restated = RestatedFact(fact='Every member is built or registered solely for 1–2 call sites, so the family restates a local branch or literal membership set as declarations instead of serving multiple consumers or living on an existing owner.', owner='The owner is whatever already holds the decided value: the class that declares the optional or tagged field, or a family the scan already declares for this decision that other sites use.', factoring="Move each consumer's work onto the owner of the value the constructing function tests, as a method named for the work, or decode into the existing family. Where no owner exists, the branch or literal set at the consumer is the direct form: delete the family.")
+    finding_spec = restated.spec(PatternId.SINGLE_SITE_FAMILY, 'Class family built and asked at one site', 'the decision on the owner of the decided value, or a family that more than one site asks', 'a module-level family constructed and asked at one site, a module-local `AutoRegisterMeta`/`__registry__` dispatch family queried at 1–2 sites or carrying 2+ empty key-only siblings, or a 2-member `from_optional` wrapper whose interface is read at most twice repo-wide', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.CLASS_FAMILY, ObservationTag.BRANCH_DISPATCH))
 
     def restates(self, site: SingleSiteFamilySite, context: NamedElsewhere) -> bool:
         return context.admits(site)
@@ -285,15 +234,9 @@ class MethodDeclarations:
     declared_otherwise: frozenset[str]
     declared_otherwise_by_class: dict[str, frozenset[str]]
     classes_by_alias: dict[tuple[str, str], frozenset[str]]
-    _ancestors_cache: dict[str, frozenset[str]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
-    _mi_contract_cache: dict[tuple[str, str], frozenset[str]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
-    NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset(
-        {object.__name__, ABC.__name__, Generic.__name__}
-    )
+    _ancestors_cache: dict[str, frozenset[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _mi_contract_cache: dict[tuple[str, str], frozenset[str]] = field(default_factory=dict, init=False, repr=False, compare=False)
+    NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset({object.__name__, ABC.__name__, Generic.__name__})
 
     @cached_property
     def attributes_by_method(self) -> dict[str, frozenset[str]]:
@@ -303,8 +246,7 @@ class MethodDeclarations:
         return {method: frozenset(names) for method, names in attributes.items()}
 
     def ancestors(self, name: str) -> frozenset[str]:
-        cached = self._ancestors_cache.get(name)
-        if cached is not None:
+        if (cached := self._ancestors_cache.get(name)) is not None:
             return cached
         seen: set[str] = set()
         pending = [name]
@@ -327,38 +269,22 @@ class MethodDeclarations:
 
     def lineage_is_scanned(self, name: str) -> bool:
         """Whether every ancestor is a class the scan declares: an unscanned base
-        may declare the method as an interface the scan cannot read."""
-
-        return all(
-            ancestor in self.bases_by_class or ancestor in self.NEUTRAL_BASES
-            for ancestor in self.ancestors(name)
-        )
+            may declare the method as an interface the scan cannot read."""
+        return all((ancestor in self.bases_by_class or ancestor in self.NEUTRAL_BASES for ancestor in self.ancestors(name)))
 
     def contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
         """Scanned ancestors of `owner` that declare `method` as a contract or non-alias body."""
-
-        return frozenset(
-            ancestor
-            for ancestor in self.ancestors(owner)
-            if method in self.declared_otherwise_by_class.get(ancestor, frozenset())
-        )
+        return frozenset((ancestor for ancestor in self.ancestors(owner) if method in self.declared_otherwise_by_class.get(ancestor, frozenset())))
 
     def mi_contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
         """Contract ancestors inherited by `owner`, or co-inherited by a scanned descendant via MI."""
-
         key = (owner, method)
-        cached = self._mi_contract_cache.get(key)
-        if cached is not None:
+        if (cached := self._mi_contract_cache.get(key)) is not None:
             return cached
-        direct = self.contract_ancestors(owner, method)
-        if direct:
+        if (direct := self.contract_ancestors(owner, method)):
             self._mi_contract_cache[key] = direct
             return direct
-        result = frozenset(
-            ancestor
-            for descendant in self.descendants_by_class.get(owner, ())
-            for ancestor in self.contract_ancestors(descendant, method)
-        )
+        result = frozenset((ancestor for descendant in self.descendants_by_class.get(owner, ()) for ancestor in self.contract_ancestors(descendant, method)))
         self._mi_contract_cache[key] = result
         return result
 
@@ -369,11 +295,8 @@ class MethodDeclarations:
 
     def is_only_answer(self, attribute: str, method: str) -> bool:
         """Whether no class declares the method any other way: none computes it,
-        none declares it as a stub, and none aliases another attribute under it."""
-
-        return method not in self.declared_otherwise and self.attributes_by_method[
-            method
-        ] == frozenset({attribute})
+            none declares it as a stub, and none aliases another attribute under it."""
+        return method not in self.declared_otherwise and self.attributes_by_method[method] == frozenset({attribute})
 
 
 class AttributeAliasMethodDetector(
@@ -388,40 +311,18 @@ class AttributeAliasMethodDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        target_methods = frozenset(
-            site.group
-            for item in scope_context.target_items_by_family.get(
-                AttributeAliasSiteFamily, ()
-            )
-            if isinstance(item, ScanModule)
-            for site in item.sites
-        )
-        if not target_methods:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        if not (target_methods := frozenset((site.group for item in scope_context.target_items_by_family.get(AttributeAliasSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))):
             return {}
-        method_mods = frozenset(
-            mod_name
-            for mod_name, src in scope_context.sources_by_mod.items()
-            if "class " in src and any(name in src for name in target_methods)
-        )
-        method_paths = frozenset(
-            scope_context.file_path_by_mod[mod_name]
-            for mod_name in method_mods
-            if mod_name in scope_context.file_path_by_mod
-        )
+        method_mods = frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if 'class ' in src and any((name in src for name in target_methods))))
+        method_paths = frozenset((scope_context.file_path_by_mod[mod_name] for mod_name in method_mods if mod_name in scope_context.file_path_by_mod))
         class_index = scope_context.class_index
         needed_syms: set[str] = set()
         for sym, indexed in class_index.classes_by_symbol.items():
             if indexed.file_path in method_paths:
                 needed_syms.add(sym)
                 needed_syms.update(class_index.ancestor_symbols(sym))
-        return {
-            AttributeAliasSiteFamily: method_mods
-            | scope_context.module_names_for_symbols(needed_syms)
-        }
+        return {AttributeAliasSiteFamily: method_mods | scope_context.module_names_for_symbols(needed_syms)}
 
     def joined(
         self, modules: Sequence[ScanModule[RestatingSite, tuple[ClassMethods, ...]]]
@@ -450,19 +351,8 @@ class AttributeAliasMethodDetector(
             {alias: frozenset(names) for alias, names in classes_by_alias.items()},
         )
 
-    restated = RestatedFact(
-        fact="The method only returns a public attribute of its receiver. Where several classes spell that same body, one answer is written once per class; where no class declares the method any other way, two names answer one fact and a reader of the second name restates the first where a detector of that attribute's uses cannot see its spelling.",
-        owner="The owner is the attribute's declaration. A consumer that needs the value reads it there; an answer shared by a family is declared once on the family's base.",
-        factoring="For a repeated alias, declare the method once on the base the classes share and delete the copies. For a lone alias, replace each read with the attribute it returns, or with a method that does the consumer's work, and delete the alias.",
-    )
-    finding_spec = restated.spec(
-        PatternId.ATTRIBUTE_ALIAS_METHOD,
-        "Method renames an attribute of its receiver",
-        "one name per fact: the attribute read where it is declared, and a family's shared answer declared once",
-        "a public method whose body only returns one public attribute of its own receiver, bare or through str(), under a different name; either two or more classes declare that same alias, or the class's ancestors are all scanned and no class in the scan computes the method, declares it as a stub, or aliases another attribute under it",
-        (CapabilityTag.NOMINAL_IDENTITY,),
-        (ObservationTag.ATTRIBUTE_PROBE,),
-    )
+    restated = RestatedFact(fact="The method only returns a public attribute of its receiver. Where several classes spell that same body, one answer is written once per class; where no class declares the method any other way, two names answer one fact and a reader of the second name restates the first where a detector of that attribute's uses cannot see its spelling.", owner="The owner is the attribute's declaration. A consumer that needs the value reads it there; an answer shared by a family is declared once on the family's base.", factoring="For a repeated alias, declare the method once on the base the classes share and delete the copies. For a lone alias, replace each read with the attribute it returns, or with a method that does the consumer's work, and delete the alias.")
+    finding_spec = restated.spec(PatternId.ATTRIBUTE_ALIAS_METHOD, 'Method renames an attribute of its receiver', "one name per fact: the attribute read where it is declared, and a family's shared answer declared once", "a public method whose body only returns one public attribute of its own receiver, bare or through str(), under a different name; either two or more classes declare that same alias, or the class's ancestors are all scanned and no class in the scan computes the method, declares it as a stub, or aliases another attribute under it", (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.ATTRIBUTE_PROBE,))
 
     def restates(self, site: RestatingSite, context: MethodDeclarations) -> bool:
         attribute, owner = site.detail
@@ -472,13 +362,8 @@ class AttributeAliasMethodDetector(
             and context.is_only_answer(attribute, site.group)
         )
 
-    def restater_of(
-        self, site: RestatingSite, context: MethodDeclarations
-    ) -> tuple[str, str, str]:
-        return ("", site.detail[0], site.group)
+    def restater_of(self, site: RestatingSite, context: MethodDeclarations) -> tuple[str, str, str]:
+        return ('', site.detail[0], site.group)
 
     def describe(self, sites: Sequence[RestatingSite], context: MethodDeclarations) -> str:
-        return (
-            f"`{sites[0].group}` only returns the receiver's `{sites[0].detail[0]}` in "
-            f"{len(sites)} class(es): {_listed(f'`{site.detail[1]}`' for site in sites)}."
-        )
+        return f"`{sites[0].group}` only returns the receiver's `{sites[0].detail[0]}` in {len(sites)} class(es): {_listed((f'`{site.detail[1]}`' for site in sites))}."

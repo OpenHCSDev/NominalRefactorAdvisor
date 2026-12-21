@@ -49,13 +49,7 @@ class _Parameters(ForeignFamily):
 
     @staticmethod
     def parameter_names(parameters: _Parameters) -> frozenset[str]:
-        return frozenset(
-            argument.arg
-            for argument in (
-                *parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg
-            )
-            if argument is not None
-        )
+        return frozenset((argument.arg for argument in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs, parameters.vararg, parameters.kwarg) if argument is not None))
 
 
 Method = ast.FunctionDef | ast.AsyncFunctionDef
@@ -126,18 +120,16 @@ class _FileEdits:
 
     def renamed(self, start: int, end: int) -> str:
         """Render this source range without rescanning every other method's renames."""
-
         parts: list[str] = []
         position = start
         while position < end:
-            rename = self.renames.get(position)
-            if rename is not None and rename.end <= end:
+            if (rename := self.renames.get(position)) is not None and rename.end <= end:
                 parts.append(rename.text)
                 position = rename.end
             else:
                 parts.append(self.source[position])
                 position += 1
-        return "".join(parts)
+        return ''.join(parts)
 
     def resolved(self) -> tuple[_Span, ...]:
         removed = sorted((span for span in self.spans if span.start < span.end), key=lambda span: span.start)
@@ -181,8 +173,7 @@ class _BoundMethod:
     @property
     def keeps_local(self) -> bool:
         """Whether the method's reads are of a local, not of the bound value: a call it makes
-        passing the name passes that local, so the call is bound to it explicitly."""
-
+            passing the name passes that local, so the call is bound to it explicitly."""
         return self.localized or self.normalized is not None
 
     @property
@@ -223,8 +214,7 @@ class _BoundMethod:
         """Retain body bindings independently of the descriptor's parameter position."""
         name = parameter.arg
         where = f'{file_path}:{method.lineno} `{method.name}`'
-        positional = (*method.args.posonlyargs, *method.args.args)
-        if positional.index(parameter) >= len(positional) - len(method.args.defaults):
+        if (positional := (*method.args.posonlyargs, *method.args.args)).index(parameter) >= len(positional) - len(method.args.defaults):
             raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
@@ -252,22 +242,13 @@ class _BoundMethod:
         position = positional.index(self.parameter)
         start, end = geometry.required_node_offsets(self.parameter)
         following = positional[position + 1] if position + 1 < len(positional) else None
-        rest = (
-            (following,)
-            if following is not None
-            else tuple(
-                node
-                for node in (self.method.args.vararg, *self.method.args.kwonlyargs, self.method.args.kwarg)
-                if node is not None
-            )
-        )
-        if rest:
+        if (rest := ((following,) if following is not None else tuple((node for node in (self.method.args.vararg, *self.method.args.kwonlyargs, self.method.args.kwarg) if node is not None)))):
             next_start, _ = geometry.required_node_offsets(rest[0])
-            star = edits.source.rfind("*", end, next_start)
+            star = edits.source.rfind('*', end, next_start)
             end = star if star != -1 else next_start
         elif position:
             start = geometry.required_node_offsets(positional[position - 1])[1]
-        edits.add(start, end, "")
+        edits.add(start, end, '')
 
     def edit_body(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         for statement in self.discards:
@@ -286,8 +267,7 @@ class _BoundMethod:
             line_start = edits.source.rfind('\n', 0, first_start) + 1
             edits.add(line_start, line_start, f"{' ' * first.col_offset}{self.parameter.arg} = {self.bound_value}\n")
             return
-        reads = ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)
-        for node in _names(reads):
+        for node in _names(ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)):
             if node.id == self.parameter.arg:
                 node_start, node_end = geometry.required_node_offsets(node)
                 edits.rename(node_start, node_end, self.bound_value)
@@ -306,14 +286,12 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     def of_native(cls, file_path: str, method: Method, name: str, descriptor: SourceDefinitionResultABC) -> _ConstructorBoundMethod | None:
         """Select a body editor from the original raw-function descriptor proof.
 
-            This does not admit callers, remove decorators or prove a constructor.
-            """
-        application = descriptor.native_method_descriptor()
-        if application.creation.node is not method:
+                    This does not admit callers, remove decorators or prove a constructor.
+                    """
+        if (application := descriptor.native_method_descriptor()).creation.node is not method:
             raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
         constructor = application.native_descriptor_constructor()
-        variant = cls.__registry__.get(constructor)
-        if variant is None:
+        if (variant := cls.__registry__.get(constructor)) is None:
             raise NeedsInput('Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
         positional = (*method.args.posonlyargs, *method.args.args)
         parameter_index = variant.binding_kind.implicit_parameter_count
@@ -339,8 +317,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
 
     def edit_native(self, edits: _FileEdits, geometry: SourceTextGeometry, descriptor: SourceDefinitionResultABC, instance_nodes: frozenset[ast.Name]) -> None:
         """Remove the proved wrapper and edit its original function, not a name match."""
-        application = descriptor.native_method_descriptor()
-        if application.creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor:
+        if (application := descriptor.native_method_descriptor()).creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor:
             raise NeedsInput('Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
         start, end = geometry.required_node_offsets(application.creation.decorator_nodes[-1 - application.index])
         line_start = edits.source.rfind('\n', 0, start) + 1
@@ -379,8 +356,7 @@ class _ClassBoundMethod(_ConstructorBoundMethod):
     def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         self.require_free_receiver()
         super().edit_signature(edits, geometry)
-        receiver = (*self.method.args.posonlyargs, *self.method.args.args)[0]
-        start, end = geometry.required_node_offsets(receiver)
+        start, end = geometry.required_node_offsets((*self.method.args.posonlyargs, *self.method.args.args)[0])
         edits.add(start, end, self.receiver_name)
 
     def edit_receiver_uses(
@@ -416,34 +392,17 @@ class _AboveTheBase:
     method: ast.FunctionDef | ast.AsyncFunctionDef
     parameter: str
 
-    SOURCE_LAYOUTS: ClassVar[tuple[str, ...]] = (
-        "external/*/src/{package}",
-        "*/src/{package}",
-        "src/{package}",
-        "{package}",
-    )
+    SOURCE_LAYOUTS: ClassVar[tuple[str, ...]] = ('external/*/src/{package}', '*/src/{package}', 'src/{package}', '{package}')
 
     def require_none(self) -> None:
         index = self.snapshot.required_class_family_index
         symbol = self.member.target.required_symbol(self.snapshot)
-        where = f"{self.member.file_path}:{self.method.lineno} `{self.method.name}`"
-        declared = index.declaring_ancestors(symbol, self.method.name)
-        if declared:
-            raise NeedsInput(
-                f"{where} overrides {declared!r}, above the family base; its receivers there keep "
-                f"passing `{self.parameter}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        unread = self.snapshot.compact_class_index.unscanned_bases_that_may_declare(
-            symbol, self.method.name
-        )
-        if unread:
-            bases = ", ".join(f"`{spelled}` (a base of `{owner}`)" for owner, spelled in unread)
-            raise NeedsInput(
-                f"{where}: {bases} lies outside the scanned roots, so whether it declares "
-                f"`{self.method.name}` is unread{self._root_hint(unread)}",
-                NeededInput.SOURCE_CHANGE,
-            )
+        where = f'{self.member.file_path}:{self.method.lineno} `{self.method.name}`'
+        if (declared := index.declaring_ancestors(symbol, self.method.name)):
+            raise NeedsInput(f'{where} overrides {declared!r}, above the family base; its receivers there keep passing `{self.parameter}`', NeededInput.SOURCE_CHANGE)
+        if (unread := self.snapshot.compact_class_index.unscanned_bases_that_may_declare(symbol, self.method.name)):
+            bases = ', '.join((f'`{spelled}` (a base of `{owner}`)' for owner, spelled in unread))
+            raise NeedsInput(f'{where}: {bases} lies outside the scanned roots, so whether it declares `{self.method.name}` is unread{self._root_hint(unread)}', NeededInput.SOURCE_CHANGE)
 
     def _root_hint(self, unread: tuple[tuple[str, str], ...]) -> str:
         """`; add --root DIR` for each unread base whose package has a source checkout
@@ -455,9 +414,7 @@ class _AboveTheBase:
     def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
         parsed = self.snapshot.parsed_module_for_source_path(self.snapshot.required_class_family_index.classes_by_symbol[owner].file_path)
         head = spelled.split('[', 1)[0].split('.', 1)[0]
-        modules = [statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]]
-        top = modules[0].split('.', 1)[0]
-        if not top or top in sys.stdlib_module_names:
+        if not (top := ([statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]])[0].split('.', 1)[0]) or top in sys.stdlib_module_names:
             return ()
         checkout = Path.cwd()
         return tuple((str(package.parent.relative_to(checkout)) for pattern in self.SOURCE_LAYOUTS for package in sorted(checkout.glob(pattern.format(package=top))) if (package / '__init__.py').is_file()))[:1]
@@ -474,10 +431,7 @@ class _BindingShapeReads(FamilySuperReads):
     signatures: tuple[CompactFunctionSignature, ...] = ()
 
     def references(self) -> list[TypedReceiver]:
-        return [
-            receiver for receiver in super().references()
-            if receiver.may_bind_signatures(self.signatures)
-        ]
+        return [receiver for receiver in super().references() if receiver.may_bind_signatures(self.signatures)]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -499,89 +453,36 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     parameter: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        class_name = self.target.qualname
-        if class_name is None:
+        if (class_name := self.target.qualname) is None:
             raise NeedsInput("bind_leading_arg needs the family base's class", NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
-        if any(ast.unparse(decorator).rpartition(".")[2].startswith("dataclass") for decorator in base.node.decorator_list):
-            raise NeedsInput(
-                f"{source_path}:{base.node.lineno} `{class_name}` is a dataclass; `{self.parameter}` would become a field",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if any((ast.unparse(decorator).rpartition('.')[2].startswith('dataclass') for decorator in base.node.decorator_list)):
+            raise NeedsInput(f'{source_path}:{base.node.lineno} `{class_name}` is a dataclass; `{self.parameter}` would become a field', NeededInput.SOURCE_CHANGE)
         members = self._members(snapshot, base)
-        bound = {
-            method: declaration
-            for member in members
-            for method in _methods(member.node.body)
-            if (declaration := _BoundMethod.of(member.file_path, method, self.parameter)) is not None
-        }
+        bound = {method: declaration for member in members for method in _methods(member.node.body) if (declaration := _BoundMethod.of(member.file_path, method, self.parameter)) is not None}
         if not bound:
-            raise NeedsInput(
-                f"no method of `{class_name}` or its descendants takes `{self.parameter}` after its receiver",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'no method of `{class_name}` or its descendants takes `{self.parameter}` after its receiver', NeededInput.SOURCE_CHANGE)
         files: dict[str, _FileEdits] = {}
 
         def edits_for(file_path: str) -> _FileEdits:
             return files.setdefault(file_path, _FileEdits(snapshot.sources_by_file_path[file_path]))
-
         for declaration in bound.values():
-            declaration.edit(
-                edits_for(declaration.file_path), SourceTextGeometry(snapshot.sources_by_file_path[declaration.file_path])
-            )
+            declaration.edit(edits_for(declaration.file_path), SourceTextGeometry(snapshot.sources_by_file_path[declaration.file_path]))
         topmost = tuple(self._topmost(snapshot, members, bound))
         uses: list[AnsweredUse] = []
-        NeedsInput.every(
-            *(lambda above=above: above.require_none() for above, _ in topmost),
-            *(lambda answered=answered: uses.extend(answered.answering_calls()) for _, answered in topmost),
-        )
-        NeedsInput.every(
-            *(
-                lambda use=use: self._rewrite_call(
-                    snapshot, use.file_path, use.node, use.attribute, bound, edits_for(use.file_path)
-                )
-                for use in uses
-            )
-        )
-        annotation = cast(
-            ast.expr | None,
-            next(
-                Expression.within(
-                    declaration.parameter.annotation
-                    for declaration in bound.values()
-                    if declaration.file_path == source_path
-                ),
-                None,
-            ),
-        )
+        NeedsInput.every(*(lambda above=above: above.require_none() for above, _ in topmost), *(lambda answered=answered: uses.extend(answered.answering_calls()) for _, answered in topmost))
+        NeedsInput.every(*(lambda use=use: self._rewrite_call(snapshot, use.file_path, use.node, use.attribute, bound, edits_for(use.file_path)) for use in uses))
+        annotation = cast(ast.expr | None, next(Expression.within((declaration.parameter.annotation for declaration in bound.values() if declaration.file_path == source_path)), None))
         base_edits = edits_for(source_path)
         base_source = snapshot.sources_by_file_path[source_path]
-        type_text = "object" if annotation is None else ast.get_source_segment(base_source, annotation) or ast.unparse(annotation)
+        type_text = 'object' if annotation is None else ast.get_source_segment(base_source, annotation) or ast.unparse(annotation)
         slot = _BinderSlot.of(base_source, base.node)
         base_edits.add(slot.offset, slot.offset, slot.placed(self._binder(slot.indent, type_text, class_name)))
-        rationale = self.rationale or f"Bind `{self.parameter}` into `{class_name}` instead of threading it through every call."
-        edits: list[NominalSourceEdit] = [
-            SourceTextGeometry(file_edits.source).nominal_edit(
-                file_path=file_path,
-                replacements=tuple(
-                    SourceTextSpanReplacement.from_offsets(start_offset=span.start, end_offset=span.end, replacement_source=span.text)
-                    for span in file_edits.resolved()
-                ),
-                rationale=rationale,
-            )
-            for file_path, file_edits in files.items()
-        ]
-        edits.extend(
-            self.required_import_mutations(
-                source_path, import_source="import copy", default_rationale="`at` copies the receiver."
-            )
-        )
-        edits.extend(
-            self.required_import_mutations(
-                source_path, import_source="from typing import Self", default_rationale="`at` returns the receiver's type."
-            )
-        )
+        rationale = self.rationale or f'Bind `{self.parameter}` into `{class_name}` instead of threading it through every call.'
+        edits: list[NominalSourceEdit] = [SourceTextGeometry(file_edits.source).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=span.start, end_offset=span.end, replacement_source=span.text) for span in file_edits.resolved())), rationale=rationale) for file_path, file_edits in files.items()]
+        edits.extend(self.required_import_mutations(source_path, import_source='import copy', default_rationale='`at` copies the receiver.'))
+        edits.extend(self.required_import_mutations(source_path, import_source='from typing import Self', default_rationale="`at` returns the receiver's type."))
         return tuple(edits)
 
     def _members(self, snapshot: CodemodSourceSnapshot, base: ResolvedClassTarget) -> tuple[_Member, ...]:
@@ -598,16 +499,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             )
         )
 
-    def _topmost(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        members: tuple[_Member, ...],
-        bound: Mapping[Method, _BoundMethod],
-    ) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
+    def _topmost(self, snapshot: CodemodSourceSnapshot, members: tuple[_Member, ...], bound: Mapping[Method, _BoundMethod]) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
         """For each bound name, the declarations no family ancestor also declares: their
-        families' calls are every call that reaches the name. Each comes with what it may
-        override above the base, for the caller to check beside every other declaration."""
-
+            families' calls are every call that reaches the name. Each comes with what it may
+            override above the base, for the caller to check beside every other declaration."""
         names = {method.name for method in bound}
         signatures: dict[str, list[CompactFunctionSignature]] = {name: [] for name in names}
         uncertain: set[str] = set()
@@ -615,93 +510,51 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
             for method in _methods(member.node.body):
                 if method.name not in names:
                     continue
-                if any(
-                    ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS
-                    for decorator in method.decorator_list
-                ):
+                if any((ExpressionReference.decoded(decorator).terminal_name not in _SIGNATURE_PRESERVING_DECORATORS for decorator in method.decorator_list)):
                     uncertain.add(method.name)
                 before = CompactFunctionSignature.from_arguments(method.args)
                 signatures[method.name].append(before)
                 if method in bound:
-                    signatures[method.name].append(
-                        CompactFunctionSignature(tuple(
-                            parameter for parameter in before.parameters if parameter.name != self.parameter
-                        ))
-                    )
+                    signatures[method.name].append(CompactFunctionSignature(tuple((parameter for parameter in before.parameters if parameter.name != self.parameter))))
         for member in members:
             ancestors = set(snapshot.required_class_family_index.ancestor_symbols(member.target.required_symbol(snapshot)))
             for method in _methods(member.node.body):
-                if method.name not in names:
+                if method.name not in names or any((method.name in other.node_names for other in members if other.target.required_symbol(snapshot) in ancestors)):
                     continue
-                if any(
-                    method.name in other.node_names
-                    for other in members
-                    if other.target.required_symbol(snapshot) in ancestors
-                ):
-                    continue
-                yield (
-                    _AboveTheBase(snapshot, member, method, self.parameter),
-                    _BindingShapeReads(
-                        snapshot, member.target, method,
-                        () if method.name in uncertain else tuple(signatures[method.name]),
-                    ),
-                )
+                yield (_AboveTheBase(snapshot, member, method, self.parameter), _BindingShapeReads(snapshot, member.target, method, () if method.name in uncertain else tuple(signatures[method.name])))
 
-    def _rewrite_call(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        file_path: str,
-        call_node: ast.expr,
-        attribute: ast.Attribute,
-        bound_methods: Mapping[Method, _BoundMethod],
-        edits: _FileEdits,
-    ) -> None:
-        where = f"{file_path}:{call_node.lineno}"
-        call = ExpressionReference.decoded(call_node)
-        if next(StarredArgument.within(call.arguments), None) is not None or call.keywords.splats:
-            raise NeedsInput(f"{where} passes `{self.parameter}` to `{attribute.attr}` by unpacking", NeededInput.SOURCE_CHANGE)
+    def _rewrite_call(self, snapshot: CodemodSourceSnapshot, file_path: str, call_node: ast.expr, attribute: ast.Attribute, bound_methods: Mapping[Method, _BoundMethod], edits: _FileEdits) -> None:
+        where = f'{file_path}:{call_node.lineno}'
+        if next(StarredArgument.within((call := ExpressionReference.decoded(call_node)).arguments), None) is not None or call.keywords.splats:
+            raise NeedsInput(f'{where} passes `{self.parameter}` to `{attribute.attr}` by unpacking', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(edits.source)
         keyword = next((entry.node for entry in call.keywords.named if entry.name == self.parameter), None)
-        passed: tuple[ast.AST, ast.expr] | None = (
-            (call.arguments[0], call.arguments[0])
-            if call.arguments
-            else None if keyword is None else (keyword, keyword.value)
-        )
-        if passed is None:
-            raise NeedsInput(f"{where} calls `{attribute.attr}` without `{self.parameter}`", NeededInput.SOURCE_CHANGE)
+        if (passed := ((call.arguments[0], call.arguments[0]) if call.arguments else None if keyword is None else (keyword, keyword.value))) is None:
+            raise NeedsInput(f'{where} calls `{attribute.attr}` without `{self.parameter}`', NeededInput.SOURCE_CHANGE)
         removed, argument = passed
         start, end = geometry.required_node_offsets(removed)
         siblings = [*call.arguments, *(entry.node for entry in call.keywords.entries)]
-        later = [node for node in siblings if geometry.required_node_offsets(node)[0] > start]
-        if later:
+        if (later := [node for node in siblings if geometry.required_node_offsets(node)[0] > start]):
             end = geometry.required_node_offsets(later[0])[0]
         else:
-            earlier = [node for node in siblings if geometry.required_node_offsets(node)[1] < start]
-            if earlier:
+            if (earlier := [node for node in siblings if geometry.required_node_offsets(node)[1] < start]):
                 start = geometry.required_node_offsets(earlier[-1])[1]
-            closing = edits.source.find(")", end)
-            if edits.source[end:closing].strip(", \n\t") == "":
+            closing = edits.source.find(')', end)
+            if edits.source[end:closing].strip(', \n\t') == '':
                 end = closing
-        edits.add(start, end, "")
+        edits.add(start, end, '')
         if self._passes_own_parameter(snapshot, file_path, call_node, attribute, argument, bound_methods):
             return
         argument_start, argument_end = geometry.required_node_offsets(argument)
         argument_text = edits.renamed(argument_start, argument_end)
         receiver_end = geometry.required_node_offsets(attribute.value)[1]
-        edits.add(receiver_end, receiver_end, f".{BINDER}({argument_text})")
+        edits.add(receiver_end, receiver_end, f'.{BINDER}({argument_text})')
 
-    def _enclosing_bound(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        file_path: str,
-        node: ast.AST,
-        bound_methods: Mapping[Method, _BoundMethod],
-    ) -> Method | None:
+    def _enclosing_bound(self, snapshot: CodemodSourceSnapshot, file_path: str, node: ast.AST, bound_methods: Mapping[Method, _BoundMethod]) -> Method | None:
         parents: Mapping[ast.AST, ast.AST] = snapshot.parsed_module_for_source_path(file_path).fact(ModuleNodeIndex).parents
         current: ast.AST | None = parents.get(node)
         while current is not None:
-            enclosing = next(_methods((current,)), None)
-            if enclosing is not None:
+            if (enclosing := next(_methods((current,)), None)) is not None:
                 return enclosing if enclosing in bound_methods else None
             current = parents.get(current)
         return None

@@ -7,6 +7,7 @@ without hard-coding those objects into the detector implementation.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import json
 from abc import ABC, abstractmethod
@@ -65,48 +66,17 @@ class TypedManifestDecoder(ManifestDecoder[ManifestT]):
         return result
 
 
-MANIFEST_MAPPING = TypedManifestDecoder[Mapping[str, object]](
-    expected_types=(Mapping,),
-    type_label="an object",
-    projection=lambda value: cast(Mapping[str, object], value),
-)
-MANIFEST_SEQUENCE = TypedManifestDecoder[tuple[object, ...]](
-    expected_types=(list, tuple),
-    type_label="a sequence",
-    projection=lambda value: tuple(cast(Iterable[object], value)),
-    allow_none=True,
-    none_value=(),
-)
-MANIFEST_STRING = TypedManifestDecoder[str](
-    expected_types=(str,),
-    type_label="a non-empty string",
-    projection=lambda value: cast(str, value),
-    validation_error=lambda value: None if value else "a non-empty string",
-)
-MANIFEST_INT = TypedManifestDecoder[int](
-    expected_types=(int,),
-    type_label="an integer",
-    projection=lambda value: cast(int, value),
-    reject_bool=True,
-)
-MANIFEST_FLOAT = TypedManifestDecoder[float](
-    expected_types=(int, float),
-    type_label="a number",
-    projection=float,
-    reject_bool=True,
-    validation_error=lambda value: None if value >= 0 else "non-negative",
-)
-MANIFEST_BOOL = TypedManifestDecoder[bool](
-    expected_types=(bool,),
-    type_label="a boolean",
-    projection=lambda value: cast(bool, value),
-)
+MANIFEST_MAPPING = TypedManifestDecoder[Mapping[str, object]](expected_types=(Mapping,), type_label='an object', projection=lambda value: cast(Mapping[str, object], value))
+MANIFEST_SEQUENCE = TypedManifestDecoder[tuple[object, ...]](expected_types=(list, tuple), type_label='a sequence', projection=lambda value: tuple(cast(Iterable[object], value)), allow_none=True, none_value=())
+MANIFEST_STRING = TypedManifestDecoder[str](expected_types=(str,), type_label='a non-empty string', projection=lambda value: cast(str, value), validation_error=lambda value: None if value else 'a non-empty string')
+MANIFEST_INT = TypedManifestDecoder[int](expected_types=(int,), type_label='an integer', projection=lambda value: cast(int, value), reject_bool=True)
+MANIFEST_FLOAT = TypedManifestDecoder[float](expected_types=(int, float), type_label='a number', projection=float, reject_bool=True, validation_error=lambda value: None if value >= 0 else 'non-negative')
+MANIFEST_BOOL = TypedManifestDecoder[bool](expected_types=(bool,), type_label='a boolean', projection=lambda value: cast(bool, value))
 
 
 def _non_negative_int(value: object, context: str) -> int:
-    number = MANIFEST_INT(value, context)
-    if number < 0:
-        raise ValueError(f"{context} must be non-negative")
+    if (number := MANIFEST_INT(value, context)) < 0:
+        raise ValueError(f'{context} must be non-negative')
     return number
 
 
@@ -126,17 +96,12 @@ class DetectorExpectation(SemanticRecord):
     def from_manifest(cls, value: object) -> DetectorExpectation:
         if isinstance(value, str):
             return cls(detector_id=value)
-        row = MANIFEST_MAPPING(value, "detector expectation")
-        detector_id = MANIFEST_STRING(row.get("detector_id"), "detector_id")
-        min_count = _non_negative_int(row.get("min_count", 1), "min_count")
-        max_count = _optional_non_negative_int(row.get("max_count"), "max_count")
-        if max_count is not None and max_count < min_count:
-            raise ValueError("max_count must be greater than or equal to min_count")
-        return cls(
-            detector_id=detector_id,
-            min_count=min_count,
-            max_count=max_count,
-        )
+        row = MANIFEST_MAPPING(value, 'detector expectation')
+        detector_id = MANIFEST_STRING(row.get('detector_id'), 'detector_id')
+        min_count = _non_negative_int(row.get('min_count', 1), 'min_count')
+        if (max_count := _optional_non_negative_int(row.get('max_count'), 'max_count')) is not None and max_count < min_count:
+            raise ValueError('max_count must be greater than or equal to min_count')
+        return cls(detector_id=detector_id, min_count=min_count, max_count=max_count)
 
     def underflow_reason(self, observed_count: int) -> str | None:
         return f'missing_detector:{self.detector_id}' if observed_count == 0 and self.min_count > 0 else f'under_min:{self.detector_id}:{observed_count}<{self.min_count}' if observed_count < self.min_count else None
@@ -146,29 +111,17 @@ class DetectorExpectation(SemanticRecord):
 
 
 def _manifest_path(value: object, context: str, manifest_dir: Path) -> str:
-    raw_path = MANIFEST_STRING(value, context)
-    path = Path(raw_path)
-    if not path.is_absolute():
+    if not (path := Path(MANIFEST_STRING(value, context))).is_absolute():
         path = manifest_dir / path
     return str(path)
 
 
-def _manifest_expected_detectors(
-    value: object, context: str, _manifest_dir: Path
-) -> tuple[DetectorExpectation, ...]:
-    return tuple(
-        DetectorExpectation.from_manifest(item)
-        for item in MANIFEST_SEQUENCE(value, context)
-    )
+def _manifest_expected_detectors(value: object, context: str, _manifest_dir: Path) -> tuple[DetectorExpectation, ...]:
+    return tuple((DetectorExpectation.from_manifest(item) for item in MANIFEST_SEQUENCE(value, context)))
 
 
-def _manifest_forbidden_detectors(
-    value: object, context: str, _manifest_dir: Path
-) -> tuple[str, ...]:
-    return sorted_tuple(
-        MANIFEST_STRING(item, f"{context} item")
-        for item in MANIFEST_SEQUENCE(value, context)
-    )
+def _manifest_forbidden_detectors(value: object, context: str, _manifest_dir: Path) -> tuple[str, ...]:
+    return sorted_tuple((MANIFEST_STRING(item, f'{context} item') for item in MANIFEST_SEQUENCE(value, context)))
 
 
 def _manifest_decoder(
@@ -189,41 +142,15 @@ class CalibrationTarget(SemanticRecord):
     """One corpus target with detector and payoff contracts."""
 
     name: str = field(metadata=_manifest_decoder(MANIFEST_STRING, context="target.name"))
-    path: str = field(
-        metadata={"manifest_decoder": _manifest_path, "manifest_context": "target.path"}
-    )
-    expected_detectors: tuple[DetectorExpectation, ...] = field(
-        default_factory=tuple,
-        metadata={"manifest_decoder": _manifest_expected_detectors},
-    )
-    forbidden_detectors: tuple[str, ...] = field(
-        default_factory=tuple,
-        metadata={"manifest_decoder": _manifest_forbidden_detectors},
-    )
-    max_production_findings: int | None = field(
-        default=None,
-        metadata=_manifest_decoder(_optional_non_negative_int),
-    )
-    max_test_only_findings: int | None = field(
-        default=None,
-        metadata=_manifest_decoder(_optional_non_negative_int),
-    )
-    require_payoff_guard: bool = field(
-        default=True,
-        metadata=_manifest_decoder(MANIFEST_BOOL),
-    )
-    max_scan_seconds: float = field(
-        default=_DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS,
-        metadata=_manifest_decoder(MANIFEST_FLOAT),
-    )
-    min_certified_description_length_savings: int = field(
-        default=0,
-        metadata=_manifest_decoder(_non_negative_int),
-    )
-    min_backend_lower_bound_removable_loc: int = field(
-        default=0,
-        metadata=_manifest_decoder(_non_negative_int),
-    )
+    path: str = field(metadata={'manifest_decoder': _manifest_path, 'manifest_context': 'target.path'})
+    expected_detectors: tuple[DetectorExpectation, ...] = field(default_factory=tuple, metadata={'manifest_decoder': _manifest_expected_detectors})
+    forbidden_detectors: tuple[str, ...] = field(default_factory=tuple, metadata={'manifest_decoder': _manifest_forbidden_detectors})
+    max_production_findings: int | None = field(default=None, metadata=_manifest_decoder(_optional_non_negative_int))
+    max_test_only_findings: int | None = field(default=None, metadata=_manifest_decoder(_optional_non_negative_int))
+    require_payoff_guard: bool = field(default=True, metadata=_manifest_decoder(MANIFEST_BOOL))
+    max_scan_seconds: float = field(default=_DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS, metadata=_manifest_decoder(MANIFEST_FLOAT))
+    min_certified_description_length_savings: int = field(default=0, metadata=_manifest_decoder(_non_negative_int))
+    min_backend_lower_bound_removable_loc: int = field(default=0, metadata=_manifest_decoder(_non_negative_int))
 
     @classmethod
     def from_manifest(
@@ -260,8 +187,7 @@ class CalibrationManifest(SemanticRecord):
 
     @classmethod
     def from_file(cls, manifest_path: Path) -> CalibrationManifest:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        row = MANIFEST_MAPPING(manifest, 'calibration manifest')
+        row = MANIFEST_MAPPING(json.loads(manifest_path.read_text(encoding='utf-8')), 'calibration manifest')
         return cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in MANIFEST_SEQUENCE(row.get('targets'), 'targets'))))
 
 
@@ -271,10 +197,7 @@ class CalibrationTargetResult(DataclassJsonReport):
 
     target: CalibrationTarget
     scan: ScanEconomicsProof
-    finding_summary: FindingSummary = json_report_field(
-        included=False,
-        default_factory=FindingSummary.empty,
-    )
+    finding_summary: FindingSummary = json_report_field(included=False, default_factory=FindingSummary.empty)
     unavailable_reason: str | None = None
 
     def detector_count(self, detector_id: str) -> int:
@@ -367,26 +290,7 @@ class CalibrationTargetResult(DataclassJsonReport):
             lines.append(f'     unavailable: {self.unavailable_reason}')
 
 
-@dataclass(frozen=True)
-class CalibrationReport(DataclassJsonReport):
-    """Full detector calibration result."""
-
-    manifest_path: str
-    target_results: tuple[CalibrationTargetResult, ...]
-
-    @json_report_property()
-    def passes(self) -> bool:
-        return all((target_result.passes for target_result in self.target_results))
-
-    @json_report_property()
-    def regression_reasons(self) -> tuple[str, ...]:
-        return tuple(
-            (
-                f"{target_result.target.name}:{reason}"
-                for target_result in self.target_results
-                for reason in target_result.regression_reasons
-            )
-        )
+CalibrationReport = declare_record('CalibrationReport', [('manifest_path', 'str'), ('target_results', 'tuple[CalibrationTargetResult, ...]')], _bases=(DataclassJsonReport,), namespace={'passes': json_report_property()(lambda self: all((target_result.passes for target_result in self.target_results))), 'regression_reasons': json_report_property()(lambda self: tuple((f'{target_result.target.name}:{reason}' for target_result in self.target_results for reason in target_result.regression_reasons)))})
 
 def empty_calibration_scan_authority_target_result(target: CalibrationTarget, unavailable_reason: str) -> CalibrationTargetResult:
     path = Path(target.path)
@@ -395,12 +299,10 @@ def empty_calibration_scan_authority_target_result(target: CalibrationTarget, un
 
 def run_calibration_target(target: CalibrationTarget, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationTargetResult:
     """Run one calibration target and return its proof result."""
-    path = Path(target.path)
-    if not path.exists():
+    if not (path := Path(target.path)).exists():
         return empty_calibration_scan_authority_target_result(target, f'path does not exist: {path}')
     started = perf_counter()
-    modules = parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
-    findings = analyze_modules(modules, config)
+    findings = analyze_modules(parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache), config)
     plans = build_refactor_plans(findings, path)
     elapsed = perf_counter() - started
     return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=elapsed, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=plans), finding_summary=FindingSummary.from_findings(findings))

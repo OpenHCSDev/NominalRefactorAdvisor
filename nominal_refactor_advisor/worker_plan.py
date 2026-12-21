@@ -57,15 +57,13 @@ ParentBatchAllocation = declare_member('ParentBatchAllocation', parent_batch_cou
 
 def _claim_work_chunk(work_r: int) -> int | None:
     """Atomically claim the next 4-byte work-chunk index from a shared pipe."""
-    raw = os.read(work_r, 4)
-    if not raw:
+    if not (raw := os.read(work_r, 4)):
         return None
     while len(raw) < 4:
-        piece = os.read(work_r, 4 - len(raw))
-        if not piece:
+        if not (piece := os.read(work_r, 4 - len(raw))):
             return None
         raw += piece
-    return cast(int, struct.unpack("<I", raw)[0])
+    return cast(int, struct.unpack('<I', raw)[0])
 
 
 def _pid_private_kib(pid: int | str) -> int:
@@ -85,23 +83,14 @@ def _pid_private_kib(pid: int | str) -> int:
 def _child_private_kib(parent_rss_kib: int) -> int:
     """Measure this forked worker's incremental physical RAM in KiB, excluding
     read-only COW pages shared with the parent and unrelated subprocesses."""
-    private_kib = _pid_private_kib('self')
-    self_hwm_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return max(private_kib, max(0, self_hwm_kib - parent_rss_kib))
+    return max(_pid_private_kib('self'), max(0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - parent_rss_kib))
 
 
-def _terminate_forked_children(
-    children_fds_pids: Sequence[tuple[int, int]],
-    *,
-    max_child_kib: int,
-    memory_cost: WorkerMemoryCost | None,
-) -> None:
+def _terminate_forked_children(children_fds_pids: Sequence[tuple[int, int]], *, max_child_kib: int, memory_cost: WorkerMemoryCost | None) -> None:
     """Close pipes, record live private KiB peaks, terminate, and reap forked children."""
-
     child_pids: list[int] = []
     for fd, pid in children_fds_pids:
-        live_child_kib = _pid_private_kib(pid)
-        if live_child_kib > max_child_kib:
+        if (live_child_kib := _pid_private_kib(pid)) > max_child_kib:
             max_child_kib = live_child_kib
         child_pids.append(pid)
         try:
@@ -113,9 +102,7 @@ def _terminate_forked_children(
         except ProcessLookupError:
             pass
     if max_child_kib > 0:
-        (
-            memory_cost if memory_cost is not None else WorkerMemoryCost.here()
-        ).remember_peak(max_child_kib)
+        (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(max_child_kib)
     remaining = list(child_pids)
     reap_deadline = time.monotonic() + 1.0
     while remaining and time.monotonic() < reap_deadline:
@@ -127,8 +114,7 @@ def _terminate_forked_children(
                 continue
             if waited_pid == 0:
                 still_alive.append(pid)
-        remaining = still_alive
-        if remaining:
+        if (remaining := still_alive):
             time.sleep(0.02)
     for pid in remaining:
         try:
@@ -523,13 +509,13 @@ class NraHostProcesses:
         own_pid = os.getpid()
         server_pids: set[int] = set()
         candidates: list[tuple[int, int, bool]] = []
-        for entry in Path("/proc").iterdir():
+        for entry in Path('/proc').iterdir():
             if not entry.name.isdigit():
                 continue
             pid = int(entry.name)
             try:
-                argv = (entry / "cmdline").read_bytes().split(b"\0")
-                stat = (entry / "stat").read_text(encoding="ascii")
+                argv = (entry / 'cmdline').read_bytes().split(b'\x00')
+                stat = (entry / 'stat').read_text(encoding='ascii')
             except OSError:
                 continue
             if cls._is_server_coordinator(argv):
@@ -537,7 +523,7 @@ class NraHostProcesses:
                 continue
             if not cls._runs_nra(argv):
                 continue
-            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            ppid = int(stat.rsplit(')', 1)[1].split()[1])
             candidates.append((pid, ppid, cls._is_zygote_worker(argv)))
         parents: dict[int, int] = {}
         resident: dict[int, int] = {own_pid: cls._resident_kib(own_pid) or 0}
@@ -545,17 +531,10 @@ class NraHostProcesses:
             if pid != own_pid:
                 if is_zygote and ppid in server_pids:
                     continue
-                kib = cls._resident_kib(pid)
-                if kib is not None:
+                if (kib := cls._resident_kib(pid)) is not None:
                     resident[pid] = kib
             parents[pid] = ppid
-        return cls(
-            {
-                pid: kib
-                for pid, kib in resident.items()
-                if pid == own_pid or parents.get(pid) not in parents
-            }
-        )
+        return cls({pid: kib for pid, kib in resident.items() if pid == own_pid or parents.get(pid) not in parents})
 
     @staticmethod
     def _is_python_executable(word: str) -> bool:
@@ -564,19 +543,16 @@ class NraHostProcesses:
     @classmethod
     def _inline_python_code(cls, argv: list[bytes]) -> str:
         """Return the `-c` source snippet for a Python invocation, or empty string."""
-
-        words = [word.decode(errors="replace") for word in argv if word]
-        if len(words) < 3 or not cls._is_python_executable(words[0]):
-            return ""
+        if len((words := [word.decode(errors='replace') for word in argv if word])) < 3 or not cls._is_python_executable(words[0]):
+            return ''
         idx = 1
         while idx < len(words):
-            word = words[idx]
-            if word == "-c":
-                return words[idx + 1] if idx + 1 < len(words) else ""
-            if word == "-m" or not word.startswith("-"):
-                return ""
+            if (word := words[idx]) == '-c':
+                return words[idx + 1] if idx + 1 < len(words) else ''
+            if word == '-m' or not word.startswith('-'):
+                return ''
             idx += 1
-        return ""
+        return ''
 
     @classmethod
     def _is_server_coordinator(cls, argv: list[bytes]) -> bool:
@@ -591,11 +567,10 @@ class NraHostProcesses:
     @classmethod
     def _runs_nra(cls, argv: list[bytes]) -> bool:
         """An `nra*` entry point (`bin/nra`, `nra-mcp`, run directly or by its
-            interpreter with flags like `-I`), `python -m nominal_refactor_advisor`,
-            or a resident/zygote worker launched via `python -I -c ... nominal_refactor_advisor...`;
-            never a shell whose script merely mentions one."""
-        words = [word.decode(errors='replace') for word in argv if word]
-        if not words:
+                interpreter with flags like `-I`), `python -m nominal_refactor_advisor`,
+                or a resident/zygote worker launched via `python -I -c ... nominal_refactor_advisor...`;
+                never a shell whose script merely mentions one."""
+        if not (words := [word.decode(errors='replace') for word in argv if word]):
             return False
         if words[0].rsplit('/', 1)[-1].startswith(cls._ENTRY_POINT_PREFIX):
             return True
@@ -603,8 +578,7 @@ class NraHostProcesses:
             return False
         idx = 1
         while idx < len(words):
-            word = words[idx]
-            if word == '-m':
+            if (word := words[idx]) == '-m':
                 return idx + 1 < len(words) and words[idx + 1].split('.', 1)[0] == cls._PACKAGE
             if word == '-c':
                 return cls._PACKAGE in (words[idx + 1] if idx + 1 < len(words) else '') and (not cls._is_server_coordinator(argv))
@@ -625,7 +599,6 @@ class NraHostProcesses:
     @classmethod
     def current_rss_kib(cls) -> int:
         """Current process resident set size in KiB (0 when `/proc` is unavailable)."""
-
         return cls._resident_kib(os.getpid()) or 0
 
     def resident_kib(self) -> int:
@@ -738,54 +711,27 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     def memory_cost(self) -> WorkerMemoryCost:
         return self.memory_cost_type.here()
 
-    def map(
-        self,
-        function: Callable[[WorkItemT], WorkResultT],
-        items: Iterable[WorkItemT],
-        *,
-        initializer: Callable[..., None] = ScanCache.initialize_worker,
-        initargs: tuple[object, ...] = (),
-    ) -> list[WorkResultT]:
+    def map(self, function: Callable[[WorkItemT], WorkResultT], items: Iterable[WorkItemT], *, initializer: Callable[..., None]=ScanCache.initialize_worker, initargs: tuple[object, ...]=()) -> list[WorkResultT]:
         """Run independent preparation tasks under this plan's worker budget."""
-        item_list = list(items)
-        if len(item_list) <= 1:
+        if len((item_list := list(items))) <= 1:
             return [function(item) for item in item_list]
-        if (
-            _analysis_process_pool_mp_context() is not None
-            and initializer == ScanCache.initialize_worker
-            and not initargs
-        ):
-            return _fork_map_batches(
-                item_list,
-                self.effective_worker_count,
-                lambda batch: [function(item) for item in batch],
-                parent_batch_count=self.parent_batch_count,
-                memory_cost=self.memory_cost,
-            )
+        if _analysis_process_pool_mp_context() is not None and initializer == ScanCache.initialize_worker and (not initargs):
+            return _fork_map_batches(item_list, self.effective_worker_count, lambda batch: [function(item) for item in batch], parent_batch_count=self.parent_batch_count, memory_cost=self.memory_cost)
         if not self.uses_process_pool:
             return [function(item) for item in item_list]
         with self.pool(initializer, initargs) as executor:
             return list(executor.map(function, item_list, chunksize=1))
 
     @contextmanager
-    def pool(
-        self, initializer: Callable[..., None], initargs: tuple[object, ...] = ()
-    ) -> Iterator[ProcessPoolExecutor]:
+    def pool(self, initializer: Callable[..., None], initargs: tuple[object, ...]=()) -> Iterator[ProcessPoolExecutor]:
         """The plan's worker pool. Workers fork from this process and share its parsed
-        tree copy-on-write; the cyclic collector would walk every tracked object in
-        each of them and dirty those pages, so the tree is frozen out of its reach
-        while the pool runs."""
-
-        froze_here = gc.isenabled() and gc.get_freeze_count() == 0
-        if froze_here:
+            tree copy-on-write; the cyclic collector would walk every tracked object in
+            each of them and dirty those pages, so the tree is frozen out of its reach
+            while the pool runs."""
+        if (froze_here := (gc.isenabled() and gc.get_freeze_count() == 0)):
             gc.freeze()
         try:
-            with ProcessPoolExecutor(
-                max_workers=max(1, min(self.desired_worker_count, self.memory_worker_ceiling)),
-                mp_context=_analysis_process_pool_mp_context(),
-                initializer=initializer,
-                initargs=initargs,
-            ) as executor:
+            with ProcessPoolExecutor(max_workers=max(1, min(self.desired_worker_count, self.memory_worker_ceiling)), mp_context=_analysis_process_pool_mp_context(), initializer=initializer, initargs=initargs) as executor:
                 yield executor
         finally:
             if froze_here:
@@ -807,37 +753,28 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         if self.requested_worker_count == 0:
             if self.work_item_count < self.minimum_auto_work_items:
                 return 1
-            cpu_count = os.cpu_count()
-            if cpu_count is None:
+            if (cpu_count := os.cpu_count()) is None:
                 cpu_count = 1
-            return max(
-                1,
-                min(
-                    self.max_auto_worker_count,
-                    cpu_count,
-                    self.work_item_count,
-                ),
-            )
+            return max(1, min(self.max_auto_worker_count, cpu_count, self.work_item_count))
         return max(1, min(self.requested_worker_count, self.work_item_count))
 
     @cached_property
     def memory_worker_ceiling(self) -> int:
         """How many workers this scan's share of the host's free memory holds.
 
-            Every NRA scan on the host draws on one `MemAvailable`, and each one
-            deciding alone that it may fill all of it is how ten agents' scans put a
-            16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
-            proportion to what each live NRA process holds, and this scan's share is
-            divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
-            so every answer this plan gives agrees. Without `/proc` there is no
-            ceiling."""
+                Every NRA scan on the host draws on one `MemAvailable`, and each one
+                deciding alone that it may fill all of it is how ten agents' scans put a
+                16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
+                proportion to what each live NRA process holds, and this scan's share is
+                divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
+                so every answer this plan gives agrees. Without `/proc` there is no
+                ceiling."""
         try:
             memory = HostMemory.read()
         except OSError:
             return self.max_auto_worker_count
         spare_kib = HeavyAuditLane().budget_kib(memory)
-        own_kib = NraHostProcesses._resident_kib(os.getpid())
-        if own_kib is None:
+        if (own_kib := NraHostProcesses._resident_kib(os.getpid())) is None:
             raise ProcessLookupError('The analysis process has no resident-memory record')
         return WorkerMemoryBudget.current.available_kib(spare_kib) // max(1, self.memory_cost.kib(own_kib))
 
@@ -860,12 +797,7 @@ class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
 
     @classmethod
     def for_synthesis_batch(cls, work_item_count: int) -> RecipeSynthesisWorkerPlan:
-        return cls(
-            requested_worker_count=0,
-            work_item_count=work_item_count,
-            minimum_auto_work_items=4,
-            max_auto_worker_count=4,
-        )
+        return cls(requested_worker_count=0, work_item_count=work_item_count, minimum_auto_work_items=4, max_auto_worker_count=4)
 
     @property
     def effective_worker_count(self) -> int:
@@ -874,6 +806,5 @@ class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
 
 
 def _flush_loaded_family_sqlite_stores() -> None:
-    ast_tools_module = sys.modules.get(f"{__package__}.ast_tools")
-    if ast_tools_module is not None:
+    if (ast_tools_module := sys.modules.get(f'{__package__}.ast_tools')) is not None:
         ast_tools_module.flush_family_sqlite_stores()

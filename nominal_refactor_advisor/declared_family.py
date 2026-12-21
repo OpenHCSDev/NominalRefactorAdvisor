@@ -38,8 +38,7 @@ class DeclaredFamily:
     @classmethod
     def import_path(cls) -> str:
         """The qualified path a recipe names this family by."""
-
-        return f"{cls.__module__}.{cls.__qualname__}"
+        return f'{cls.__module__}.{cls.__qualname__}'
 
 
 class ForeignTypeRegistration:
@@ -48,14 +47,8 @@ class ForeignTypeRegistration:
     adapts: ClassVar[type | None] = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
-        # None leaves family roots and intermediates unregistered.
-        # This registration boundary validates the key before it is published.
-        foreign_type = cls.adapts
-        if foreign_type is not None and not isclass(foreign_type):
-            raise TypeError(
-                f"{cls.__module__}.{cls.__qualname__}.adapts must name one foreign class; "
-                f"got {foreign_type!r}. Declare one adapter per foreign class."
-            )
+        if (foreign_type := cls.adapts) is not None and (not isclass(foreign_type)):
+            raise TypeError(f'{cls.__module__}.{cls.__qualname__}.adapts must name one foreign class; got {foreign_type!r}. Declare one adapter per foreign class.')
         super().__init_subclass__(**kwargs)
 
 
@@ -83,36 +76,27 @@ class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=Aut
     @classmethod
     def adapters(cls) -> tuple[type[Self], ...]:
         """The concrete adapters of this family, in registration order."""
-
         return cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))
 
     @classmethod
     def member_names(cls) -> frozenset[str]:
         """Qualified names of the foreign classes this family adapts."""
-
-        return frozenset(
-            f"{foreign.__module__}.{foreign.__qualname__}"
-            for foreign in cls.__registry__
-        )
+        return frozenset((f'{foreign.__module__}.{foreign.__qualname__}' for foreign in cls.__registry__))
 
     @classmethod
     def decoded(cls, node: object) -> Self | None:
         """The adapter of this family for ``node``; the family's one type test.
 
-        The most specific registered class on the node's MRO wins, so an
-        adapter for a subclass overrides an adapter for its base.
-        """
-
-        node_type = type(node)
-        cache = cls._adapter_cache
-        if node_type in cache:
+                The most specific registered class on the node's MRO wins, so an
+                adapter for a subclass overrides an adapter for its base.
+                """
+        if (node_type := type(node)) in (cache := cls._adapter_cache):
             adapter = cache[node_type]
         else:
             registry = cls.__registry__
             adapter = None
             for foreign in node_type.__mro__:
-                found = registry.get(foreign)
-                if found is not None:
+                if (found := registry.get(foreign)) is not None:
                     adapter = found
                     break
             cache[node_type] = adapter
@@ -121,5 +105,4 @@ class ForeignAdapter(DeclaredFamily, ForeignTypeRegistration, ABC, metaclass=Aut
     @classmethod
     def within(cls, nodes: Iterable[object]) -> Iterator[Self]:
         """Lazily decode ``nodes`` in order, skipping those this family lacks."""
-
         return (adapter for adapter in map(cls.decoded, nodes) if adapter is not None)

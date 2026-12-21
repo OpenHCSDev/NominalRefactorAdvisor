@@ -34,25 +34,10 @@ WrapperAndDelegatorInlineStandaloneSynthesizer = declare_member('WrapperAndDeleg
 
 
 class ConstantDiscriminantStandaloneSynthesizer(ConstantSubtypeAnswerFindingRecipeSynthesizer):
-    target_detector_names = (
-        "manual_fiber_tag",
-        "base_classvar_discriminant_or_noop_optout",
-        "boolean_capability_patch",
-        "reflective_self_attribute_escape",
-    )
+    target_detector_names = ('manual_fiber_tag', 'base_classvar_discriminant_or_noop_optout', 'boolean_capability_patch', 'reflective_self_attribute_escape')
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
-        initial = super().evaluate_recipe_for_finding(finding, context)
-        if (
-            initial.candidate_recipes
-            or context is None
-            or not finding.evidence
-            or "needs source context and family metrics" not in initial.rejection_reason
-        ):
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
+        if (initial := super().evaluate_recipe_for_finding(finding, context)).candidate_recipes or context is None or (not finding.evidence) or ('needs source context and family metrics' not in initial.rejection_reason):
             return initial
         adapted = _adapt_constant_discriminant_finding(finding, context.execution_snapshot())
         return initial if adapted is None else super().evaluate_recipe_for_finding(adapted, context)
@@ -67,8 +52,7 @@ def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: Cod
     for loc in finding.evidence:
         if '.' in loc.symbol:
             cls_part, member_part = loc.symbol.rsplit('.', 1)
-            sym = index.symbol_for(file_path=loc.file_path, qualname=cls_part)
-            if sym is not None and sym in family_index.classes_by_symbol:
+            if (sym := index.symbol_for(file_path=loc.file_path, qualname=cls_part)) is not None and sym in family_index.classes_by_symbol:
                 if sym not in declaring_syms:
                     declaring_syms.append(sym)
                 member_names.append(member_part)
@@ -82,12 +66,9 @@ def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: Cod
     return replace(finding, metrics=ConstantSubtypeAnswerMetrics(base_pick=None, member_name=member_names[0], declaring_family=max(shared, key=lambda a: len(family_index.ancestor_symbols(a))) if shared else declaring_syms[0], consumer_symbol=consumers[0].symbol if consumers else '', consumer_locations=tuple(consumers)))
 
 
-def _enclosing_callable_qualname(
-    snapshot: CodemodSourceSnapshot, loc: SourceLocation
-) -> str | None:
+def _enclosing_callable_qualname(snapshot: CodemodSourceSnapshot, loc: SourceLocation) -> str | None:
     """Resolve the enclosing top-level function or class method qualname covering `loc.line`."""
-    tree = snapshot.module_nodes_by_file_path.get(loc.file_path)
-    if tree is None:
+    if (tree := snapshot.module_nodes_by_file_path.get(loc.file_path)) is None:
         return None
     target_line = loc.line
     best: tuple[int, str] | None = None
@@ -99,13 +80,10 @@ def _enclosing_callable_qualname(
                 case ast.ClassDef(lineno=start, end_lineno=end, name=name, body=body):
                     if end is not None and start <= target_line <= end:
                         _walk(body, (*prefix, name))
-                case ast.FunctionDef(lineno=start, end_lineno=end, name=name) | ast.AsyncFunctionDef(
-                    lineno=start, end_lineno=end, name=name
-                ):
+                case ast.FunctionDef(lineno=start, end_lineno=end, name=name) | ast.AsyncFunctionDef(lineno=start, end_lineno=end, name=name):
                     if end is not None and start <= target_line <= end:
                         span = end - start
                         if best is None or span < best[0]:
-                            best = (span, ".".join((*prefix, name)))
-
+                            best = (span, '.'.join((*prefix, name)))
     _walk(tree.body, ())
     return best[1] if best is not None else None

@@ -83,39 +83,23 @@ class _DuplicateClassPairFinder(ast.NodeVisitor):
             self.visit(stmt)
             if not self._body_classes:
                 continue
-            cls_node = self._body_classes[0][1]
-            if cls_node.lineno == self._shadowed_line:
+            if (cls_node := self._body_classes[0][1]).lineno == self._shadowed_line:
                 first_idx = idx
                 first_node = cls_node
             elif cls_node.lineno == self._live_line:
                 second_idx = idx
                 second_node = cls_node
-            nested = self.find_in_body(cls_node.body)
-            if nested is not None:
+            if (nested := self.find_in_body(cls_node.body)) is not None:
                 return nested
         return None if first_node is None or second_node is None or first_idx is None or (second_idx is None) else None if first_idx >= second_idx or first_node.name != second_node.name else (body, first_idx, first_node, second_idx, second_node)
 
 
-def _statement_deletion_edit(
-    file_path: str,
-    source: str,
-    stmt: ast.stmt,
-    *,
-    enclosing_body: Sequence[ast.stmt],
-    rationale: str,
-) -> SourceSpanEdit:
-    geometry = SourceTextGeometry(source)
-    span = geometry.node_line_span(SourceNodeSpan(stmt, Include))
+def _statement_deletion_edit(file_path: str, source: str, stmt: ast.stmt, *, enclosing_body: Sequence[ast.stmt], rationale: str) -> SourceSpanEdit:
+    span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(stmt, Include))
     replacement: tuple[str, ...] = ()
     if len(enclosing_body) == 1:
         replacement = (f"{' ' * stmt.col_offset}pass\n",)
-    return SourceSpanEdit.from_replacement_lines(
-        file_path=file_path,
-        start_line=span.start_line,
-        end_line=span.end_line,
-        replacement_lines=replacement,
-        rationale=rationale,
-    )
+    return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=replacement, rationale=rationale)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -127,8 +111,7 @@ class DeleteShadowedClassDeclarationOperation(RepositorySourceReprovedOperation)
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        found = _DuplicateClassPairFinder(self.shadowed_line, self.live_line).find_in_body(snapshot.module_nodes_by_file_path[source_path].body)
-        if found is None:
+        if (found := _DuplicateClassPairFinder(self.shadowed_line, self.live_line).find_in_body(snapshot.module_nodes_by_file_path[source_path].body)) is None:
             raise NeedsInput(f'Expected duplicate class declarations at lines {self.shadowed_line} and {self.live_line} of {source_path!r}', NeededInput.SOURCE_CHANGE)
         enclosing_body, first_idx, first_node, second_idx, second_node = found
         if first_node.decorator_list:
@@ -281,25 +264,16 @@ class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._current_expr_stmt = prev_expr
 
     def _maybe_record_hook_call(self, node: ast.Call) -> None:
-        if not self._in_allowed_class:
-            return
-        expr_stmt = self._current_expr_stmt
-        if expr_stmt is None or expr_stmt.value is not node:
-            return
-        chain = ExpressionReference.decoded(node.func).attribute_chain
-        if chain is None or len(chain) != 2:
-            return
-        if chain[0] not in _OWN_RECEIVER_NAMES or chain[1] != self._method_name:
+        if not self._in_allowed_class or (expr_stmt := self._current_expr_stmt) is None or expr_stmt.value is not node or ((chain := ExpressionReference.decoded(node.func).attribute_chain) is None) or (len(chain) != 2) or (chain[0] not in _OWN_RECEIVER_NAMES) or (chain[1] != self._method_name):
             return
         all_args = (*node.args, *(kw.value for kw in node.keywords))
-        if all(_is_pure_expr(arg) for arg in all_args):
+        if all((_is_pure_expr(arg) for arg in all_args)):
             self.removals.append((self._current_block, expr_stmt))
             self.removed_attr_ids.add(id(node.func))
 
     def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2:
-            if _ConstantStringProbe(self._method_name).matches(node.args[1]):
-                self.has_reflection_ref = True
+        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2 and _ConstantStringProbe(self._method_name).matches(node.args[1]):
+            self.has_reflection_ref = True
         self._maybe_record_hook_call(node)
         self.generic_visit(node)
 
@@ -310,9 +284,7 @@ class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     @property
     def remaining_attr_reads(self) -> int:
-        return sum(
-            1 for attr_id in self.all_matching_attr_ids if attr_id not in self.removed_attr_ids
-        )
+        return sum((1 for attr_id in self.all_matching_attr_ids if attr_id not in self.removed_attr_ids))
 
 
 class _ConstantStringProbe(ast.NodeVisitor):
@@ -348,8 +320,7 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
             raise NeedsInput(f'Refusing to delete dunder/mangled method `{self.method_name}`.', NeededInput.PROOF)
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         target_symbol = target_class.required_symbol(snapshot)
-        method_node = _find_method_on_class(target_class.node, self.method_name)
-        if method_node is None:
+        if (method_node := _find_method_on_class(target_class.node, self.method_name)) is None:
             raise NeedsInput(f'`{target_class.qualname}` no longer declares `{self.method_name}`.', NeededInput.SOURCE_CHANGE)
         if _is_abstract_method(method_node):
             raise NeedsInput(f'`{target_class.qualname}.{self.method_name}` is abstract, not an inert no-op hook.', NeededInput.PROOF)
@@ -359,17 +330,15 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         family_index = snapshot.compact_class_index
         classes_by_symbol = family_index.classes_by_symbol
         family_symbols = {target_symbol, *family_index.ancestor_symbols(target_symbol), *family_index.descendant_symbols(target_symbol)}
-        other_definers = [sym for sym, cls_facts in classes_by_symbol.items() if sym != target_symbol and self.method_name in cls_facts.method_names]
-        if other_definers:
+        if (other_definers := [sym for sym, cls_facts in classes_by_symbol.items() if sym != target_symbol and self.method_name in cls_facts.method_names]):
             raise NeedsInput(f"`{self.method_name}` is also defined on {', '.join(other_definers[:3])}; cannot prove the hook is unoverridden globally.", NeededInput.PROOF)
         allowed_class_names = frozenset((classes_by_symbol[sym].simple_name for sym in family_symbols if sym in classes_by_symbol))
         edits: list[NominalSourceEdit] = []
         for parsed in snapshot.parsed_modules:
             if self.method_name not in parsed.source:
                 continue
-            mod_node = snapshot.module_nodes_by_file_path[parsed.file_path]
             scanner = _HookCallAndReflectionScanner(allowed_class_names=allowed_class_names, method_name=self.method_name)
-            scanner.visit(mod_node)
+            scanner.visit(snapshot.module_nodes_by_file_path[parsed.file_path])
             if scanner.has_reflection_ref:
                 raise NeedsInput(f'`{parsed.file_path}` references `{self.method_name}` via reflection.', NeededInput.PROOF)
             if scanner.remaining_attr_reads > 0:
@@ -425,16 +394,13 @@ class _FirstPartyImportBodyProbe(ast.NodeVisitor):
         self._stmt_ok = all(alias.name in self._modules_by_name for alias in node.names)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level != 0 or not node.module:
-            return
-        target_mod = self._modules_by_name.get(node.module)
-        if target_mod is None:
+        if node.level != 0 or not node.module or (target_mod := self._modules_by_name.get(node.module)) is None:
             return
         table = ModuleSymbolTable.indexed(self._snapshot, target_mod.file_path)
         for alias in node.names:
-            if alias.name == "*":
+            if alias.name == '*':
                 return
-            submod_name = f"{node.module}.{alias.name}"
+            submod_name = f'{node.module}.{alias.name}'
             if not table.binding_statements(alias.name) and submod_name not in self._modules_by_name:
                 return
         self._stmt_ok = True
@@ -498,32 +464,24 @@ def _flatten_isinstance_types(node: ast.expr) -> tuple[tuple[ast.expr, ...], boo
 
 
 def _call_callee_collector(root: ast.AST) -> set[str]:
-    _result: set[str] = set()
-    for node in iter_ast_nodes(root, ast.Call):
-        callee = ExpressionReference.decoded(node.func).terminal_name
-        if callee:
-            _result.add(callee)
-    return _result
+    return {callee for node in iter_ast_nodes(root, ast.Call) if (callee := ExpressionReference.decoded(node.func).terminal_name)}
 
 
 def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
     """Conservative set of concrete class symbols instantiated or subclassed in production code."""
     family_index = snapshot.compact_class_index
-    classes = family_index.classes_by_symbol
     produced: set[str] = set()
     by_simple_name: dict[str, list[str]] = defaultdict(list)
-    for sym, cls_facts in classes.items():
+    for sym, cls_facts in family_index.classes_by_symbol.items():
         if PythonSourcePathPolicy.is_test_path(Path(cls_facts.file_path)):
             continue
         by_simple_name[cls_facts.simple_name].append(sym)
         if not cls_facts.is_abstract:
-            for anc_sym in family_index.ancestor_symbols(sym):
-                produced.add(anc_sym)
+            produced.update(family_index.ancestor_symbols(sym))
     for parsed in snapshot.parsed_modules:
         if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
             continue
-        collector = _call_callee_collector(snapshot.module_nodes_by_file_path[parsed.file_path])
-        for callee in collector:
+        for callee in _call_callee_collector(snapshot.module_nodes_by_file_path[parsed.file_path]):
             if callee in by_simple_name:
                 produced.update(by_simple_name[callee])
     return frozenset(produced)
@@ -535,13 +493,11 @@ def _guard_site_locator_fn(_target: ast.AST, target_line: int) -> tuple[list[ast
     for _ast_node in iter_ast_nodes(_target):
         match _ast_node:
             case ast.Try() as node:
-                if node.lineno == target_line:
-                    if not node.orelse and (not node.finalbody):
-                        try_nodes.append(node)
+                if node.lineno == target_line and (not node.orelse) and (not node.finalbody):
+                    try_nodes.append(node)
             case ast.Call() as node:
-                if node.lineno == target_line and (not node.keywords):
-                    if len(node.args) == 2 and ExpressionReference.decoded(node.func).identifier == 'isinstance':
-                        isinstance_calls.append(node)
+                if node.lineno == target_line and (not node.keywords) and (len(node.args) == 2) and (ExpressionReference.decoded(node.func).identifier == 'isinstance'):
+                    isinstance_calls.append(node)
     return (try_nodes, isinstance_calls)
 
 
@@ -554,9 +510,8 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         source = snapshot.sources_by_file_path[source_path]
-        module_node = snapshot.module_nodes_by_file_path[source_path]
         geometry = SourceTextGeometry(source)
-        _locator_try_nodes, _locator_isinstance_calls = _guard_site_locator_fn(module_node, self.line)
+        _locator_try_nodes, _locator_isinstance_calls = _guard_site_locator_fn(snapshot.module_nodes_by_file_path[source_path], self.line)
         for try_node in _locator_try_nodes:
             if not _catches_only_import_error(try_node.handlers):
                 continue
@@ -565,8 +520,7 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
             first_span = geometry.node_line_span(SourceNodeSpan(try_node.body[0], Include))
             last_span = geometry.node_line_span(SourceNodeSpan(try_node.body[-1], Include))
             source_lines = source.splitlines(keepends=True)
-            raw_body = ''.join(source_lines[first_span.start_line - 1:last_span.end_line])
-            dedented = textwrap.dedent(raw_body)
+            dedented = textwrap.dedent(''.join(source_lines[first_span.start_line - 1:last_span.end_line]))
             indent = ' ' * try_node.col_offset
             reindented = tuple((f'{indent}{line}' if line.strip() else line for line in dedented.splitlines(keepends=True)))
             try_span = geometry.node_line_span(SourceNodeSpan(try_node, Include))
@@ -584,12 +538,10 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
                 kept_nodes: list[ast.expr] = []
                 removed_nodes: list[ast.expr] = []
                 for member in members:
-                    witness = proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(member).referenced, line=member.lineno)
-                    if witness is None:
+                    if (witness := proof.reference_or_builtin_witness_at(parsed, ExpressionReference.decoded(member).referenced, line=member.lineno)) is None:
                         kept_nodes.append(member)
                         continue
-                    cls_facts = classes.get(witness.qualified_name)
-                    if cls_facts is None or cls_facts.is_abstract:
+                    if (cls_facts := classes.get(witness.qualified_name)) is None or cls_facts.is_abstract:
                         kept_nodes.append(member)
                         continue
                     if PythonSourcePathPolicy.is_test_path(Path(cls_facts.file_path)) or witness.qualified_name in produced:
@@ -608,8 +560,4 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
         raise NeedsInput(f'No mechanically removable first-party ImportError guard or dead isinstance union found at {source_path}:{self.line}.', NeededInput.OPERATION)
 
 
-__all__ = (
-    "DeleteOrphanedNoOpHookOperation",
-    "DeleteShadowedClassDeclarationOperation",
-    "RemoveFirstPartyDefensiveGuardOperation",
-)
+__all__ = ('DeleteOrphanedNoOpHookOperation', 'DeleteShadowedClassDeclarationOperation', 'RemoveFirstPartyDefensiveGuardOperation')

@@ -71,17 +71,9 @@ class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
         )
 
     def require_mapping(self, simulation: CodemodPlanDocumentSimulation) -> None:
-        before, originals = self.selected_calls(
-            simulation.after_snapshot_projection.base_snapshot
-        )
+        before, originals = self.selected_calls(simulation.after_snapshot_projection.base_snapshot)
         snapshot = simulation.required_after_snapshot
         module = snapshot.parsed_module_for_source_path(before.source.module.file_path)
         after = snapshot.product_flow_repository.native_reference_environment(module)
-        correspondence = SourceReadCorrespondence(
-            simulation, before.source, after.source
-        )
-        rewritten = correspondence.corresponding_calls(originals)
-        for original, current in zip(originals, rewritten, strict=True):
-            CopiedNativeNamespace.from_call(before, original).require_same_mapping(
-                CopiedNativeNamespace.from_call(after, current)
-            )
+        for original, current in zip(originals, SourceReadCorrespondence(simulation, before.source, after.source).corresponding_calls(originals), strict=True):
+            CopiedNativeNamespace.from_call(before, original).require_same_mapping(CopiedNativeNamespace.from_call(after, current))

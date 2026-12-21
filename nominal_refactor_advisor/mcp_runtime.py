@@ -94,8 +94,7 @@ def main() -> int:
     defaults = RuntimeLayout.default()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--home', type=Path, default=defaults.home)
-    args = parser.parse_args()
-    return mcp_runtime_gateway_serve(RuntimeLayout(args.home, defaults.launcher_dir), sys.stdin.buffer, sys.stdout.buffer)
+    return mcp_runtime_gateway_serve(RuntimeLayout(parser.parse_args().home, defaults.launcher_dir), sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == '__main__':

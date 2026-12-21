@@ -50,13 +50,7 @@ class ModuleSpellings:
     def _comparisons(self) -> Iterator[SpelledComparison]:
         index = self.parsed.syntax_index
         for node_index, node in index.indexed_nodes_of_type(ast.Attribute):
-            if node.attr != DECLARED_NAME:
-                continue
-            ancestors = index.ancestor_nodes(node_index)
-            if not self.compared(ancestors):
-                continue
-            names = self.resolver.qualified_names(node.value, self.resolver.scope_at(ancestors))
-            if names is None or len(names) != 1:
+            if node.attr != DECLARED_NAME or not self.compared((ancestors := index.ancestor_nodes(node_index))) or (names := self.resolver.qualified_names(node.value, self.resolver.scope_at(ancestors))) is None or (len(names) != 1):
                 continue
             yield SpelledComparison(index.lexical_symbol(node_index), node.value, names[0])
 
@@ -89,42 +83,26 @@ class SpellingOwner:
     @cached_property
     def by_spelling(self) -> Mapping[str, str]:
         """Each spelling exactly one member declares, and that member."""
-
         owners: dict[str, list[str]] = {}
         for symbol in sorted(self.members):
-            spelling = declared_spelling(self.snapshot, symbol)
-            if spelling is not None:
+            if (spelling := declared_spelling(self.snapshot, symbol)) is not None:
                 owners.setdefault(spelling, []).append(symbol)
         return {spelling: symbols[0] for spelling, symbols in owners.items() if len(symbols) == 1}
 
     def owner_of(self, symbol: str) -> str:
         """The member spelled as `symbol` is."""
-
-        spelling = declared_spelling(self.snapshot, symbol)
-        if spelling is None:
-            raise NeedsInput(
-                f"`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved",
-                NeededInput.PROOF,
-            )
-        owner = self.by_spelling.get(spelling)
-        if owner is None:
-            raise NeedsInput(
-                f"`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if (spelling := declared_spelling(self.snapshot, symbol)) is None:
+            raise NeedsInput(f'`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved', NeededInput.PROOF)
+        if (owner := self.by_spelling.get(spelling)) is None:
+            raise NeedsInput(f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
         return owner
 
 
 def declared_spelling(snapshot: CodemodSourceSnapshot, symbol: str) -> str | None:
     """The literal a class header passes as its declared name, or None."""
-
-    indexed = snapshot.compact_class_index.classes_by_symbol.get(symbol)
-    if indexed is None:
+    if (indexed := snapshot.compact_class_index.classes_by_symbol.get(symbol)) is None:
         return None
-    node = ResolvedClassTarget.from_rewrite_target(
-        snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)
-    ).node
-    for keyword in node.keywords:
+    for keyword in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.keywords:
         match keyword:
             case ast.keyword(arg=arg, value=ast.Constant(value=str() as spelling)) if arg == DECLARED_NAME:
                 return spelling
@@ -155,122 +133,42 @@ class RealignCoincidentSpellingOperation(RepositorySourceReprovedOperation):
     family: SourceRewriteTarget
     coincident: tuple[SourceRewriteTarget, ...]
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         parsed = snapshot.parsed_module_for_source_path(source_path)
         spellings = ModuleSpellings(parsed)
-        owner = SpellingOwner(
-            snapshot,
-            ResolvedClassTarget.from_rewrite_target(snapshot, self.family).required_symbol(snapshot),
-        )
-        coincident = frozenset(
-            ResolvedClassTarget.from_rewrite_target(snapshot, target).required_symbol(snapshot)
-            for target in self.coincident
-        )
-        realigned = tuple(
-            (comparison, owner.owner_of(comparison.symbol))
-            for comparison in spellings.comparisons
-            if comparison.symbol in coincident
-        )
-        if not realigned:
-            raise NeedsInput(
-                f"`{source_path}` compares no declared name of {sorted(coincident)}",
-                NeededInput.PROOF,
-            )
-        for consumer in dict.fromkeys(comparison.consumer for comparison, _member in realigned):
-            if not any(other.symbol in owner.members for other in spellings.in_consumer(consumer)):
-                raise NeedsInput(
-                    f"`{consumer}` compares {sorted(coincident)} without any `{owner.family_symbol}` "
-                    "member, so its spelling may be its own family's",
-                    NeededInput.SOURCE_CHANGE,
-                )
+        owner = SpellingOwner(snapshot, ResolvedClassTarget.from_rewrite_target(snapshot, self.family).required_symbol(snapshot))
+        coincident = frozenset((ResolvedClassTarget.from_rewrite_target(snapshot, target).required_symbol(snapshot) for target in self.coincident))
+        if not (realigned := tuple(((comparison, owner.owner_of(comparison.symbol)) for comparison in spellings.comparisons if comparison.symbol in coincident))):
+            raise NeedsInput(f'`{source_path}` compares no declared name of {sorted(coincident)}', NeededInput.PROOF)
+        for consumer in dict.fromkeys((comparison.consumer for comparison, _member in realigned)):
+            if not any((other.symbol in owner.members for other in spellings.in_consumer(consumer))):
+                raise NeedsInput(f"`{consumer}` compares {sorted(coincident)} without any `{owner.family_symbol}` member, so its spelling may be its own family's", NeededInput.SOURCE_CHANGE)
         classes = snapshot.compact_class_index.classes_by_symbol
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
-        rationale = self.rationale_text(
-            f"Comparisons in `{parsed.module_name}` spell `{owner.family_symbol}` members; each names its own member."
-        )
-        edits: list[NominalSourceEdit] = [
-            geometry.nominal_edit(
-                file_path=source_path,
-                replacements=tuple(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start,
-                        end_offset=end,
-                        replacement_source=classes[member].simple_name,
-                    )
-                    for comparison, member in realigned
-                    for start, end in (geometry.required_node_offsets(comparison.expression),)
-                ),
-                rationale=rationale,
-            )
-        ]
+        rationale = self.rationale_text(f'Comparisons in `{parsed.module_name}` spell `{owner.family_symbol}` members; each names its own member.')
+        edits: list[NominalSourceEdit] = [geometry.nominal_edit(file_path=source_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=classes[member].simple_name) for comparison, member in realigned for start, end in (geometry.required_node_offsets(comparison.expression),))), rationale=rationale)]
         edits.extend(self.imports(snapshot, spellings, source_path, realigned, rationale))
         return tuple(edits)
 
-    def imports(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        spellings: ModuleSpellings,
-        source_path: str,
-        realigned: tuple[tuple[SpelledComparison, str], ...],
-        rationale: str,
-    ) -> Iterator[ModuleImportMutation]:
+    def imports(self, snapshot: CodemodSourceSnapshot, spellings: ModuleSpellings, source_path: str, realigned: tuple[tuple[SpelledComparison, str], ...], rationale: str) -> Iterator[ModuleImportMutation]:
         """Import each owning member the module does not bind; drop each replaced
-        class whose name nothing else in the module reads."""
-
+            class whose name nothing else in the module reads."""
         classes = snapshot.compact_class_index.classes_by_symbol
         module_scope = spellings.resolver.scope_at(())
-        for member in dict.fromkeys(member for _comparison, member in realigned):
+        for member in dict.fromkeys((member for _comparison, member in realigned)):
             name = classes[member].simple_name
-            bound = spellings.resolver.qualified_name(ast.Name(id=name, ctx=ast.Load()), module_scope)
-            if bound == member:
+            if (bound := spellings.resolver.qualified_name(ast.Name(id=name, ctx=ast.Load()), module_scope)) == member:
                 continue
             if bound is not None:
-                raise NeedsInput(
-                    f"`{name}` is already bound in `{source_path}` to `{bound}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            yield from self.required_import_mutations(
-                source_path,
-                import_source=snapshot.module_import_graph.required_import_source(
-                    importing_file_path=source_path,
-                    imported_file_path=classes[member].file_path,
-                    imported_name=name,
-                ),
-                default_rationale=rationale,
-            )
+                raise NeedsInput(f'`{name}` is already bound in `{source_path}` to `{bound}`', NeededInput.SOURCE_CHANGE)
+            yield from self.required_import_mutations(source_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=classes[member].file_path, imported_name=name), default_rationale=rationale)
         replaced = {id(comparison.expression) for comparison, _member in realigned}
-        read_names = {
-            node.id
-            for node in ast.walk(spellings.parsed.module)
-            if isinstance(node, ast.Name)
-            and isinstance(node.ctx, ast.Load)
-            and id(node) not in replaced
-        }
-        orphaned = tuple(
-            dict.fromkeys(
-                comparison.expression.id
-                for comparison, _member in realigned
-                if isinstance(comparison.expression, ast.Name)
-                and comparison.expression.id not in read_names
-            )
-        )
-        if orphaned:
-            yield ModuleImportMutation.remove_bound_names(
-                file_path=source_path, names=orphaned, rationale=rationale
-            )
+        read_names = {node.id for node in ast.walk(spellings.parsed.module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and (id(node) not in replaced)}
+        if (orphaned := tuple(dict.fromkeys((comparison.expression.id for comparison, _member in realigned if isinstance(comparison.expression, ast.Name) and comparison.expression.id not in read_names)))):
+            yield ModuleImportMutation.remove_bound_names(file_path=source_path, names=orphaned, rationale=rationale)
 
 
 
 
-__all__ = (
-    "CoincidentSpellingFindingRecipeSynthesizer",
-    "ModuleSpellings",
-    "RealignCoincidentSpellingOperation",
-    "SpelledComparison",
-    "SpellingOwner",
-    "class_target",
-    "declared_spelling",
-)
+__all__ = ('CoincidentSpellingFindingRecipeSynthesizer', 'ModuleSpellings', 'RealignCoincidentSpellingOperation', 'SpelledComparison', 'SpellingOwner', 'class_target', 'declared_spelling')

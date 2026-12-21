@@ -1,7 +1,7 @@
 """A module's public export contract: its __all__ declaration or Python's implicit underscore convention."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
@@ -56,7 +56,6 @@ class CompactModulePublicExportContract(ABC):
     @abstractmethod
     def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]:
         """The moved names whose removal from this module breaks its contract."""
-
         raise NotImplementedError
 
 
@@ -75,11 +74,7 @@ class CompactExplicitPublicExportContract(CompactModulePublicExportContract):
         return None if names is None else cls(names)
 
     def exposure_for(self, name: str) -> CompactPublicNameExposure:
-        return (
-            CompactPublicNameExposure.PUBLIC
-            if name in self.exported_names
-            else CompactPublicNameExposure.PRIVATE
-        )
+        return CompactPublicNameExposure.PUBLIC if name in self.exported_names else CompactPublicNameExposure.PRIVATE
 
     def blocked_relocations(self, moved_names: tuple[str, ...]) -> tuple[str, ...]:
         """An exported name may not leave while `__all__` stays and lists it.
@@ -95,20 +90,16 @@ def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> li
     references: list[ast.Name] = []
     stack: list[ast.AST] = [_target]
     while stack:
-        cur = stack.pop()
-        match cur:
+        match (cur := stack.pop()):
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
                 continue
             case ast.Name(id=ident) if ident == name:
                 references.append(cur)
-        children = list(ast.iter_child_nodes(cur))
-        if children:
+        if (children := list(ast.iter_child_nodes(cur))):
             stack.extend(reversed(children))
     return references
 
 
-def _module_scope_name_references(module: ast.Module, name: str) -> tuple[ast.Name, ...]:
-    return tuple(_module_scope_name_reference_collector_fn(module, name))
 
 
 @dataclass(frozen=True)
@@ -131,11 +122,7 @@ class PublicExportNameReference:
         return literal_source.replace(self.name, new_name, 1)
 
 
-class _ShallowNodeVisitor(ast.NodeVisitor):
-    """AST visitor that dispatches only on the directly visited node."""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+_ShallowNodeVisitor = declare_member('_ShallowNodeVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: None)
 
 
 def _single_name_id_reader(expr: ast.expr) -> str | None:
@@ -183,20 +170,16 @@ class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVi
                 self.direct_object_names[alias.name] = alias.name
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        targets = single_name_targets(node)
-        if len(targets) != 1:
+        if len((targets := single_name_targets(node))) != 1:
             return
-        source_name = _single_name_id_reader(node.value)
-        if source_name is not None:
+        if (source_name := _single_name_id_reader(node.value)) is not None:
             self.simple_aliases[targets[0].id] = source_name
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        targets = single_name_targets(node)
-        if len(targets) != 1:
+        if len((targets := single_name_targets(node))) != 1:
             return
         for _target, supplied in StatementValues.keyed(((targets[0], node),)).supplied:
-            source_name = _single_name_id_reader(supplied.value)
-            if source_name is not None:
+            if (source_name := _single_name_id_reader(supplied.value)) is not None:
                 self.simple_aliases[targets[0].id] = source_name
 
     def resolved_object_name_map(self) -> dict[str, str]:
@@ -254,8 +237,7 @@ def _string_sequence_decoder(_node: ast.AST):
         nonlocal references, valid
         refs: list[PublicExportNameReference] = []
         for elt in elements:
-            ref = _string_constant_decoder(elt)
-            if ref is None:
+            if (ref := _string_constant_decoder(elt)) is None:
                 return
             refs.append(ref)
         references = refs
@@ -289,8 +271,7 @@ class _PublicNamesArgDecoder(ast.NodeVisitor):
         self.literal_refs.append(ref)
 
     def visit_Name(self, node: ast.Name) -> None:
-        resolved = self._object_name_map.get(node.id)
-        if resolved is None:
+        if (resolved := self._object_name_map.get(node.id)) is None:
             self.valid = False
             return
         self.exported.append(resolved)
@@ -362,8 +343,7 @@ def _pruned_public_names_arg_filter(_node: ast.AST, object_name_map: dict[str, s
                 keep = False
                 pruned_name_id = _node.id
         case ast.Constant():
-            ref = _string_constant_decoder(_node)
-            if ref is not None and ref.name in _removed_names:
+            if (ref := _string_constant_decoder(_node)) is not None and ref.name in _removed_names:
                 keep = False
     return (keep, pruned_name_id)
 
@@ -387,16 +367,11 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
     def _render_sequence(self, elements: list[ast.expr], *, is_tuple: bool) -> None:
         kept: list[str] = []
         for elt in elements:
-            ref = _string_constant_decoder(elt)
-            if ref is None:
+            if (ref := _string_constant_decoder(elt)) is None:
                 return
             if ref.name not in self._removed_names:
                 kept.append(ref.name)
-        self.rendered_value = format_export_string_sequence(
-            tuple(kept),
-            is_tuple=is_tuple,
-            multiline=self._multiline,
-        )
+        self.rendered_value = format_export_string_sequence(tuple(kept), is_tuple=is_tuple, multiline=self._multiline)
 
     def visit_List(self, node: ast.List) -> None:
         self._render_sequence(node.elts, is_tuple=False)
@@ -494,27 +469,18 @@ class ModulePublicExportSourceAuthority:
         return None if references is None else sorted_tuple({reference.name for reference in references})
 
     @staticmethod
-    def export_targets(
-        statement: ast.Assign | ast.AnnAssign,
-    ) -> tuple[ast.Name, ...]:
+    def export_targets(statement: ast.Assign | ast.AnnAssign) -> tuple[ast.Name, ...]:
         """The `__all__` name a module-scope assignment binds, if it binds it."""
-
-        return tuple(
-            target
-            for target in single_name_targets(statement)
-            if target.id == PYTHON_PUBLIC_EXPORT_ASSIGNMENT
-        )
+        return tuple((target for target in single_name_targets(statement) if target.id == PYTHON_PUBLIC_EXPORT_ASSIGNMENT))
 
     @classmethod
     def from_module(cls, module: ast.Module) -> ModulePublicExportSourceAuthority | None:
-        declarations = tuple((cls(statement, target, supplied.value) for (target, statement), supplied in StatementValues.keyed((((target, statement), statement) for statement in module.body if isinstance(statement, ast.Assign | ast.AnnAssign) for target in cls.export_targets(statement))).supplied))
-        if len(declarations) != 1:
+        if len((declarations := tuple((cls(statement, target, supplied.value) for (target, statement), supplied in StatementValues.keyed((((target, statement), statement) for statement in module.body if isinstance(statement, ast.Assign | ast.AnnAssign) for target in cls.export_targets(statement))).supplied)))) != 1:
             return None
         declaration = declarations[0]
-        if _module_scope_name_references(module, PYTHON_PUBLIC_EXPORT_ASSIGNMENT) != (declaration.target,):
+        if tuple(_module_scope_name_reference_collector_fn(module, PYTHON_PUBLIC_EXPORT_ASSIGNMENT)) != (declaration.target,):
             return None
-        resolved_call = _resolve_public_names_from_objects_call(module, declaration.value)
-        if resolved_call is None:
+        if (resolved_call := _resolve_public_names_from_objects_call(module, declaration.value)) is None:
             return declaration
         call_exported_names, call_literal_refs = resolved_call
         return cls(statement=declaration.statement, target=declaration.target, value=declaration.value, _call_exported_names=call_exported_names, _call_literal_references=call_literal_refs)
@@ -525,8 +491,7 @@ class ModulePublicExportSourceAuthority:
 
 
 def module_public_export_contract(parsed_module: ParsedModule) -> CompactModulePublicExportContract:
-    module = parsed_module.module
-    if PYTHON_PUBLIC_EXPORT_ASSIGNMENT not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module.body):
+    if PYTHON_PUBLIC_EXPORT_ASSIGNMENT not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((module := parsed_module.module).body):
         return CompactImplicitPublicExportContract()
     declaration = ModulePublicExportSourceAuthority.from_module(module)
     return CompactUnresolvedPublicExportContract() if declaration is None else CompactExplicitPublicExportContract.from_declaration(declaration) or CompactUnresolvedPublicExportContract()
@@ -540,10 +505,8 @@ def _lazy_export_entry_removal_offsets(source: str, key_start: int, val_end: int
     line_start = source.rfind('\n', 0, key_start) + 1
     if not source[line_start:key_start].strip():
         nl = source.find('\n', val_end)
-        tail = source[val_end:] if nl == -1 else source[val_end:nl]
-        stripped_tail = tail.lstrip()
-        after_comma = stripped_tail[1:] if stripped_tail.startswith(',') else stripped_tail
-        if not after_comma.strip() or after_comma.lstrip().startswith('#'):
+        stripped_tail = (source[val_end:] if nl == -1 else source[val_end:nl]).lstrip()
+        if not (after_comma := (stripped_tail[1:] if stripped_tail.startswith(',') else stripped_tail)).strip() or after_comma.lstrip().startswith('#'):
             return (line_start, len(source) if nl == -1 else nl + 1)
     idx = val_end
     while idx < len(source) and source[idx] in ' \t':
@@ -561,8 +524,7 @@ def _lazy_export_entry_removal_offsets(source: str, key_start: int, val_end: int
 
 def _line_indent_at(source: str, offset: int) -> tuple[str, bool]:
     line_start = source.rfind('\n', 0, offset) + 1
-    prefix = source[line_start:offset]
-    if not prefix.strip():
+    if not (prefix := source[line_start:offset]).strip():
         return (prefix, True)
     full_line_end = source.find('\n', line_start)
     line_text = source[line_start:] if full_line_end == -1 else source[line_start:full_line_end]
@@ -579,15 +541,8 @@ class LazyExportTableRewrite(ABC):
     relocated_names: tuple[str, ...]
 
     @abstractmethod
-    def span_replacements(
-        self,
-        source: str,
-        *,
-        destination_module_name: str,
-        node_offsets: Callable[[ast.AST], tuple[int, int]],
-    ) -> tuple[tuple[int, int, str], ...]:
+    def span_replacements(self, source: str, *, destination_module_name: str, node_offsets: Callable[[ast.AST], tuple[int, int]]) -> tuple[tuple[int, int, str], ...]:
         """Compute non-overlapping `(start, end, replacement)` tuples for this `lazy_exports` dict."""
-
         raise NotImplementedError
 
 
@@ -600,9 +555,8 @@ class LazyExportTableInsertDestinationRewrite(LazyExportTableRewrite):
         val_start, val_end = node_offsets(self.source_entry.value_node)
         src_multiline = '\n' in source[val_start:val_end]
         double_quotes = key_start < len(source) and source[key_start] == '"'
-        render_key = json.dumps if double_quotes else repr
         line_indent, key_on_own_line = _line_indent_at(source, key_start)
-        dest_key_src = render_key(destination_module_name)
+        dest_key_src = (json.dumps if double_quotes else repr)(destination_module_name)
         dest_val_src = format_export_string_sequence(self.relocated_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)
         return ((key_start, val_end, f'{dest_key_src}: {dest_val_src}'),) if not self.remaining_source_names else ((val_start, val_end, f"{format_export_string_sequence(self.remaining_source_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)}{(f',\n{line_indent}' if key_on_own_line else ', ')}{dest_key_src}: {dest_val_src}"),)
 
@@ -626,11 +580,8 @@ class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
             source_replacement = (rm_start, rm_end, '')
         dest_val_start, dest_val_end = node_offsets(self.destination_entry.value_node)
         dest_slice = source[dest_val_start:dest_val_end]
-        dest_multiline = '\n' in dest_slice
         dest_indent, _ = _line_indent_at(source, dest_val_start)
-        dest_double_quotes = '"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes
-        merged_names = tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names)))
-        return (source_replacement, (dest_val_start, dest_val_end, format_export_string_sequence(merged_names, is_tuple=self.destination_entry.is_tuple, multiline=dest_multiline, indent=dest_indent, double_quotes=dest_double_quotes)))
+        return (source_replacement, (dest_val_start, dest_val_end, format_export_string_sequence(tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names))), is_tuple=self.destination_entry.is_tuple, multiline='\n' in dest_slice, indent=dest_indent, double_quotes='"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes)))
 
 
 def _lazy_exports_callee_probe(node: ast.expr) -> bool:
@@ -672,57 +623,22 @@ def _decode_static_string_sequence(expr: ast.expr) -> LazyExportTableEntry | Non
     return None if not _decoder_valid else LazyExportTableEntry(value_node=expr, names=tuple((ref.name for ref in _decoder_references)), is_tuple=_decoder_is_tuple)
 
 
-def lazy_export_table_rewrites(
-    module: ast.Module,
-    *,
-    source_module_name: str,
-    destination_module_name: str,
-    moved_names: frozenset[str],
-) -> tuple[LazyExportTableRewrite, ...]:
+def lazy_export_table_rewrites(module: ast.Module, *, source_module_name: str, destination_module_name: str, moved_names: frozenset[str]) -> tuple[LazyExportTableRewrite, ...]:
     """Find `lazy_exports(...)` dict mappings referencing moved symbols from `source_module_name`."""
-
     if not moved_names or source_module_name == destination_module_name:
         return ()
     _collector_dicts = _lazy_exports_dict_collector_fn(module)
     rewrites: list[LazyExportTableRewrite] = []
     for mapping in _collector_dicts:
-        entries_by_module: dict[str, tuple[ast.expr, LazyExportTableEntry]] = {}
-        for key_node, val_node in zip(mapping.keys, mapping.values, strict=True):
-            if key_node is None:
-                continue
-            key_ref = _string_constant_decoder(key_node)
-            if key_ref is None:
-                continue
-            entry = _decode_static_string_sequence(val_node)
-            if entry is None:
-                continue
-            entries_by_module[key_ref.name] = (key_node, entry)
-        source_pair = entries_by_module.get(source_module_name)
-        if source_pair is None:
+        entries_by_module: dict[str, tuple[ast.expr, LazyExportTableEntry]] = {key_ref.name: (key_node, entry) for key_node, val_node in zip(mapping.keys, mapping.values, strict=True) if key_node is not None if (key_ref := _string_constant_decoder(key_node)) is not None if (entry := _decode_static_string_sequence(val_node)) is not None}
+        if (source_pair := entries_by_module.get(source_module_name)) is None:
             continue
         src_key, src_entry = source_pair
-        relocated = tuple(name for name in src_entry.names if name in moved_names)
-        if not relocated:
+        if not (relocated := tuple((name for name in src_entry.names if name in moved_names))):
             continue
-        remaining = tuple(name for name in src_entry.names if name not in moved_names)
-        dest_pair = entries_by_module.get(destination_module_name)
-        if dest_pair is not None:
-            rewrites.append(
-                LazyExportTableMergeDestinationRewrite(
-                    source_key=src_key,
-                    source_entry=src_entry,
-                    remaining_source_names=remaining,
-                    relocated_names=relocated,
-                    destination_entry=dest_pair[1],
-                )
-            )
+        remaining = tuple((name for name in src_entry.names if name not in moved_names))
+        if (dest_pair := entries_by_module.get(destination_module_name)) is not None:
+            rewrites.append(LazyExportTableMergeDestinationRewrite(source_key=src_key, source_entry=src_entry, remaining_source_names=remaining, relocated_names=relocated, destination_entry=dest_pair[1]))
         else:
-            rewrites.append(
-                LazyExportTableInsertDestinationRewrite(
-                    source_key=src_key,
-                    source_entry=src_entry,
-                    remaining_source_names=remaining,
-                    relocated_names=relocated,
-                )
-            )
+            rewrites.append(LazyExportTableInsertDestinationRewrite(source_key=src_key, source_entry=src_entry, remaining_source_names=remaining, relocated_names=relocated))
     return tuple(rewrites)

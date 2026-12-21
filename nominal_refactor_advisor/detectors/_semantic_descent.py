@@ -40,8 +40,7 @@ class AliasOverlapClassKeySourceResolver:
     def key_source_for(self, fact: SemanticFact, projection: PresentationProjection, matched_token_set: frozenset[str]) -> str | None:
         if projection.has_structured_key_source:
             return None
-        non_class_aliases = tuple((alias for alias in fact.aliases if alias != fact.name))
-        for alias in non_class_aliases:
+        for alias in tuple((alias for alias in fact.aliases if alias != fact.name)):
             if matched_token_set & frozenset(normalized_name_variants(alias)):
                 return repr(alias)
         return next((repr(alias) for alias in fact.aliases if matched_token_set & frozenset(normalized_name_variants(alias))), None)
@@ -131,44 +130,18 @@ class SemanticProjectionDetector(
 ):
     """Shared compact syntax/schema join for semantic projection consumers."""
 
-    module_projection_families = (
-        CompactSemanticModuleProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (CompactSemanticModuleProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
-    compact_shared_group_context_builder = staticmethod(
-        CompactSemanticDescentRepository.from_projection_groups_with_index
-    )
+    compact_shared_group_context_builder = staticmethod(CompactSemanticDescentRepository.from_projection_groups_with_index)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(
-            module for module in modules if includes_path(module.path)
-        )
-        if not target_modules:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        if not (target_modules := tuple((module for module in modules if includes_path(module.path)))):
             return []
-        target_semantic = tuple(
-            item
-            for module in target_modules
-            for item in collect_family_items(
-                module, CompactSemanticModuleProjectionFamily
-            )
-        )
-        if not any(item.projections for item in target_semantic):
+        target_semantic = tuple((item for module in target_modules for item in collect_family_items(module, CompactSemanticModuleProjectionFamily)))
+        if not any((item.projections for item in target_semantic)):
             return []
-        target_paths = frozenset(module.file_path for module in target_modules)
-        projections_by_family, repository = _focused_semantic_descent_bundle(
-            modules, target_paths
-        )
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family,
-            repository,
-            config,
-        )
+        projections_by_family, repository = _focused_semantic_descent_bundle(modules, frozenset((module.file_path for module in target_modules)))
+        return self._findings_from_compact_projection_groups_context(projections_by_family, repository, config)
 
     @staticmethod
     def _semantic_repository(projections_by_family: CompactProjectionGroups, context: object | None) -> CompactSemanticDescentRepository:
@@ -187,81 +160,33 @@ class SemanticMirrorWithoutDescentDetector(
     """Report presentation projections that mirror a nominal semantic authority."""
 
     compact_finding_chunk_size = 64
-    class_key_source_resolver: ClassVar[SemanticMirrorClassKeySourceResolver] = (
-        SemanticMirrorClassKeySourceResolver()
-    )
-    finding_spec = high_confidence_certified_spec(
-        PatternId.NOMINAL_BOUNDARY,
-        "Semantic mirror should descend to its nominal authority",
-        "A raw syntax surface enumerates facts that already have a nominal owner. "
-        "The surface is a presentation-level mirror unless it is derived from the "
-        "authority's registry, class family, enum, or schema declaration.",
-        "one descent path from the nominal authority to every presentation view",
-        "presentation-level syntax mirrors a semantic authority without derivation",
-        (
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.PROVENANCE,
-            CapabilityTag.ENUMERATION,
-            CapabilityTag.AUTHORITATIVE_MAPPING,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-            ObservationTag.MANUAL_SYNCHRONIZATION,
-            ObservationTag.PROJECTION_DICT,
-        ),
-    )
+    class_key_source_resolver: ClassVar[SemanticMirrorClassKeySourceResolver] = SemanticMirrorClassKeySourceResolver()
+    finding_spec = high_confidence_certified_spec(PatternId.NOMINAL_BOUNDARY, 'Semantic mirror should descend to its nominal authority', "A raw syntax surface enumerates facts that already have a nominal owner. The surface is a presentation-level mirror unless it is derived from the authority's registry, class family, enum, or schema declaration.", 'one descent path from the nominal authority to every presentation view', 'presentation-level syntax mirrors a semantic authority without derivation', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE, CapabilityTag.ENUMERATION, CapabilityTag.AUTHORITATIVE_MAPPING), (ObservationTag.CLASS_FAMILY, ObservationTag.MANUAL_SYNCHRONIZATION, ObservationTag.PROJECTION_DICT))
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        return list(
-            self._stream_findings_from_compact_projection_groups_context(
-                projections_by_family,
-                context,
-                config,
-            )
-        )
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return list(self._stream_findings_from_compact_projection_groups_context(projections_by_family, context, config))
 
     def _stream_findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> CompactFindingStream:
         return self._finding_stream_from_repository(self._semantic_repository(projections_by_family, context))
 
-    def _finding_stream_from_repository(
-        self,
-        repository: CompactSemanticDescentRepository,
-    ) -> CompactFindingStream:
+    def _finding_stream_from_repository(self, repository: CompactSemanticDescentRepository) -> CompactFindingStream:
         compact_resolution = repository.resolve()
         graph_space = compact_resolution.graph_space
-        edge_queue: list[MirrorEdge | None] = [
-            edge
-            for relation in compact_resolution.relation_resolution.relations
-            for edge in relation.missing_descent_relations()
-        ]
+        edge_queue: list[MirrorEdge | None] = [edge for relation in compact_resolution.relation_resolution.relations for edge in relation.missing_descent_relations()]
         del compact_resolution
 
         def finding_chunks() -> Iterator[tuple[RefactorFinding, ...]]:
             chunk: list[RefactorFinding] = []
             for index in range(len(edge_queue)):
-                edge = edge_queue[index]
-                if edge is None:
-                    raise TypeError("semantic mirror edge queue contains a non-edge")
-                chunk.append(
-                    self._finding_for_resolved_certificate(
-                        ResolvedDescentCertificate.from_graph(
-                            graph_space,
-                            edge.certificate(graph_space),
-                        )
-                    )
-                )
+                if (edge := edge_queue[index]) is None:
+                    raise TypeError('semantic mirror edge queue contains a non-edge')
+                chunk.append(self._finding_for_resolved_certificate(ResolvedDescentCertificate.from_graph(graph_space, edge.certificate(graph_space))))
                 edge_queue[index] = None
                 if len(chunk) == self.compact_finding_chunk_size:
                     yield tuple(chunk)
                     chunk = []
             if chunk:
                 yield tuple(chunk)
-
         return CompactFindingStream(len(edge_queue), finding_chunks())
 
     def _collect_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
@@ -292,50 +217,25 @@ class UnmodeledRecordShapeDetector(
 ):
     """Aggregate raw key sets which have no declared schema owner."""
 
-    finding_spec = high_confidence_spec(
-        PatternId.NOMINAL_BOUNDARY,
-        "Raw record shape has no declared schema owner",
-        "Three or more literal keys are read from one subject, with no matching "
-        "schema in the complete source context. Domain meaning remains OPEN.",
-        "a declared record owner for the observed key set",
-        "unmodeled raw read shape; investigate domain intent before introducing a type",
-        (CapabilityTag.NOMINAL_IDENTITY,),
-        (ObservationTag.PROJECTION_DICT,),
-    )
+    finding_spec = high_confidence_spec(PatternId.NOMINAL_BOUNDARY, 'Raw record shape has no declared schema owner', 'Three or more literal keys are read from one subject, with no matching schema in the complete source context. Domain meaning remains OPEN.', 'a declared record owner for the observed key set', 'unmodeled raw read shape; investigate domain intent before introducing a type', (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.PROJECTION_DICT,))
 
     @staticmethod
-    def _is_boundary_decoded_by_owner_construction(
-        projection: PresentationProjection,
-        module_name: str,
-        keys: tuple[str, ...],
-        resolver: CompactClassReferenceResolver,
-        class_index: CompactClassFamilyIndex,
-    ) -> bool:
+    def _is_boundary_decoded_by_owner_construction(projection: PresentationProjection, module_name: str, keys: tuple[str, ...], resolver: CompactClassReferenceResolver, class_index: CompactClassFamilyIndex) -> bool:
         """Return whether the enclosing function directly constructs a declared nominal
-        record covering the read mapping keys (single-step boundary decoder)."""
-
+                record covering the read mapping keys (single-step boundary decoder)."""
         if not projection.owner_constructions:
             return False
         key_set = set(keys)
         for construction in projection.owner_constructions:
-            if not construction.call_target_parts or not construction.field_tokens:
-                continue
-            symbol = resolver.symbol_for(
-                module_name=module_name,
-                reference_parts=construction.call_target_parts,
-                allow_unique_unqualified=False,
-            )
-            if symbol is None or class_index.class_for(symbol) is None:
+            if not construction.call_target_parts or not construction.field_tokens or (symbol := resolver.symbol_for(module_name=module_name, reference_parts=construction.call_target_parts, allow_unique_unqualified=False)) is None or (class_index.class_for(symbol) is None):
                 continue
             target_fields = set(construction.field_tokens)
-            inherited = class_index.standard_dataclass_field_names(symbol)
-            if inherited:
+            if (inherited := class_index.standard_dataclass_field_names(symbol)):
                 target_fields.update(inherited)
             for name in tuple(target_fields):
-                if name.endswith("_") and keyword.iskeyword(name[:-1]):
+                if name.endswith('_') and keyword.iskeyword(name[:-1]):
                     target_fields.add(name[:-1])
-            overlap = len(key_set & target_fields)
-            if overlap >= 2 and (overlap / len(key_set)) >= 0.6:
+            if (overlap := len(key_set & target_fields)) >= 2 and overlap / len(key_set) >= 0.6:
                 return True
         return False
 
@@ -351,8 +251,7 @@ class UnmodeledRecordShapeDetector(
         class_index = repository.class_index
         unscanned_base_dataclass_schemas: dict[str, list[tuple[int, int, set[str]]]] = defaultdict(list)
         for symbol, indexed_cls in class_index.classes_by_symbol.items():
-            inherited_names = class_index.standard_dataclass_field_names(symbol)
-            if not inherited_names or len(inherited_names) < 2:
+            if not (inherited_names := class_index.standard_dataclass_field_names(symbol)) or len(inherited_names) < 2:
                 continue
             inherited_schema: set[str] = set()
             for name in inherited_names:
@@ -372,18 +271,10 @@ class UnmodeledRecordShapeDetector(
         resolver = repository.class_reference_resolver
         for module in repository.semantic_projections:
             for projection in module.projections:
-                if not projection.kind.is_mapping_read:
+                if not projection.kind.is_mapping_read or projection.class_symbols or len((keys := projection.normalized_tokens)) < 3 or (not all((key.isidentifier() for key in keys))):
                     continue
-                if projection.class_symbols:
-                    continue
-                keys = projection.normalized_tokens
-                if len(keys) < 3 or not all((key.isidentifier() for key in keys)):
-                    continue
-                modeled = key_modeled_cache.get(keys)
-                if modeled is None:
-                    rarest = min(keys, key=lambda k: len(schemas_by_field.get(k, ())))
-                    candidates = schemas_by_field.get(rarest)
-                    if not candidates:
+                if (modeled := key_modeled_cache.get(keys)) is None:
+                    if not (candidates := schemas_by_field.get(min(keys, key=lambda k: len(schemas_by_field.get(k, ()))))):
                         modeled = False
                     else:
                         key_set = set(keys)
@@ -402,83 +293,35 @@ class UnmodeledRecordShapeDetector(
                     groups[keys].append(projection.location)
         return [self.build_finding(f"Unmodeled key set {', '.join(keys)} read at {len(sites)} function/subject sites; no matching declared record schema in this scan context.", tuple(sites), metrics=MappingMetrics.from_field_names(mapping_site_count=len(sites), field_names=keys)) for keys, sites in sorted(groups.items())]
 
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
-        return FindingRecipeActionKey.from_finding_file_subjects(
-            finding,
-            sorted(
-                {
-                    (evidence.file_path, f"{evidence.symbol}@{evidence.line}")
-                    for evidence in finding.evidence
-                }
-            ),
-        )
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
+        return FindingRecipeActionKey.from_finding_file_subjects(finding, sorted({(evidence.file_path, f'{evidence.symbol}@{evidence.line}') for evidence in finding.evidence}))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "extracting an unmodeled record needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('extracting an unmodeled record needs source context and evidence locations', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         specs: list[MappingReadSiteSpec] = []
         for loc in finding.evidence:
             try:
                 resolved = context.resolve_source_paths((loc.file_path,))
             except ValueError:
-                return self.rejected_evaluation(
-                    f"source path `{loc.file_path}` could not be resolved",
-                    (NeededInput.PROOF,),
-                )
+                return self.rejected_evaluation(f'source path `{loc.file_path}` could not be resolved', (NeededInput.PROOF,))
             if len(resolved) != 1:
-                return self.rejected_evaluation(
-                    f"source path `{loc.file_path}` did not resolve uniquely",
-                    (NeededInput.PROOF,),
-                )
-            spec = MappingReadSiteSpec.from_source_location(loc, next(iter(resolved)))
-            if spec is None:
-                return self.rejected_evaluation(
-                    f"evidence symbol `{loc.symbol}` is not a function:subject mapping read",
-                    (NeededInput.PROOF,),
-                )
+                return self.rejected_evaluation(f'source path `{loc.file_path}` did not resolve uniquely', (NeededInput.PROOF,))
+            if (spec := MappingReadSiteSpec.from_source_location(loc, next(iter(resolved)))) is None:
+                return self.rejected_evaluation(f'evidence symbol `{loc.symbol}` is not a function:subject mapping read', (NeededInput.PROOF,))
             specs.append(spec)
-
         unique_specs = tuple(dict.fromkeys(specs))
         try:
-            site_proofs = tuple(
-                _prove_mapping_read_site(snapshot, spec, allow_conditional_required=True)
-                for spec in unique_specs
-            )
+            site_proofs = tuple((_prove_mapping_read_site(snapshot, spec, allow_conditional_required=True) for spec in unique_specs))
             _unify_multi_site_schema(site_proofs)
-            if sum(len(proof.scopes) for proof in site_proofs) == 1:
-                raise NeedsInput(
-                    "the record would be built at one site only, with every field typed "
-                    "`object`: it would restate that site's keys one-for-one "
-                    f"({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping "
-                    "through the family that owns its shape, or declare the shape's types",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            if sum((len(proof.scopes) for proof in site_proofs)) == 1:
+                raise NeedsInput(f"the record would be built at one site only, with every field typed `object`: it would restate that site's keys one-for-one ({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping through the family that owns its shape, or declare the shape's types", NeededInput.SOURCE_CHANGE)
             declaring_file = _pick_declaring_file(snapshot, unique_specs)
             record_name = _pick_record_name(snapshot, declaring_file, site_proofs)
-            operation = ExtractUnmodeledRecordOperation(
-                target=SourceRewriteTarget(file_path=declaring_file),
-                record_name=record_name,
-                sites=unique_specs,
-            )
-            keys_label = ", ".join(ks.key for ks in site_proofs[0].key_specs)
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Declare frozen dataclass `{record_name}` for unmodeled keys "
-                    f"({keys_label}) and decode raw mapping reads at the boundary."
-                ),
-            ).with_proved_operation(operation, snapshot)
+            operation = ExtractUnmodeledRecordOperation(target=SourceRewriteTarget(file_path=declaring_file), record_name=record_name, sites=unique_specs)
+            keys_label = ', '.join((ks.key for ks in site_proofs[0].key_specs))
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Declare frozen dataclass `{record_name}` for unmodeled keys ({keys_label}) and decode raw mapping reads at the boundary.').with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

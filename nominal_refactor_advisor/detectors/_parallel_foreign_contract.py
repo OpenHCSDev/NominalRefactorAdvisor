@@ -45,40 +45,16 @@ class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
 
     @staticmethod
     def _dispatch_copies(parsed_module: ParsedModule) -> Iterator[DispatchCopySite]:
-        imported_from = {
-            alias.asname or alias.name: node.module
-            for node in parsed_module.module.body
-            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
-            for alias in node.names
-        }
+        imported_from = {alias.asname or alias.name: node.module for node in parsed_module.module.body if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module for alias in node.names}
         for function in parsed_module.module.body:
-            if not isinstance(function, ast.FunctionDef):
+            if not isinstance(function, ast.FunctionDef) or (arms := sum((1 for statement in function.body if isinstance(statement, ast.If) and isinstance(statement.body[-1], ast.Return)))) < _MIN_LADDER_ARMS:
                 continue
-            arms = sum(
-                1
-                for statement in function.body
-                if isinstance(statement, ast.If) and isinstance(statement.body[-1], ast.Return)
-            )
-            if arms < _MIN_LADDER_ARMS:
-                continue
-            words = frozenset(function.name.strip("_").split("_"))
+            words = frozenset(function.name.strip('_').split('_'))
             for node in ast.walk(function):
                 match node:
-                    case ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=method)) if (
-                        owner in imported_from and method in words
-                    ):
-                        symbol = f"{parsed_module.module_name}.{function.name}"
-                        yield DispatchCopySite(
-                            file_path=parsed_module.file_path,
-                            lineno=function.lineno,
-                            symbol=symbol,
-                            group=symbol,
-                            detail=(owner, method),
-                            owner_module=imported_from[owner],
-                            owner=owner,
-                            method=method,
-                            arms=arms,
-                        )
+                    case ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=method)) if owner in imported_from and method in words:
+                        symbol = f'{parsed_module.module_name}.{function.name}'
+                        yield DispatchCopySite(file_path=parsed_module.file_path, lineno=function.lineno, symbol=symbol, group=symbol, detail=(owner, method), owner_module=imported_from[owner], owner=owner, method=method, arms=arms)
                         break
 
     @classmethod
@@ -117,15 +93,9 @@ def _foreign_classes(module_name: str) -> tuple[ClassContractSite, ...]:
     return () if found is None else tuple((site for module in found for site in module.sites))
 
 
-def _parallel_contracts(
-    class_index: CompactClassFamilyIndex, contract_modules: Sequence[ClassContractModule]
-) -> Iterator[ParallelContractSite]:
-    scanned = frozenset(module.module_name for module in contract_modules)
-    repo_sites = {
-        site.class_symbol: site
-        for module in contract_modules
-        for site in module.sites
-    }
+def _parallel_contracts(class_index: CompactClassFamilyIndex, contract_modules: Sequence[ClassContractModule]) -> Iterator[ParallelContractSite]:
+    scanned = frozenset((module.module_name for module in contract_modules))
+    repo_sites = {site.class_symbol: site for module in contract_modules for site in module.sites}
     authority = class_index.declared_mro_authority
     abstract_by_imported: dict[str, tuple[ClassContractSite, ...]] = {}
     for module in contract_modules:
@@ -135,11 +105,8 @@ def _parallel_contracts(
         for imported in module.imported_modules:
             if imported in scanned:
                 continue
-            abstract_foreign = abstract_by_imported.get(imported)
-            if abstract_foreign is None:
-                abstract_foreign = tuple(
-                    foreign for foreign in _foreign_classes(imported) if foreign.abstract
-                )
+            if (abstract_foreign := abstract_by_imported.get(imported)) is None:
+                abstract_foreign = tuple((foreign for foreign in _foreign_classes(imported) if foreign.abstract))
                 abstract_by_imported[imported] = abstract_foreign
             for foreign in abstract_foreign:
                 foreign_by_name.setdefault(foreign.name, []).append(foreign)
@@ -150,7 +117,7 @@ def _parallel_contracts(
                 continue
             family = (site.class_symbol, *class_index.descendant_symbols(site.class_symbol))
             stated = frozenset().union(*(repo_sites[symbol].states for symbol in family if symbol in repo_sites))
-            ancestors = frozenset(declaration.symbol for declaration in authority.lookup_prefix(site.class_symbol))
+            ancestors = frozenset((declaration.symbol for declaration in authority.lookup_prefix(site.class_symbol)))
             for foreign in foreign_by_name[site.name]:
                 if foreign.class_symbol not in ancestors and frozenset(foreign.abstract) <= stated:
                     yield ParallelContractSite(site, foreign)
@@ -168,10 +135,7 @@ class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
     """Detect a repo class re-declaring the contract of a same-named imported class."""
 
     detector_id = "parallel_foreign_contract"
-    module_projection_families = (
-        ClassContractProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (ClassContractProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
 
     @classmethod
@@ -217,19 +181,7 @@ class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
         return {
             ClassContractProjectionFamily: scope_context.target_module_names | extra_mods
         }
-    finding_spec = finding_spec_template(
-        PatternId.PARALLEL_FOREIGN_CONTRACT,
-        "Repo class re-declares a contract an imported package owns (IDEN-3)",
-        "A class takes the name of a class in a package its module imports and states that "
-        "class's whole abstract contract, by defining it, leaving it to subclasses or calling it, "
-        "without inheriting it. Two declarations of one contract mean two codecs, two registries "
-        "and hand-written conversions between them.",
-        "inherit the imported class and delete the repo declaration, rebasing its subclasses "
-        "onto the owner",
-        "repo class with the name and abstract-member contract of a class in an imported package",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.PARALLEL_FOREIGN_CONTRACT, 'Repo class re-declares a contract an imported package owns (IDEN-3)', "A class takes the name of a class in a package its module imports and states that class's whole abstract contract, by defining it, leaving it to subclasses or calling it, without inheriting it. Two declarations of one contract mean two codecs, two registries and hand-written conversions between them.", 'inherit the imported class and delete the repo declaration, rebasing its subclasses onto the owner', 'repo class with the name and abstract-member contract of a class in an imported package', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY,))
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
@@ -237,11 +189,4 @@ class ParallelForeignContractDetector(CompactClassIndexMultiProjectionDetector):
         return [self.build_finding(f"`{site.repo.class_symbol}` takes the name of `{site.foreign.class_symbol}`, which its module imports from, and states its whole abstract contract ({', '.join((f'`{name}`' for name in site.foreign.abstract))}) without inheriting it: one contract, two declarations.", (site.repo.location, site.foreign.location)) for site in _parallel_contracts(class_index, contract_modules)] + [self.build_finding(f'`{copy.symbol}` dispatches on the type of its argument in {copy.arms} arms and hands one of them to `{copy.foreign_owner()}`, the imported owner of that dispatch: the other arms restate cases the owner already encodes.', (copy.location,)) for copy in _dispatch_copies(contract_modules)]
 
 
-__all__ = (
-    "ClassContractModule",
-    "ClassContractProjectionFamily",
-    "ClassContractSite",
-    "DispatchCopySite",
-    "ParallelContractSite",
-    "ParallelForeignContractDetector",
-)
+__all__ = ('ClassContractModule', 'ClassContractProjectionFamily', 'ClassContractSite', 'DispatchCopySite', 'ParallelContractSite', 'ParallelForeignContractDetector')

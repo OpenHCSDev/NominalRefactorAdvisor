@@ -30,13 +30,7 @@ CoverNodeT = TypeVar("CoverNodeT")
 
 
 def _axis_signature(axis_values: Mapping[AxisName, object]) -> AxisSignature:
-    return sorted_tuple(
-        (
-            (axis_name, structural_key(axis_value))
-            for axis_name, axis_value in axis_values.items()
-        ),
-        key=lambda item: item[0],
-    )
+    return sorted_tuple(((axis_name, structural_key(axis_value)) for axis_name, axis_value in axis_values.items()), key=lambda item: item[0])
 
 
 @dataclass(frozen=True)
@@ -48,18 +42,8 @@ class FactorizationRow:
     source_name: str | None = None
 
     @classmethod
-    def from_mapping(
-        cls,
-        object_name: str,
-        axis_values: Mapping[AxisName, object],
-        *,
-        source_name: str | None = None,
-    ) -> FactorizationRow:
-        return cls(
-            object_name=object_name,
-            axis_values=_axis_signature(axis_values),
-            source_name=source_name,
-        )
+    def from_mapping(cls, object_name: str, axis_values: Mapping[AxisName, object], *, source_name: str | None=None) -> FactorizationRow:
+        return cls(object_name=object_name, axis_values=_axis_signature(axis_values), source_name=source_name)
 
     @property
     def axis_names(self) -> frozenset[AxisName]:
@@ -89,23 +73,7 @@ class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
 
     @property
     def cover_edges(self) -> tuple[tuple[CoverNodeT, CoverNodeT], ...]:
-        edges: list[tuple[CoverNodeT, CoverNodeT]] = []
-        for candidate in self.cover_elements:
-            for parent in self.cover_elements:
-                if candidate == parent or not self.refines(candidate, parent):
-                    continue
-                if any(
-                    (
-                        self.refines(candidate, middle)
-                        and self.refines(middle, parent)
-                        and middle != candidate
-                        and middle != parent
-                        for middle in self.cover_elements
-                    )
-                ):
-                    continue
-                edges.append((candidate, parent))
-        return tuple(edges)
+        return tuple(((candidate, parent) for candidate in self.cover_elements for parent in self.cover_elements if not (candidate == parent or not self.refines(candidate, parent) or any((self.refines(candidate, middle) and self.refines(middle, parent) and (middle != candidate) and (middle != parent) for middle in self.cover_elements)))))
 
 
 FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
@@ -140,18 +108,11 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
     def refines(self, child: FormalConcept, parent: FormalConcept) -> bool:
         return child.refines(parent)
 
-    def abstraction_of(
-        self, object_names: Iterable[str]
-    ) -> frozenset[ConceptAttribute]:
+    def abstraction_of(self, object_names: Iterable[str]) -> frozenset[ConceptAttribute]:
         extent = frozenset(object_names)
-        matching = tuple(
-            (concept for concept in self.concepts if concept.extent == extent)
-        )
-        if matching:
+        if (matching := tuple((concept for concept in self.concepts if concept.extent == extent))):
             return matching[0].intent
-        containing = tuple(
-            (concept.intent for concept in self.concepts if extent <= concept.extent)
-        )
+        containing = tuple((concept.intent for concept in self.concepts if extent <= concept.extent))
         return frozenset.intersection(*containing) if containing else frozenset()
 
     def concretization_of(self, intent: Iterable[ConceptAttribute]) -> frozenset[str]:
@@ -171,13 +132,7 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
 
     @property
     def compression_concepts(self) -> tuple[FormalConcept, ...]:
-        return tuple(
-            (
-                concept
-                for concept in self.concepts
-                if len(concept.extent) >= 2 and concept.intent
-            )
-        )
+        return tuple((concept for concept in self.concepts if len(concept.extent) >= 2 and concept.intent))
 
 
 @dataclass(frozen=True)
@@ -188,11 +143,7 @@ class AxisIndependenceModel:
 
     @classmethod
     def from_rows(cls, rows: Iterable[FactorizationRow]) -> AxisIndependenceModel:
-        return cls(
-            FiniteAxisSystem.from_rows(
-                ((row.object_name, dict(row.axis_values)) for row in rows)
-            )
-        )
+        return cls(FiniteAxisSystem.from_rows(((row.object_name, dict(row.axis_values)) for row in rows)))
 
     def independent(self, axes: Iterable[AxisName]) -> bool:
         axis_tuple = sorted_tuple(frozenset(axes), key=repr)
@@ -214,23 +165,11 @@ class AxisIndependenceModel:
 
     @property
     def dependent_axis_pairs(self) -> AxisPairRows:
-        return tuple(
-            (
-                (left, right)
-                for left, right in combinations(self.axis_system.axes, 2)
-                if not self.orthogonal(left, right)
-            )
-        )
+        return tuple(((left, right) for left, right in combinations(self.axis_system.axes, 2) if not self.orthogonal(left, right)))
 
     @property
     def independent_axis_pairs(self) -> AxisPairRows:
-        return tuple(
-            (
-                (left, right)
-                for left, right in combinations(self.axis_system.axes, 2)
-                if self.orthogonal(left, right)
-            )
-        )
+        return tuple(((left, right) for left, right in combinations(self.axis_system.axes, 2) if self.orthogonal(left, right)))
 
 
 OwnershipProjection = declare_record('OwnershipProjection', [('owner_name', 'str'), ('projection_name', 'str'), ('target_name', 'str')])
@@ -274,9 +213,7 @@ class OwnershipClosure:
         while frontier:
             current = frontier.pop()
             for projection in self.projections:
-                if projection.owner_name != current:
-                    continue
-                if projection.target_name in targets:
+                if projection.owner_name != current or projection.target_name in targets:
                     continue
                 targets.add(projection.target_name)
                 frontier.append(projection.target_name)
@@ -284,13 +221,7 @@ class OwnershipClosure:
 
     @property
     def nodes(self) -> frozenset[str]:
-        return frozenset(
-            (
-                node
-                for projection in self.projections
-                for node in (projection.owner_name, projection.target_name)
-            )
-        )
+        return frozenset((node for projection in self.projections for node in (projection.owner_name, projection.target_name)))
 
     @property
     def roots(self) -> frozenset[str]:
@@ -298,68 +229,43 @@ class OwnershipClosure:
         return frozenset((node for node in self.nodes if node not in targets))
 
     def predecessors(self, target_name: str) -> frozenset[str]:
-        return frozenset(
-            (
-                projection.owner_name
-                for projection in self.projections
-                if projection.target_name == target_name
-            )
-        )
+        return frozenset((projection.owner_name for projection in self.projections if projection.target_name == target_name))
 
     def paths_to(self, target_name: str) -> tuple[tuple[str, ...], ...]:
         paths: list[ProjectionPath] = []
 
         def visit(current: str, path: tuple[str, ...]) -> None:
-            predecessors = self.predecessors(current)
-            if not predecessors:
+            if not (predecessors := self.predecessors(current)):
                 paths.append((current, *path))
                 return
             for predecessor in sorted_tuple(predecessors):
                 if predecessor in path:
                     continue
                 visit(predecessor, (current, *path))
-
         if target_name in self.nodes:
             visit(target_name, ())
         return sorted_tuple(paths)
 
     def successors(self, source_name: str) -> frozenset[str]:
-        return frozenset(
-            (
-                projection.target_name
-                for projection in self.projections
-                if projection.owner_name == source_name
-            )
-        )
+        return frozenset((projection.target_name for projection in self.projections if projection.owner_name == source_name))
 
     def paths_from(self, source_name: str) -> tuple[ProjectionPath, ...]:
         paths: list[ProjectionPath] = []
 
         def visit(current: str, path: ProjectionPath) -> None:
-            successors = self.successors(current)
-            if not successors:
+            if not (successors := self.successors(current)):
                 paths.append(path)
                 return
             for successor in sorted_tuple(successors):
                 if successor in path:
                     continue
                 visit(successor, (*path, successor))
-
         if source_name in self.nodes:
             visit(source_name, (source_name,))
         return sorted_tuple(paths)
 
-    def paths_between(
-        self, source_name: str, target_name: str
-    ) -> tuple[ProjectionPath, ...]:
-        return tuple(
-            (
-                path
-                for path in self.paths_from(source_name)
-                if target_name in path
-                and path[: path.index(target_name) + 1][-1] == target_name
-            )
-        )
+    def paths_between(self, source_name: str, target_name: str) -> tuple[ProjectionPath, ...]:
+        return tuple((path for path in self.paths_from(source_name) if target_name in path and path[:path.index(target_name) + 1][-1] == target_name))
 
     def projection_diagram(self, source_name: str, target_name: str) -> ProjectionDiagram:
         return ProjectionDiagram(source_name, target_name, sorted_tuple(frozenset((path[:path.index(target_name) + 1] for path in self.paths_from(source_name) if target_name in path))))
@@ -411,16 +317,9 @@ class OwnershipClosure:
         return sorted_tuple(tuple((projection for projection in self.projections if projection.owner_name in reachable and projection.owner_name in targets and (projection.target_name not in targets))), key=repr)
 
     def canonical_owner(self, target_name: str) -> str | None:
-        dominator = self.nearest_dominator(target_name)
-        if dominator is not None:
+        if (dominator := self.nearest_dominator(target_name)) is not None:
             return dominator
-        owners = sorted_tuple(
-            (
-                projection.owner_name
-                for projection in self.projections
-                if target_name in self.transitive_targets(projection.owner_name)
-            )
-        )
+        owners = sorted_tuple((projection.owner_name for projection in self.projections if target_name in self.transitive_targets(projection.owner_name)))
         return owners[0] if owners else None
 
 

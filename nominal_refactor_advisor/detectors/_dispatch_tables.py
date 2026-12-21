@@ -44,9 +44,7 @@ from nominal_refactor_advisor.semantic_match import is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MIN_HANDLER_TABLE_ENTRIES = 3
-_SAFE_CATCH_NAMES = frozenset(
-    {"ValueError", "UnknownFamilyMember", "Exception", "BaseException"}
-)
+_SAFE_CATCH_NAMES = frozenset({'ValueError', 'UnknownFamilyMember', 'Exception', 'BaseException'})
 
 
 def _dict_literal_unwrap_probe(expr: ast.expr) -> ast.Dict | None:
@@ -73,50 +71,41 @@ def _kind_key_label_probe(node: ast.AST) -> str | None:
             return _result
         case ast.Attribute():
             _result: str | None = None
-            if node.attr == 'declared_name':
-                chain = ExpressionReference.decoded(node).attribute_chain
-                if chain:
-                    _result = '.'.join(chain)
+            if node.attr == 'declared_name' and (chain := ExpressionReference.decoded(node).attribute_chain):
+                _result = '.'.join(chain)
             return _result
         case _:
             return None
 
 
-class _HandlerValueProbe(ShallowAstNodeProbe):
-    """Check whether an expression names a callable handler function/method rather than data or a class."""
+def _handler_value_probe(expr: ast.expr, local_function_names: frozenset[str]) -> bool:
+    _local_function_names = local_function_names
+    is_handler = False
 
-    def __init__(self, local_function_names: frozenset[str]) -> None:
-        self._local_function_names = local_function_names
-        self.is_handler = False
-
-    def _is_callable_identifier(self, name: str) -> bool:
-        if name in self._local_function_names:
+    def _is_callable_identifier(name: str) -> bool:
+        if name in _local_function_names:
             return True
-        stripped = name.lstrip("_")
-        return bool(stripped) and stripped[0].islower() and not name.isupper()
+        stripped = name.lstrip('_')
+        return bool(stripped) and stripped[0].islower() and (not name.isupper())
 
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.is_handler = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_handler = self._is_callable_identifier(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_handler = self._is_callable_identifier(node.attr)
-
-    @classmethod
-    def matches(cls, expr: ast.expr, local_function_names: frozenset[str]) -> bool:
-        probe = cls(local_function_names)
-        probe.visit(expr)
-        return probe.is_handler
+    def _visit(_node):
+        nonlocal is_handler
+        match _node:
+            case ast.Lambda():
+                is_handler = True
+            case ast.Name() as node:
+                is_handler = _is_callable_identifier(node.id)
+            case ast.Attribute() as node:
+                is_handler = _is_callable_identifier(node.attr)
+    _visit(expr)
+    return is_handler
 
 
 def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
     match node:
         case ast.AnnAssign():
             _result: tuple[str, ast.expr] | None = None
-            target_name = ExpressionReference.decoded(node.target).identifier
-            if target_name is None:
+            if (target_name := ExpressionReference.decoded(node.target).identifier) is None:
                 return _result
             for val in optional_values(node):
                 _result = (target_name, val)
@@ -125,8 +114,7 @@ def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
             _result: tuple[str, ast.expr] | None = None
             if len(node.targets) != 1:
                 return _result
-            target_name = ExpressionReference.decoded(node.targets[0]).identifier
-            if target_name is not None:
+            if (target_name := ExpressionReference.decoded(node.targets[0]).identifier) is not None:
                 _result = (target_name, node.value)
             return _result
         case _:
@@ -139,15 +127,12 @@ def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | No
 
     def _match_receiver(receiver: ast.expr) -> None:
         nonlocal matched_table
-        term = ExpressionReference.decoded(receiver).terminal_name
-        if term is not None and term in _table_names:
+        if (term := ExpressionReference.decoded(receiver).terminal_name) is not None and term in _table_names:
             matched_table = term
     match expr:
         case ast.Call():
-            chain = ExpressionReference.decoded(expr.func).attribute_chain
-            if chain and len(chain) >= 2:
-                if chain[-1] == 'get' and chain[-2] in _table_names:
-                    matched_table = chain[-2]
+            if (chain := ExpressionReference.decoded(expr.func).attribute_chain) and len(chain) >= 2 and (chain[-1] == 'get') and (chain[-2] in _table_names):
+                matched_table = chain[-2]
         case ast.Subscript():
             _match_receiver(expr.value)
     return matched_table
@@ -165,20 +150,17 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
         self.dispatched_tables: set[str] = set()
 
     def _record_binding(self, target_name: str, value: ast.expr) -> None:
-        matched = _table_lookup_probe(value, self._table_names)
-        if matched is not None:
+        if (matched := _table_lookup_probe(value, self._table_names)) is not None:
             self._bound_vars_by_table[matched].add(target_name)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
-            target_name = ExpressionReference.decoded(target).identifier
-            if target_name is not None:
+            if (target_name := ExpressionReference.decoded(target).identifier) is not None:
                 self._record_binding(target_name, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        target_name = ExpressionReference.decoded(node.target).identifier
-        if target_name is not None:
+        if (target_name := ExpressionReference.decoded(node.target).identifier) is not None:
             for val in optional_values(node):
                 self._record_binding(target_name, val)
         self.generic_visit(node)
@@ -188,11 +170,9 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        direct_table = _table_lookup_probe(node.func, self._table_names)
-        if direct_table is not None:
+        if (direct_table := _table_lookup_probe(node.func, self._table_names)) is not None:
             self.dispatched_tables.add(direct_table)
-        callee = ExpressionReference.decoded(node.func).identifier
-        if callee is not None:
+        if (callee := ExpressionReference.decoded(node.func).identifier) is not None:
             self._called_names.add(callee)
         self.generic_visit(node)
 
@@ -207,20 +187,13 @@ class _TableDispatchUseScanner(ast.NodeVisitor):
 _CandidateHandlerTable = declare_record('_CandidateHandlerTable', [('name', 'str'), ('lineno', 'int'), ('owner_symbol', 'str'), ('key_samples', 'tuple[str, ...]'), ('entry_count', 'int')])
 
 
-def _collect_handler_tables_in_scope(
-    body: Sequence[ast.stmt],
-    *,
-    owner_symbol: str,
-    local_function_names: frozenset[str],
-) -> tuple[_CandidateHandlerTable, ...]:
+def _collect_handler_tables_in_scope(body: Sequence[ast.stmt], *, owner_symbol: str, local_function_names: frozenset[str]) -> tuple[_CandidateHandlerTable, ...]:
     candidates: list[_CandidateHandlerTable] = []
     for stmt in body:
-        assigned = _table_assignment_probe(stmt)
-        if assigned is None:
+        if (assigned := _table_assignment_probe(stmt)) is None:
             continue
         name, val_expr = assigned
-        dict_node = _dict_literal_unwrap_probe(val_expr)
-        if dict_node is None or len(dict_node.keys) < _MIN_HANDLER_TABLE_ENTRIES:
+        if (dict_node := _dict_literal_unwrap_probe(val_expr)) is None or len(dict_node.keys) < _MIN_HANDLER_TABLE_ENTRIES:
             continue
         keys: list[str] = []
         valid = True
@@ -228,31 +201,20 @@ def _collect_handler_tables_in_scope(
             if key_expr is None:
                 valid = False
                 break
-            label = _kind_key_label_probe(key_expr)
-            if label is None or not _HandlerValueProbe.matches(
-                entry_val, local_function_names
-            ):
+            if (label := _kind_key_label_probe(key_expr)) is None or not _handler_value_probe(entry_val, local_function_names):
                 valid = False
                 break
             keys.append(label)
         if not valid:
             continue
-        candidates.append(
-            _CandidateHandlerTable(
-                name=name,
-                lineno=stmt.lineno,
-                owner_symbol=owner_symbol,
-                key_samples=tuple(keys[:5]),
-                entry_count=len(keys),
-            )
-        )
+        candidates.append(_CandidateHandlerTable(name=name, lineno=stmt.lineno, owner_symbol=owner_symbol, key_samples=tuple(keys[:5]), entry_count=len(keys)))
     if not candidates:
         return ()
-    scanner = _TableDispatchUseScanner(frozenset(c.name for c in candidates))
+    scanner = _TableDispatchUseScanner(frozenset((c.name for c in candidates)))
     for stmt in body:
         scanner.visit(stmt)
     dispatched = scanner.finalize()
-    return tuple(c for c in candidates if c.name in dispatched)
+    return tuple((c for c in candidates if c.name in dispatched))
 
 
 def _function_names_in_body(body: Sequence[ast.stmt]) -> frozenset[str]:
@@ -270,20 +232,8 @@ class _KindKeyedHandlerTableCollector(ast.NodeVisitor):
 
     def _emit_tables(self, tables: Sequence[_CandidateHandlerTable]) -> None:
         for table in tables:
-            symbol = (
-                f"{table.owner_symbol}.{table.name}"
-                if table.owner_symbol
-                else table.name
-            )
-            self.sites.append(
-                RestatingSite(
-                    file_path=self._module.file_path,
-                    lineno=table.lineno,
-                    symbol=symbol,
-                    group=f"{self._module.file_path}:{table.lineno}:{symbol}",
-                    detail=(str(table.entry_count), *table.key_samples),
-                )
-            )
+            symbol = f'{table.owner_symbol}.{table.name}' if table.owner_symbol else table.name
+            self.sites.append(RestatingSite(file_path=self._module.file_path, lineno=table.lineno, symbol=symbol, group=f'{self._module.file_path}:{table.lineno}:{symbol}', detail=(str(table.entry_count), *table.key_samples)))
 
     def collect_module(self) -> None:
         self._emit_tables(
@@ -319,9 +269,7 @@ class KindKeyedHandlerTableSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "{" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or '{' not in parsed_module.source:
             return
         collector = _KindKeyedHandlerTableCollector(parsed_module)
         collector.collect_module()
@@ -332,31 +280,8 @@ class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
     """Flag dict tables keyed by kind strings / `*.declared_name` dispatching to handler functions."""
 
     module_projection_family = KindKeyedHandlerTableSiteFamily
-    restated = RestatedFact(
-        fact=(
-            "A dict mapping kind strings or `*.declared_name` to handler functions "
-            "and dispatched via `.get(...)` or subscript restates polymorphic family "
-            "dispatch outside the family's own member classes (IMPL-1 / IMPL-6 / MEMB-1)."
-        ),
-        owner=(
-            "Each declared family member owns its handler method directly on its "
-            "`DeclaredFamily` subclass (decoded once at the boundary via `member_named` / "
-            "`member_or_default`)."
-        ),
-        factoring=(
-            "Move each handler body onto its corresponding `DeclaredFamily` member "
-            "class as a method override, decode the wire kind once at the boundary, "
-            "and delete the handler dispatch table."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.KIND_KEYED_HANDLER_TABLE,
-        "Kind-keyed handler dispatch table restates family polymorphism",
-        "declare each kind as a `DeclaredFamily` subclass owning its handler method and delete the dict table",
-        "dict literal with >= 3 string or `*.declared_name` keys mapping to callable handlers and dispatched via lookup",
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
-        (ObservationTag.BRANCH_DISPATCH, ObservationTag.METHOD_ROLE),
-    )
+    restated = RestatedFact(fact="A dict mapping kind strings or `*.declared_name` to handler functions and dispatched via `.get(...)` or subscript restates polymorphic family dispatch outside the family's own member classes (IMPL-1 / IMPL-6 / MEMB-1).", owner='Each declared family member owns its handler method directly on its `DeclaredFamily` subclass (decoded once at the boundary via `member_named` / `member_or_default`).', factoring='Move each handler body onto its corresponding `DeclaredFamily` member class as a method override, decode the wire kind once at the boundary, and delete the handler dispatch table.')
+    finding_spec = restated.spec(PatternId.KIND_KEYED_HANDLER_TABLE, 'Kind-keyed handler dispatch table restates family polymorphism', 'declare each kind as a `DeclaredFamily` subclass owning its handler method and delete the dict table', 'dict literal with >= 3 string or `*.declared_name` keys mapping to callable handlers and dispatched via lookup', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.METHOD_ROLE))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
@@ -379,8 +304,7 @@ class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
             self.visit(elt)
 
     def generic_visit(self, node: ast.AST) -> None:
-        term = ExpressionReference.decoded(node).terminal_name
-        if term:
+        if (term := ExpressionReference.decoded(node).terminal_name):
             self.names.append(term)
 
     @classmethod
@@ -392,8 +316,6 @@ class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
 
 
 
-def _is_unchecked_pop_call(node: ast.Call) -> bool:
-    return len(node.args) < 2 and not node.keywords
 
 
 class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
@@ -404,14 +326,13 @@ class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
         self.has_key_error_source = False
 
     def _record_key_error_call(self, attr_name: str, node: ast.Call) -> None:
-        if attr_name == "pop" and _is_unchecked_pop_call(node):
+        if attr_name == 'pop' and (len(node.args) < 2 and (not node.keywords)):
             self.has_key_error_source = True
 
     def visit_Call(self, node: ast.Call) -> None:
-        chain = ExpressionReference.decoded(node.func).attribute_chain
-        if chain and len(chain) >= 2:
-            if chain[-1] == "member_named":
-                self.member_named_calls.append(".".join(chain))
+        if (chain := ExpressionReference.decoded(node.func).attribute_chain) and len(chain) >= 2:
+            if chain[-1] == 'member_named':
+                self.member_named_calls.append('.'.join(chain))
             else:
                 self._record_key_error_call(chain[-1], node)
         self.generic_visit(node)
@@ -431,24 +352,21 @@ def _dead_key_error_handlers(try_node: ast.Try) -> tuple[tuple[int, str], ...]:
         body_scanner.visit(stmt)
     if not body_scanner.member_named_calls or body_scanner.has_key_error_source:
         return ()
-
     all_caught: set[str] = set()
     key_error_lines: list[int] = []
     for handler in try_node.handlers:
-        exc_exprs = exception_types(handler)
-        if not exc_exprs:
+        if not (exc_exprs := exception_types(handler)):
             return ()
         caught_here: set[str] = set()
         for exc_expr in exc_exprs:
             caught_here.update(_CaughtExceptionNamesProbe.names_of(exc_expr))
         all_caught.update(caught_here)
-        if "KeyError" in caught_here:
+        if 'KeyError' in caught_here:
             key_error_lines.append(handler.lineno)
-
-    if not key_error_lines or (all_caught & _SAFE_CATCH_NAMES):
+    if not key_error_lines or all_caught & _SAFE_CATCH_NAMES:
         return ()
     callee = body_scanner.member_named_calls[0]
-    return tuple((line, callee) for line in key_error_lines)
+    return tuple(((line, callee) for line in key_error_lines))
 
 
 class _DeadExceptFamilyLookupVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -470,22 +388,14 @@ class DeadExceptFamilyLookupSiteFamily(RestatingSiteFamily):
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        if is_test_module_path(parsed_module.file_path):
-            return
-        if "member_named" not in parsed_module.source or "KeyError" not in parsed_module.source:
+        if is_test_module_path(parsed_module.file_path) or 'member_named' not in parsed_module.source or 'KeyError' not in parsed_module.source:
             return
         for definition in scoped_definitions(parsed_module):
             visitor = _DeadExceptFamilyLookupVisitor()
             for stmt in definition.node.body:
                 visitor.visit(stmt)
             for lineno, callee in visitor.hits:
-                yield RestatingSite(
-                    file_path=parsed_module.file_path,
-                    lineno=lineno,
-                    symbol=definition.qualname,
-                    group=f"{parsed_module.file_path}:{lineno}:{definition.qualname}",
-                    detail=(callee,),
-                )
+                yield RestatingSite(file_path=parsed_module.file_path, lineno=lineno, symbol=definition.qualname, group=f'{parsed_module.file_path}:{lineno}:{definition.qualname}', detail=(callee,))
 
 
 
@@ -499,30 +409,8 @@ class DeadExceptFamilyLookupDetector(
     """Flag dead `except KeyError` handlers guarding `DeclaredFamily.member_named(...)`."""
 
     module_projection_family = DeadExceptFamilyLookupSiteFamily
-    restated = RestatedFact(
-        fact=(
-            "`DeclaredFamily.member_named(...)` raises `UnknownFamilyMember` "
-            "(a `ValueError` subclass), never `KeyError`; catching only `KeyError` "
-            "leaves a dead fallback branch that crashes uncaught on unknown inputs."
-        ),
-        owner=(
-            "`DeclaredFamily.member_or_default(name, default)` (or `UnknownFamilyMember`) "
-            "owns unknown-member boundary handling."
-        ),
-        factoring=(
-            "Catch the error `member_named` raises (`UnknownFamilyMember`) instead of "
-            "`KeyError`, or replace the `try` with `Family.member_or_default(name, default)`."
-        ),
-        operations=(CatchRaisedFamilyErrorOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.DEAD_EXCEPT_FAMILY_LOOKUP,
-        "Dead `except KeyError` around `DeclaredFamily.member_named`",
-        "use `member_or_default(...)` or catch `UnknownFamilyMember` instead of dead `except KeyError`",
-        "`try` block calling `*.member_named(...)` whose `except` catches `KeyError` without `ValueError`/`UnknownFamilyMember`",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.BRANCH_DISPATCH,),
-    )
+    restated = RestatedFact(fact='`DeclaredFamily.member_named(...)` raises `UnknownFamilyMember` (a `ValueError` subclass), never `KeyError`; catching only `KeyError` leaves a dead fallback branch that crashes uncaught on unknown inputs.', owner='`DeclaredFamily.member_or_default(name, default)` (or `UnknownFamilyMember`) owns unknown-member boundary handling.', factoring='Catch the error `member_named` raises (`UnknownFamilyMember`) instead of `KeyError`, or replace the `try` with `Family.member_or_default(name, default)`.', operations=(CatchRaisedFamilyErrorOperation,))
+    finding_spec = restated.spec(PatternId.DEAD_EXCEPT_FAMILY_LOOKUP, 'Dead `except KeyError` around `DeclaredFamily.member_named`', 'use `member_or_default(...)` or catch `UnknownFamilyMember` instead of dead `except KeyError`', '`try` block calling `*.member_named(...)` whose `except` catches `KeyError` without `ValueError`/`UnknownFamilyMember`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]

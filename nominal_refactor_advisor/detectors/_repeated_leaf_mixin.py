@@ -34,30 +34,12 @@ class RepeatedLeafMixinDetector(
 ):
     """A capability mixin manually repeated on sibling leaf subclasses instead of their shared base."""
 
-    finding_spec = finding_spec_template(
-        PatternId.REPEATED_LEAF_MIXIN,
-        "Leaf subclasses repeat a capability mixin that belongs on their shared base",
-        "Subclasses of a shared base manually repeat the same non-conflicting mixin parent in their base lists instead of inheriting it once on the owning base (Proposition 4.2, Theorem 4.14).",
-        "the shared owning base inheriting the mixin once, with redundant leaf base entries removed",
-        "resolved class-hierarchy graph where sibling leaves under a shared base repeat a non-conflicting mixin (either 100% leaf coverage or a non-discriminating read-only capability mixin)",
-        (
-            CapabilityTag.MRO_ORDERING,
-            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-        ),
-    )
+    finding_spec = finding_spec_template(PatternId.REPEATED_LEAF_MIXIN, 'Leaf subclasses repeat a capability mixin that belongs on their shared base', 'Subclasses of a shared base manually repeat the same non-conflicting mixin parent in their base lists instead of inheriting it once on the owning base (Proposition 4.2, Theorem 4.14).', 'the shared owning base inheriting the mixin once, with redundant leaf base entries removed', 'resolved class-hierarchy graph where sibling leaves under a shared base repeat a non-conflicting mixin (either 100% leaf coverage or a non-discriminating read-only capability mixin)', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
     supports_focused_report_scope = True
-    finding_renderer = CandidateFindingRenderer(
-        summary=lambda candidate: candidate.summary(),
-        evidence=lambda candidate: candidate.evidence,
-        metrics=lambda candidate: candidate.metrics(),
-    )
+    finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence, metrics=lambda candidate: candidate.metrics())
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = tuple((m for m in modules if includes_path(m.path)))
-        if not target_modules or all(('class ' not in m.source for m in target_modules)):
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or all(('class ' not in m.source for m in target_modules)):
             return []
         target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
@@ -72,54 +54,24 @@ class RepeatedLeafMixinDetector(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('hoisting a repeated leaf mixin requires source context', (NeededInput.PROOF,)) if context is None else self._evaluate_hoist(finding, finding.evidence, context)
 
-    def _evaluate_hoist(
-        self,
-        finding: RefactorFinding,
-        evidence_items: tuple[SourceLocation, ...],
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
+    def _evaluate_hoist(self, finding: RefactorFinding, evidence_items: tuple[SourceLocation, ...], context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         if len(evidence_items) < 2:
-            return self.rejected_evaluation(
-                "hoisting a repeated leaf mixin requires base and mixin evidence",
-                (NeededInput.PROOF,),
-            )
-        snapshot = context.execution_snapshot()
-        index = snapshot.overlap_class_index
+            return self.rejected_evaluation('hoisting a repeated leaf mixin requires base and mixin evidence', (NeededInput.PROOF,))
+        index = context.execution_snapshot().overlap_class_index
         base_ev = evidence_items[0]
         mixin_ev = evidence_items[1]
         base_sym = index.symbol_for(file_path=base_ev.file_path, qualname=base_ev.symbol)
         mixin_sym = index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)
         if base_sym is None or mixin_sym is None:
-            return self.rejected_evaluation(
-                f"`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation(f'`{base_ev.symbol}` or `{mixin_ev.symbol}` left the source', (NeededInput.PROOF,))
         base_cls = index.classes_by_symbol[base_sym]
         mixin_cls = index.classes_by_symbol[mixin_sym]
-        covered_targets = tuple(
-            source_rewrite_target(index.classes_by_symbol[sym])
-            for ev in evidence_items[2:]
-            if (sym := index.symbol_for(file_path=ev.file_path, qualname=ev.symbol))
-            is not None
-        )
+        covered_targets = tuple((source_rewrite_target(index.classes_by_symbol[sym]) for ev in evidence_items[2:] if (sym := index.symbol_for(file_path=ev.file_path, qualname=ev.symbol)) is not None))
         if not covered_targets:
-            return self.rejected_evaluation(
-                f"no covered leaf subclasses remain for `{mixin_cls.qualname}` under `{base_cls.qualname}`",
-                (NeededInput.PROOF,),
-            )
-        operation = HoistRepeatedLeafMixinOperation(
-            target=source_rewrite_target(base_cls),
-            mixin_target=source_rewrite_target(mixin_cls),
-            covered_targets=covered_targets,
-        )
+            return self.rejected_evaluation(f'no covered leaf subclasses remain for `{mixin_cls.qualname}` under `{base_cls.qualname}`', (NeededInput.PROOF,))
+        operation = HoistRepeatedLeafMixinOperation(target=source_rewrite_target(base_cls), mixin_target=source_rewrite_target(mixin_cls), covered_targets=covered_targets)
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves "
-                    "inherit it once from their shared base."
-                ),
-            ).with_proved_operation(operation, context)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves inherit it once from their shared base.').with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

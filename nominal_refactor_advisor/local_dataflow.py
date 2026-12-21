@@ -18,15 +18,11 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 def target_binding_names(node: ast.AST) -> tuple[str, ...]:
     """Bare local names bound or deleted by an assignment, comprehension, `for`, `with`, or `del` target."""
-
     match node:
         case ast.Name(id=name):
             return (name,)
         case ast.Tuple(elts=elts) | ast.List(elts=elts):
-            out: list[str] = []
-            for elt in elts:
-                out.extend(target_binding_names(elt))
-            return tuple(out)
+            return tuple((_item for elt in elts for _item in target_binding_names(elt)))
         case ast.Starred(value=inner):
             return target_binding_names(inner)
     return ()
@@ -34,7 +30,6 @@ def target_binding_names(node: ast.AST) -> tuple[str, ...]:
 
 def target_store_names(node: ast.AST) -> frozenset[str]:
     """Frozenset of bare local names bound or deleted by `node`."""
-
     return frozenset(target_binding_names(node))
 
 
@@ -73,26 +68,10 @@ def pattern_bound_names(pattern: ast.pattern) -> tuple[str, ...]:
 
 def names_loaded_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
     """All `ast.Name` identifiers appearing in `Load` context anywhere inside `nodes`."""
-
-    loaded: set[str] = set()
-    for root in nodes:
-        for node in ast.walk(root):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-                loaded.add(node.id)
-    return frozenset(loaded)
+    return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
 
 
-_CLAUSE_HEADER_PREFIXES: tuple[tuple[str, str], ...] = (
-    ("elif ", "if True:\n    pass\n"),
-    ("elif(", "if True:\n    pass\n"),
-    ("else:", "if True:\n    pass\n"),
-    ("else ", "if True:\n    pass\n"),
-    ("except:", "try:\n    pass\n"),
-    ("except ", "try:\n    pass\n"),
-    ("except*", "try:\n    pass\n"),
-    ("finally:", "try:\n    pass\n"),
-    ("finally ", "try:\n    pass\n"),
-)
+_CLAUSE_HEADER_PREFIXES: tuple[tuple[str, str], ...] = (('elif ', 'if True:\n    pass\n'), ('elif(', 'if True:\n    pass\n'), ('else:', 'if True:\n    pass\n'), ('else ', 'if True:\n    pass\n'), ('except:', 'try:\n    pass\n'), ('except ', 'try:\n    pass\n'), ('except*', 'try:\n    pass\n'), ('finally:', 'try:\n    pass\n'), ('finally ', 'try:\n    pass\n'))
 
 
 def _parse_source_fragment(source: str) -> ast.AST | None:
@@ -239,7 +218,6 @@ def names_stored_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
 
 def walrus_bound_before_loads(expr: ast.expr) -> set[str]:
     """Names unconditionally assigned by `:=` before any read inside a comprehension `if` clause."""
-
     bound: set[str] = set()
     read_before: set[str] = set()
 
@@ -274,15 +252,13 @@ def walrus_bound_before_loads(expr: ast.expr) -> set[str]:
                 walk(test)
                 for branch in (body, orelse):
                     for inner in ast.walk(branch):
-                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load):
-                            if inner.id not in bound:
-                                read_before.add(inner.id)
+                        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and (inner.id not in bound):
+                            read_before.add(inner.id)
                 return
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
                 return
         for child in ast.iter_child_nodes(node):
             walk(child)
-
     walk(expr)
     return bound
 
@@ -318,7 +294,6 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     an extracted arm (`if contracts is None: contracts = {}`, `payload = f(payload)`)
     stay captured as parameters instead of raising `UnboundLocalError`.
     """
-
     live_in: set[str] = set()
 
     def _eval_target_loads(target: ast.AST, da: set[str]) -> None:
@@ -349,19 +324,12 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                 da.add(name)
                 return
             case ast.Lambda(args=args, body=lbody):
-                for default in (
-                    *args.defaults,
-                    *(d for d in args.kw_defaults if d is not None),
-                ):
+                for default in (*args.defaults, *(d for d in args.kw_defaults if d is not None)):
                     _eval_expr(default, da)
-                param_names = {
-                    arg.arg for arg in ast.walk(args) if isinstance(arg, ast.arg)
-                }
+                param_names = {arg.arg for arg in ast.walk(args) if isinstance(arg, ast.arg)}
                 _eval_expr(lbody, set(da) | param_names)
                 return
-            case ast.ListComp(elt=elt, generators=gens) | ast.SetComp(
-                elt=elt, generators=gens
-            ) | ast.GeneratorExp(elt=elt, generators=gens):
+            case ast.ListComp(elt=elt, generators=gens) | ast.SetComp(elt=elt, generators=gens) | ast.GeneratorExp(elt=elt, generators=gens):
                 comp_da = set(da)
                 for idx, gen in enumerate(gens):
                     _eval_expr(gen.iter, da if idx == 0 else comp_da)
@@ -382,7 +350,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                 return
             case ast.IfExp(test=test, body=b, orelse=o):
                 _eval_expr(test, da)
-                da_b, da_o = set(da), set(da)
+                da_b, da_o = (set(da), set(da))
                 _eval_expr(b, da_b)
                 _eval_expr(o, da_o)
                 da.update(da_b & da_o)
@@ -424,7 +392,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                         da.difference_update(target_store_names(target))
                 case ast.If(test=test, body=b, orelse=o):
                     _eval_expr(test, da)
-                    da_b, da_o = set(da), set(da)
+                    da_b, da_o = (set(da), set(da))
                     term_b = _eval_block(b, da_b)
                     term_o = _eval_block(o, da_o) if o else False
                     if term_b and term_o:
@@ -438,9 +406,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                     else:
                         da.clear()
                         da.update(da_b & da_o)
-                case ast.For(target=target, iter=it, body=b, orelse=o) | ast.AsyncFor(
-                    target=target, iter=it, body=b, orelse=o
-                ):
+                case ast.For(target=target, iter=it, body=b, orelse=o) | ast.AsyncFor(target=target, iter=it, body=b, orelse=o):
                     _eval_expr(it, da)
                     da_loop = set(da)
                     _eval_target_loads(target, da_loop)
@@ -453,9 +419,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                     _eval_block(b, set(da))
                     if o:
                         _eval_block(o, set(da))
-                case ast.With(items=items, body=b) | ast.AsyncWith(
-                    items=items, body=b
-                ):
+                case ast.With(items=items, body=b) | ast.AsyncWith(items=items, body=b):
                     for item in items:
                         _eval_expr(item.context_expr, da)
                         match item:
@@ -464,18 +428,12 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                                 da.update(target_store_names(opt_target))
                     if _eval_block(b, da):
                         return True
-                case ast.Try(
-                    body=b, handlers=handlers, orelse=o, finalbody=finalbody
-                ) | ast.TryStar(
-                    body=b, handlers=handlers, orelse=o, finalbody=finalbody
-                ):
+                case ast.Try(body=b, handlers=handlers, orelse=o, finalbody=finalbody) | ast.TryStar(body=b, handlers=handlers, orelse=o, finalbody=finalbody):
                     da_before = set(da)
                     da_try = set(da)
                     term_try = _eval_block(b, da_try)
                     da_else = set(da_try)
-                    term_else = term_try or (
-                        _eval_block(o, da_else) if o else False
-                    )
+                    term_else = term_try or (_eval_block(o, da_else) if o else False)
                     surviving: list[set[str]] = []
                     if not term_else:
                         surviving.append(da_else)
@@ -493,10 +451,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                             merged &= other
                         da.clear()
                         da.update(merged)
-                    if finalbody:
-                        if _eval_block(finalbody, da):
-                            return True
-                    if not surviving:
+                    if finalbody and _eval_block(finalbody, da) or not surviving:
                         return True
                 case ast.Match(subject=subject, cases=cases):
                     _eval_expr(subject, da)
@@ -508,17 +463,10 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                 case ast.FunctionDef() | ast.AsyncFunctionDef():
                     for dec in stmt.decorator_list:
                         _eval_expr(dec, da)
-                    for default in (
-                        *stmt.args.defaults,
-                        *(d for d in stmt.args.kw_defaults if d is not None),
-                    ):
+                    for default in (*stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d is not None)):
                         _eval_expr(default, da)
                     da.add(stmt.name)
-                    inner_params = {
-                        arg.arg
-                        for arg in ast.walk(stmt.args)
-                        if isinstance(arg, ast.arg)
-                    }
+                    inner_params = {arg.arg for arg in ast.walk(stmt.args) if isinstance(arg, ast.arg)}
                     inner_bound = set(body_bound_names(stmt.body)) | inner_params
                     for inner_name in live_in_names(stmt.body):
                         if inner_name not in inner_bound and inner_name not in da:
@@ -533,10 +481,10 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                     da.add(stmt.name)
                 case ast.Import(names=aliases):
                     for alias in aliases:
-                        da.add(alias.asname or alias.name.split(".", 1)[0])
+                        da.add(alias.asname or alias.name.split('.', 1)[0])
                 case ast.ImportFrom(names=aliases):
                     for alias in aliases:
-                        if alias.name != "*":
+                        if alias.name != '*':
                             da.add(alias.asname or alias.name)
                 case ast.Return() | ast.Raise() | ast.Break() | ast.Continue():
                     for child in ast.iter_child_nodes(stmt):
@@ -546,15 +494,13 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                     for child in ast.iter_child_nodes(stmt):
                         _eval_expr(child, da)
         return False
-
     _eval_block(body, set())
     return frozenset(live_in)
 
 
 def is_enclosed_in_loop(function: FunctionNode, target_nodes: Sequence[ast.AST]) -> bool:
     """True when any node in `target_nodes` executes inside a loop within `function`."""
-    target_ids = {id(node) for node in target_nodes}
-    if not target_ids:
+    if not (target_ids := {id(node) for node in target_nodes}):
         return False
 
     def _walk(node: ast.AST, in_loop: bool) -> bool:
@@ -677,40 +623,15 @@ def names_referenced_outside(
     return frozenset(referenced)
 
 
-def escaping_local_stores(
-    function: FunctionNode,
-    replaced_nodes: Sequence[ast.AST],
-    bodies: Sequence[tuple[ast.stmt, ...]],
-) -> list[str]:
+def escaping_local_stores(function: FunctionNode, replaced_nodes: Sequence[ast.AST], bodies: Sequence[tuple[ast.stmt, ...]]) -> list[str]:
     """Variables assigned inside `bodies` that escape either after `replaced_nodes` or
     across iterations of an enclosing loop (loop-carried state)."""
-
-    if not replaced_nodes:
+    if not replaced_nodes or not (stored := names_stored_in(tuple((stmt for body in bodies for stmt in body)))):
         return []
-    stored = names_stored_in(tuple(stmt for body in bodies for stmt in body))
-    if not stored:
-        return []
-    used_outside = names_referenced_outside(function, replaced_nodes)
-    escaping: set[str] = set(stored & used_outside)
+    escaping: set[str] = set(stored & names_referenced_outside(function, replaced_nodes))
     if is_enclosed_in_loop(function, replaced_nodes):
-        all_live_in = frozenset().union(*(live_in_names(body) for body in bodies))
-        escaping.update(stored & all_live_in)
+        escaping.update(stored & frozenset().union(*(live_in_names(body) for body in bodies)))
     return sorted(escaping)
 
 
-__all__ = (
-    "FunctionNode",
-    "body_bound_names",
-    "escaping_local_stores",
-    "is_enclosed_in_loop",
-    "live_in_names",
-    "names_loaded_in",
-    "names_loaded_in_source",
-    "names_referenced_outside",
-    "names_stored_in",
-    "pattern_bound_names",
-    "target_binding_names",
-    "target_store_names",
-    "walk_comprehension_walrus_stores",
-    "walrus_bound_before_loads",
-)
+__all__ = ('FunctionNode', 'body_bound_names', 'escaping_local_stores', 'is_enclosed_in_loop', 'live_in_names', 'names_loaded_in', 'names_loaded_in_source', 'names_referenced_outside', 'names_stored_in', 'pattern_bound_names', 'target_binding_names', 'target_store_names', 'walk_comprehension_walrus_stores', 'walrus_bound_before_loads')

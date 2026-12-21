@@ -22,62 +22,14 @@ from nominal_refactor_advisor.query_verbs.base import IndexRepoMap, MergedSiblin
 from nominal_refactor_advisor.query_verbs.reachers import _EntryPointKind
 from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver
 
-_COMMAND_KEY_ATTRS: tuple[str, ...] = (
-    "verb_name",
-    "command_name",
-    "command_id",
-    "subcommand",
-    "cli_name",
-    "tool_name",
-    "action_name",
-)
-_ALLOWED_REGISTRY_KEYS: frozenset[str] = frozenset(
-    (*_COMMAND_KEY_ATTRS, "name", "method_name")
-)
-_COMMAND_HOOK_METHODS: tuple[str, ...] = (
-    "execute",
-    "execute_one",
-    "execute_for_siblings",
-    "execute_on_snapshot",
-    "build_operation",
-    "build_operations",
-    "run",
-    "handle",
-    "dispatch",
-    "invoke",
-    "apply",
-    "called",
-    "posted",
-)
-_COMMAND_SURFACE_METHODS: frozenset[str] = frozenset(
-    {
-        "add_parser",
-        "add_arguments",
-        "from_arguments",
-        "invocation",
-        "context_bindings",
-        "descriptor",
-        "configure_parser",
-    }
-)
-_SETUP_METHOD_NAMES: frozenset[str] = frozenset(
-    {
-        "configure_parser",
-        "configure_example_parser",
-        "add_arguments",
-        "add_parser",
-        "build_mcp_argv",
-        "descriptor",
-        "schema",
-    }
-)
+_COMMAND_KEY_ATTRS: tuple[str, ...] = ('verb_name', 'command_name', 'command_id', 'subcommand', 'cli_name', 'tool_name', 'action_name')
+_ALLOWED_REGISTRY_KEYS: frozenset[str] = frozenset((*_COMMAND_KEY_ATTRS, 'name', 'method_name'))
+_COMMAND_HOOK_METHODS: tuple[str, ...] = ('execute', 'execute_one', 'execute_for_siblings', 'execute_on_snapshot', 'build_operation', 'build_operations', 'run', 'handle', 'dispatch', 'invoke', 'apply', 'called', 'posted')
+_COMMAND_SURFACE_METHODS: frozenset[str] = frozenset({'add_parser', 'add_arguments', 'from_arguments', 'invocation', 'context_bindings', 'descriptor', 'configure_parser'})
+_SETUP_METHOD_NAMES: frozenset[str] = frozenset({'configure_parser', 'configure_example_parser', 'add_arguments', 'add_parser', 'build_mcp_argv', 'descriptor', 'schema'})
 _QUOTED_STR_RE = re.compile(r"""['"]([^'"]+)['"]""")
 _ASSIGN_STR_RE = re.compile(r"""=\s*['"]([^'"]+)['"]""")
-_MECHANICAL_SWEEP_RE = re.compile(
-    r"\b(?:codemod|rename|relocate|move|reformat|ruff|lint|mypy|format|"
-    r"hoist|extract|import|cleanup|sweep|chore|sync|pin|auto-?fix)\b",
-    re.IGNORECASE,
-)
+_MECHANICAL_SWEEP_RE = re.compile('\\b(?:codemod|rename|relocate|move|reformat|ruff|lint|mypy|format|hoist|extract|import|cleanup|sweep|chore|sync|pin|auto-?fix)\\b', re.IGNORECASE)
 _MECHANICAL_FILE_COUNT_THRESHOLD = 10
 _UBIQUITY_RATIO_CAP = 0.25
 _DEFAULT_MIN_OVERLAP = 0.50
@@ -95,48 +47,33 @@ _FileGitTouchProfile = declare_record('_FileGitTouchProfile', [('rel_path', 'str
 _SupersededPair = declare_record('_SupersededPair', [('group_id', 'str'), ('older', 'EntryPointCandidate'), ('newer', 'EntryPointCandidate'), ('older_git', '_FileGitTouchProfile'), ('newer_git', '_FileGitTouchProfile'), ('overlap_containment', 'float'), ('jaccard', 'float'), ('shared_callees', 'tuple[str, ...]'), ('older_size', 'int'), ('newer_size', 'int'), ('superseded_signal', 'bool'), ('cross_repo', 'bool', False)], slots=True)
 
 
-def _mro_records(
-    index: RepositoryQueryIndex,
-    class_fqn: str,
-) -> tuple[QueryClassRecord, ...]:
-    return tuple(
-        rec
-        for fqn in index.c3_mro(class_fqn)
-        if (rec := index.classes_by_fqn.get(fqn)) is not None
-    )
+def _mro_records(index: RepositoryQueryIndex, class_fqn: str) -> tuple[QueryClassRecord, ...]:
+    return tuple((rec for fqn in index.c3_mro(class_fqn) if (rec := index.classes_by_fqn.get(fqn)) is not None))
 
 
 def _extract_attr_literal(cls_rec: QueryClassRecord, attr_names: Sequence[str]) -> str:
     for attr in attr_names:
-        member = cls_rec.member_named(attr)
-        if member is None:
+        if (member := cls_rec.member_named(attr)) is None:
             continue
-        match = _ASSIGN_STR_RE.search(member[3])
-        if match:
+        if (match := _ASSIGN_STR_RE.search(member[3])):
             return match.group(1)
-    return ""
+    return ''
 
 
-def _extract_mro_attr_literal(
-    mro_recs: Sequence[QueryClassRecord],
-    attr_names: Sequence[str],
-) -> str:
+def _extract_mro_attr_literal(mro_recs: Sequence[QueryClassRecord], attr_names: Sequence[str]) -> str:
     for rec in mro_recs:
-        val = _extract_attr_literal(rec, attr_names)
-        if val:
+        if (val := _extract_attr_literal(rec, attr_names)):
             return val
-    return ""
+    return ''
 
 
 def _extract_mro_command_prefix(mro_recs: Sequence[QueryClassRecord]) -> str:
     for rec in mro_recs:
-        member = rec.member_named("command_prefix")
-        if member is None:
+        if (member := rec.member_named('command_prefix')) is None:
             continue
-        tokens = _QUOTED_STR_RE.findall(member[3])
-        if tokens:
-            return ":".join(tokens)
-    return ""
+        if (tokens := _QUOTED_STR_RE.findall(member[3])):
+            return ':'.join(tokens)
+    return ''
 
 
 def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
@@ -145,13 +82,9 @@ def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
     fallback: list[str] = []
     for member in cls_rec.members:
         name, _kind, _line, _sig, is_abstract, has_body = member[:6]
-        if is_abstract or not has_body:
+        if is_abstract or not has_body or (name.startswith('__') and name.endswith('__')) or (name in _SETUP_METHOD_NAMES):
             continue
-        if name.startswith("__") and name.endswith("__"):
-            continue
-        if name in _SETUP_METHOD_NAMES:
-            continue
-        fqn = f"{cls_rec.fqn}.{name}"
+        fqn = f'{cls_rec.fqn}.{name}'
         if name in _COMMAND_HOOK_METHODS:
             preferred.append(fqn)
         else:
@@ -159,23 +92,16 @@ def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
     return tuple(preferred or fallback)
 
 
-def _concrete_hook_scopes_for_member(
-    index: RepositoryQueryIndex,
-    sub_rec: QueryClassRecord,
-    root_fqn: str,
-) -> tuple[str, ...]:
+def _concrete_hook_scopes_for_member(index: RepositoryQueryIndex, sub_rec: QueryClassRecord, root_fqn: str) -> tuple[str, ...]:
     """Resolve concrete execution hook scopes on `sub_rec` or its nearest base below `root_fqn`."""
-    direct = _concrete_hook_scopes(sub_rec)
-    if direct:
+    if (direct := _concrete_hook_scopes(sub_rec)):
         return direct
     for ancestor_fqn in index.c3_mro(sub_rec.fqn)[1:]:
         if ancestor_fqn == root_fqn:
             break
-        ancestor = index.classes_by_fqn.get(ancestor_fqn)
-        if ancestor is None:
+        if (ancestor := index.classes_by_fqn.get(ancestor_fqn)) is None:
             continue
-        inherited = _concrete_hook_scopes(ancestor)
-        if inherited:
+        if (inherited := _concrete_hook_scopes(ancestor)):
             return inherited
     return ()
 
@@ -197,137 +123,63 @@ def _is_declared_command_family(index: RepositoryQueryIndex, base_rec: QueryClas
     return False if not any((hook in member_names for hook in _COMMAND_HOOK_METHODS)) or not any((surface in member_names for surface in _COMMAND_SURFACE_METHODS)) else bool(index.family_member_names(base_rec))
 
 
-def _make_candidate(
-    *,
-    entry_id: str,
-    group_id: str,
-    label: str,
-    scopes: tuple[str, ...],
-    location: str,
-    kind: str,
-) -> EntryPointCandidate:
-    return EntryPointCandidate(
-        entry_id=entry_id,
-        group_id=group_id,
-        label=label,
-        scopes=scopes,
-        location=location,
-        rel_path=location.partition(":")[0],
-        kind=kind,
-    )
+def _make_candidate(*, entry_id: str, group_id: str, label: str, scopes: tuple[str, ...], location: str, kind: str) -> EntryPointCandidate:
+    return EntryPointCandidate(entry_id=entry_id, group_id=group_id, label=label, scopes=scopes, location=location, rel_path=location.partition(':')[0], kind=kind)
 
 
-def discover_entrypoint_candidates(
-    index: RepositoryQueryIndex,
-    *,
-    include_telemetry_hooks: bool = False,
-) -> tuple[EntryPointCandidate, ...]:
+def discover_entrypoint_candidates(index: RepositoryQueryIndex, *, include_telemetry_hooks: bool=False) -> tuple[EntryPointCandidate, ...]:
     """Discover process entry points, nominal command-family subcommands, and optional telemetry hooks."""
     candidates: list[EntryPointCandidate] = []
     seen_ids: set[str] = set()
-
-    # 1. Process entry points (`pyproject.toml` scripts, `__main__.py`, `__main__` guards)
     for kind_cls in _EntryPointKind.__registry__.values():
         for ep in kind_cls.found(index):
-            entry_id = f"{kind_cls.label}:{ep.scope}"
-            if entry_id in seen_ids:
+            if (entry_id := f'{kind_cls.label}:{ep.scope}') in seen_ids:
                 continue
             seen_ids.add(entry_id)
-            candidates.append(
-                _make_candidate(
-                    entry_id=entry_id,
-                    group_id=f"entrypoint:{kind_cls.label}",
-                    label=f"{ep.scope} ({ep.how})",
-                    scopes=(ep.scope,),
-                    location=ep.location,
-                    kind=kind_cls.label,
-                )
-            )
-
-    # 2. Nominal command-family concrete subclasses (QueryVerb, CodemodCliVerb, _FastSubcommand,
-    #    _McpToolHandler, DeclaredFamily CliCommand / ToolRequest, etc.), root-most first.
+            candidates.append(_make_candidate(entry_id=entry_id, group_id=f'entrypoint:{kind_cls.label}', label=f'{ep.scope} ({ep.how})', scopes=(ep.scope,), location=ep.location, kind=kind_cls.label))
     accepted_family_roots: set[str] = set()
-    ordered_classes = sorted(
-        index.classes_by_fqn.items(),
-        key=lambda item: (len(index.c3_mro(item[0])), item[0]),
-    )
-    for base_fqn, base_rec in ordered_classes:
+    for base_fqn, base_rec in sorted(index.classes_by_fqn.items(), key=lambda item: (len(index.c3_mro(item[0])), item[0])):
         mro_fqns = index.c3_mro(base_fqn)
-        if any(ancestor in accepted_family_roots for ancestor in mro_fqns[1:]):
+        if any((ancestor in accepted_family_roots for ancestor in mro_fqns[1:])):
             continue
         mro_recs = _mro_records(index, base_fqn)
         key_attrs = _command_family_key_attrs(mro_recs)
         is_declared = False if key_attrs else _is_declared_command_family(index, base_rec, mro_recs)
-        if not key_attrs and not is_declared:
+        if not key_attrs and (not is_declared):
             continue
-
         prefix = _extract_mro_command_prefix(mro_recs) or base_rec.short_name
         family_members: list[tuple[str, QueryClassRecord]] = []
         if is_declared:
             for wire_name, member_fqn in sorted(index.family_member_names(base_rec).items()):
-                sub = index.classes_by_fqn.get(member_fqn)
-                if sub is None:
-                    continue
-                if sub.is_abstract or sub.fqn == base_fqn:
+                if (sub := index.classes_by_fqn.get(member_fqn)) is None or sub.is_abstract or sub.fqn == base_fqn:
                     continue
                 family_members.append((wire_name, sub))
         else:
             for sub in sorted(index.all_subclasses(base_fqn), key=lambda rec: rec.fqn):
                 if sub.is_abstract:
                     continue
-                key_val = _extract_mro_attr_literal(_mro_records(index, sub.fqn), key_attrs)
-                if key_val:
+                if (key_val := _extract_mro_attr_literal(_mro_records(index, sub.fqn), key_attrs)):
                     family_members.append((key_val, sub))
-
         if not family_members:
             continue
         accepted_family_roots.add(base_fqn)
         for key_val, sub in family_members:
-            scopes = _concrete_hook_scopes_for_member(index, sub, base_fqn)
-            if not scopes:
+            if not (scopes := _concrete_hook_scopes_for_member(index, sub, base_fqn)):
                 continue
             src_path = index.module_source_path(sub.owner_module)
             rel_path = index.relpath(src_path) if src_path else sub.owner_module
-            entry_id = f"{prefix}:{key_val}"
-            if entry_id in seen_ids:
+            if (entry_id := f'{prefix}:{key_val}') in seen_ids:
                 continue
             seen_ids.add(entry_id)
-            candidates.append(
-                _make_candidate(
-                    entry_id=entry_id,
-                    group_id=f"family:{base_rec.short_name}",
-                    label=f"{base_rec.short_name}/{key_val} ({sub.short_name})",
-                    scopes=scopes,
-                    location=f"{rel_path}:{sub.start_line}",
-                    kind="command-family",
-                )
-            )
-
-    # 3. Explicit `record_ghost_hit("...")` telemetry hook sites (for `ghost-paths`)
+            candidates.append(_make_candidate(entry_id=entry_id, group_id=f'family:{base_rec.short_name}', label=f'{base_rec.short_name}/{key_val} ({sub.short_name})', scopes=scopes, location=f'{rel_path}:{sub.start_line}', kind='command-family'))
     if include_telemetry_hooks:
         for src_path, sites in sorted(index.call_sites_by_path.items()):
             rel_path = index.relpath(src_path)
             for callee_leaf, _dotted, lineno, scope, _depth, expr in sites:
-                if callee_leaf != "record_ghost_hit":
-                    continue
-                match = _QUOTED_STR_RE.search(expr)
-                if not match:
-                    continue
-                hook_id = match.group(1)
-                if hook_id in seen_ids:
+                if callee_leaf != 'record_ghost_hit' or not (match := _QUOTED_STR_RE.search(expr)) or (hook_id := match.group(1)) in seen_ids:
                     continue
                 seen_ids.add(hook_id)
-                candidates.append(
-                    _make_candidate(
-                        entry_id=hook_id,
-                        group_id="telemetry-hook",
-                        label=f"hook:{hook_id} ({scope})",
-                        scopes=(scope,),
-                        location=f"{rel_path}:{lineno}",
-                        kind="telemetry-hook",
-                    )
-                )
-
+                candidates.append(_make_candidate(entry_id=hook_id, group_id='telemetry-hook', label=f'hook:{hook_id} ({scope})', scopes=(scope,), location=f'{rel_path}:{lineno}', kind='telemetry-hook'))
     return tuple(candidates)
 
 
@@ -355,12 +207,10 @@ def _downstream_callees(
 
 def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: int, cache: dict[str, _FileGitTouchProfile]) -> _FileGitTouchProfile:
     rel_path = location.partition(':')[0]
-    cached = cache.get(rel_path)
-    if cached is not None:
+    if (cached := cache.get(rel_path)) is not None:
         return cached
     empty = _FileGitTouchProfile(rel_path=rel_path, total_commits=0, feature_commits=0, mechanical_commits=0, last_feature_ts=0, last_commit_ts=0, first_commit_ts=0, last_feature_subject='')
-    resolved_git = repo_map.git_root_and_relpath(location) if rel_path else None
-    if resolved_git is None:
+    if (resolved_git := (repo_map.git_root_and_relpath(location) if rel_path else None)) is None:
         cache[rel_path] = empty
         return empty
     git_root, git_rel_path = resolved_git
@@ -378,8 +228,7 @@ def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: in
     cur_files = 1
     in_commit = False
     for raw_line in proc.stdout.splitlines():
-        line = raw_line.strip()
-        if line.startswith('__COMMIT__\x1f'):
+        if (line := raw_line.strip()).startswith('__COMMIT__\x1f'):
             if in_commit:
                 commits.append((cur_ts, cur_subj, cur_files))
             parts = line.split('\x1f', 3)
@@ -387,11 +236,8 @@ def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: in
             cur_subj = parts[3] if len(parts) > 3 else ''
             cur_files = 1
             in_commit = True
-        elif in_commit:
-            if 'file' in line and 'changed' in line:
-                first_tok = line.split(' ', 1)[0]
-                if first_tok.isdigit():
-                    cur_files = int(first_tok)
+        elif in_commit and 'file' in line and ('changed' in line) and (first_tok := line.split(' ', 1)[0]).isdigit():
+            cur_files = int(first_tok)
     if in_commit:
         commits.append((cur_ts, cur_subj, cur_files))
     feature_count = 0
@@ -406,9 +252,7 @@ def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: in
             if ts > last_feature_ts:
                 last_feature_ts = ts
                 last_feature_subj = subj
-    last_commit_ts = commits[0][0] if commits else 0
-    first_commit_ts = commits[-1][0] if commits else 0
-    profile = _FileGitTouchProfile(rel_path=rel_path, total_commits=len(commits), feature_commits=feature_count, mechanical_commits=mech_count, last_feature_ts=last_feature_ts, last_commit_ts=last_commit_ts, first_commit_ts=first_commit_ts, last_feature_subject=last_feature_subj)
+    profile = _FileGitTouchProfile(rel_path=rel_path, total_commits=len(commits), feature_commits=feature_count, mechanical_commits=mech_count, last_feature_ts=last_feature_ts, last_commit_ts=commits[0][0] if commits else 0, first_commit_ts=commits[-1][0] if commits else 0, last_feature_subject=last_feature_subj)
     cache[rel_path] = profile
     return profile
 
@@ -419,11 +263,7 @@ def _format_ts(ts: int) -> str:
 
 class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = "superseded-entrypoints"
-    help_text = (
-        "Flag sibling CLI subcommands or entry points (single-repo or --with cross-repo) "
-        "whose downstream static call subgraphs heavily overlap, ranked by git feature vs "
-        "mechanical-sweep history"
-    )
+    help_text = 'Flag sibling CLI subcommands or entry points (single-repo or --with cross-repo) whose downstream static call subgraphs heavily overlap, ranked by git feature vs mechanical-sweep history'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -467,7 +307,6 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
         max_depth = int(args.max_depth)
         git_commits = int(args.git_commits)
         cross_repo_only = bool(args.cross_repo_only)
-        limit: ResultLimit = args.limit
         repo_map = IndexRepoMap.from_index(index)
         all_candidates = discover_entrypoint_candidates(index)
         by_group: dict[str, list[EntryPointCandidate]] = defaultdict(list)
@@ -487,8 +326,7 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
             max_allowed_freq = max(2, int(len(group_cands) * _UBIQUITY_RATIO_CAP))
             filtered: dict[str, frozenset[str]] = {eid: frozenset((c for c in callees if callee_freq[c] <= max_allowed_freq)) for eid, callees in raw_subgraphs.items()}
             for i, left in enumerate(group_cands):
-                left_set = filtered[left.entry_id]
-                if len(left_set) < min_shared:
+                if len((left_set := filtered[left.entry_id])) < min_shared:
                     continue
                 for right in group_cands[i + 1:]:
                     if subtrees:
@@ -499,17 +337,7 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
                     if left.scopes == right.scopes:
                         continue
                     is_cross_repo = repo_map.spans_multiple_repos((left.location, right.location))
-                    if cross_repo_only and (not is_cross_repo):
-                        continue
-                    right_set = filtered[right.entry_id]
-                    if len(right_set) < min_shared:
-                        continue
-                    shared = left_set & right_set
-                    if len(shared) < min_shared:
-                        continue
-                    containment = len(shared) / min(len(left_set), len(right_set))
-                    jaccard = len(shared) / len(left_set | right_set)
-                    if max(containment, jaccard) < min_overlap:
+                    if cross_repo_only and (not is_cross_repo) or len((right_set := filtered[right.entry_id])) < min_shared or len((shared := (left_set & right_set))) < min_shared or (max((containment := (len(shared) / min(len(left_set), len(right_set)))), (jaccard := (len(shared) / len(left_set | right_set)))) < min_overlap):
                         continue
                     left_git = _git_touch_profile(repo_map, left.location, max_commits=git_commits, cache=git_cache)
                     right_git = _git_touch_profile(repo_map, right.location, max_commits=git_commits, cache=git_cache)
@@ -523,7 +351,7 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
                         older_size, newer_size = (len(right_set), len(left_set))
                     pairs.append(_SupersededPair(group_id=group_id, older=older, newer=newer, older_git=older_git, newer_git=newer_git, overlap_containment=containment, jaccard=jaccard, shared_callees=tuple(sorted(shared)), older_size=older_size, newer_size=newer_size, superseded_signal=older_git.only_mechanical_recently and newer_git.feature_commits > 0 or (newer_git.feature_commits > 0 and older_git.activity_ts < newer_git.activity_ts), cross_repo=is_cross_repo))
         pairs.sort(key=lambda p: (not p.cross_repo, not p.superseded_signal, not p.older_git.only_mechanical_recently, -p.overlap_containment, -len(p.shared_callees), p.older.entry_id))
-        shown = limit.take(pairs)
+        shown = args.limit.take(pairs)
         lines = [cls.heading(index, args), f'  entry points discovered: {len(all_candidates)} across {len(by_group)} group(s) | overlapping pairs: {len(pairs)} (showing {len(shown)}; min_overlap={min_overlap:.2f}, min_shared={min_shared})']
         if not shown:
             lines.append('  No overlapping sibling entry points found at current thresholds.')

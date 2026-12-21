@@ -34,23 +34,11 @@ class DottedClassRosterProjectionFamily(
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[DottedClassRosterSite]:
-        rosters = extract_dotted_class_rosters(parsed_module)
-        if not rosters:
+        if not (rosters := extract_dotted_class_rosters(parsed_module)):
             return
         for roster in rosters:
-            compared = module_compares_roster_against_dotted_names(
-                parsed_module.module, roster.name
-            )
-            yield DottedClassRosterSite(
-                file_path=roster.file_path,
-                lineno=roster.line,
-                symbol=roster.qualname,
-                group=roster.qualname,
-                detail=roster.entries,
-                roster_name=roster.name,
-                entries=roster.entries,
-                compared_with_dotted_name=compared,
-            )
+            compared = module_compares_roster_against_dotted_names(parsed_module.module, roster.name)
+            yield DottedClassRosterSite(file_path=roster.file_path, lineno=roster.line, symbol=roster.qualname, group=roster.qualname, detail=roster.entries, roster_name=roster.name, entries=roster.entries, compared_with_dotted_name=compared)
 
 
 DottedClassRosterCandidate = declare_record('DottedClassRosterCandidate', [('file_path', 'str'), ('line', 'int'), ('name', 'str'), ('qualname', 'str'), ('total_entries', 'int'), ('resolved_symbols', 'tuple[str, ...]'), ('unresolved_entries', 'tuple[str, ...]'), ('common_family_symbol', 'str | None'), ('minimal_cover_symbols', 'tuple[str, ...]'), ('compared_with_dotted_name', 'bool')])
@@ -62,27 +50,13 @@ class DottedClassRosterDetector(
     """Detect `frozenset`/`set`/`tuple`/`list` literals of dotted class-path strings (MEMB-2)."""
 
     supports_focused_report_scope = True
-    module_projection_families = (
-        DottedClassRosterProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
-    compact_shared_group_context_builder = staticmethod(
-        CompactClassFamilyIndex.from_projection_groups
-    )
+    module_projection_families = (DottedClassRosterProjectionFamily, CompactModuleClassProjectionFamily)
+    compact_shared_group_context_builder = staticmethod(CompactClassFamilyIndex.from_projection_groups)
 
-    finding_spec = finding_spec_template(
-        PatternId.DOTTED_CLASS_ROSTER,
-        "Dotted class-name string roster restates capability membership (MEMB-2)",
-        "A hand-typed collection of `'pkg.mod.ClassName'` strings compared against `f'{cls.__module__}.{cls.__name__}'` duplicates class membership outside the declarations and drifts whenever subclasses are added or renamed.",
-        "a capability mixin inherited by the minimal ancestor cover and queried via `issubclass` / `Family.members_with(Mixin)` (`roster_to_capability_mixin`)",
-        "literal collection of `>= 2` dotted class-path strings resolving to classes in the repository class index",
-        (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.CLASS_LEVEL_REGISTRATION),
-        (ObservationTag.CAPABILITY_MARKER, ObservationTag.CLASS_FAMILY),
-    )
+    finding_spec = finding_spec_template(PatternId.DOTTED_CLASS_ROSTER, 'Dotted class-name string roster restates capability membership (MEMB-2)', "A hand-typed collection of `'pkg.mod.ClassName'` strings compared against `f'{cls.__module__}.{cls.__name__}'` duplicates class membership outside the declarations and drifts whenever subclasses are added or renamed.", 'a capability mixin inherited by the minimal ancestor cover and queried via `issubclass` / `Family.members_with(Mixin)` (`roster_to_capability_mixin`)', 'literal collection of `>= 2` dotted class-path strings resolving to classes in the repository class index', (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.CLASS_LEVEL_REGISTRATION), (ObservationTag.CAPABILITY_MARKER, ObservationTag.CLASS_FAMILY))
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = tuple((module for module in modules if includes_path(module.path)))
-        if not target_modules:
+        if not (target_modules := tuple((module for module in modules if includes_path(module.path)))):
             return []
         roster_modules = tuple((DottedClassRosterModule(module_name=mod.module_name, sites=tuple(DottedClassRosterProjectionFamily.sites(mod))) for mod in target_modules))
         if not any((mod.sites for mod in roster_modules)):
@@ -94,55 +68,17 @@ class DottedClassRosterDetector(
         return self._candidates_from_rosters(DottedClassRosterProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
 
     @staticmethod
-    def _candidates_from_rosters(
-        roster_modules: Sequence[DottedClassRosterModule],
-        index: CompactClassFamilyIndex,
-    ) -> tuple[DottedClassRosterCandidate, ...]:
+    def _candidates_from_rosters(roster_modules: Sequence[DottedClassRosterModule], index: CompactClassFamilyIndex) -> tuple[DottedClassRosterCandidate, ...]:
         candidates: list[DottedClassRosterCandidate] = []
         for mod in roster_modules:
             for site in mod.sites:
-                resolved = tuple(
-                    dict.fromkeys(
-                        entry
-                        for entry in site.entries
-                        if entry in index.classes_by_symbol
-                    )
-                )
-                unresolved = tuple(
-                    entry
-                    for entry in site.entries
-                    if entry not in index.classes_by_symbol
-                )
-                if len(resolved) < 2 or len(resolved) * 2 < len(site.entries):
+                resolved = tuple(dict.fromkeys((entry for entry in site.entries if entry in index.classes_by_symbol)))
+                unresolved = tuple((entry for entry in site.entries if entry not in index.classes_by_symbol))
+                if len(resolved) < 2 or len(resolved) * 2 < len(site.entries) or (not (common_family := most_specific_common_ancestor(index, resolved)) and (not site.compared_with_dotted_name)):
                     continue
-                common_family = most_specific_common_ancestor(index, resolved)
-                if not common_family and not site.compared_with_dotted_name:
-                    continue
-                cover = minimal_sound_ancestor_cover(
-                    index,
-                    frozenset(resolved),
-                    family_root=common_family,
-                )
-                candidates.append(
-                    DottedClassRosterCandidate(
-                        file_path=site.file_path,
-                        line=site.lineno,
-                        name=site.roster_name,
-                        qualname=site.symbol,
-                        total_entries=len(site.entries),
-                        resolved_symbols=resolved,
-                        unresolved_entries=unresolved,
-                        common_family_symbol=common_family,
-                        minimal_cover_symbols=cover,
-                        compared_with_dotted_name=site.compared_with_dotted_name,
-                    )
-                )
-        return tuple(
-            sorted(
-                candidates,
-                key=lambda item: (item.file_path, item.line, item.qualname),
-            )
-        )
+                cover = minimal_sound_ancestor_cover(index, frozenset(resolved), family_root=common_family)
+                candidates.append(DottedClassRosterCandidate(file_path=site.file_path, line=site.lineno, name=site.roster_name, qualname=site.symbol, total_entries=len(site.entries), resolved_symbols=resolved, unresolved_entries=unresolved, common_family_symbol=common_family, minimal_cover_symbols=cover, compared_with_dotted_name=site.compared_with_dotted_name))
+        return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.qualname)))
 
     def _finding_for_candidate(
         self, candidate: DottedClassRosterCandidate
@@ -167,10 +103,4 @@ class DottedClassRosterDetector(
         )
 
 
-__all__ = (
-    "DottedClassRosterCandidate",
-    "DottedClassRosterDetector",
-    "DottedClassRosterModule",
-    "DottedClassRosterProjectionFamily",
-    "DottedClassRosterSite",
-)
+__all__ = ('DottedClassRosterCandidate', 'DottedClassRosterDetector', 'DottedClassRosterModule', 'DottedClassRosterProjectionFamily', 'DottedClassRosterSite')

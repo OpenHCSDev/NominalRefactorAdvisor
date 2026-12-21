@@ -129,22 +129,20 @@ class StatementDeletionSource(StatementScopeSource):
 
     def deleted_run_start_line(self, body: list[ast.stmt], first_index: int) -> int:
         """The line a deleted run starts on: its first statement's, decorators included."""
-
         return self.node_start_line(SourceNodeSpan(body[first_index], Include))
 
     def separator_owned_span(self, body: list[ast.stmt], first_index: int, last_index: int, start: int, end: int) -> tuple[int, int]:
         """Let a deleted run take one blank separator so two never meet.
 
-            With blank lines on both sides, or none before because the run opens
-            the body, the run takes the ones after it; when it closes the body it
-            takes the ones before it. Comments are never blank, so a separator
-            holding one stays.
-            """
+                With blank lines on both sides, or none before because the run opens
+                the body, the run takes the ones after it; when it closes the body it
+                takes the ones before it. Comments are never blank, so a separator
+                holding one stays.
+                """
         preceding_start = start
         if first_index > 0:
             previous = body[first_index - 1]
-            previous_line_end = self.line_offsets[previous.end_lineno or previous.lineno]
-            if previous_line_end < start and (not self.source[previous_line_end:start].strip()):
+            if (previous_line_end := self.line_offsets[previous.end_lineno or previous.lineno]) < start and (not self.source[previous_line_end:start].strip()):
                 preceding_start = previous_line_end
         if last_index + 1 < len(body):
             following = self.node_start_line(SourceNodeSpan(body[last_index + 1], Include))
@@ -180,20 +178,14 @@ class AssignmentSource(SourceTextGeometry):
         try:
             module = ast.parse(self.source)
         except SyntaxError as error:
-            raise ValueError(
-                f"Assignment source is not valid Python: {error}"
-            ) from error
+            raise ValueError(f'Assignment source is not valid Python: {error}') from error
         if len(module.body) != 1:
-            raise ValueError("Assignment source must contain exactly one statement")
-        statement = module.body[0]
-        if (
-            not isinstance(statement, ast.Assign | ast.AnnAssign)
-            or AssignmentStatementNameProjection(statement).direct_name is None
-        ):
-            raise ValueError("Statement is not a single direct-name assignment")
+            raise ValueError('Assignment source must contain exactly one statement')
+        if not isinstance((statement := module.body[0]), ast.Assign | ast.AnnAssign) or AssignmentStatementNameProjection(statement).direct_name is None:
+            raise ValueError('Statement is not a single direct-name assignment')
         start, end = self.required_node_offsets(statement)
         if self.source[:start].strip() or self.source[end:].strip():
-            raise ValueError("Assignment source contains text outside its statement")
+            raise ValueError('Assignment source contains text outside its statement')
         return statement
 
     @property
@@ -215,8 +207,7 @@ class AssignmentReplacementSource(StatementScopeSource):
 
     def replacement(self, name: str, replacement: AssignmentSource) -> SourceTextSpanReplacement:
         statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
-        span = SourceTextSpan(*self.required_node_offsets(statement))
-        if self.span_contains_comment(span):
+        if self.span_contains_comment((span := SourceTextSpan(*self.required_node_offsets(statement)))):
             raise ValueError('Assignment replacement would discard comments')
         line = self.lines[statement.lineno - 1]
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=replacement.replacement_source(line[:len(line) - len(line.lstrip())]))
@@ -232,33 +223,14 @@ class StatementSource(SourceTextGeometry):
         span = SourceNodeSpan(self.node, Include)
         first_line = self.node_start_line(span)
         original_line = self.lines[first_line - 1]
-        original_indentation = original_line[
-            : len(original_line) - len(original_line.lstrip())
-        ]
-        start = self.line_offsets[first_line - 1] + SourceByteSpan.character_column(
-            original_line, self.node.col_offset
-        )
+        original_indentation = original_line[:len(original_line) - len(original_line.lstrip())]
+        start = self.line_offsets[first_line - 1] + SourceByteSpan.character_column(original_line, self.node.col_offset)
         end = self.required_node_offsets(self.node)[1]
         _, line_end = self.node_span_offsets(SourceNodeSpan(self.node))
-        suffix = self.source[end:line_end]
-        if not suffix.strip() or suffix.lstrip(" \t;").startswith("#"):
+        if not (suffix := self.source[end:line_end]).strip() or suffix.lstrip(' \t;').startswith('#'):
             end = line_end
         member = self.source[start:end]
         continuation_lines = self.literal_continuation_lines(self.node)
-        rendered = "".join(
-            (
-                line
-                if number in continuation_lines or not line.strip()
-                else indentation
-                + (
-                    line
-                    if number == first_line
-                    else line.removeprefix(original_indentation)
-                )
-            )
-            for number, line in enumerate(
-                member.splitlines(keepends=True), start=first_line
-            )
-        )
-        newline = "\r\n" if self.lines[span.end_line - 1].endswith("\r\n") else "\n"
-        return rendered if rendered.endswith(("\r", "\n")) else rendered + newline
+        rendered = ''.join((line if number in continuation_lines or not line.strip() else indentation + (line if number == first_line else line.removeprefix(original_indentation)) for number, line in enumerate(member.splitlines(keepends=True), start=first_line)))
+        newline = '\r\n' if self.lines[span.end_line - 1].endswith('\r\n') else '\n'
+        return rendered if rendered.endswith(('\r', '\n')) else rendered + newline

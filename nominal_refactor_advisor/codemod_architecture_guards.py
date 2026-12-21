@@ -46,18 +46,8 @@ class ArchitectureGuardConstraint(
     def discriminator_key(cls) -> str:
         return cls.constraint_key_value
 
-    def match(
-        self,
-        node: ast.expr | ast.stmt,
-        symbol: str,
-        message: str,
-    ) -> ArchitectureGuardMatch:
-        return ArchitectureGuardMatch(
-            node=node,
-            constraint_type=type(self),
-            symbol=symbol,
-            message=message,
-        )
+    def match(self, node: ast.expr | ast.stmt, symbol: str, message: str) -> ArchitectureGuardMatch:
+        return ArchitectureGuardMatch(node=node, constraint_type=type(self), symbol=symbol, message=message)
 
     def may_match_source(self, source: str) -> bool:
         """Fast sound substring check: False only when `matches` is provably empty."""
@@ -66,7 +56,6 @@ class ArchitectureGuardConstraint(
     @abstractmethod
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
         """Return every source node violating this declared constraint."""
-
         raise NotImplementedError
 
 
@@ -105,42 +94,14 @@ class ArchitectureGuardDispatchSubject:
 
     @classmethod
     def accepts_value_case(cls, expression: ast.AST) -> bool:
-        return (
-            (
-                isinstance(expression, ast.Constant)
-                and not CompactValueExpression.project(expression).value_is_none_literal
-            )
-            or isinstance(expression, ast.Attribute)
-            or (
-                isinstance(expression, (ast.Tuple, ast.List, ast.Set))
-                and any(cls.accepts_value_case(item) for item in expression.elts)
-            )
-        )
+        return isinstance(expression, ast.Constant) and (not CompactValueExpression.project(expression).value_is_none_literal) or isinstance(expression, ast.Attribute) or (isinstance(expression, (ast.Tuple, ast.List, ast.Set)) and any((cls.accepts_value_case(item) for item in expression.elts)))
 
     @classmethod
     def accepts_runtime_type_case(cls, expression: ast.AST) -> bool:
-        return isinstance(expression, (ast.Name, ast.Attribute)) or (
-            isinstance(expression, ast.Tuple)
-            and any(cls.accepts_runtime_type_case(item) for item in expression.elts)
-        )
+        return isinstance(expression, (ast.Name, ast.Attribute)) or (isinstance(expression, ast.Tuple) and any((cls.accepts_runtime_type_case(item) for item in expression.elts)))
 
-    def comparison_relation_matches(
-        self,
-        left: ast.AST,
-        right: ast.AST,
-    ) -> bool:
-        return (
-            (self.matches(left) and self.accepts_value_case(right))
-            or (self.matches(right) and self.accepts_value_case(left))
-            or (
-                self.matches_runtime_type_call(left)
-                and self.accepts_runtime_type_case(right)
-            )
-            or (
-                self.matches_runtime_type_call(right)
-                and self.accepts_runtime_type_case(left)
-            )
-        )
+    def comparison_relation_matches(self, left: ast.AST, right: ast.AST) -> bool:
+        return self.matches(left) and self.accepts_value_case(right) or (self.matches(right) and self.accepts_value_case(left)) or (self.matches_runtime_type_call(left) and self.accepts_runtime_type_case(right)) or (self.matches_runtime_type_call(right) and self.accepts_runtime_type_case(left))
 
     def comparison_matches(self, comparison: ast.Compare) -> bool:
         operands = (comparison.left, *comparison.comparators)
@@ -158,11 +119,7 @@ class ArchitectureGuardDispatchSubject:
         )
 
     def isinstance_call_matches(self, call: ast.Call) -> bool:
-        return (
-            BuiltinCallName.is_isinstance_callee(call.func)
-            and len(call.args) >= 2
-            and self.matches(call.args[0])
-        )
+        return BuiltinCallName.is_isinstance_callee(call.func) and len(call.args) >= 2 and self.matches(call.args[0])
 
     def conditional_matches(self, test: ast.AST) -> bool:
         candidates = tuple(ast.walk(test))
@@ -238,10 +195,7 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
         return tuple(per_subject)
 
     def may_match_source(self, source: str) -> bool:
-        return any(
-            all(token in source for token in tokens)
-            for tokens in self._required_tokens_per_subject
-        )
+        return any((all((token in source for token in tokens)) for tokens in self._required_tokens_per_subject))
 
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
         return tuple(_forbidden_dispatch_collector(module, self))
@@ -258,9 +212,8 @@ class ArchitectureGuardTargetScope(
 
     def resolve(self, source_index: SourceIndex) -> ResolvedArchitectureGuardTargetScope:
         file_path = SourcePathResolutionAuthority(requested_path=self.file_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths)).required_path()
-        if self.target_qualname is not None:
-            if len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
-                raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
+        if self.target_qualname is not None and len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
+            raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
         return ResolvedArchitectureGuardTargetScope(file_path=file_path, target_qualname=self.target_qualname)
 
 
@@ -276,47 +229,10 @@ ArchitectureGuardRuleResolution = declare_record('ArchitectureGuardRuleResolutio
 ArchitectureGuardViolationTarget = declare_record('ArchitectureGuardViolationTarget', [('target_id', 'str | None', None), ('file_path', 'str | None', None), ('qualname', 'str | None', '<module>')], _bases=(DataclassJsonReport,), namespace={'from_location_target': classmethod(lambda cls, location, target: cls(file_path=location.file_path) if target is None else cls(target_id=target.target_id, qualname=target.qualname, file_path=target.file_path))})
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardViolation(DataclassJsonReport):
-    """One concrete source location that violates an architecture guard rule."""
-
-    rule_id: str
-    constraint_type: type[ArchitectureGuardConstraint] = json_report_field(
-        included=False
-    )
-    location: SourceLocation = json_report_field(included=False)
-    target_context: ArchitectureGuardViolationTarget = json_report_field(
-        flattened=True
-    )
-    detail: str = ""
-
-    @json_report_property()
-    def violation_kind(self) -> str:
-        return self.constraint_type.discriminator_key()
-
-    @json_report_property()
-    def line(self) -> int:
-        return self.location.line
-
-    @json_report_property()
-    def symbol(self) -> str:
-        return self.location.symbol
+ArchitectureGuardViolation = declare_record('ArchitectureGuardViolation', [('rule_id', 'str'), ('constraint_type', 'type[ArchitectureGuardConstraint]', json_report_field(included=False)), ('location', 'SourceLocation', json_report_field(included=False)), ('target_context', 'ArchitectureGuardViolationTarget', json_report_field(flattened=True)), ('detail', 'str', '')], _bases=(DataclassJsonReport,), namespace={'violation_kind': json_report_property()(lambda self: self.constraint_type.discriminator_key()), 'line': json_report_property()(lambda self: self.location.line), 'symbol': json_report_property()(lambda self: self.location.symbol)})
 
 
-@dataclass(frozen=True)
-class ArchitectureGuardReport(DataclassJsonReport):
-    """Result of checking caller-supplied codemod architecture invariants."""
-
-    rules: tuple[ArchitectureGuardRule, ...]
-    violations: tuple[ArchitectureGuardViolation, ...]
-
-    @json_report_property()
-    def is_clean(self) -> bool:
-        return not self.violations
-
-    @json_report_property()
-    def violation_count(self) -> int:
-        return len(self.violations)
+ArchitectureGuardReport = declare_record('ArchitectureGuardReport', [('rules', 'tuple[ArchitectureGuardRule, ...]'), ('violations', 'tuple[ArchitectureGuardViolation, ...]')], _bases=(DataclassJsonReport,), namespace={'is_clean': json_report_property()(lambda self: not self.violations), 'violation_count': json_report_property()(lambda self: len(self.violations))})
 
 
 @dataclass(frozen=True)
@@ -341,35 +257,13 @@ class ArchitectureGuardSuite:
         return replace(self, rules=(*self.rules, rule))
 
     def merge(self, *suites: ArchitectureGuardSuite) -> ArchitectureGuardSuite:
-        return replace(
-            self,
-            rules=tuple(
-                dict.fromkeys(
-                    (
-                        *self.rules,
-                        *(rule for suite in suites for rule in suite.rules),
-                    )
-                )
-            ),
-        )
+        return replace(self, rules=tuple(dict.fromkeys((*self.rules, *(rule for suite in suites for rule in suite.rules)))))
 
-    def evaluate(
-        self,
-        source_index: SourceIndex,
-        source_by_path: Mapping[str, str],
-        *,
-        module_nodes_by_file_path: Mapping[str, ast.Module] | None = None,
-    ) -> ArchitectureGuardReport:
-        return evaluate_architecture_guards(
-            source_index,
-            source_by_path,
-            self.rules,
-            module_nodes_by_file_path=module_nodes_by_file_path,
-        )
+    def evaluate(self, source_index: SourceIndex, source_by_path: Mapping[str, str], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport:
+        return evaluate_architecture_guards(source_index, source_by_path, self.rules, module_nodes_by_file_path=module_nodes_by_file_path)
 
     def clean_report(self) -> ArchitectureGuardReport:
         """Return the canonical clean report for this suite without source work."""
-
         return ArchitectureGuardReport(self.rules, ())
 
     def to_tuple(self) -> tuple[ArchitectureGuardRule, ...]:
@@ -381,11 +275,7 @@ class ArchitectureGuardSuitePayloadValueCodec(
 ):
     """Optional architecture-guard array owned by its nominal suite."""
 
-    def read(
-        self,
-        payload: Mapping[str, JsonValue],
-        field_name: str,
-    ) -> ArchitectureGuardSuite:
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ArchitectureGuardSuite:
         return ArchitectureGuardSuite.from_json_value(payload.get(field_name))
 
     def serialize(self, value: object) -> JsonValue:
@@ -396,78 +286,23 @@ class ArchitectureGuardSuitePayloadValueCodec(
         return JSON_REPORT_VALUE_PROJECTION.project(value.rules)
 
 
-def evaluate_architecture_guards(
-    source_index: SourceIndex,
-    source_by_path: Mapping[str, str],
-    rules: Iterable[ArchitectureGuardRule],
-    *,
-    module_nodes_by_file_path: Mapping[str, ast.Module] | None = None,
-) -> ArchitectureGuardReport:
+def evaluate_architecture_guards(source_index: SourceIndex, source_by_path: Mapping[str, str], rules: Iterable[ArchitectureGuardRule], *, module_nodes_by_file_path: Mapping[str, ast.Module] | None=None) -> ArchitectureGuardReport:
     """Evaluate caller-supplied codemod invariants over current source text."""
-
-    rule_tuple = tuple(rules)
-    if not rule_tuple:
+    if not (rule_tuple := tuple(rules)):
         return ArchitectureGuardReport(rules=rule_tuple, violations=())
-    resolved_rules = tuple(rule.resolve(source_index) for rule in rule_tuple)
+    resolved_rules = tuple((rule.resolve(source_index) for rule in rule_tuple))
     violations: list[ArchitectureGuardViolation] = []
     for file_path, source in source_by_path.items():
-        active_rules = tuple(
-            resolution
-            for resolution in resolved_rules
-            if resolution.applies_to_file(file_path)
-            and resolution.rule.may_match_source(source)
-        )
-        if not active_rules:
+        if not (active_rules := tuple((resolution for resolution in resolved_rules if resolution.applies_to_file(file_path) and resolution.rule.may_match_source(source)))):
             continue
-        module = (
-            module_nodes_by_file_path.get(file_path)
-            if module_nodes_by_file_path is not None
-            else None
-        )
-        if module is None:
+        if (module := (module_nodes_by_file_path.get(file_path) if module_nodes_by_file_path is not None else None)) is None:
             module = ast.parse(source, filename=file_path)
         for resolution in active_rules:
             for match in resolution.matches(module):
                 location = SourceLocation(file_path, match.node.lineno, match.symbol)
-                target = source_index.targets_by_file.smallest_enclosing_target(
-                    file_path,
-                    match.node.lineno,
-                    match.node.lineno,
-                )
-                if not resolution.includes_target(
-                    file_path,
-                    None if target is None else target.qualname,
-                ):
+                target = source_index.targets_by_file.smallest_enclosing_target(file_path, match.node.lineno, match.node.lineno)
+                if not resolution.includes_target(file_path, None if target is None else target.qualname):
                     continue
                 rule = resolution.rule
-                violations.append(
-                    ArchitectureGuardViolation(
-                        rule_id=rule.rule_id,
-                        constraint_type=match.constraint_type,
-                        location=location,
-                        target_context=(
-                            ArchitectureGuardViolationTarget.from_location_target(
-                                location,
-                                target,
-                            )
-                        ),
-                        detail=(
-                            f"{match.message}: {rule.reason}"
-                            if rule.reason
-                            else match.message
-                        ),
-                    )
-                )
-    return ArchitectureGuardReport(
-        rules=rule_tuple,
-        violations=sorted_tuple(
-            violations,
-            key=lambda item: (
-                item.location.file_path,
-                item.location.line,
-                item.rule_id,
-                item.violation_kind,
-                item.location.symbol,
-            ),
-        ),
-    )
+                violations.append(ArchitectureGuardViolation(rule_id=rule.rule_id, constraint_type=match.constraint_type, location=location, target_context=ArchitectureGuardViolationTarget.from_location_target(location, target), detail=f'{match.message}: {rule.reason}' if rule.reason else match.message))
+    return ArchitectureGuardReport(rules=rule_tuple, violations=sorted_tuple(violations, key=lambda item: (item.location.file_path, item.location.line, item.rule_id, item.violation_kind, item.location.symbol)))

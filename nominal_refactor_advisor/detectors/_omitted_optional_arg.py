@@ -68,18 +68,14 @@ OptionalKwargMethodCatalogModule = declare_record('OptionalKwargMethodCatalogMod
 
 
 def _self_attr_target_probe(node: ast.AST):
-    node = as_ast(node, ast.Attribute)
-    if node is None:
+    if (node := as_ast(node, ast.Attribute)) is None:
         return ''
-    _result = ''
-    if _reference_parts(node.value) == ('self',):
-        _result = node.attr
+    _result = node.attr if _reference_parts(node.value) == ('self',) else ''
     return _result
 
 
 def _attr_call_extractor_probe(node: ast.AST):
-    node = as_ast(node, ast.Attribute)
-    if node is None:
+    if (node := as_ast(node, ast.Attribute)) is None:
         return ((), '')
     _r_receiver_parts: tuple[str, ...] = ()
     _r_method_name = ''
@@ -148,44 +144,14 @@ class _OmittedArgBlockWalker(NonNestedScopeVisitor):
             out=self._out,
         ).walk(statements)
 
-    def _record_calls(
-        self,
-        calls: Sequence[ast.Call],
-        assigned_locals: frozenset[str],
-        assigned_self_attrs: frozenset[str],
-    ) -> None:
+    def _record_calls(self, calls: Sequence[ast.Call], assigned_locals: frozenset[str], assigned_self_attrs: frozenset[str]) -> None:
         for call in calls:
             _probe_receiver_parts, _probe_method_name = _attr_call_extractor_probe(call.func)
             method_name = _probe_method_name
             parts = _probe_receiver_parts
-            if not method_name or not parts:
+            if not method_name or not parts or method_name.startswith('_') or (method_name == self._function_name) or ((passed_keywords := _explicit_keyword_names(call)) is None):
                 continue
-            if method_name.startswith("_") or method_name == self._function_name:
-                continue
-            passed_keywords = _explicit_keyword_names(call)
-            if passed_keywords is None:
-                continue
-            self._out.append(
-                CompactOptionalArgCall(
-                    file_path=self._file_path,
-                    lineno=call.lineno,
-                    symbol=self._caller_symbol,
-                    group=self._caller_symbol,
-                    detail=(*parts, method_name),
-                    enclosing_class_symbol=self._enclosing_class_symbol,
-                    has_self=self._has_self,
-                    has_cls=self._has_cls,
-                    in_init=self._in_init,
-                    receiver_parts=parts,
-                    method_name=method_name,
-                    passed_keywords=passed_keywords,
-                    bound_locals=frozenset(self._current_locals),
-                    bound_init_self_attrs=frozenset(self._current_init_self),
-                    excluded_self_attrs=frozenset(self._current_excluded_self),
-                    assigned_locals=assigned_locals,
-                    assigned_self_attrs=assigned_self_attrs,
-                )
-            )
+            self._out.append(CompactOptionalArgCall(file_path=self._file_path, lineno=call.lineno, symbol=self._caller_symbol, group=self._caller_symbol, detail=(*parts, method_name), enclosing_class_symbol=self._enclosing_class_symbol, has_self=self._has_self, has_cls=self._has_cls, in_init=self._in_init, receiver_parts=parts, method_name=method_name, passed_keywords=passed_keywords, bound_locals=frozenset(self._current_locals), bound_init_self_attrs=frozenset(self._current_init_self), excluded_self_attrs=frozenset(self._current_excluded_self), assigned_locals=assigned_locals, assigned_self_attrs=assigned_self_attrs))
 
     def _visit_compound(
         self,
@@ -207,8 +173,7 @@ class _OmittedArgBlockWalker(NonNestedScopeVisitor):
 
     def visit_Delete(self, node: ast.Delete) -> None:
         for target in node.targets:
-            probe = _self_attr_target_probe(target)
-            if probe:
+            if (probe := _self_attr_target_probe(target)):
                 self._current_init_self.discard(probe)
                 self._current_excluded_self.add(probe)
             else:
@@ -269,15 +234,10 @@ class _OmittedArgBlockWalker(NonNestedScopeVisitor):
         self._visit_compound(node, blocks)
 
     def generic_visit(self, node: ast.AST) -> None:
-        stmt = self._current_stmt
-        if stmt is None or stmt is not node:
+        if (stmt := self._current_stmt) is None or stmt is not node:
             return
         assigned_locals, assigned_self_attrs = _statement_assigned_targets(stmt)
-        self._record_calls(
-            _calls_in_statement_without_nested_defs(stmt),
-            assigned_locals,
-            assigned_self_attrs,
-        )
+        self._record_calls(_calls_in_statement_without_nested_defs(stmt), assigned_locals, assigned_self_attrs)
         self._current_locals.update(assigned_locals)
         if self._in_init:
             self._current_init_self.update(assigned_self_attrs)
@@ -313,47 +273,20 @@ class _OmittedArgCatalogCollector(ShallowMethodVisitor):
         self._class_stack.pop()
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not self._class_stack:
+        if not self._class_stack or not node.decorator_list or (not node.args.kwonlyargs) or node.name.startswith('_') or (not _is_class_or_static_method(node)):
             return
-        if not node.decorator_list or not node.args.kwonlyargs:
-            return
-        if node.name.startswith("_") or not _is_class_or_static_method(node):
-            return
-        kw_names = _optional_none_kwonly_names(node)
-        if kw_names:
+        if (kw_names := _optional_none_kwonly_names(node)):
             class_symbol = f"{self._module.module_name}.{'.'.join(self._class_stack)}"
-            self.methods.append(
-                _OptionalKwargMethod(
-                    owner_symbol=class_symbol,
-                    owner_file_path=self._module.file_path,
-                    owner_line=node.lineno,
-                    method_name=node.name,
-                    optional_kwonly_names=kw_names,
-                )
-            )
+            self.methods.append(_OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=self._module.file_path, owner_line=node.lineno, method_name=node.name, optional_kwonly_names=kw_names))
 
 
-_COMPOUND_STMT_TYPES: tuple[type[ast.AST], ...] = (
-    ast.If,
-    ast.For,
-    ast.AsyncFor,
-    ast.While,
-    ast.With,
-    ast.AsyncWith,
-    ast.Try,
-    ast.TryStar,
-    ast.Match,
-)
+_COMPOUND_STMT_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match)
 
 
-def _iter_shallow_class_defs(
-    node: ast.AST, prefix: tuple[str, ...]
-) -> Iterator[tuple[tuple[str, ...], ast.ClassDef]]:
+def _iter_shallow_class_defs(node: ast.AST, prefix: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], ast.ClassDef]]:
     """Yield `(qualname_parts, ClassDef)` matching `ShallowMethodVisitor` traversal."""
-
     for child in ast.iter_child_nodes(node):
-        child_type = type(child)
-        if child_type is ast.ClassDef:
+        if (child_type := type(child)) is ast.ClassDef:
             assert isinstance(child, ast.ClassDef)
             next_prefix = (*prefix, child.name)
             yield (next_prefix, child)
@@ -364,42 +297,21 @@ def _iter_shallow_class_defs(
 
 def _collect_module_optional_kwarg_methods(parsed_module: ParsedModule) -> list[_OptionalKwargMethod]:
     """Fast catalog-only pass collecting `@classmethod`/`@staticmethod` optional-None methods."""
-    if _is_test_path(parsed_module.file_path):
-        return []
-    source = parsed_module.source
-    if 'classmethod' not in source and 'staticmethod' not in source or 'None' not in source:
+    if _is_test_path(parsed_module.file_path) or ('classmethod' not in (source := parsed_module.source) and 'staticmethod' not in source) or 'None' not in source:
         return []
     methods: list[_OptionalKwargMethod] = []
     for qualname_parts, class_node in _iter_shallow_class_defs(parsed_module.module, ()):
         class_symbol = f"{parsed_module.module_name}.{'.'.join(qualname_parts)}"
         for item in class_node.body:
-            item_type = type(item)
-            if item_type is ast.FunctionDef or item_type is ast.AsyncFunctionDef:
+            if (item_type := type(item)) is ast.FunctionDef or item_type is ast.AsyncFunctionDef:
                 assert isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
-                if not item.decorator_list or not item.args.kwonlyargs:
+                if not item.decorator_list or not item.args.kwonlyargs or item.name.startswith('_') or (not _is_class_or_static_method(item)):
                     continue
-                if item.name.startswith('_') or not _is_class_or_static_method(item):
-                    continue
-                kw_names = _optional_none_kwonly_names(item)
-                if kw_names:
+                if (kw_names := _optional_none_kwonly_names(item)):
                     methods.append(_OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=parsed_module.file_path, owner_line=item.lineno, method_name=item.name, optional_kwonly_names=kw_names))
     return methods
 
 
-def _collect_module_direct_self_attrs(
-    parsed_module: ParsedModule,
-) -> list[tuple[str, frozenset[str]]]:
-    """Collect direct `self.<attr>` declarations for every class in `parsed_module`."""
-
-    return [
-        (
-            f"{parsed_module.module_name}.{'.'.join(qualname_parts)}",
-            _collect_class_self_attrs(class_node),
-        )
-        for qualname_parts, class_node in _iter_shallow_class_defs(
-            parsed_module.module, ()
-        )
-    ]
 
 
 class _OmittedArgFunctionCollector(ShallowMethodVisitor):
@@ -492,19 +404,9 @@ class OptionalKwargMethodCatalogFamily(
     focused_report_local_only = False
 
     @classmethod
-    def sites(
-        cls, parsed_module: ParsedModule
-    ) -> Iterator[OptionalKwargMethodCatalogSite]:
-        methods = _collect_module_optional_kwarg_methods(parsed_module)
-        if methods:
-            yield OptionalKwargMethodCatalogSite(
-                file_path=parsed_module.file_path,
-                lineno=1,
-                symbol=parsed_module.module_name,
-                group=parsed_module.module_name,
-                detail=(),
-                methods=tuple(methods),
-            )
+    def sites(cls, parsed_module: ParsedModule) -> Iterator[OptionalKwargMethodCatalogSite]:
+        if (methods := _collect_module_optional_kwarg_methods(parsed_module)):
+            yield OptionalKwargMethodCatalogSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), methods=tuple(methods))
 
 
 class OmittedOptionalCapabilityArgDetector(
@@ -516,40 +418,15 @@ class OmittedOptionalCapabilityArgDetector(
     """Detect calls to class/static helpers that omit an already-bound `*, param=None` kwarg."""
 
     supports_focused_report_scope = True
-    module_projection_families = (
-        OmittedOptionalArgProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
-    finding_spec = finding_spec_template(
-        PatternId.OMITTED_OPTIONAL_CAPABILITY_ARG,
-        "Class capability call omits optional kwarg already bound in caller scope (IMPL-12)",
-        "Calling a class/static capability helper without forwarding an optional `= None` keyword argument that is already bound locally or on `self` silently degrades behavior to the fallback path.",
-        "either pass the already-bound argument explicitly or derive the capability on the receiver base class",
-        "class-resolved `@classmethod`/`@staticmethod` call omitting a keyword-only `= None` parameter already definitely bound in the caller",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE),
-        (ObservationTag.METHOD_ROLE,),
-    )
+    module_projection_families = (OmittedOptionalArgProjectionFamily, CompactModuleClassProjectionFamily)
+    finding_spec = finding_spec_template(PatternId.OMITTED_OPTIONAL_CAPABILITY_ARG, 'Class capability call omits optional kwarg already bound in caller scope (IMPL-12)', 'Calling a class/static capability helper without forwarding an optional `= None` keyword argument that is already bound locally or on `self` silently degrades behavior to the fallback path.', 'either pass the already-bound argument explicitly or derive the capability on the receiver base class', 'class-resolved `@classmethod`/`@staticmethod` call omitting a keyword-only `= None` parameter already definitely bound in the caller', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.METHOD_ROLE,))
 
-    def _findings_from_calls(
-        self,
-        *,
-        caller_modules: Sequence[OmittedOptionalArgProjectionModule],
-        methods_map: dict[tuple[str, str], _OptionalKwargMethod],
-        direct_self_map: dict[str, frozenset[str]],
-        class_projections: Sequence[CompactModuleClassHeader],
-        class_index: CompactClassFamilyIndex,
-        includes_path: Callable[[Path], bool] | None = None,
-    ) -> list[RefactorFinding]:
+    def _findings_from_calls(self, *, caller_modules: Sequence[OmittedOptionalArgProjectionModule], methods_map: dict[tuple[str, str], _OptionalKwargMethod], direct_self_map: dict[str, frozenset[str]], class_projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex, includes_path: Callable[[Path], bool] | None=None) -> list[RefactorFinding]:
         if not methods_map:
             return []
-        method_names = frozenset(name for _owner, name in methods_map)
-        class_resolver = CompactClassReferenceResolver.from_index(
-            class_projections, class_index
-        )
-        catalog = OptionalKwargMethodCatalog(
-            methods=methods_map,
-            direct_self_attrs=direct_self_map,
-        )
+        method_names = frozenset((name for _owner, name in methods_map))
+        class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
+        catalog = OptionalKwargMethodCatalog(methods=methods_map, direct_self_attrs=direct_self_map)
         owned_self_cache: dict[str, frozenset[str]] = {}
         findings: list[RefactorFinding] = []
         for mod in caller_modules:
@@ -560,72 +437,29 @@ class OmittedOptionalCapabilityArgDetector(
                     if call.targets_enclosing_class():
                         receiver_symbol = call.enclosing_class_symbol
                     else:
-                        resolved = class_resolver.symbol_for(
-                            module_name=proj.module_name,
-                            reference_parts=call.receiver_parts,
-                        )
-                        if not resolved or resolved not in class_index.classes_by_symbol:
+                        if not (resolved := class_resolver.symbol_for(module_name=proj.module_name, reference_parts=call.receiver_parts)) or resolved not in class_index.classes_by_symbol:
                             continue
                         receiver_symbol = resolved
-                    method_info = catalog.resolve_method(
-                        class_index, receiver_symbol, call.method_name
-                    )
-                    if not method_info:
-                        continue
-                    if includes_path is not None and not (
-                        includes_path(Path(call.file_path))
-                        or includes_path(Path(method_info.owner_file_path))
-                    ):
+                    if not (method_info := catalog.resolve_method(class_index, receiver_symbol, call.method_name)) or (includes_path is not None and (not (includes_path(Path(call.file_path)) or includes_path(Path(method_info.owner_file_path))))):
                         continue
                     if call.in_init:
                         available_self_attrs = call.bound_init_self_attrs
                     elif call.enclosing_class_symbol:
                         if call.enclosing_class_symbol not in owned_self_cache:
-                            owned_self_cache[call.enclosing_class_symbol] = (
-                                catalog.owned_self_attrs(
-                                    class_index, call.enclosing_class_symbol
-                                )
-                            )
-                        available_self_attrs = (
-                            owned_self_cache[call.enclosing_class_symbol]
-                            - call.excluded_self_attrs
-                        )
+                            owned_self_cache[call.enclosing_class_symbol] = catalog.owned_self_attrs(class_index, call.enclosing_class_symbol)
+                        available_self_attrs = owned_self_cache[call.enclosing_class_symbol] - call.excluded_self_attrs
                     else:
                         available_self_attrs = frozenset()
                     for param_name in method_info.optional_kwonly_names:
-                        if param_name in call.passed_keywords:
-                            continue
-                        if (
-                            param_name in call.assigned_locals
-                            or param_name in call.assigned_self_attrs
-                        ):
+                        if param_name in call.passed_keywords or param_name in call.assigned_locals or param_name in call.assigned_self_attrs:
                             continue
                         if param_name in call.bound_locals:
                             binding_source = param_name
                         elif call.has_self and param_name in available_self_attrs:
-                            binding_source = f"self.{param_name}"
+                            binding_source = f'self.{param_name}'
                         else:
                             continue
-                        findings.append(
-                            self.build_finding(
-                                f"`{call.symbol}` calls `{method_info.method_name}` on "
-                                f"`{method_info.owner_symbol}` without `{param_name}={binding_source}` "
-                                f"even though `{binding_source}` is already bound in scope (IMPL-12); "
-                                f"forward `{param_name}={binding_source}` or derive it on the receiver.",
-                                (
-                                    SourceLocation(
-                                        call.file_path,
-                                        call.lineno,
-                                        f"{call.symbol}.{param_name}",
-                                    ),
-                                    SourceLocation(
-                                        method_info.owner_file_path,
-                                        method_info.owner_line,
-                                        f"{method_info.owner_symbol}.{method_info.method_name}",
-                                    ),
-                                ),
-                            )
-                        )
+                        findings.append(self.build_finding(f'`{call.symbol}` calls `{method_info.method_name}` on `{method_info.owner_symbol}` without `{param_name}={binding_source}` even though `{binding_source}` is already bound in scope (IMPL-12); forward `{param_name}={binding_source}` or derive it on the receiver.', (SourceLocation(call.file_path, call.lineno, f'{call.symbol}.{param_name}'), SourceLocation(method_info.owner_file_path, method_info.owner_line, f'{method_info.owner_symbol}.{method_info.method_name}'))))
         return findings
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
@@ -643,8 +477,7 @@ class OmittedOptionalCapabilityArgDetector(
         return self._findings_from_calls(caller_modules=arg_modules, methods_map=methods_map, direct_self_map=direct_self_map, class_projections=class_projections, class_index=class_index)
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = [module for module in modules.modules if includes_path(module.path)]
-        if not target_modules:
+        if not (target_modules := [module for module in modules.modules if includes_path(module.path)]):
             return []
         target_paths = frozenset((module.file_path for module in target_modules))
         catalog_candidates = tuple((module for module in modules.modules if not _is_test_path(module.file_path) and ('classmethod' in module.source or 'staticmethod' in module.source) and ('None' in module.source)))
@@ -696,25 +529,14 @@ class OmittedOptionalCapabilityArgDetector(
                 return []
             class_projections = CompactModuleClassHeader.from_modules(modules.modules) if need_resolver_paths else ()
             class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        direct_self_map: dict[str, frozenset[str]] = {}
-        for mod in caller_modules:
-            for proj in mod.sites:
-                for cls_sym, attrs in proj.direct_self_attrs:
-                    direct_self_map[cls_sym] = attrs
+        direct_self_map: dict[str, frozenset[str]] = {cls_sym: attrs for mod in caller_modules for proj in mod.sites for cls_sym, attrs in proj.direct_self_attrs}
         if enclosing_classes:
-            needed_self_files: set[str] = set()
-            for cls_sym in enclosing_classes:
-                if cls_sym in class_index.classes_by_symbol:
-                    for anc_sym in class_index.ancestor_symbols(cls_sym):
-                        anc_cls = class_index.classes_by_symbol.get(anc_sym)
-                        if anc_cls is not None and anc_cls.symbol not in direct_self_map:
-                            needed_self_files.add(anc_cls.file_path)
+            needed_self_files: set[str] = {anc_cls.file_path for cls_sym in enclosing_classes if cls_sym in class_index.classes_by_symbol for anc_sym in class_index.ancestor_symbols(cls_sym) if (anc_cls := class_index.classes_by_symbol.get(anc_sym)) is not None and anc_cls.symbol not in direct_self_map}
             if needed_self_files:
                 module_by_file = {module.file_path: module for module in modules}
                 for fp in needed_self_files:
-                    anc_mod = module_by_file.get(fp)
-                    if anc_mod is not None:
-                        for cls_sym, attrs in _collect_module_direct_self_attrs(anc_mod):
+                    if (anc_mod := module_by_file.get(fp)) is not None:
+                        for cls_sym, attrs in [(f"{anc_mod.module_name}.{'.'.join(qualname_parts)}", _collect_class_self_attrs(class_node)) for qualname_parts, class_node in _iter_shallow_class_defs(anc_mod.module, ())]:
                             direct_self_map[cls_sym] = attrs
         return self._normalize_findings(self._findings_from_calls(caller_modules=caller_modules, methods_map=methods_map, direct_self_map=direct_self_map, class_projections=class_projections, class_index=class_index, includes_path=includes_path), config)
 
@@ -747,10 +569,4 @@ class OmittedOptionalCapabilityArgDetector(
             return self.stopped_evaluation(error)
 
 
-__all__ = (
-    "CompactOptionalArgCall",
-    "OmittedOptionalArgProjectionModule",
-    "OmittedOptionalArgProjectionSite",
-    "OmittedOptionalArgProjectionFamily",
-    "OmittedOptionalCapabilityArgDetector",
-)
+__all__ = ('CompactOptionalArgCall', 'OmittedOptionalArgProjectionModule', 'OmittedOptionalArgProjectionSite', 'OmittedOptionalArgProjectionFamily', 'OmittedOptionalCapabilityArgDetector')

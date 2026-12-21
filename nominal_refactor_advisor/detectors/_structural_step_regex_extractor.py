@@ -38,36 +38,22 @@ _ShapeKey = TypeVar("_ShapeKey", bound=Hashable)
 
 def class_method_groups_shape_projector_project(method_parser: Callable[[ast.FunctionDef], _ParsedFamilyMethod | None], shape_key: Callable[[_ParsedFamilyMethod], _ShapeKey], module: ParsedModule) -> tuple[tuple[ast.ClassDef, tuple[_ParsedFamilyMethod, ...]], ...]:
     groups: list[tuple[ast.ClassDef, tuple[_ParsedFamilyMethod, ...]]] = []
-    for class_node in (
-        node
-        for node in module.syntax_index.breadth_first_nodes
-        if isinstance(node, ast.ClassDef)
-    ):
+    for class_node in (node for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef)):
         grouped: dict[_ShapeKey, list[_ParsedFamilyMethod]] = defaultdict(list)
         for statement in class_node.body:
             if not isinstance(statement, ast.FunctionDef):
                 continue
-            method = method_parser(statement)
-            if method is not None:
+            if (method := method_parser(statement)) is not None:
                 grouped[shape_key(method)].append(method)
         for methods in grouped.values():
             if len(methods) < 2:
                 continue
-            groups.append(
-                (
-                    class_node,
-                    sorted_tuple(
-                        methods, key=lambda item: (item.line, item.method_name)
-                    ),
-                )
-            )
+            groups.append((class_node, sorted_tuple(methods, key=lambda item: (item.line, item.method_name))))
     return tuple(groups)
 
 
 def _accumulator_fold_method(method: ast.FunctionDef) -> _AccumulatorFoldMethod | None:
-    body = statements_without_docstring(method.body)
-    fold_shape = _accumulator_fold_shape(body)
-    if fold_shape is None:
+    if (fold_shape := _accumulator_fold_shape(statements_without_docstring(method.body))) is None:
         return None
     accumulator_name, accumulator_type_name, loop, step_call, result_call = fold_shape
     args = method.args.args
@@ -78,51 +64,8 @@ def _accumulator_fold_method(method: ast.FunctionDef) -> _AccumulatorFoldMethod 
     return None if not (isinstance(loop.iter, ast.Name) and loop.iter.id == source_parameter) else _AccumulatorFoldMethod(method_name=method.name, line=method.lineno, source_parameter_name=source_parameter, accumulator_type_name=accumulator_type_name, step_method_name=step_call.func.attr, result_method_name=result_call.func.attr)
 
 
-def _accumulator_fold_shape(
-    body: list[ast.stmt],
-) -> tuple[str, str, ast.For, ast.Call, ast.Call] | None:
-    return (
-        Maybe.of(tuple(body) if len(body) == 3 else None)
-        .project(
-            lambda statements: (
-                _AccumulatorFoldStatements(
-                    assign=statements[0],
-                    loop=statements[1],
-                    returned=statements[2],
-                )
-                if isinstance(statements[1], ast.For)
-                and isinstance(statements[2], ast.Return)
-                else None
-            )
-        )
-        .combine(
-            lambda statements: _accumulator_initializer(statements.assign),
-            lambda statements, accumulator: (
-                _AccumulatorFoldContext(
-                    statements=statements,
-                    accumulator_name=accumulator[0],
-                    accumulator_type_name=accumulator[1],
-                    step_call=_accumulator_step_call(statements.loop, accumulator[0]),
-                )
-                if _accumulator_step_call(statements.loop, accumulator[0]) is not None
-                else None
-            ),
-        )
-        .combine(
-            lambda context: _accumulator_result_call(
-                context.statements.returned,
-                context.accumulator_name,
-            ),
-            lambda context, result_call: (
-                context.accumulator_name,
-                context.accumulator_type_name,
-                context.statements.loop,
-                context.step_call,
-                result_call,
-            ),
-        )
-        .unwrap_or_none()
-    )
+def _accumulator_fold_shape(body: list[ast.stmt]) -> tuple[str, str, ast.For, ast.Call, ast.Call] | None:
+    return Maybe.of(tuple(body) if len(body) == 3 else None).project(lambda statements: _AccumulatorFoldStatements(assign=statements[0], loop=statements[1], returned=statements[2]) if isinstance(statements[1], ast.For) and isinstance(statements[2], ast.Return) else None).combine(lambda statements: _accumulator_initializer(statements.assign), lambda statements, accumulator: _AccumulatorFoldContext(statements=statements, accumulator_name=accumulator[0], accumulator_type_name=accumulator[1], step_call=_accumulator_step_call(statements.loop, accumulator[0])) if _accumulator_step_call(statements.loop, accumulator[0]) is not None else None).combine(lambda context: _accumulator_result_call(context.statements.returned, context.accumulator_name), lambda context, result_call: (context.accumulator_name, context.accumulator_type_name, context.statements.loop, context.step_call, result_call)).unwrap_or_none()
 
 
 def _accumulator_initializer(statement: ast.stmt) -> tuple[str, str] | None:
@@ -146,34 +89,8 @@ def _accumulator_result_call(returned: ast.Return, accumulator_name: str) -> ast
     return None if not (call is not None and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == accumulator_name) and (not call.args) and (not call.keywords)) else call
 
 
-def _accumulator_fold_family_candidates(
-    module: ParsedModule,
-) -> tuple[AccumulatorFoldFamilyCandidate, ...]:
-    candidates: list[AccumulatorFoldFamilyCandidate] = []
-    _projector_shape_key = lambda method: method.shape_key
-    for class_node, ordered in class_method_groups_shape_projector_project(_accumulator_fold_method, _projector_shape_key, module):
-        if len({method.step_method_name for method in ordered}) < 2:
-            continue
-        candidates.append(
-            AccumulatorFoldFamilyCandidate(
-                file_path=module.file_path,
-                class_name=class_node.name,
-                accumulator_type_name=ordered[0].accumulator_type_name,
-                result_method_name=ordered[0].result_method_name,
-                method_names=tuple((method.method_name for method in ordered)),
-                line_numbers=tuple((method.line for method in ordered)),
-                source_parameter_names=tuple(
-                    (method.source_parameter_name for method in ordered)
-                ),
-                step_method_names=tuple(
-                    (method.step_method_name for method in ordered)
-                ),
-            )
-        )
-    return sorted_tuple(
-        candidates,
-        key=lambda item: (item.file_path, item.line_numbers, item.class_name),
-    )
+def _accumulator_fold_family_candidates(module: ParsedModule) -> tuple[AccumulatorFoldFamilyCandidate, ...]:
+    return sorted_tuple([AccumulatorFoldFamilyCandidate(file_path=module.file_path, class_name=class_node.name, accumulator_type_name=ordered[0].accumulator_type_name, result_method_name=ordered[0].result_method_name, method_names=tuple((method.method_name for method in ordered)), line_numbers=tuple((method.line for method in ordered)), source_parameter_names=tuple((method.source_parameter_name for method in ordered)), step_method_names=tuple((method.step_method_name for method in ordered))) for class_node, ordered in class_method_groups_shape_projector_project(_accumulator_fold_method, lambda method: method.shape_key, module) if not len({method.step_method_name for method in ordered}) < 2], key=lambda item: (item.file_path, item.line_numbers, item.class_name))
 
 
 @dataclass(frozen=True)
@@ -183,24 +100,14 @@ class _RegexGroupExtractorMethod:
     pattern_attribute_name: str
     matcher_name: str
     group_index: int
-    supported_matcher_names: ClassVar[frozenset[str]] = frozenset(
-        {"search", "match", "fullmatch"}
-    )
+    supported_matcher_names: ClassVar[frozenset[str]] = frozenset({'search', 'match', 'fullmatch'})
 
     @classmethod
     def from_method(cls, method: ast.FunctionDef) -> _RegexGroupExtractorMethod | None:
-        statements = ast_sequence(statements_without_docstring(method.body), ast.Assign, ast.Return)
-        if statements is None:
+        if (statements := ast_sequence(statements_without_docstring(method.body), ast.Assign, ast.Return)) is None:
             return None
         assign, returned = statements
-        assignment = named_call_assignment(assign)
-        if assignment is None:
-            return None
-        matcher = attribute_call_match(assignment.call, method_names=cls.supported_matcher_names, owner_type=ast.Attribute, owner_name='self', single_argument_required=True)
-        if matcher is None:
-            return None
-        conditional = as_ast(returned.value, ast.IfExp)
-        if conditional is None or name_id(conditional.test) != assignment.target_name:
+        if (assignment := named_call_assignment(assign)) is None or (matcher := attribute_call_match(assignment.call, method_names=cls.supported_matcher_names, owner_type=ast.Attribute, owner_name='self', single_argument_required=True)) is None or (conditional := as_ast(returned.value, ast.IfExp)) is None or (name_id(conditional.test) != assignment.target_name):
             return None
         group_call = as_ast(conditional.body, ast.Call)
         if not CompactValueExpression.project(conditional.orelse).value_is_none_literal or group_call is None:

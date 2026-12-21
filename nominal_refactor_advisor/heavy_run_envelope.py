@@ -77,59 +77,23 @@ def code_identity() -> str:
     return digest.hexdigest()[:16]
 
 
-_DETECTOR_EXCLUDED_PREFIXES: tuple[str, ...] = (
-    "cli.py",
-    "codemod_",
-    "heavy_run_",
-    "mcp_",
-    "operation_journal.py",
-    "query_verbs/",
-    "resident_",
-    "runtime_",
-    "sdk.py",
-    "sdk_",
-)
-_TYPE_CHECKER_INCLUDED_PREFIXES: tuple[str, ...] = (
-    "basedpyright",
-    "fork_point_types.py",
-    "mypy",
-    "type_checker",
-    "type_errors",
-    "type_widening",
-    "typeshed",
-    "unresolved_names.py",
-)
-_UNIFICATION_INCLUDED_FILES: frozenset[str] = frozenset({
-    "query_ast.py",
-    "query_collector.py",
-    "query_index.py",
-    "query_records.py",
-    "query_summary_cache.py",
-    "refactor_frontier.py",
-})
+_DETECTOR_EXCLUDED_PREFIXES: tuple[str, ...] = ('cli.py', 'codemod_', 'heavy_run_', 'mcp_', 'operation_journal.py', 'query_verbs/', 'resident_', 'runtime_', 'sdk.py', 'sdk_')
+_TYPE_CHECKER_INCLUDED_PREFIXES: tuple[str, ...] = ('basedpyright', 'fork_point_types.py', 'mypy', 'type_checker', 'type_errors', 'type_widening', 'typeshed', 'unresolved_names.py')
+_UNIFICATION_INCLUDED_FILES: frozenset[str] = frozenset({'query_ast.py', 'query_collector.py', 'query_index.py', 'query_records.py', 'query_summary_cache.py', 'refactor_frontier.py'})
 
 
-def _package_source_content_digest(
-    *,
-    excluded_prefixes: tuple[str, ...] = (),
-    included_prefixes: tuple[str, ...] = (),
-    included_files: frozenset[str] | None = None,
-) -> str:
+def _package_source_content_digest(*, excluded_prefixes: tuple[str, ...]=(), included_prefixes: tuple[str, ...]=(), included_files: frozenset[str] | None=None) -> str:
     """Content-addressed digest of selected package Python sources (independent of sys.prefix and mtime)."""
     package = ChildSearchPath.package_directory()
     digest = hashlib.sha256()
-    for source in sorted(package.rglob("*.py")):
+    for source in sorted(package.rglob('*.py')):
         rel = source.relative_to(package).as_posix()
-        if included_files is not None and rel not in included_files:
+        if included_files is not None and rel not in included_files or (included_prefixes and (not rel.startswith(included_prefixes))) or (excluded_prefixes and rel.startswith(excluded_prefixes)):
             continue
-        if included_prefixes and not rel.startswith(included_prefixes):
-            continue
-        if excluded_prefixes and rel.startswith(excluded_prefixes):
-            continue
-        digest.update(rel.encode("utf-8"))
-        digest.update(b"\0")
+        digest.update(rel.encode('utf-8'))
+        digest.update(b'\x00')
         digest.update(source.read_bytes())
-        digest.update(b"\0")
+        digest.update(b'\x00')
     return digest.hexdigest()[:16]
 
 
@@ -157,8 +121,7 @@ AdmittedInLane = declare_member('AdmittedInLane', admission_lane=property(lambda
 
 
 def _env_positive_float(name: str) -> float | None:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
+    if not (raw := os.environ.get(name, '').strip()):
         return None
     try:
         value = float(raw)
@@ -177,12 +140,8 @@ class HeavyRequest(AdmittedInLane, ABC):
     code: str = field(default_factory=code_identity)
     operation: OperationIdentity = field(default_factory=OperationIdentity.new)
     caller: ProcessIdentity = field(default_factory=ProcessIdentity.current)
-    queue_timeout_seconds: float | None = field(
-        default_factory=lambda: _env_positive_float("NRA_QUEUE_TIMEOUT_SECONDS")
-    )
-    execution_timeout_seconds: float | None = field(
-        default_factory=lambda: _env_positive_float("NRA_EXECUTION_TIMEOUT_SECONDS")
-    )
+    queue_timeout_seconds: float | None = field(default_factory=lambda: _env_positive_float('NRA_QUEUE_TIMEOUT_SECONDS'))
+    execution_timeout_seconds: float | None = field(default_factory=lambda: _env_positive_float('NRA_EXECUTION_TIMEOUT_SECONDS'))
 
     cancels_on_caller_exit = ConstantProperty[bool](False)
 
@@ -199,9 +158,7 @@ class HeavyRequest(AdmittedInLane, ABC):
         """Capture this request's declared consumer input domain before enqueueing."""
         raise NotImplementedError
 
-    def memory_workload_identity(
-        self, inputs: Callable[[], SubmittedInputReceipt],
-    ) -> str | None:
+    def memory_workload_identity(self, inputs: Callable[[], SubmittedInputReceipt]) -> str | None:
         """Unsupported domains never load the retained receipt for admission."""
         return None
 
@@ -217,9 +174,8 @@ class HeavyRequest(AdmittedInLane, ABC):
     @classmethod
     def from_source(cls, source: str) -> HeavyRequest:
         namespace: dict[str, object] = {}
-        exec(compile(source, "<nra heavy request>", "exec"), namespace)
-        request = namespace["request"]
-        if not isinstance(request, cls):
+        exec(compile(source, '<nra heavy request>', 'exec'), namespace)
+        if not isinstance((request := namespace['request']), cls):
             raise TypeError('The heavy request source did not construct a HeavyRequest')
         return request
 
@@ -288,12 +244,8 @@ class HeavyAnswer:
     @classmethod
     def of(cls, record: ExecutionRecord) -> HeavyAnswer:
         """The answer a completed record carries: `finalize_execution_record` puts it there."""
-        summary = record.results_summary
-        if summary is None:
-            detail = f': {record.error}' if record.error else ''
-            raise RuntimeError(
-                f'Execution {record.execution_id} ended as {record.status} without a captured NRA exit{detail}'
-            )
+        if (summary := record.results_summary) is None:
+            raise RuntimeError(f"Execution {record.execution_id} ended as {record.status} without a captured NRA exit{(f': {record.error}' if record.error else '')}")
         return cls(**summary)
 
     def replay(self) -> int:

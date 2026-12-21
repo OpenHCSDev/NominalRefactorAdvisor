@@ -26,35 +26,22 @@ _DYNAMIC_ATTRIBUTE_HOOKS = frozenset({"__getattr__", "__getattribute__"})
 """Members that let instances answer attribute reads no declaration names."""
 
 
-_TYPE_OBJECT_MEMBERS = frozenset(
-    name for name in dir(type) if not (name.startswith("__") and name.endswith("__"))
-)
+_TYPE_OBJECT_MEMBERS = frozenset((name for name in dir(type) if not (name.startswith('__') and name.endswith('__'))))
 """Non-dunder members every Python class object inherits from `type` (e.g. `mro`)."""
 
 
-_ABC_META_MEMBERS = frozenset(
-    name for name in dir(ABCMeta) if not (name.startswith("__") and name.endswith("__"))
-)
+_ABC_META_MEMBERS = frozenset((name for name in dir(ABCMeta) if not (name.startswith('__') and name.endswith('__'))))
 """Non-dunder members `abc.ABCMeta` provides on every `ABC` class object (e.g. `register`)."""
 
 
-_ABC_BASE_QUALIFIED_NAMES = frozenset(
-    f"{base.__module__}.{base.__qualname__}" for base in (ABC, ABCMeta)
-)
+_ABC_BASE_QUALIFIED_NAMES = frozenset((f'{base.__module__}.{base.__qualname__}' for base in (ABC, ABCMeta)))
 
 
-_DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset(
-    {"argparse.Namespace", "types.SimpleNamespace"}
-)
+_DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset({'argparse.Namespace', 'types.SimpleNamespace'})
 """Stdlib base classes whose contract populates arbitrary instance attributes at run time."""
 
 
-_DESCRIPTOR_OBJECT_MEMBERS = frozenset(
-    name
-    for descriptor_obj in (property(), cached_property(lambda _self: None))
-    for name in dir(descriptor_obj)
-    if not (name.startswith("__") and name.endswith("__"))
-)
+_DESCRIPTOR_OBJECT_MEMBERS = frozenset((name for descriptor_obj in (property(), cached_property(lambda _self: None)) for name in dir(descriptor_obj) if not (name.startswith('__') and name.endswith('__'))))
 """Non-dunder attributes of descriptor objects (`property`, `cached_property`) accessed on a class."""
 
 
@@ -66,10 +53,7 @@ class StaleReference(QueryReportRow, DiffGateFinding):
 
     pattern_id: ClassVar[PatternId] = PatternId.NEW_READ_OF_UNDECLARED_MEMBER
     detector_id: ClassVar[str] = "new_read_of_undeclared_member"
-    capability_tags: ClassVar[tuple[CapabilityTag, ...]] = (
-        CapabilityTag.FAIL_LOUD_CONTRACTS,
-        CapabilityTag.MRO_ORDERING,
-    )
+    capability_tags: ClassVar[tuple[CapabilityTag, ...]] = (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING)
     observation_tags: ClassVar[tuple[ObservationTag, ...]] = (ObservationTag.MRO_HIERARCHY,)
 
     @property
@@ -179,51 +163,26 @@ class StaleReferences:
         )
 
     def _static_family(self, receiver: str) -> _FamilyMembers:
-        cached = self._static_families.get(receiver)
-        if cached is not None:
+        if (cached := self._static_families.get(receiver)) is not None:
             return cached
         index = self.index
-        related = {
-            ancestor
-            for cls in (receiver, *(record.fqn for record in index.all_subclasses(receiver)))
-            for ancestor in index.c3_mro(cls)
-        }
-        scanned = frozenset(related & index.classes_by_fqn.keys())
-        names: set[str] = {
-            *_TYPE_OBJECT_MEMBERS,
-            *(name for cls in scanned for name in self._own_static_names(cls)),
-        }
-        if any(index.gains_members_outside_body(cls) for cls in scanned):
+        scanned = frozenset({ancestor for cls in (receiver, *(record.fqn for record in index.all_subclasses(receiver))) for ancestor in index.c3_mro(cls)} & index.classes_by_fqn.keys())
+        names: set[str] = {*_TYPE_OBJECT_MEMBERS, *(name for cls in scanned for name in self._own_static_names(cls))}
+        if any((index.gains_members_outside_body(cls) for cls in scanned)):
             entry = _FamilyMembers(frozenset(names), open_ended=True, scanned=scanned)
             self._static_families[receiver] = entry
             return entry
-        external = {
-            base
-            for cls in scanned
-            for base in index.classes_by_fqn[cls].resolved_bases
-            if base not in index.classes_by_fqn
-        }
+        external = {base for cls in scanned for base in index.classes_by_fqn[cls].resolved_bases if base not in index.classes_by_fqn}
         open_ended = False
         for cls in external:
-            ancestry = installed_external_ancestry(cls, self._unscanned, self._external)
-            if ancestry is None:
+            if (ancestry := installed_external_ancestry(cls, self._unscanned, self._external)) is None:
                 open_ended = True
                 continue
             names |= ancestry.member_names
-            open_ended |= not ancestry.proves_member_absence or any(
-                ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES
-                for ancestor in ancestry.qualified_names
-            )
-            if any(
-                ancestor in _ABC_BASE_QUALIFIED_NAMES
-                for ancestor in ancestry.qualified_names
-            ):
+            open_ended |= not ancestry.proves_member_absence or any((ancestor in _DYNAMIC_ATTRIBUTE_BAG_BASES for ancestor in ancestry.qualified_names))
+            if any((ancestor in _ABC_BASE_QUALIFIED_NAMES for ancestor in ancestry.qualified_names)):
                 names |= _ABC_META_MEMBERS
-        entry = _FamilyMembers(
-            frozenset(names),
-            open_ended=open_ended or bool(names & _DYNAMIC_ATTRIBUTE_HOOKS),
-            scanned=scanned,
-        )
+        entry = _FamilyMembers(frozenset(names), open_ended=open_ended or bool(names & _DYNAMIC_ATTRIBUTE_HOOKS), scanned=scanned)
         self._static_families[receiver] = entry
         return entry
 
@@ -234,17 +193,10 @@ class StaleReferences:
 
     def _family(self, receiver: str) -> _FamilyMembers:
         static = self._static_family(receiver)
-        assigned_names = {
-            name for cls in static.scanned for name in self._assigned.get(cls, ())
-        }
-        if not assigned_names:
+        if not (assigned_names := {name for cls in static.scanned for name in self._assigned.get(cls, ())}):
             return static
         merged = static.names | assigned_names
-        return _FamilyMembers(
-            merged,
-            open_ended=static.open_ended or bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS),
-            scanned=static.scanned,
-        )
+        return _FamilyMembers(merged, open_ended=static.open_ended or bool(merged & _DYNAMIC_ATTRIBUTE_HOOKS), scanned=static.scanned)
 
     def _family_read_coverage(self, receiver: str, name: str) -> ReadCoverage:
         """Combine static and per-name write evidence without copying a namespace per read."""
@@ -257,15 +209,10 @@ class StaleReferences:
 
     def _assigned_receivers_for_name(self, name: str) -> frozenset[str]:
         """Resolve only the `WriteAccess` sites for `name`, avoiding a full-repo write scan."""
-        cached = self._assigned_by_name.get(name)
-        if cached is not None:
+        if (cached := self._assigned_by_name.get(name)) is not None:
             return cached
         sites = self.index.accesses_for_names(frozenset((name,)), WriteAccess).get(name, ())
-        receivers = frozenset(
-            receiver
-            for _path, _line, _scope, _mode, _hint, _loop, receiver in sites
-            if receiver
-        )
+        receivers = frozenset((receiver for _path, _line, _scope, _mode, _hint, _loop, receiver in sites if receiver))
         self._assigned_by_name[name] = receivers
         return receivers
 
@@ -292,26 +239,25 @@ class StaleReferences:
 
     def _is_class_descriptor_member_read(self, hint: str, name: str) -> bool:
         """Return True when `hint.name` reads a descriptor attribute (e.g. `Cls.prop.attrname`
-        or `Cls.prop.fget`) on a class-level `@property` / `@cached_property` descriptor."""
+            or `Cls.prop.fget`) on a class-level `@property` / `@cached_property` descriptor."""
         if name not in _DESCRIPTOR_OBJECT_MEMBERS:
             return False
-        owner_part, sep, prop_name = hint.rpartition(".")
-        if not sep or not owner_part or not prop_name:
+        owner_part, sep, prop_name = hint.rpartition('.')
+        if not sep or not owner_part or (not prop_name):
             return False
         index = self.index
         candidate_fqns: tuple[str, ...]
         if owner_part in index.classes_by_fqn:
             candidate_fqns = (owner_part,)
         else:
-            simple = owner_part.rsplit(".", 1)[-1]
+            simple = owner_part.rsplit('.', 1)[-1]
             candidate_fqns = self._classes_by_simple_name.get(simple, ())
         for cls_fqn in candidate_fqns:
             for ancestor in index.c3_mro(cls_fqn):
-                record = index.classes_by_fqn.get(ancestor)
-                if record is None:
+                if (record := index.classes_by_fqn.get(ancestor)) is None:
                     continue
                 for member in record.members:
-                    if member[0] == prop_name and member[1] == "property":
+                    if member[0] == prop_name and member[1] == 'property':
                         return True
         return False
 
@@ -331,47 +277,23 @@ class StaleReferences:
             mro = self.index.c3_mro(receiver)
         return MemberReadCoverage(location=f'{self.index.relpath(path)}:{line}', scope=scope, expr=f'{hint}.{member}', member=member, receiver=receiver, mro=mro, coverage=coverage)
 
-    def source_coverage(
-        self, path: str, first_line: int, last_line: int,
-    ) -> SourceMemberReadCoverage:
+    def source_coverage(self, path: str, first_line: int, last_line: int) -> SourceMemberReadCoverage:
         """Inspect only the recorded reads in the displayed source span, without parsing again."""
         index = self.index
         by_path = index.accesses_by_path(ReadAccess)
         reads: list[MemberReadCoverage] = []
         for site in by_path.get(path, ()):
             name, line, scope, _mode, hint, _loop, _receiver, _chain = site
-            if not first_line <= line <= last_line:
+            if not first_line <= line <= last_line or (name.startswith('__') and name.endswith('__')):
                 continue
-            if name.startswith("__") and name.endswith("__"):
-                continue
-            reads.append(self.read_coverage(
-                name, (path, line, scope, _mode, hint, _loop, index.resolve_access_receiver(site)),
-            ))
-        return SourceMemberReadCoverage(
-            location=f"{index.relpath(path)}:{first_line}-{last_line}",
-            indexed=path in index.field_accesses_by_path,
-            reads=tuple(reads),
-        )
+            reads.append(self.read_coverage(name, (path, line, scope, _mode, hint, _loop, index.resolve_access_receiver(site))))
+        return SourceMemberReadCoverage(location=f'{index.relpath(path)}:{first_line}-{last_line}', indexed=path in index.field_accesses_by_path, reads=tuple(reads))
 
-    def _build_read(
-        self, path: str, line: int, scope: str, hint: str, name: str, receiver: str
-    ) -> StaleMemberRead:
-        return StaleMemberRead(
-            location=f"{self.index.relpath(path)}:{line}",
-            scope=scope,
-            expression=f"{hint}.{name}",
-            member=name,
-            receiver=receiver,
-        )
+    def _build_read(self, path: str, line: int, scope: str, hint: str, name: str, receiver: str) -> StaleMemberRead:
+        return StaleMemberRead(location=f'{self.index.relpath(path)}:{line}', scope=scope, expression=f'{hint}.{name}', member=name, receiver=receiver)
 
-    def reads(
-        self,
-        within: Collection[str] = (),
-        *,
-        include_site: Callable[[str, int], bool] | None = None,
-    ) -> tuple[StaleMemberRead, ...]:
+    def reads(self, within: Collection[str]=(), *, include_site: Callable[[str, int], bool] | None=None) -> tuple[StaleMemberRead, ...]:
         """Every stale read, or only those in the source files `within` names."""
-
         index = self.index
         files = frozenset(within)
         found: list[StaleMemberRead] = []
@@ -381,52 +303,39 @@ class StaleReferences:
                 rel_path = index.relpath(path)
                 for site in by_path.get(path, ()):
                     name, line, scope, _mode, hint, _loop, _receiver, _chain = site
-                    if name.startswith("__") and name.endswith("__"):
+                    if name.startswith('__') and name.endswith('__') or (include_site is not None and (not include_site(rel_path, line))) or (receiver := index.resolve_access_receiver(site)) not in index.classes_by_fqn:
                         continue
-                    if include_site is not None and not include_site(rel_path, line):
-                        continue
-                    receiver = index.resolve_access_receiver(site)
-                    if receiver not in index.classes_by_fqn:
-                        continue
-                    if self._family_lacks(receiver, name) and not self._is_class_descriptor_member_read(hint, name):
+                    if self._family_lacks(receiver, name) and (not self._is_class_descriptor_member_read(hint, name)):
                         found.append(self._build_read(path, line, scope, hint, name, receiver))
             return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
-            if name.startswith("__") and name.endswith("__"):
+            if name.startswith('__') and name.endswith('__'):
                 continue
             for path, line, scope, _mode, hint, _loop, receiver in sites:
                 if receiver not in index.classes_by_fqn:
                     continue
-                if self.family(receiver).lacks(name) and not self._is_class_descriptor_member_read(hint, name):
+                if self.family(receiver).lacks(name) and (not self._is_class_descriptor_member_read(hint, name)):
                     found.append(self._build_read(path, line, scope, hint, name, receiver))
         return tuple(sorted(found, key=lambda read: read.location))
 
     def _accepted_keywords(self, func_fqn: str, receiver: str) -> frozenset[str] | None:
         """The keyword names some function the call can reach accepts, or None when one of
-        them takes `**kwargs` or has a signature its decorators may have changed. A method
-        call reaches its overrides in the receiver's subclasses as well."""
-
+            them takes `**kwargs` or has a signature its decorators may have changed. A method
+            call reaches its overrides in the receiver's subclasses as well."""
         index = self.index
-        method = func_fqn.rpartition(".")[2]
-        reachable = [func_fqn] + [
-            f"{record.fqn}.{method}"
-            for record in (index.all_subclasses(receiver) if receiver else ())
-            if any(member[0] == method for member in record.members)
-            or (method == "__init__" and record.dataclass_flags[0] and record.dataclass_init_enabled)
-        ]
+        method = func_fqn.rpartition('.')[2]
+        reachable = [func_fqn] + [f'{record.fqn}.{method}' for record in (index.all_subclasses(receiver) if receiver else ()) if any((member[0] == method for member in record.members)) or (method == '__init__' and record.dataclass_flags[0] and record.dataclass_init_enabled)]
         accepted: set[str] = set()
         for function in reachable:
-            signature = index.signature_for(function)
-            if signature is None or signature[1]:
+            if (signature := index.signature_for(function)) is None or signature[1]:
                 return None
             accepted |= signature[0]
         return frozenset(accepted)
 
-    def keywords(self, within: Collection[str] = ()) -> tuple[StaleKeywordArgument, ...]:
+    def keywords(self, within: Collection[str]=()) -> tuple[StaleKeywordArgument, ...]:
         """Every stale keyword in scope, sharing each callee/receiver's signature answer
-        within this query. Calls without keywords cannot contribute a finding.
-        """
-
+            within this query. Calls without keywords cannot contribute a finding.
+            """
         index = self.index
         files = frozenset(within)
         found: list[StaleKeywordArgument] = []
@@ -440,81 +349,33 @@ class StaleReferences:
                 func_fqn, receiver, _bound = index.callee(owner_key, member)
                 if not func_fqn:
                     continue
-                target = func_fqn, receiver
-                if target not in accepted_by_target:
+                if (target := (func_fqn, receiver)) not in accepted_by_target:
                     accepted_by_target[target] = self._accepted_keywords(func_fqn, receiver)
-                accepted = accepted_by_target[target]
-                if accepted is None:
+                if (accepted := accepted_by_target[target]) is None:
                     continue
-                found.extend(
-                    StaleKeywordArgument(
-                        location=f"{index.relpath(module.source_path)}:{line}",
-                        scope=scope,
-                        callee=func_fqn,
-                        keyword=keyword,
-                    )
-                    for keyword in keywords
-                    if keyword not in accepted
-                )
+                found.extend((StaleKeywordArgument(location=f'{index.relpath(module.source_path)}:{line}', scope=scope, callee=func_fqn, keyword=keyword) for keyword in keywords if keyword not in accepted))
         return tuple(sorted(found, key=lambda stale: stale.location))
 
-    def missing_arguments(
-        self, within: Collection[str] = ()
-    ) -> tuple[MissingRequiredArgument, ...]:
+    def missing_arguments(self, within: Collection[str]=()) -> tuple[MissingRequiredArgument, ...]:
         """Every dataclass construction call omitting a required parameter of its generated
-        `__init__` (including inherited dataclass fields)."""
-
+                `__init__` (including inherited dataclass fields)."""
         index = self.index
         files = frozenset(within)
         found: list[MissingRequiredArgument] = []
         for module in index.modules:
             if files and module.source_path not in files:
                 continue
-            for (
-                owner_key,
-                keywords,
-                positional_count,
-                has_unpacking,
-                is_class_receiver,
-                line,
-                scope,
-            ) in module.class_calls:
-                if has_unpacking or not owner_key.startswith("@F:"):
-                    continue
-                cls_fqn = index._resolve_class_fqn(owner_key[3:]) or ""
-                if not cls_fqn:
-                    continue
-                dc_sig = index.dataclass_init_signature(cls_fqn)
-                if dc_sig is None or not dc_sig.required_params:
+            for owner_key, keywords, positional_count, has_unpacking, is_class_receiver, line, scope in module.class_calls:
+                if has_unpacking or not owner_key.startswith('@F:') or (not (cls_fqn := (index._resolve_class_fqn(owner_key[3:]) or ''))) or ((dc_sig := index.dataclass_init_signature(cls_fqn)) is None) or (not dc_sig.required_params):
                     continue
                 required = dc_sig.required_params
                 if is_class_receiver:
-                    sub_sigs = [
-                        index.dataclass_init_signature(sub.fqn)
-                        for sub in index.all_subclasses(cls_fqn)
-                    ]
-                    if any(sub_sig is None for sub_sig in sub_sigs):
+                    sub_sigs = [index.dataclass_init_signature(sub.fqn) for sub in index.all_subclasses(cls_fqn)]
+                    if any((sub_sig is None for sub_sig in sub_sigs)):
                         continue
-                    sub_required_names = [
-                        frozenset(name for name, _, _ in sub_sig.required_params)
-                        for sub_sig in sub_sigs
-                        if sub_sig is not None
-                    ]
-                    required = tuple(
-                        item
-                        for item in required
-                        if all(item[0] in names for names in sub_required_names)
-                    )
-                callee = f"{dc_sig.owner_fqn}.__init__"
-                for param_name in dc_sig.unsatisfied_required(
-                    required, frozenset(keywords), positional_count
-                ):
-                    found.append(
-                        MissingRequiredArgument(
-                            location=f"{index.relpath(module.source_path)}:{line}",
-                            scope=scope,
-                            callee=callee,
-                            parameter=param_name,
-                        )
-                    )
+                    sub_required_names = [frozenset((name for name, _, _ in sub_sig.required_params)) for sub_sig in sub_sigs if sub_sig is not None]
+                    required = tuple((item for item in required if all((item[0] in names for names in sub_required_names))))
+                callee = f'{dc_sig.owner_fqn}.__init__'
+                for param_name in dc_sig.unsatisfied_required(required, frozenset(keywords), positional_count):
+                    found.append(MissingRequiredArgument(location=f'{index.relpath(module.source_path)}:{line}', scope=scope, callee=callee, parameter=param_name))
         return tuple(sorted(found, key=lambda stale: stale.location))

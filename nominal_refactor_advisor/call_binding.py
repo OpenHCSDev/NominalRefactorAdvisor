@@ -151,10 +151,7 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
         raise NotImplementedError
 
     @abstractmethod
-    def argument_for(
-        self,
-        parameter_name: str,
-    ) -> CompactBoundCallArgument[CallValueT] | None:
+    def argument_for(self, parameter_name: str) -> CompactBoundCallArgument[CallValueT] | None:
         raise NotImplementedError
 
     @abstractmethod
@@ -188,20 +185,9 @@ class CompactFunctionSignature:
     parameters: tuple[CompactFunctionParameter, ...]
 
     @cached_property
-    def binding_interface(
-        self,
-    ) -> tuple[tuple[CompactParameterKind, str | None, bool], ...]:
+    def binding_interface(self) -> tuple[tuple[CompactParameterKind, str | None, bool], ...]:
         """Argument admission, independent of annotations and default values."""
-        return tuple(
-            (
-                parameter.kind,
-                parameter.name
-                if parameter.kind.accepts_keyword and not parameter.kind.variadic
-                else None,
-                parameter.name in self.required_names,
-            )
-            for parameter in self.parameters
-        )
+        return tuple(((parameter.kind, parameter.name if parameter.kind.accepts_keyword and (not parameter.kind.variadic) else None, parameter.name in self.required_names) for parameter in self.parameters))
 
     @cached_property
     def fixed_names(self) -> frozenset[str]:
@@ -211,25 +197,17 @@ class CompactFunctionSignature:
     @cached_property
     def required_names(self) -> frozenset[str]:
         """The parameter names every call must supply."""
-        return self.fixed_names & frozenset().union(
-            *(parameter.undefaulted_names for parameter in self.parameters)
-        )
+        return self.fixed_names & frozenset().union(*(parameter.undefaulted_names for parameter in self.parameters))
 
     @cached_property
     def plain_required_names(self) -> frozenset[str]:
         """Required parameters that carry no annotation either."""
-        return self.fixed_names & frozenset().union(
-            *(parameter.plain_undefaulted_names for parameter in self.parameters)
-        )
+        return self.fixed_names & frozenset().union(*(parameter.plain_undefaulted_names for parameter in self.parameters))
 
     @cached_property
     def annotations_by_name(self) -> dict[str, str]:
         """The annotation source each annotated parameter declares."""
-        return {
-            name: annotation
-            for parameter in self.parameters
-            for name, annotation in parameter.annotations_by_name.items()
-        }
+        return {name: annotation for parameter in self.parameters for name, annotation in parameter.annotations_by_name.items()}
 
     def with_default_names(self, names: frozenset[str]) -> Self:
         """Project a complete default association while retaining parameter structure."""
@@ -244,12 +222,7 @@ class CompactFunctionSignature:
 
     @classmethod
     def from_arguments(cls, arguments: ast.arguments) -> Self:
-        return cls(
-            tuple(
-                CompactFunctionParameter.from_source(source)
-                for source in FunctionParameterSource.from_arguments(arguments)
-            )
-        )
+        return cls(tuple((CompactFunctionParameter.from_source(source) for source in FunctionParameterSource.from_arguments(arguments))))
 
     def without_leading_parameters(self, count: int) -> Self:
         return type(self)(self.parameters[count:])
@@ -272,8 +245,7 @@ class CompactFunctionSignature:
         variadic_keyword = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_KEYWORD), None)
         for argument in keyword_arguments:
             assert argument.name is not None
-            parameter = keyword_parameters.get(argument.name)
-            if parameter is None:
+            if (parameter := keyword_parameters.get(argument.name)) is None:
                 if variadic_keyword is None:
                     return ViolatedCompactCallBinding(CompactCallBindingViolation.UNEXPECTED_KEYWORD_ARGUMENT)
                 parameter = variadic_keyword

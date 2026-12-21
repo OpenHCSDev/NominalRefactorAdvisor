@@ -27,33 +27,20 @@ class ModuleRelocationBatchOperation(RepositorySourceReprovedOperation):
 
     relocations: tuple[WholeModuleRelocationOperationABC, ...]
 
-    def source_file_creations(
-        self, context: CodemodSelectorContext
-    ) -> tuple[SourceFileCreation, ...]:
-        destinations = frozenset(move.destination_path for move in self.relocations)
+    def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
+        destinations = frozenset((move.destination_path for move in self.relocations))
         creations: dict[str, SourceFileCreation] = {}
         for move in self.relocations:
             for creation in move.source_file_creations(context):
-                # A moved __init__.py owns its body; another member's empty
-                # package scaffold is not a second declaration of that file.
                 if creation.file_path in destinations and creation.file_path != move.destination_path:
                     continue
-                previous = creations.get(creation.file_path)
-                if previous is not None and previous.source != creation.source:
-                    raise PhysicalSourceEditConflictError(
-                        f"Relocations create different bodies for {creation.file_path!r}"
-                    )
+                if (previous := creations.get(creation.file_path)) is not None and previous.source != creation.source:
+                    raise PhysicalSourceEditConflictError(f'Relocations create different bodies for {creation.file_path!r}')
                 creations[creation.file_path] = creation
         return tuple(creations.values())
 
-    def source_file_deletions(
-        self, context: CodemodSelectorContext
-    ) -> tuple[SourceFileDeletion, ...]:
-        return tuple(
-            deletion
-            for move in self.relocations
-            for deletion in move.source_file_deletions(context)
-        )
+    def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
+        return tuple((deletion for move in self.relocations for deletion in move.source_file_deletions(context)))
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -74,47 +61,17 @@ class ModuleRelocationBatchOperation(RepositorySourceReprovedOperation):
             if edit.file_path not in deleted
         )
 
-    def text_file_changes(
-        self, context: CodemodSelectorContext
-    ) -> tuple[TextFileChange, ...]:
-        return tuple(
-            change
-            for move in self.relocations
-            for change in move.text_file_changes(context)
-        )
+    def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
+        return tuple((change for move in self.relocations for change in move.text_file_changes(context)))
 
-    def preflight_reports(
-        self, context: CodemodSelectorContext
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        return tuple(
-            report
-            for move in self.relocations
-            for report in move.preflight_reports(context)
-        )
+    def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
+        return tuple((report for move in self.relocations for report in move.preflight_reports(context)))
 
-    def reproved_simulation_reports(
-        self, simulation: CodemodPlanDocumentSimulation
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        return tuple(
-            report
-            for move in self.relocations
-            for report in move.simulation_reports(simulation)
-        )
+    def reproved_simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
+        return tuple((report for move in self.relocations for report in move.simulation_reports(simulation)))
 
-    def current_source_authority_claims(
-        self, context: CodemodSelectorContext
-    ) -> tuple[AuthorityClaim, ...]:
-        return tuple(
-            claim
-            for move in self.relocations
-            for claim in move.declared_authority_claims(context)
-        )
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
+        return tuple((claim for move in self.relocations for claim in move.declared_authority_claims(context)))
 
-    def current_source_architecture_guard_rules(
-        self, context: CodemodSelectorContext
-    ) -> tuple[ArchitectureGuardRule, ...]:
-        return tuple(
-            rule
-            for move in self.relocations
-            for rule in move.declared_architecture_guard_rules(context)
-        )
+    def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
+        return tuple((rule for move in self.relocations for rule in move.declared_architecture_guard_rules(context)))

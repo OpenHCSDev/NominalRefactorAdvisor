@@ -27,15 +27,12 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 
 
 @ScanCache.cached
-def _static_class_declarations_cache() -> (
-    dict[int, tuple[CompactIndexedClass, dict[str, ClassBodyDeclaration]]]
-):
+def _static_class_declarations_cache() -> dict[int, tuple[CompactIndexedClass, dict[str, ClassBodyDeclaration]]]:
     """Per-class declarations independent of star imports and field wrappers.
 
     Keyed by object identity and holding the `CompactIndexedClass` alongside its
     built declarations so the identity stays unique for the cache's lifetime
     without hashing nested dataclass tuples on every lookup."""
-
     return {}
 
 
@@ -182,86 +179,33 @@ class ClassBodyOverlap:
     only `shared` moves, and neither body is contained in the other's."""
 
     @classmethod
-    def of(
-        cls,
-        first: CompactIndexedClass,
-        first_declarations: Mapping[str, ClassBodyDeclaration],
-        second: CompactIndexedClass,
-        second_declarations: Mapping[str, ClassBodyDeclaration],
-    ) -> ClassBodyOverlap:
+    def of(cls, first: CompactIndexedClass, first_declarations: Mapping[str, ClassBodyDeclaration], second: CompactIndexedClass, second_declarations: Mapping[str, ClassBodyDeclaration]) -> ClassBodyOverlap:
         shared: list[SharedClassBodyDeclaration] = []
         divergent: list[DivergentClassBodyDeclaration] = []
         for name, first_declaration in first_declarations.items():
-            second_declaration = second_declarations.get(name)
-            if second_declaration is None:
+            if (second_declaration := second_declarations.get(name)) is None:
                 continue
             if first_declaration.same_declaration_as(second_declaration):
-                shared.append(
-                    SharedClassBodyDeclaration(
-                        first_declaration.kind,
-                        name,
-                        first_declaration.line,
-                        second_declaration.line,
-                        first,
-                        second,
-                    )
-                )
+                shared.append(SharedClassBodyDeclaration(first_declaration.kind, name, first_declaration.line, second_declaration.line, first, second))
             elif first_declaration.same_field_as(second_declaration):
-                shared.append(
-                    SharedClassBodyDeclaration(
-                        ClassBodyDeclarationKind.FIELD,
-                        name,
-                        first_declaration.line,
-                        second_declaration.line,
-                        first,
-                        second,
-                        declaration_differs=True,
-                    )
-                )
+                shared.append(SharedClassBodyDeclaration(ClassBodyDeclarationKind.FIELD, name, first_declaration.line, second_declaration.line, first, second, declaration_differs=True))
             else:
-                divergent.append(
-                    DivergentClassBodyDeclaration(
-                        name, first_declaration, second_declaration
-                    )
-                )
-        return cls(
-            first=first,
-            second=second,
-            shared=tuple(shared),
-            divergent=tuple(divergent),
-            first_only=tuple(
-                declaration
-                for name, declaration in first_declarations.items()
-                if name not in second_declarations
-            ),
-            second_only=tuple(
-                declaration
-                for name, declaration in second_declarations.items()
-                if name not in first_declarations
-            ),
-        )
+                divergent.append(DivergentClassBodyDeclaration(name, first_declaration, second_declaration))
+        return cls(first=first, second=second, shared=tuple(shared), divergent=tuple(divergent), first_only=tuple((declaration for name, declaration in first_declarations.items() if name not in second_declarations)), second_only=tuple((declaration for name, declaration in second_declarations.items() if name not in first_declarations)))
 
-    def with_inherited(
-        self,
-        first_resolved: Mapping[str, ResolvedClassBodyDeclaration],
-        second_resolved: Mapping[str, ResolvedClassBodyDeclaration],
-        *,
-        first_ancestors: Collection[str] = (),
-        second_ancestors: Collection[str] = (),
-    ) -> ClassBodyOverlap:
+    def with_inherited(self, first_resolved: Mapping[str, ResolvedClassBodyDeclaration], second_resolved: Mapping[str, ResolvedClassBodyDeclaration], *, first_ancestors: Collection[str]=(), second_ancestors: Collection[str]=()) -> ClassBodyOverlap:
         """This overlap with the declarations one class makes and the other
-        inherits identically from an ancestor that is not the first's owner.
+                    inherits identically from an ancestor that is not the first's owner.
 
-        Two classes inheriting one declaration from one ancestor share it
-        through that ancestor, which restates nothing; two ancestors making it
-        are their own overlap. Likewise, when one class inherits a declaration
-        from an ancestor that the second class also descends from (and redeclares
-        locally), the local copy is a restated override of that shared ancestor
-        rather than an unshared overlap between the two classes. So a declaration
-        counts only when one of the two classes makes it itself and the other's
-        copy has another owner that neither class already descends from.
-        """
-
+                    Two classes inheriting one declaration from one ancestor share it
+                    through that ancestor, which restates nothing; two ancestors making it
+                    are their own overlap. Likewise, when one class inherits a declaration
+                    from an ancestor that the second class also descends from (and redeclares
+                    locally), the local copy is a restated override of that shared ancestor
+                    rather than an unshared overlap between the two classes. So a declaration
+                    counts only when one of the two classes makes it itself and the other's
+                    copy has another owner that neither class already descends from.
+                    """
         shared_names = first_resolved.keys() & second_resolved.keys()
         if self.shared:
             shared_names = shared_names - {shared.name for shared in self.shared}
@@ -271,66 +215,24 @@ class ClassBodyOverlap:
         first_symbol = self.first.symbol
         second_symbol = self.second.symbol
         for name in sorted(shared_names):
-            first, second = first_resolved[name], second_resolved[name]
-            if first.owner.symbol == second.owner.symbol:
+            first, second = (first_resolved[name], second_resolved[name])
+            if first.owner.symbol == second.owner.symbol or (first.owner.symbol != first_symbol and second.owner.symbol != second_symbol) or first.owner.symbol in second_ancestors or (second.owner.symbol in first_ancestors) or (not (identical := first.declaration.same_declaration_as(second.declaration)) and (not first.declaration.same_field_as(second.declaration))):
                 continue
-            if (
-                first.owner.symbol != first_symbol
-                and second.owner.symbol != second_symbol
-            ):
-                continue
-            if (
-                first.owner.symbol in second_ancestors
-                or second.owner.symbol in first_ancestors
-            ):
-                continue
-            identical = first.declaration.same_declaration_as(second.declaration)
-            if not identical and not first.declaration.same_field_as(second.declaration):
-                continue
-            inherited.append(
-                SharedClassBodyDeclaration(
-                    first.declaration.kind if identical else ClassBodyDeclarationKind.FIELD,
-                    name,
-                    first.declaration.line,
-                    second.declaration.line,
-                    first.owner,
-                    second.owner,
-                    declaration_differs=not identical,
-                )
-            )
+            inherited.append(SharedClassBodyDeclaration(first.declaration.kind if identical else ClassBodyDeclarationKind.FIELD, name, first.declaration.line, second.declaration.line, first.owner, second.owner, declaration_differs=not identical))
         if not inherited:
             return self
-        names = frozenset(shared.name for shared in inherited)
-        return ClassBodyOverlap(
-            first=self.first,
-            second=self.second,
-            shared=(*self.shared, *inherited),
-            divergent=self.divergent,
-            first_only=tuple(
-                declaration for declaration in self.first_only if declaration.name not in names
-            ),
-            second_only=tuple(
-                declaration for declaration in self.second_only if declaration.name not in names
-            ),
-            withheld=self.withheld,
-        )
+        names = frozenset((shared.name for shared in inherited))
+        return ClassBodyOverlap(first=self.first, second=self.second, shared=(*self.shared, *inherited), divergent=self.divergent, first_only=tuple((declaration for declaration in self.first_only if declaration.name not in names)), second_only=tuple((declaration for declaration in self.second_only if declaration.name not in names)), withheld=self.withheld)
 
     @property
     def inherited(self) -> tuple[SharedClassBodyDeclaration, ...]:
         """Shared declarations one of the two classes inherits instead of making."""
-
-        return tuple(
-            shared
-            for shared in self.shared
-            if shared.first_owner.symbol != self.first.symbol
-            or shared.second_owner.symbol != self.second.symbol
-        )
+        return tuple((shared for shared in self.shared if shared.first_owner.symbol != self.first.symbol or shared.second_owner.symbol != self.second.symbol))
 
     @property
     def first_is_contained(self) -> bool:
         """Every declaration of the first class is one the second makes identically."""
-
-        return bool(self.shared) and not self.divergent and not self.first_only and not self.withheld
+        return bool(self.shared) and (not self.divergent) and (not self.first_only) and (not self.withheld)
 
     @property
     def second_is_contained(self) -> bool:
@@ -338,33 +240,20 @@ class ClassBodyOverlap:
 
     def restricted(self, names: frozenset[str]) -> ClassBodyOverlap:
         """This overlap over only the shared declarations `names` names; the rest
-        stay declared in each class."""
-
-        return replace(
-            self,
-            shared=tuple(shared for shared in self.shared if shared.name in names),
-            withheld=(*self.withheld, *(shared for shared in self.shared if shared.name not in names)),
-        )
+            stay declared in each class."""
+        return replace(self, shared=tuple((shared for shared in self.shared if shared.name in names)), withheld=(*self.withheld, *(shared for shared in self.shared if shared.name not in names)))
 
     @property
     def matching_names(self) -> frozenset[str]:
         """The shared names both classes declare the same way, wherever each
-        declares it: one declaration serves both only when they agree."""
-
-        return frozenset(shared.name for shared in self.shared if not shared.declaration_differs)
+            declares it: one declaration serves both only when they agree."""
+        return frozenset((shared.name for shared in self.shared if not shared.declaration_differs))
 
     @property
     def agreeing_names(self) -> frozenset[str]:
         """The matching names each class declares itself: a move deletes only a
-        class's own copies, unless its owner hoists the inherited one."""
-
-        return frozenset(
-            shared.name
-            for shared in self.shared
-            if shared.name in self.matching_names
-            and shared.first_owner.symbol == self.first.symbol
-            and shared.second_owner.symbol == self.second.symbol
-        )
+            class's own copies, unless its owner hoists the inherited one."""
+        return frozenset((shared.name for shared in self.shared if shared.name in self.matching_names and shared.first_owner.symbol == self.first.symbol and (shared.second_owner.symbol == self.second.symbol)))
 
 
 @dataclass(frozen=True)
@@ -381,12 +270,7 @@ class ClassBodyIndex:
     holder_limit: int = 32
 
     @classmethod
-    def from_projections(
-        cls,
-        projections: Sequence[CompactModuleClassHeader],
-        *,
-        holder_limit: int = 32,
-    ) -> ClassBodyIndex:
+    def from_projections(cls, projections: Sequence[CompactModuleClassHeader], *, holder_limit: int=32) -> ClassBodyIndex:
         return cls(tuple(projections), holder_limit)
 
     @cached_property
@@ -399,42 +283,19 @@ class ClassBodyIndex:
 
     @cached_property
     def classes_by_symbol(self) -> Mapping[str, CompactIndexedClass]:
-        return {
-            indexed_class.symbol: indexed_class
-            for projection in sorted(
-                self.projections, key=lambda projection: projection.module_name
-            )
-            for indexed_class in projection.classes
-        }
+        return {indexed_class.symbol: indexed_class for projection in sorted(self.projections, key=lambda projection: projection.module_name) for indexed_class in projection.classes}
 
-    def _declarations_for_class(
-        self,
-        indexed_class: CompactIndexedClass,
-        cache: (
-            dict[int, tuple[CompactIndexedClass, dict[str, ClassBodyDeclaration]]] | None
-        ) = None,
-    ) -> dict[str, ClassBodyDeclaration]:
-        if cache is not None:
-            cached = cache.get(id(indexed_class))
-            if cached is not None and cached[0] is indexed_class:
-                return cached[1]
+    def _declarations_for_class(self, indexed_class: CompactIndexedClass, cache: dict[int, tuple[CompactIndexedClass, dict[str, ClassBodyDeclaration]]] | None=None) -> dict[str, ClassBodyDeclaration]:
+        if cache is not None and (cached := cache.get(id(indexed_class))) is not None and (cached[0] is indexed_class):
+            return cached[1]
         body_declarations = indexed_class.body_declarations
-        if not any(
-            declaration.deferred or declaration.field_declaration.depends_on_repository
-            for declaration in body_declarations
-        ):
-            built = {
-                declaration.name: _static_declaration(declaration)
-                for declaration in body_declarations
-            }
+        if not any((declaration.deferred or declaration.field_declaration.depends_on_repository for declaration in body_declarations)):
+            built = {declaration.name: _static_declaration(declaration) for declaration in body_declarations}
             if cache is not None:
                 cache[id(indexed_class)] = (indexed_class, built)
             return built
         module_name = indexed_class.module_name
-        return {
-            declaration.name: self._declaration(module_name, declaration)
-            for declaration in body_declarations
-        }
+        return {declaration.name: self._declaration(module_name, declaration) for declaration in body_declarations}
 
     @cached_property
     def declarations_by_symbol(
@@ -457,18 +318,11 @@ class ClassBodyIndex:
         return result
 
     def declarations_of(self, symbol: str) -> Mapping[str, ClassBodyDeclaration]:
-        if "declarations_by_symbol" in self.__dict__:
+        if 'declarations_by_symbol' in self.__dict__:
             return self.declarations_by_symbol[symbol]
-        lazy: dict[str, dict[str, ClassBodyDeclaration]] = self.__dict__.setdefault(
-            "_lazy_declarations_by_symbol", {}
-        )
-        found = lazy.get(symbol)
-        if found is None:
-            cache = (
-                _static_class_declarations_cache()
-                if ScanCache.active() is not None
-                else None
-            )
+        lazy: dict[str, dict[str, ClassBodyDeclaration]] = self.__dict__.setdefault('_lazy_declarations_by_symbol', {})
+        if (found := lazy.get(symbol)) is None:
+            cache = _static_class_declarations_cache() if ScanCache.active() is not None else None
             found = self._declarations_for_class(self.classes_by_symbol[symbol], cache)
             lazy[symbol] = found
         return found
@@ -500,7 +354,7 @@ class ClassBodyIndex:
 
     def holders_for_identities(self, wanted_names: frozenset[str], wanted_identities: frozenset[ClassBodyDeclarationIdentity]) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
         """Exact holder tuples for `wanted_identities` without building full
-            `declarations_by_symbol` across every class when `holders` is uncached."""
+                            `declarations_by_symbol` across every class when `holders` is uncached."""
         if 'holders' in self.__dict__:
             return self.holders
         if not wanted_identities or not wanted_names:
@@ -518,59 +372,39 @@ class ClassBodyIndex:
                             if identity in wanted_identities:
                                 found[identity].append(symbol)
                     continue
-                if cache is not None:
-                    cached = cache.get(id(indexed_class))
-                    if cached is not None and cached[0] is indexed_class:
-                        for name, declaration in cached[1].items():
-                            if name not in wanted_names:
-                                continue
-                            for identity in declaration.identities:
-                                if identity in wanted_identities:
-                                    found[identity].append(symbol)
-                        continue
-                matching: dict[str, ClassBodyDeclarationDigest] = {}
-                for raw_decl in indexed_class.body_declarations:
-                    if raw_decl.name in wanted_names:
-                        matching[raw_decl.name] = raw_decl
-                if not matching:
+                if cache is not None and (cached := cache.get(id(indexed_class))) is not None and (cached[0] is indexed_class):
+                    for name, declaration in cached[1].items():
+                        if name not in wanted_names:
+                            continue
+                        for identity in declaration.identities:
+                            if identity in wanted_identities:
+                                found[identity].append(symbol)
+                    continue
+                if not (matching := {raw_decl.name: raw_decl for raw_decl in indexed_class.body_declarations if raw_decl.name in wanted_names}):
                     continue
                 module_name = indexed_class.module_name
                 for raw_decl in matching.values():
-                    decl = self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)
-                    for identity in decl.identities:
+                    for identity in (self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)).identities:
                         if identity in wanted_identities:
                             found[identity].append(symbol)
             return {identity: tuple(symbols) for identity, symbols in found.items()}
 
     @cached_property
     def unpaired_declarations(self) -> tuple[ClassBodyDeclarationIdentity, ...]:
-        return tuple(
-            sorted(
-                identity
-                for identity, symbols in self.holders.items()
-                if len(symbols) > self.holder_limit
-            )
-        )
+        return tuple(sorted((identity for identity, symbols in self.holders.items() if len(symbols) > self.holder_limit)))
 
     def overlap(self, first: str, second: str) -> ClassBodyOverlap:
-        return ClassBodyOverlap.of(
-            self.classes_by_symbol[first],
-            self.declarations_of(first),
-            self.classes_by_symbol[second],
-            self.declarations_of(second),
-        )
+        return ClassBodyOverlap.of(self.classes_by_symbol[first], self.declarations_of(first), self.classes_by_symbol[second], self.declarations_of(second))
 
     @cached_property
     def overlaps(self) -> tuple[ClassBodyOverlap, ...]:
         """Every pair of classes sharing at least one pairing declaration."""
-
         return self._overlaps_of(self.holders.values())
 
     def overlaps_sharing_with(self, symbols: frozenset[str]) -> tuple[ClassBodyOverlap, ...]:
         """The pairs of `overlaps` sharing a declaration one of `symbols` makes
-        itself, in the same order: the pairs among the holders of those
-        classes' own declarations, theirs included."""
-
+            itself, in the same order: the pairs among the holders of those
+            classes' own declarations, theirs included."""
         classes = self.classes_by_symbol
         target_names: set[str] = set()
         target_identities: list[ClassBodyDeclarationIdentity] = []
@@ -578,18 +412,13 @@ class ClassBodyIndex:
             if symbol not in classes:
                 continue
             for name, declaration in self.declarations_of(symbol).items():
-                identities = declaration.identities
-                if identities:
+                if (identities := declaration.identities):
                     target_names.add(name)
                     target_identities.extend(identities)
         if not target_identities:
             return ()
-        holders = self.holders_for_identities(
-            frozenset(target_names), frozenset(target_identities)
-        )
-        return self._overlaps_of(
-            holders.get(identity, ()) for identity in target_identities
-        )
+        holders = self.holders_for_identities(frozenset(target_names), frozenset(target_identities))
+        return self._overlaps_of((holders.get(identity, ()) for identity in target_identities))
 
     def _overlaps_of(
         self, holder_groups: Iterable[tuple[str, ...]]
@@ -609,70 +438,22 @@ class ClassBodyIndex:
             if overlap.first.symbol in wanted and overlap.second.symbol in wanted
         )
 
-    def _declaration(
-        self, module_name: str, declaration: ClassBodyDeclarationDigest
-    ) -> ClassBodyDeclaration:
+    def _declaration(self, module_name: str, declaration: ClassBodyDeclarationDigest) -> ClassBodyDeclaration:
         """Pick the proved or unproved declaration once, where the evidence is."""
-
         if declaration.unbound:
             return UnprovedClassBodyDeclaration(declaration)
         if not declaration.deferred:
-            identity = ClassBodyDeclarationIdentity(
-                declaration.digest,
-                tuple(sorted(declaration.bindings)),
-            )
-            return ProvedClassBodyDeclaration(
-                declaration,
-                identity,
-                field_identity=(
-                    declaration.field_declaration.resolved_body_declaration(identity, module_name, declaration, self)
-                ),
-            )
-        settlements = StarSettlements.keyed(
-            (
-                deferred.name,
-                self.exposure.star_settlement(
-                    module_name, deferred.name, deferred.unshadowed
-                ),
-            )
-            for deferred in declaration.deferred
-        )
-        if settlements.unsettled:
+            identity = ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted(declaration.bindings)))
+            return ProvedClassBodyDeclaration(declaration, identity, field_identity=declaration.field_declaration.resolved_body_declaration(identity, module_name, declaration, self))
+        if (settlements := StarSettlements.keyed(((deferred.name, self.exposure.star_settlement(module_name, deferred.name, deferred.unshadowed)) for deferred in declaration.deferred))).unsettled:
             return UnprovedClassBodyDeclaration(declaration)
-        identity = ClassBodyDeclarationIdentity(
-            declaration.digest,
-            tuple(sorted((*declaration.bindings, *settlements.settled))),
-        )
-        return ProvedClassBodyDeclaration(
-            declaration,
-            identity,
-            field_identity=self._field_identity(module_name, declaration, identity),
-        )
+        identity = ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted((*declaration.bindings, *settlements.settled))))
+        return ProvedClassBodyDeclaration(declaration, identity, field_identity=self._field_identity(module_name, declaration, identity))
 
-    def _field_identity(
-        self,
-        module_name: str,
-        declaration: ClassBodyDeclarationDigest,
-        identity: ClassBodyDeclarationIdentity,
-    ) -> ClassBodyDeclarationIdentity | None:
+    def _field_identity(self, module_name: str, declaration: ClassBodyDeclarationDigest, identity: ClassBodyDeclarationIdentity) -> ClassBodyDeclarationIdentity | None:
         """The bare field a declaration declares: itself when it is one, its
-        `name: annotation` when its value is a call declaring a bare field."""
-
-        return declaration.field_declaration.field_identity(
-            identity,
-            lambda bare: next(iter(self._declaration(module_name, bare).identities), None),
-            self.field_declarations,
-        )
+            `name: annotation` when its value is a call declaring a bare field."""
+        return declaration.field_declaration.field_identity(identity, lambda bare: next(iter(self._declaration(module_name, bare).identities), None), self.field_declarations)
 
 
-__all__ = (
-    "ClassBodyDeclaration",
-    "ClassBodyDeclarationIdentity",
-    "ClassBodyIndex",
-    "ClassBodyOverlap",
-    "ProvedClassBodyDeclaration",
-    "ResolvedClassBodyDeclaration",
-    "UnprovedClassBodyDeclaration",
-    "DivergentClassBodyDeclaration",
-    "SharedClassBodyDeclaration",
-)
+__all__ = ('ClassBodyDeclaration', 'ClassBodyDeclarationIdentity', 'ClassBodyIndex', 'ClassBodyOverlap', 'ProvedClassBodyDeclaration', 'ResolvedClassBodyDeclaration', 'UnprovedClassBodyDeclaration', 'DivergentClassBodyDeclaration', 'SharedClassBodyDeclaration')

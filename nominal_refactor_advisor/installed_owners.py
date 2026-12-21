@@ -71,8 +71,7 @@ def _base_leaf_name(expr: ast.expr) -> str | None:
 
 def _has_only_framework_bases(node: ast.ClassDef, allowed: frozenset[str]) -> bool:
     for base in node.bases:
-        leaf = _base_leaf_name(base)
-        if leaf is None or leaf not in allowed:
+        if (leaf := _base_leaf_name(base)) is None or leaf not in allowed:
             return False
     return True
 
@@ -87,27 +86,17 @@ def _is_empty_mapping_expr(expr: ast.expr | None) -> bool:
 
 
 def _allocates_per_class_mapping(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    pos_args = (*func.args.posonlyargs, *func.args.args)
-    if not pos_args:
+    if not (pos_args := (*func.args.posonlyargs, *func.args.args)):
         return False
     receiver = pos_args[0].arg
-    namespace = pos_args[3].arg if len(pos_args) >= 4 else ""
+    namespace = pos_args[3].arg if len(pos_args) >= 4 else ''
     for stmt in ast.walk(func):
         match stmt:
-            case ast.Assign(
-                targets=[ast.Attribute(value=ast.Name(id=owner))],
-                value=value,
-            ) if owner == receiver and _is_empty_mapping_expr(value):
+            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=owner))], value=value) if owner == receiver and _is_empty_mapping_expr(value):
                 return True
-            case ast.Assign(
-                targets=[ast.Subscript(value=ast.Name(id=owner))],
-                value=value,
-            ) if namespace and owner == namespace and _is_empty_mapping_expr(value):
+            case ast.Assign(targets=[ast.Subscript(value=ast.Name(id=owner))], value=value) if namespace and owner == namespace and _is_empty_mapping_expr(value):
                 return True
-            case ast.Call(
-                func=ast.Name(id="setattr"),
-                args=[ast.Name(id=owner), _, value],
-            ) if owner == receiver and _is_empty_mapping_expr(value):
+            case ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=owner), _, value]) if owner == receiver and _is_empty_mapping_expr(value):
                 return True
     return False
 
@@ -162,47 +151,25 @@ class RegistrationRole(AttributedStrEnum):
     finding_text: str
     reusability_predicate: Callable[[ast.ClassDef], bool]
 
-    METACLASS = (
-        "metaclass",
-        "is a metaclass that stores each class it creates in a mapping",
-        "stores each class it creates in a mapping",
-        _is_reusable_metaclass_owner,
-    )
+    METACLASS = ('metaclass', 'is a metaclass that stores each class it creates in a mapping', 'stores each class it creates in a mapping', _is_reusable_metaclass_owner)
     """Its `__new__` or `__init__` stores each class it creates."""
 
-    SUBCLASS_HOOK = (
-        "subclass_hook",
-        "stores each subclass in a mapping from `__init_subclass__`",
-        "stores each subclass in a mapping from `__init_subclass__`",
-        _is_reusable_subclass_hook_owner,
-    )
+    SUBCLASS_HOOK = ('subclass_hook', 'stores each subclass in a mapping from `__init_subclass__`', 'stores each subclass in a mapping from `__init_subclass__`', _is_reusable_subclass_hook_owner)
     """Its `__init_subclass__` stores each subclass."""
 
     def admits_installed_owner(self, node: ast.ClassDef) -> bool:
         """Whether `node` is a reusable registration owner for this role."""
-
         return self.reusability_predicate(node)
 
     @classmethod
     def decoded(cls, value: str) -> RegistrationRole:
         """The member a cache entry wrote by value."""
-
         return {role.value: role for role in cls}[value]
 
     @classmethod
-    def played(
-        cls, stores_created_class: bool, stores_subclass: bool
-    ) -> tuple[RegistrationRole, ...]:
+    def played(cls, stores_created_class: bool, stores_subclass: bool) -> tuple[RegistrationRole, ...]:
         """The roles a class plays, from what its creation path stores."""
-
-        return tuple(
-            role
-            for role, stores in (
-                (cls.METACLASS, stores_created_class),
-                (cls.SUBCLASS_HOOK, stores_subclass),
-            )
-            if stores
-        )
+        return tuple((role for role, stores in ((cls.METACLASS, stores_created_class), (cls.SUBCLASS_HOOK, stores_subclass)) if stores))
 
 
 @dataclass(frozen=True)
@@ -216,20 +183,16 @@ class OwnerPackagesDeclaration:
 
     @staticmethod
     def declared_for(source: Path) -> OwnerPackagesDeclaration:
-        pyproject = DeclaredRoot.nearest_pyproject(source)
-        if pyproject is None:
+        if (pyproject := DeclaredRoot.nearest_pyproject(source)) is None:
             return OwnerPackagesDeclaration()
         status = pyproject.stat()
-        return OwnerPackagesDeclaration.read(
-            pyproject, status.st_mtime_ns, status.st_size
-        )
+        return OwnerPackagesDeclaration.read(pyproject, status.st_mtime_ns, status.st_size)
 
     @staticmethod
     @cache
     def read(pyproject: Path, modified_ns: int, size: int) -> OwnerPackagesDeclaration:
         """The declaration in one version of the file; a rewrite is read again."""
-        content = pyproject.read_bytes()
-        match tomllib.loads(content.decode()):
+        match tomllib.loads((content := pyproject.read_bytes()).decode()):
             case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}:
                 return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
@@ -274,24 +237,15 @@ class InstalledDistributionOwners:
     @cache
     def of(cls, distribution_name: str) -> InstalledDistributionOwners:
         """The distribution's owners, from the cache when its files are unchanged.
-        Raises `metadata.PackageNotFoundError` when it is not installed."""
-
+            Raises `metadata.PackageNotFoundError` when it is not installed."""
         distribution = metadata.distribution(distribution_name)
-        record = distribution.read_text("RECORD") or ""
-        name = distribution.metadata["Name"]
+        record = distribution.read_text('RECORD') or ''
+        name = distribution.metadata['Name']
         version = distribution.version
         record_digest = hashlib.sha256(record.encode()).hexdigest()
-        cache_path = cls.cache_dir() / (
-            f"{name}-{version}-{record_digest[:16]}-{cls.judge_digest()[:16]}.json"
-        )
-        if cache_path.is_file():
+        if (cache_path := (cls.cache_dir() / f'{name}-{version}-{record_digest[:16]}-{cls.judge_digest()[:16]}.json')).is_file():
             return cls.decoded(json.loads(cache_path.read_text()))
-        found = cls(
-            name,
-            version,
-            record_digest,
-            tuple(cls._owners(distribution, name, version, record_digest)),
-        )
+        found = cls(name, version, record_digest, tuple(cls._owners(distribution, name, version, record_digest)))
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(asdict(found), sort_keys=True))
         return found
@@ -316,27 +270,12 @@ class InstalledDistributionOwners:
     def _modules(distribution: metadata.Distribution) -> Iterator[tuple[str, Path]]:
         for file in distribution.files or ():
             parts = file.parts
-            if (
-                file.suffix != ".py"
-                or not parts
-                or not all(part.isidentifier() for part in (*parts[:-1], file.stem))
-            ):
+            if file.suffix != '.py' or not parts or (not all((part.isidentifier() for part in (*parts[:-1], file.stem)))) or (parts == (PACKAGE_INIT_FILE_NAME,)):
                 continue
-            if parts == (PACKAGE_INIT_FILE_NAME,):
-                continue
-            yield (
-                PythonModulePathIdentity.import_name_of(file),
-                Path(str(distribution.locate_file(file))),
-            )
+            yield (PythonModulePathIdentity.import_name_of(file), Path(str(distribution.locate_file(file))))
 
     @classmethod
-    def _owners(
-        cls,
-        distribution: metadata.Distribution,
-        name: str,
-        version: str,
-        record_digest: str,
-    ) -> Iterator[InstalledRegistrationOwner]:
+    def _owners(cls, distribution: metadata.Distribution, name: str, version: str, record_digest: str) -> Iterator[InstalledRegistrationOwner]:
         for module_name, path in sorted(cls._modules(distribution)):
             try:
                 module = ast.parse(path.read_text(), filename=str(path))
@@ -346,20 +285,10 @@ class InstalledDistributionOwners:
                 if not isinstance(node, ast.ClassDef):
                     continue
                 store = CreatedClassStore.of(node, module)
-                for role in RegistrationRole.played(
-                    store.stores_created_class(), store.stores_subclass()
-                )[:1]:
+                for role in RegistrationRole.played(store.stores_created_class(), store.stores_subclass())[:1]:
                     if not role.admits_installed_owner(node):
                         continue
-                    yield InstalledRegistrationOwner(
-                        name,
-                        version,
-                        record_digest,
-                        f"{module_name}.{node.name}",
-                        str(path),
-                        node.lineno,
-                        role,
-                    )
+                    yield InstalledRegistrationOwner(name, version, record_digest, f'{module_name}.{node.name}', str(path), node.lineno, role)
 
 
 @ScanCache.cached
@@ -418,15 +347,8 @@ class RegistrationOwners:
     declaration: OwnerPackagesDeclaration
 
     @classmethod
-    def for_scan(
-        cls,
-        imported_top_levels: Iterable[str],
-        source: Path,
-    ) -> RegistrationOwners:
-        return _registration_owners_for_key(
-            frozenset(imported_top_levels),
-            DeclaredRoot.nearest_pyproject(source),
-        )
+    def for_scan(cls, imported_top_levels: Iterable[str], source: Path) -> RegistrationOwners:
+        return _registration_owners_for_key(frozenset(imported_top_levels), DeclaredRoot.nearest_pyproject(source))
 
     @classmethod
     def for_package(
@@ -452,27 +374,10 @@ class RegistrationOwners:
             source,
         )
 
-    def candidates(
-        self,
-        besides: frozenset[str],
-        roles: tuple[RegistrationRole, ...],
-        rewritten: int,
-    ) -> tuple[InstalledOwner, ...]:
+    def candidates(self, besides: frozenset[str], roles: tuple[RegistrationRole, ...], rewritten: int) -> tuple[InstalledOwner, ...]:
         """Each installed owner not in ``besides`` as an owner candidate for a
-        registration that plays ``roles`` and rewrites ``rewritten`` statements."""
-
-        return tuple(
-            InstalledOwner(
-                module_name=owner.symbol.rpartition(".")[0],
-                receipts=self._receipts(owner, roles),
-                cost=OwnerCost(
-                    rewritten, int(owner.distribution not in self.imported), 0
-                ),
-                installed=owner,
-            )
-            for owner in self.owners
-            if owner.symbol not in besides
-        )
+            registration that plays ``roles`` and rewrites ``rewritten`` statements."""
+        return tuple((InstalledOwner(module_name=owner.symbol.rpartition('.')[0], receipts=self._receipts(owner, roles), cost=OwnerCost(rewritten, int(owner.distribution not in self.imported), 0), installed=owner) for owner in self.owners if owner.symbol not in besides))
 
     def _receipts(
         self, owner: InstalledRegistrationOwner, roles: tuple[RegistrationRole, ...]
@@ -506,18 +411,7 @@ class RegistrationOwners:
 
 @cache
 def _distributions_by_top_level() -> dict[str, tuple[str, ...]]:
-    return {
-        top_level: tuple(sorted(set(names)))
-        for top_level, names in metadata.packages_distributions().items()
-    }
+    return {top_level: tuple(sorted(set(names))) for top_level, names in metadata.packages_distributions().items()}
 
 
-__all__ = (
-    "DeclaredOwnerPackages",
-    "InstalledDistributionOwners",
-    "InstalledOwner",
-    "InstalledRegistrationOwner",
-    "OwnerPackagesDeclaration",
-    "RegistrationOwners",
-    "RegistrationRole",
-)
+__all__ = ('DeclaredOwnerPackages', 'InstalledDistributionOwners', 'InstalledOwner', 'InstalledRegistrationOwner', 'OwnerPackagesDeclaration', 'RegistrationOwners', 'RegistrationRole')
