@@ -512,16 +512,25 @@ def _dataclass_params_for_class(
             continue
         anc_cls = OverlapClass.for_symbol(snapshot, sym)
         cls_kw_only = _dataclass_field_is_kw_only(anc_cls.node)
+        seen_kw_only_sentinel = False
         for stmt in anc_cls.node.body:
             match stmt:
                 case ast.AnnAssign(target=ast.Name(id=field_name), annotation=ann, value=val):
+                    if _normalize_type_expr(ann).strip("'\"").rsplit(".", 1)[-1] == "KW_ONLY":
+                        seen_kw_only_sentinel = True
+                        continue
                     if _annotation_is_classvar_or_initvar(ann):
                         continue
-                    has_default, field_kw_only = (
-                        _dataclass_rhs_flags(val, cls_kw_only)
-                        if val is not None
-                        else (False, cls_kw_only)
-                    )
+                    default_kw_only = cls_kw_only or seen_kw_only_sentinel
+                    if val is not None:
+                        has_default, field_kw_only, is_init = _dataclass_rhs_flags(
+                            val, default_kw_only
+                        )
+                        if not is_init:
+                            ordered.pop(field_name, None)
+                            continue
+                    else:
+                        has_default, field_kw_only = False, default_kw_only
                     ordered[field_name] = _ParamSpec(
                         name=field_name,
                         has_default=has_default,
@@ -542,14 +551,15 @@ def _annotation_is_classvar_or_initvar(ann: ast.expr) -> bool:
     return False
 
 
-def _dataclass_rhs_flags(val: ast.expr, default_kw_only: bool) -> tuple[bool, bool]:
+def _dataclass_rhs_flags(val: ast.expr, default_kw_only: bool) -> tuple[bool, bool, bool]:
     match val:
         case ast.Call(func=ast.Name(id="field") | ast.Attribute(attr="field"), keywords=kws):
             kw_names = frozenset(kw.arg for kw in kws if kw.arg is not None)
             has_default = bool(kw_names & _DATACLASS_DEFAULT_KEYS)
             kw_only = _kw_bool_flag(kws, _KW_ONLY_KEY, default_kw_only)
-            return has_default, kw_only
-    return True, default_kw_only
+            is_init = _kw_bool_flag(kws, "init", True)
+            return has_default, kw_only, is_init
+    return True, default_kw_only, True
 
 
 def _constructor_signature(
@@ -2140,7 +2150,8 @@ def _validate_parallel_duplicate(
         )
     keep_params_by_name = {p.name: p for p in keep_params}
     keep_param_names = set(keep_params_by_name)
-    dup_param_names = {p.name for p in dup_params}
+    dup_params_by_name = {p.name: p for p in dup_params}
+    dup_param_names = set(dup_params_by_name)
     absorbed_fields: tuple[_AbsorbedOptionalField, ...] = ()
     if not keep_has_var_kwargs:
         extra_on_dup = sorted(dup_param_names - keep_param_names)
@@ -2159,14 +2170,33 @@ def _validate_parallel_duplicate(
                     NeededInput.PROOF,
                 )
     missing_required = sorted(
-        p.name for p in keep_params if not p.has_default and p.name not in dup_param_names
+        p.name
+        for p in keep_params
+        if not p.has_default
+        and (
+            (dup_p := dup_params_by_name.get(p.name)) is None
+            or dup_p.has_default
+        )
     )
     requires_boundary_containment = False
     if missing_required:
         if not allow_missing_required_via_boundary:
+            defaulted_on_dup = [
+                name for name in missing_required if name in dup_params_by_name
+            ]
+            absent_on_dup = [
+                name for name in missing_required if name not in dup_params_by_name
+            ]
+            parts: list[str] = []
+            if absent_on_dup:
+                parts.append(f"absent from `{dup.qualname}` ({', '.join(absent_on_dup)})")
+            if defaulted_on_dup:
+                parts.append(
+                    f"defaulted on `{dup.qualname}` ({', '.join(defaulted_on_dup)})"
+                )
             raise NeedsInput(
-                f"`{keep.qualname}` requires field/parameter(s) {', '.join(missing_required)} "
-                f"not supplied by `{dup.qualname}`.",
+                f"`{keep.qualname}` requires field/parameter(s) {', '.join(parts)}; "
+                f"add defaults on `{keep.qualname}` or supply `--replace-boundary` before merging.",
                 NeededInput.PROOF,
             )
         requires_boundary_containment = True

@@ -3345,7 +3345,7 @@ def _is_parallel_merge_subsumed(
         if any(not dup_fields[fname][0] for fname in extra_on_dup):
             return False
     if any(
-        not has_def and fname not in dup_fields
+        not has_def and (fname not in dup_fields or dup_fields[fname][0])
         for fname, (has_def, _keep_type) in keep_fields.items()
     ):
         return False
@@ -5763,7 +5763,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             net_classes: int,
             confidence_bonus: int = 0,
         ) -> None:
-            if verb not in allowed_verbs or -net_loc < min_loc or step in seen:
+            if not step or verb not in allowed_verbs or -net_loc < min_loc or step in seen:
                 return
             seen.add(step)
             impact = max(-net_loc, 0) + confidence_bonus
@@ -5872,11 +5872,16 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             phase1_dropped_specs.add(f"{he.file_path}:{he.local_qualname}")
             phase1_dropped_specs.update(he.target_specs)
         for sl in stateful_leaf_enum_collapses:
+            if not sl.executable:
+                continue
             if f"{sl.file_path}:{sl.local_qualname}" in phase1_dropped_specs:
+                continue
+            sl_step = sl.chain_step()
+            if not sl_step:
                 continue
             _add_candidate(
                 1,
-                sl.chain_step(),
+                sl_step,
                 verb="collapse-stateful-leaves-to-enum",
                 net_loc=sl.estimated_net_loc,
                 net_classes=sl.net_classes,

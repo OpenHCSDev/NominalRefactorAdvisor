@@ -1766,6 +1766,10 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         hoisted_mixin_members: frozenset[str] = frozenset(),
         owner_is_generic: bool = True,
         owner_fixed_type_args: tuple[str, ...] = (),
+        owner_type_params: tuple[str, ...] = (),
+        owner_defaulted_type_params: frozenset[str] = frozenset(),
+        mixin_type_params: tuple[str, ...] = (),
+        body_type_param_subs: Mapping[str, str] = MappingProxyType({}),
     ) -> None:
         super().__init__(
             target_name,
@@ -1784,42 +1788,186 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         self._can_use_promoted_base = can_use_promoted_base
         self._owner_is_generic = owner_is_generic
         self._owner_fixed_type_args = owner_fixed_type_args
+        self._owner_type_params = owner_type_params
+        self._owner_defaulted_type_params = owner_defaulted_type_params
+        self._mixin_type_params = mixin_type_params
+        self._body_type_param_subs = body_type_param_subs
 
-    def _targets_nongeneric_subscript(self, node: ast.Subscript) -> bool:
-        if self._annotation_depth <= 0 or self._owner_is_generic:
+    def _targets_annotated_subscript(self, node: ast.Subscript) -> bool:
+        if self._annotation_depth <= 0:
             return False
         return _CollapseAstProbe().name_id(node.value) == self._target
 
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if self._targets_nongeneric_subscript(node):
-            caller_args = tuple(ast.unparse(arg) for arg in _SubscriptArgsProbe.of(node))
-            if self._owner_fixed_type_args and caller_args != self._owner_fixed_type_args:
+    def _slice_contains_target_name(self, expr: ast.expr) -> bool:
+        probe = _CollapseAstProbe()
+        return any(probe.name_id(child) == self._target for child in ast.walk(expr))
+
+    def _projected_generic_subscript(
+        self,
+        caller_args: tuple[str, ...],
+        lineno: int,
+    ) -> str | None:
+        """Compute replacement text for `target[caller_args]` or set `unsafe_ref` and return `None`."""
+        effective_args = (
+            tuple(
+                _apply_type_param_substitutions([arg], dict(self._body_type_param_subs))[0]
+                for arg in caller_args
+            )
+            if self._body_type_param_subs
+            else caller_args
+        )
+        if not self._owner_fixed_type_args:
+            if not self._owner_is_generic:
+                return self._owner_name
+            if self._mixin_type_params and self._owner_type_params == self._mixin_type_params:
+                return f"{self._owner_name}[{', '.join(caller_args)}]"
+            if not self._mixin_type_params and not self._owner_type_params:
+                return f"{self._owner_name}[{', '.join(caller_args)}]"
+            self.unsafe_ref = True
+            self.unsafe_reason = (
+                f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} cannot be mapped "
+                f"to `{self._owner_name}` type parameter(s) ({', '.join(self._owner_type_params)})."
+            )
+            return None
+
+        if len(caller_args) != len(self._owner_fixed_type_args):
+            self.unsafe_ref = True
+            self.unsafe_reason = (
+                f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} has {len(caller_args)} "
+                f"type argument(s), while `{self._owner_name}` specializes `{self._target}` with "
+                f"{len(self._owner_fixed_type_args)} (`[{', '.join(self._owner_fixed_type_args)}]`)."
+            )
+            return None
+
+        if not self._owner_is_generic:
+            if effective_args != self._owner_fixed_type_args:
                 self.unsafe_ref = True
                 self.unsafe_reason = (
-                    f"`{self._target}[{', '.join(caller_args)}]` at line {node.lineno} differs "
+                    f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} differs "
                     f"from `{self._owner_name}`'s specialization "
                     f"`[{', '.join(self._owner_fixed_type_args)}]`; collapsing into non-generic "
                     f"`{self._owner_name}` would break generic type arguments."
                 )
-                return
-            if node.end_lineno != node.lineno or node.end_col_offset is None:
-                self.unsafe_ref = True
-                self.unsafe_reason = (
-                    f"multiline generic subscript `{self._target}[...]` at line {node.lineno} "
-                    f"cannot be collapsed into non-generic `{self._owner_name}`."
-                )
-                return
-            if not self._has_future_annotations and self._precedes_owner_at_import_time(node.lineno):
-                self.unsafe_ref = True
-                self.unsafe_reason = (
-                    f"import-time annotation referencing `{self._target}` at line {node.lineno} "
-                    f"precedes `{self._owner_name}` (line {self._owner_lineno})."
-                )
-                return
-            self.span_replacements.append(
-                (node.lineno, node.col_offset, node.end_col_offset, self._owner_name)
+                return None
+            return self._owner_name
+
+        if not self._owner_type_params:
+            self.unsafe_ref = True
+            self.unsafe_reason = (
+                f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} cannot be projected "
+                f"onto generic `{self._owner_name}` without explicit owner type parameters."
             )
-            return
+            return None
+
+        owner_param_set = frozenset(self._owner_type_params)
+        bound_effective: dict[str, str] = {}
+        bound_raw: dict[str, str] = {}
+        for base_arg, raw_arg, eff_arg in zip(
+            self._owner_fixed_type_args, caller_args, effective_args, strict=True
+        ):
+            if base_arg not in owner_param_set:
+                continue
+            prev = bound_effective.get(base_arg)
+            if prev is not None and prev != eff_arg:
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} binds "
+                    f"`{self._owner_name}` type parameter `{base_arg}` to conflicting arguments "
+                    f"`{prev}` and `{eff_arg}`."
+                )
+                return None
+            bound_effective[base_arg] = eff_arg
+            bound_raw[base_arg] = raw_arg
+
+        for base_arg, eff_arg in zip(self._owner_fixed_type_args, effective_args, strict=True):
+            if base_arg in owner_param_set:
+                continue
+            expected_arg = (
+                _apply_type_param_substitutions([base_arg], bound_effective)[0]
+                if bound_effective
+                else base_arg
+            )
+            if eff_arg != expected_arg:
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} differs "
+                    f"from `{self._owner_name}`'s specialization "
+                    f"`[{', '.join(self._owner_fixed_type_args)}]`; collapsing into "
+                    f"`{self._owner_name}` would break generic type arguments."
+                )
+                return None
+
+        projected_args: list[str] = []
+        skipped_default = False
+        for param in self._owner_type_params:
+            raw_bound = bound_raw.get(param)
+            if raw_bound is not None:
+                if skipped_default:
+                    self.unsafe_ref = True
+                    self.unsafe_reason = (
+                        f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} leaves "
+                        f"an earlier defaulted `{self._owner_name}` type parameter unbound before `{param}`."
+                    )
+                    return None
+                projected_args.append(raw_bound)
+            elif param in self._owner_defaulted_type_params:
+                skipped_default = True
+            else:
+                self.unsafe_ref = True
+                self.unsafe_reason = (
+                    f"`{self._target}[{', '.join(caller_args)}]` at line {lineno} does not bind "
+                    f"required `{self._owner_name}` type parameter `{param}`."
+                )
+                return None
+
+        return (
+            f"{self._owner_name}[{', '.join(projected_args)}]"
+            if projected_args
+            else self._owner_name
+        )
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if self._targets_annotated_subscript(node):
+            needs_projection = (
+                not self._owner_is_generic
+                or bool(self._owner_fixed_type_args)
+                or (
+                    bool(self._mixin_type_params)
+                    and self._owner_type_params != self._mixin_type_params
+                )
+            )
+            if needs_projection:
+                if self._slice_contains_target_name(node.slice):
+                    self.unsafe_ref = True
+                    self.unsafe_reason = (
+                        f"nested generic subscript referencing `{self._target}` at line "
+                        f"{node.lineno} cannot be safely rewritten into `{self._owner_name}`."
+                    )
+                    return
+                caller_args = tuple(ast.unparse(arg) for arg in _SubscriptArgsProbe.of(node))
+                replacement = self._projected_generic_subscript(caller_args, node.lineno)
+                if replacement is None:
+                    return
+                if node.end_lineno != node.lineno or node.end_col_offset is None:
+                    self.unsafe_ref = True
+                    self.unsafe_reason = (
+                        f"multiline generic subscript `{self._target}[...]` at line {node.lineno} "
+                        f"cannot be safely rewritten into `{self._owner_name}`."
+                    )
+                    return
+                if not self._has_future_annotations and self._precedes_owner_at_import_time(
+                    node.lineno
+                ):
+                    self.unsafe_ref = True
+                    self.unsafe_reason = (
+                        f"import-time annotation referencing `{self._target}` at line {node.lineno} "
+                        f"precedes `{self._owner_name}` (line {self._owner_lineno})."
+                    )
+                    return
+                self.span_replacements.append(
+                    (node.lineno, node.col_offset, node.end_col_offset, replacement)
+                )
+                return
         super().visit_Subscript(node)
 
     def _can_rewrite_to_promoted_base(self, attr_name: str) -> bool:
@@ -2031,6 +2179,9 @@ class _MixinRefRewriteSpec:
     hoisted_mixin_members: frozenset[str] = frozenset()
     owner_is_generic: bool = True
     owner_fixed_type_args: tuple[str, ...] = ()
+    owner_type_params: tuple[str, ...] = ()
+    owner_defaulted_type_params: frozenset[str] = frozenset()
+    mixin_type_params: tuple[str, ...] = ()
 
     def collector(
         self,
@@ -2042,6 +2193,7 @@ class _MixinRefRewriteSpec:
         has_future_annotations: bool,
         owner_end_lineno: int = 0,
         owner_node_id: int = 0,
+        body_type_param_subs: Mapping[str, str] = MappingProxyType({}),
     ) -> _MixinNameRefCollector:
         return _MixinNameRefCollector(
             self.target_name,
@@ -2059,6 +2211,10 @@ class _MixinRefRewriteSpec:
             hoisted_mixin_members=self.hoisted_mixin_members,
             owner_is_generic=self.owner_is_generic,
             owner_fixed_type_args=self.owner_fixed_type_args,
+            owner_type_params=self.owner_type_params,
+            owner_defaulted_type_params=self.owner_defaulted_type_params,
+            mixin_type_params=self.mixin_type_params,
+            body_type_param_subs=body_type_param_subs,
         )
 
 
@@ -2070,6 +2226,7 @@ def _collect_folded_mixin_self_ref_replacements(
     inherited_concrete_methods: frozenset[str],
     owner_has_future_annotations: bool,
     rewrite_spec: _MixinRefRewriteSpec,
+    body_type_param_subs: Mapping[str, str] = MappingProxyType({}),
 ) -> tuple[tuple[int, int, int, str], ...]:
     """Rewrite safe self-references to `mixin_name` inside folded body statements."""
     if rewrite_spec.target_name not in mixin_source:
@@ -2085,6 +2242,7 @@ def _collect_folded_mixin_self_ref_replacements(
         in_owner_file=True,
         owner_lineno=(mixin_node.end_lineno or mixin_node.lineno) + 1,
         has_future_annotations=owner_has_future_annotations,
+        body_type_param_subs=body_type_param_subs,
     )
     for stmt in kept_stmts:
         collector.visit(stmt)
@@ -3917,6 +4075,44 @@ def _generic_base_param_names(node: ast.ClassDef) -> tuple[str, ...]:
     return ()
 
 
+def _declared_type_param_names(node: ast.ClassDef) -> tuple[str, ...]:
+    """Return ordered PEP 695 or direct `Generic[...]` type parameter names declared on `node`."""
+    pep695 = tuple(name for tp in node.type_params if (name := _TypeParamNameProbe.of(tp)))
+    return pep695 if pep695 else _generic_base_param_names(node)
+
+
+def _pep695_defaulted_type_param_names(node: ast.ClassDef) -> frozenset[str]:
+    """Return PEP 695 type parameter names on `node` that declare a default value."""
+    defaulted: list[str] = []
+    for tp in node.type_params:
+        name = _TypeParamNameProbe.of(tp)
+        if not name:
+            continue
+        if any(
+            field_name == "default_value" and field_val is not None
+            for field_name, field_val in ast.iter_fields(tp)
+        ):
+            defaulted.append(name)
+    return frozenset(defaulted)
+
+
+def _owner_effective_type_params_after_collapse(
+    owner_node: ast.ClassDef,
+    mixin_node: ast.ClassDef,
+    *,
+    owner_specialized_generic: bool,
+) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Return `(ordered_param_names, defaulted_param_names)` for `owner_node` after folding `mixin_node`."""
+    declared = _declared_type_param_names(owner_node)
+    if declared:
+        return declared, _pep695_defaulted_type_param_names(owner_node)
+    if not owner_specialized_generic:
+        promoted = _generic_base_param_names(mixin_node)
+        if promoted:
+            return promoted, frozenset()
+    return (), frozenset()
+
+
 def _type_param_substitutions(
     mixin_node: ast.ClassDef,
     owner_node: ast.ClassDef,
@@ -4324,6 +4520,14 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         owner_fixed_type_args = tuple(
             ast.unparse(arg) for arg in _SubscriptArgsProbe.of(dropped_bases[0])
         )
+        owner_type_params, owner_defaulted_type_params = (
+            _owner_effective_type_params_after_collapse(
+                owner.node,
+                mixin.node,
+                owner_specialized_generic=owner_specialized_generic,
+            )
+        )
+        mixin_type_params = _declared_type_param_names(mixin.node)
 
         owner_body_indent = " " * (owner.node.col_offset + 4)
         inherited_concrete_methods = _inherited_concrete_method_names(snapshot, remaining_ancestors)
@@ -4342,6 +4546,9 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             hoisted_mixin_members=frozenset(hoisted_probe.assigned_values),
             owner_is_generic=owner_is_generic,
             owner_fixed_type_args=owner_fixed_type_args,
+            owner_type_params=owner_type_params,
+            owner_defaulted_type_params=owner_defaulted_type_params,
+            mixin_type_params=mixin_type_params,
         )
         self_ref_replacements = _collect_folded_mixin_self_ref_replacements(
             mixin_node=mixin.node,
@@ -4350,6 +4557,7 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             inherited_concrete_methods=inherited_concrete_methods,
             owner_has_future_annotations=owner_has_future_annotations,
             rewrite_spec=rewrite_spec,
+            body_type_param_subs=type_param_subs,
         )
         rationale = self.rationale_text(
             f"Folds single-consumer mixin `{mixin.qualname}` back into its sole concrete "

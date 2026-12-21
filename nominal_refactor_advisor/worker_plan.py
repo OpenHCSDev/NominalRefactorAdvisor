@@ -606,6 +606,19 @@ class QueryWorkerMemoryCost(WorkerMemoryCost):
 
 
 @dataclass(frozen=True)
+class SynthesisWorkerMemoryCost(WorkerMemoryCost):
+    """Peak private memory of forked codemod recipe synthesis workers.
+
+    Recipe synthesis mutates AST, overlap-verdict, and operation-derivation caches
+    in each forked child, so COW growth scales 1:1 with prewarmed parent RSS."""
+
+    _RECORD_DIRECTORY: ClassVar[str] = "synthesis-worker-private-peak"
+    _COW_LARGE_PARENT_KIB: ClassVar[int] = 262_144
+    _COW_FLOOR_NUMERATOR: ClassVar[int] = 1
+    _COW_FLOOR_DENOMINATOR: ClassVar[int] = 1
+
+
+@dataclass(frozen=True)
 class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     """Resolve detector-analysis process parallelism for one scan."""
 
@@ -750,6 +763,28 @@ class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
     @property
     def parent_batch_count(self) -> int:
         return int(not self.uses_process_pool)
+
+
+class RecipeSynthesisWorkerPlan(DetectorAnalysisWorkerPlan):
+    """Memory-bounded fork plan for codemod recipe synthesis."""
+
+    memory_cost_type = SynthesisWorkerMemoryCost
+
+    @classmethod
+    def for_synthesis_batch(cls, work_item_count: int) -> RecipeSynthesisWorkerPlan:
+        return cls(
+            requested_worker_count=0,
+            work_item_count=work_item_count,
+            minimum_auto_work_items=4,
+            max_auto_worker_count=4,
+        )
+
+    @property
+    def effective_worker_count(self) -> int:
+        count = super().effective_worker_count
+        if ResidentRepoStore.is_enabled():
+            return min(count, 2)
+        return count
 
 
 def _flush_loaded_family_sqlite_stores() -> None:

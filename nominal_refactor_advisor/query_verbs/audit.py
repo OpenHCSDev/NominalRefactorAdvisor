@@ -810,21 +810,77 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         # 1. 0-caller "suitcase" capability methods.
         zero_caller_rows: list[ZeroCallerCapabilityMethod] = []
         external_abc_excluded_count = 0
+        ext_base_callables_cache: dict[str, frozenset[str] | None] = {}
+
+        def _external_base_callables(base_ref: str) -> frozenset[str] | None:
+            """Return callable member names across installed external MRO for `base_ref`, or `None` if unresolved."""
+            cached = ext_base_callables_cache.get(base_ref)
+            if cached is not None or base_ref in ext_base_callables_cache:
+                return cached
+            ext_entries = index.find_external_classes(base_ref)
+            if not ext_entries:
+                ext_entries = index.find_external_classes(base_ref.rsplit(".", 1)[-1])
+            if not ext_entries:
+                ext_base_callables_cache[base_ref] = None
+                return None
+            names: set[str] = set()
+            for ext_cls, _src in ext_entries:
+                for ext_anc, _ext_src in index.external_mro(ext_cls.fqn):
+                    for m_name, _mk, _mln, _msig, _mabs, m_callable in ext_anc.members:
+                        if m_callable:
+                            names.add(m_name)
+            result = frozenset(names)
+            ext_base_callables_cache[base_ref] = result
+            return result
+
         for cap in capability_classes:
             subclasses = index.all_subclasses(cap.fqn)
             cap_mod = modules_by_name.get(cap.owner_module)
             cap_rel = index.relpath(cap_mod.source_path) if cap_mod else cap.owner_module
             own_scope_prefix = f"{cap.local_qualname}."
-            cap_mro_ancestors = index.c3_mro(cap.fqn)[1:]
+            # Include both `cap`'s own ancestors and cooperative MI sibling ancestors
+            # inherited by `cap`'s subclasses (e.g. `class Stage(StepOutputsMixin, TrainingStage)`
+            # where `StepOutputsMixin.step_outputs` overrides external `TrainingStage.step_outputs`).
+            cap_family_fqns = frozenset((cap.fqn, *(sub.fqn for sub in subclasses)))
+            override_ancestors_list: list[str] = []
+            seen_override_anc: set[str] = set()
+            for anc_fqn in index.c3_mro(cap.fqn)[1:]:
+                if anc_fqn not in seen_override_anc:
+                    seen_override_anc.add(anc_fqn)
+                    override_ancestors_list.append(anc_fqn)
+            for sub in subclasses:
+                for anc_fqn in index.c3_mro(sub.fqn):
+                    if anc_fqn not in cap_family_fqns and anc_fqn not in seen_override_anc:
+                        seen_override_anc.add(anc_fqn)
+                        override_ancestors_list.append(anc_fqn)
+            cap_override_ancestors = tuple(override_ancestors_list)
+
+            ext_base_refs_list: list[str] = []
+            seen_ext_refs: set[str] = set()
+            lineage_records: list[QueryClassRecord] = [cap, *subclasses]
+            for anc_fqn in cap_override_ancestors:
+                anc_rec = classes_by_fqn.get(anc_fqn)
+                if anc_rec is not None:
+                    lineage_records.append(anc_rec)
+                elif anc_fqn not in seen_ext_refs:
+                    seen_ext_refs.add(anc_fqn)
+                    ext_base_refs_list.append(anc_fqn)
+            for rec in lineage_records:
+                for base_ref in rec.resolved_bases:
+                    if base_ref not in classes_by_fqn and base_ref not in seen_ext_refs:
+                        seen_ext_refs.add(base_ref)
+                        ext_base_refs_list.append(base_ref)
+            cap_ext_base_refs = tuple(ext_base_refs_list)
+
             for member_name, kind, lineno, _sig, is_abs, is_callable in cap.members:
                 if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable):
                     continue
                 if kind == "property":
                     continue
-                # Polymorphic leaf override: callers target the declaring base in MRO.
+                # Polymorphic override (direct ancestor or cooperative MI sibling ancestor).
                 if any(
                     member_name in declared_callables_by_fqn.get(anc_fqn, ())
-                    for anc_fqn in cap_mro_ancestors
+                    for anc_fqn in cap_override_ancestors
                 ):
                     continue
                 ext_scopes = external_call_scopes_by_name.get(member_name, set())
@@ -838,10 +894,14 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 ]
                 if non_self_ext:
                     continue
-                # External-base / sibling-base override (e.g. concrete implementation of
-                # an installed or sibling ABC's `@abstractmethod`): deleting it breaks instantiation.
-                ext_ancestor = index.resolve_external_mro_member(cap, member_name)
-                if ext_ancestor is not None and ext_ancestor[1][5]:
+                # External-base / sibling-base override on `cap` or any subclass's MRO
+                # (e.g. cooperative mixin implementing an installed or sibling base's method):
+                # deleting it breaks dispatch or instantiation.
+                if any(
+                    (ext_callables := _external_base_callables(base_ref)) is not None
+                    and member_name in ext_callables
+                    for base_ref in cap_ext_base_refs
+                ):
                     external_abc_excluded_count += 1
                     continue
                 if sibling_declared_callables_by_fqn and any(
@@ -854,21 +914,20 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                             (),
                         )
                     )
-                    for anc_fqn in cap_mro_ancestors
+                    for anc_fqn in (*cap_override_ancestors, *cap_ext_base_refs)
                 ):
                     external_abc_excluded_count += 1
                     continue
                 unresolved_ext = tuple(
-                    anc_fqn
-                    for anc_fqn in cap_mro_ancestors
-                    if anc_fqn not in classes_by_fqn
-                    and anc_fqn.rsplit(".", 1)[-1]
+                    base_ref
+                    for base_ref in cap_ext_base_refs
+                    if base_ref.rsplit(".", 1)[-1]
                     not in (*EXTERNAL_NON_FAMILY_BASES, "ABC", "Generic", "object", "type")
-                    and not index.find_external_classes(anc_fqn)
-                    and anc_fqn not in sibling_declared_callables_by_fqn
+                    and _external_base_callables(base_ref) is None
+                    and base_ref not in sibling_declared_callables_by_fqn
                     and not (
-                        "." in anc_fqn
-                        and (anc_fqn.split(".", 1)[0], anc_fqn.rsplit(".", 1)[-1])
+                        "." in base_ref
+                        and (base_ref.split(".", 1)[0], base_ref.rsplit(".", 1)[-1])
                         in sibling_declared_callables_by_pkg_name
                     )
                 )

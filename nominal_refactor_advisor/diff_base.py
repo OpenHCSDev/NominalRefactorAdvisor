@@ -4334,18 +4334,19 @@ def _newly_introduced_adoption_and_factory_findings(
         return (), ()
 
     class_index = class_index_holder.index()
-    # Filter out capability methods that override an ancestor or are overridden by a
-    # descendant before scanning the repository for external callers.
+    # Filter out capability methods that override an ancestor (direct, cooperative MI
+    # sibling ancestor on a descendant, or installed/unscanned external base) or are
+    # overridden by a descendant before scanning the repository for external callers.
     filtered_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
     for (cls_symbol, method_name), value in new_cap_methods.items():
-        family = (
-            *class_index.ancestor_symbols(cls_symbol),
-            *class_index.descendant_symbols(cls_symbol),
-        )
+        if class_index.declaring_ancestors(cls_symbol, method_name):
+            continue
+        if class_index.unscanned_bases_that_may_declare(cls_symbol, method_name):
+            continue
         if any(
-            method_name in class_index.classes_by_symbol[relative].method_names
-            for relative in family
-            if relative in class_index.classes_by_symbol
+            method_name in class_index.classes_by_symbol[desc].method_names
+            for desc in class_index.descendant_symbols(cls_symbol)
+            if desc in class_index.classes_by_symbol
         ):
             continue
         filtered_cap_methods[(cls_symbol, method_name)] = value

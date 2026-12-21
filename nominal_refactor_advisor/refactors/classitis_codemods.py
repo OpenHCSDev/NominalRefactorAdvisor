@@ -377,10 +377,10 @@ class _BaseBodyPartitioner(ast.NodeVisitor):
             node.annotation
         ):
             opt_vals = optional_values(node)
-            has_def, _kw = (
+            has_def, _kw, _is_init = (
                 _dataclass_rhs_flags(opt_vals[0], self._cls_kw_only)
                 if opt_vals
-                else (False, self._cls_kw_only)
+                else (False, self._cls_kw_only, True)
             )
             if has_def:
                 self.opt_field_lines.extend(self._current_stmt_lines)
@@ -473,7 +473,7 @@ class _DataclassBodyFieldVisitor(ast.NodeVisitor):
             if not default_src:
                 self.unsupported = f"multiline default on field `{field_name}`"
                 return
-            has_default, field_kw_only = _dataclass_rhs_flags(val, self._cls_kw_only)
+            has_default, field_kw_only, _is_init = _dataclass_rhs_flags(val, self._cls_kw_only)
         end_lines = end_line_numbers(node)
         end_line = end_lines[0] if end_lines else node.lineno
         self.fields.append(
@@ -2169,9 +2169,10 @@ def is_schema_superset_dto_merge_compatible(
     shared_names = set(keep_fields) & set(dup_fields)
     if len(shared_names) < min_shared:
         return False
-    # All extra fields on `keep` must have defaults so `dup` callers need not supply them.
+    # Every required (non-defaulted) field on `keep` must also be required on `dup`,
+    # so callers of `dup(...)` omitting defaulted fields never fail on `keep(...)`.
     if any(
-        not has_def and fname not in dup_fields
+        not has_def and (fname not in dup_fields or dup_fields[fname][0])
         for fname, (has_def, _keep_type) in keep_fields.items()
     ):
         return False

@@ -57,7 +57,11 @@ from nominal_refactor_advisor.codemod_cross_repo_safety import (
     path_within_writable_roots,
     require_no_uncovered_cross_repo_consumers,
 )
-from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.worker_plan import (
+    NraHostProcesses,
+    RecipeSynthesisWorkerPlan,
+    _child_private_kib,
+)
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.resident_store import ExecutionCancelled
@@ -5352,6 +5356,20 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     prefers_parallel_synthesis: ClassVar[bool] = False
 
     @classmethod
+    def register_parallel_synthesis(
+        cls,
+        det_id: str,
+        idx: int,
+        *,
+        parallel_indices: list[int],
+        serial_indices: list[int],
+        parallel_detectors: dict[str, type[FindingRecipeEvaluator]],
+    ) -> None:
+        """Route a finding index to either the fork-parallel pool or parent-only serial pass."""
+        parallel_indices.append(idx)
+        parallel_detectors[det_id] = cls
+
+    @classmethod
     def parallel_synthesis_priority(
         cls,
         finding: RefactorFinding,
@@ -5574,14 +5592,29 @@ class FindingRecipePlanBuilder:
                 for finding in scoped
             )
         detector_ids = {finding.detector_id for finding in scoped}
-        detector_by_id = {
-            det_id: det
+        detector_by_id: dict[str, type[FindingRecipeEvaluator]] = {
+            det_id: registered_det
             for det_id in detector_ids
-            if (det := IssueDetector.registered_detector_type_for_id(det_id)) is not None
-            and issubclass(det, FindingRecipeEvaluator)
+            if (registered_det := IssueDetector.registered_detector_type_for_id(det_id)) is not None
+            and issubclass(registered_det, FindingRecipeEvaluator)
         }
-        wants_parallel = any(
-            det.prefers_parallel_synthesis for det in detector_by_id.values()
+        serial_indices: list[int] = []
+        parallel_indices: list[int] = []
+        parallel_detectors: dict[str, type[FindingRecipeEvaluator]] = {}
+        for idx, finding in enumerate(scoped):
+            evaluator = detector_by_id.get(finding.detector_id)
+            if evaluator is not None:
+                evaluator.register_parallel_synthesis(
+                    finding.detector_id,
+                    idx,
+                    parallel_indices=parallel_indices,
+                    serial_indices=serial_indices,
+                    parallel_detectors=parallel_detectors,
+                )
+            else:
+                parallel_indices.append(idx)
+        wants_parallel = len(parallel_indices) >= 4 and any(
+            evaluator.prefers_parallel_synthesis for evaluator in parallel_detectors.values()
         )
         if not wants_parallel:
             return tuple(
@@ -5600,12 +5633,33 @@ class FindingRecipePlanBuilder:
                 ).evaluate()
                 for finding in scoped
             )
-        num_workers = DetectorAnalysisWorkerPlan(
-            requested_worker_count=0,
-            work_item_count=len(scoped),
-            minimum_auto_work_items=4,
-            max_auto_worker_count=8,
-        ).effective_worker_count
+        pre_plan = RecipeSynthesisWorkerPlan.for_synthesis_batch(len(parallel_indices))
+        if pre_plan.effective_worker_count <= 1:
+            return tuple(
+                FindingRecipeSynthesisAttempt(
+                    finding=finding,
+                    selector_context=snapshot,
+                ).evaluate()
+                for finding in scoped
+            )
+        parallel_scoped = tuple(scoped[idx] for idx in parallel_indices)
+        StructuralProgress(
+            f"Prewarming codemod synthesis ({len(parallel_scoped)} findings)"
+        ).publish()
+        seen_prewarms: set[object] = set()
+        for evaluator in parallel_detectors.values():
+            prewarm = evaluator.prewarm_parallel_synthesis
+            if not isinstance(prewarm, MethodType):
+                raise TypeError("parallel synthesis prewarm must be a classmethod")
+            prewarm_fn = prewarm.__func__
+            if prewarm_fn in seen_prewarms:
+                continue
+            seen_prewarms.add(prewarm_fn)
+            evaluator.prewarm_parallel_synthesis(snapshot, parallel_scoped)
+        # Re-read host headroom and parent RSS after prewarming caches so forked workers
+        # account for the real prewarmed footprint instead of pre-prewarm RSS.
+        synthesis_plan = RecipeSynthesisWorkerPlan.for_synthesis_batch(len(parallel_indices))
+        num_workers = synthesis_plan.effective_worker_count
         if num_workers <= 1:
             return tuple(
                 FindingRecipeSynthesisAttempt(
@@ -5614,31 +5668,20 @@ class FindingRecipePlanBuilder:
                 ).evaluate()
                 for finding in scoped
             )
-        StructuralProgress(
-            f"Prewarming codemod synthesis ({len(scoped)} findings)"
-        ).publish()
-        seen_prewarms: set[object] = set()
-        for det in detector_by_id.values():
-            prewarm = det.prewarm_parallel_synthesis
-            if not isinstance(prewarm, MethodType):
-                raise TypeError("parallel synthesis prewarm must be a classmethod")
-            prewarm_fn = prewarm.__func__
-            if prewarm_fn in seen_prewarms:
-                continue
-            seen_prewarms.add(prewarm_fn)
-            det.prewarm_parallel_synthesis(snapshot, scoped)
         initial_keys = frozenset(snapshot._operation_derivations.keys())
+        def _finding_priority_key(idx: int) -> tuple[int, int, int]:
+            finding = scoped[idx]
+            evaluator = parallel_detectors.get(finding.detector_id)
+            priority = (
+                evaluator.parallel_synthesis_priority(finding, snapshot)
+                if evaluator is not None
+                else 0
+            )
+            return (-priority, -_finding_estimated_loc(finding), idx)
+
         prioritized_indices = sorted(
-            range(len(scoped)),
-            key=lambda idx: (
-                -(
-                    det.parallel_synthesis_priority(scoped[idx], snapshot)
-                    if (det := detector_by_id.get(scoped[idx].detector_id)) is not None
-                    else 0
-                ),
-                -_finding_estimated_loc(scoped[idx]),
-                idx,
-            ),
+            parallel_indices,
+            key=_finding_priority_key,
         )
         buckets = [
             tuple(prioritized_indices[worker_idx::num_workers])
@@ -5670,8 +5713,10 @@ class FindingRecipePlanBuilder:
             ).evaluate()
 
         StructuralProgress(
-            f"Synthesizing codemod recipes ({len(scoped)} findings, {num_workers} workers)"
+            f"Synthesizing codemod recipes ({len(parallel_scoped)} findings, {num_workers} workers)"
         ).publish()
+        parent_rss_kib = NraHostProcesses.current_rss_kib()
+        max_child_kib = 0
         children: dict[int, tuple[int, bytearray]] = {}
         ordered_records: list[FindingRecipeSynthesisRecord | None] = [None] * len(scoped)
         try:
@@ -5708,7 +5753,10 @@ class FindingRecipePlanBuilder:
                                     and isinstance(value[2], frozenset)
                                 ):
                                     child_derivs[key] = value
-                            payload = pickle.dumps((True, (child_records, child_derivs)))
+                            child_peak_kib = _child_private_kib(parent_rss_kib)
+                            payload = pickle.dumps(
+                                (True, (child_records, child_derivs, child_peak_kib))
+                            )
                         except BaseException:  # noqa: BLE001
                             payload = pickle.dumps((False, traceback.format_exc()))
                         with os.fdopen(writer, "wb") as out:
@@ -5737,7 +5785,7 @@ class FindingRecipePlanBuilder:
                         selector.unregister(fd)
                         os.close(fd)
                         del children[fd]
-                        ScanCache.defer_child_reap(pid)
+                        os.waitpid(pid, 0)
                         if not buf:
                             raise RuntimeError(
                                 "parallel recipe synthesis worker exited without result"
@@ -5747,7 +5795,9 @@ class FindingRecipePlanBuilder:
                             raise RuntimeError(
                                 f"parallel recipe synthesis worker failed:\n{payload_val}"
                             )
-                        child_records, child_derivs = payload_val
+                        child_records, child_derivs, child_peak_kib = payload_val
+                        if child_peak_kib > max_child_kib:
+                            max_child_kib = child_peak_kib
                         for idx, record in child_records:
                             ordered_records[idx] = record
                         for deriv_key, deriv_val in child_derivs.items():
@@ -5764,6 +5814,10 @@ class FindingRecipePlanBuilder:
                 gc.enable()
             if froze_here:
                 gc.unfreeze()
+        if max_child_kib > 0:
+            synthesis_plan.memory_cost.remember_peak(max_child_kib)
+        for idx in serial_indices:
+            ordered_records[idx] = _evaluate_or_skip(idx)
         return tuple(cast(FindingRecipeSynthesisRecord, rec) for rec in ordered_records)
 
     def plan(
