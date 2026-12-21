@@ -233,16 +233,16 @@ def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
         match _node:
             case ast.Assign():
                 if len(_node.targets) != 1:
-                    return
+                    continue
                 call = as_ast(_node.value, ast.Call)
                 if call is None:
-                    return
+                    continue
                 target_name = ast.unparse(_node.targets[0])
                 if not target_name.isidentifier():
-                    return
+                    continue
                 func_name = ast.unparse(call.func).rsplit('.', 1)[-1]
                 if func_name not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}:
-                    return
+                    continue
                 specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
     return specs
 

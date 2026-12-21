@@ -275,7 +275,7 @@ def _class_body_field_collector(_roots: Iterable[ast.AST]):
         match _node:
             case ast.AnnAssign():
                 if _is_classvar_annotation(_node.annotation):
-                    return
+                    continue
                 field_name = ExpressionReference.decoded(_node.target).identifier
                 if field_name:
                     fields.append((field_name, _node.lineno, _node.annotation))

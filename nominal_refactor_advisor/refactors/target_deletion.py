@@ -573,7 +573,7 @@ def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qu
         match _node:
             case ast.Assign():
                 if not any((_qualname in re.findall('\\b[A-Za-z_]\\w*\\b', ast.unparse(target)) for target in _node.targets)):
-                    return
+                    continue
                 if len(_node.targets) != 1 or ast.unparse(_node.targets[0]) != _qualname:
                     raise NeedsInput(f'`{_qualname}` is bound in a multi-target assignment at {_target_file}:{_node.lineno}; split or edit it directly', NeededInput.PROOF)
                 matches.append((_node, _node.value))

@@ -52,7 +52,7 @@ def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
             case ast.AnnAssign():
                 name = ExpressionReference.decoded(_node.target).identifier
                 if not name:
-                    return
+                    continue
                 ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
                 if ann_head != 'ClassVar':
                     instance_fields.append(name)

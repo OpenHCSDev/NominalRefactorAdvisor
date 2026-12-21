@@ -461,7 +461,7 @@ def _type_var_module_visitor(_roots: Iterable[ast.AST]):
         match _node:
             case ast.Assign():
                 if len(_node.targets) != 1:
-                    return
+                    continue
                 name = _name_id_or_none(_node.targets[0])
                 call = _call_or_none(_node.value)
                 if name is not None and call is not None and (ExpressionReference.decoded(call.func).terminal_name in ('TypeVar', 'ParamSpec')):

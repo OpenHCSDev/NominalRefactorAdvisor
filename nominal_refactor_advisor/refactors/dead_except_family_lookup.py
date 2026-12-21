@@ -84,7 +84,7 @@ def _top_level_binding(_roots: Iterable[ast.AST], name: str):
                 declared = declared or _node.name == name
             case ast.ImportFrom():
                 if _node.level:
-                    return
+                    continue
                 imported_from.extend((module for module in import_modules(_node) for alias in _node.names if alias.name == name and alias.asname in (None, name)))
     return (declared, imported_from)
 

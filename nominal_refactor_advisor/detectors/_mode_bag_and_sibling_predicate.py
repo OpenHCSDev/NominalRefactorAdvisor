@@ -224,7 +224,7 @@ def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignatu
             case ast.Call():
                 callee_name = _terminal_name(_node.func)
                 if callee_name not in _leaf_names:
-                    return
+                    continue
                 forwarded: set[str] = set()
                 for arg in _node.args:
                     name = _NameOnlyProbe.extract(arg)

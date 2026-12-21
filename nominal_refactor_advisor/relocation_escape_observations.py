@@ -630,7 +630,7 @@ def _instance_field_count_probe(_roots: Iterable[ast.AST]):
         match _node:
             case ast.AnnAssign():
                 if not ExpressionReference.decoded(_node.target).identifier:
-                    return
+                    continue
                 ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
                 if ann_head != 'ClassVar':
                     count += 1
@@ -846,7 +846,7 @@ def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
             case ast.AnnAssign():
                 attr_name = ExpressionReference.decoded(_node.target).identifier
                 if not attr_name:
-                    return
+                    continue
                 ann_text = ast.unparse(_node.annotation).strip()
                 if ann_text not in {'str', 'builtins.str', "'str'", '"str"'}:
                     names.add(attr_name)
