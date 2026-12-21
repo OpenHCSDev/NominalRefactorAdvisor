@@ -11,7 +11,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import _build_class_record, _ClassDefListProbe, _TopLevelImportStatementCollector
+from nominal_refactor_advisor.query_ast import _build_class_record, _collect_class_defs, _TopLevelImportStatementCollector
 from nominal_refactor_advisor.query_collector import _ClassBodyPrecollectProbe, _ReferenceAndFieldCollector
 from nominal_refactor_advisor.query_compilation import ModuleCompilationStamp, query_runtime_identity
 from nominal_refactor_advisor.query_records import QueryClassRecord, query_cache_revision
@@ -33,10 +33,7 @@ def parse_external_module_classes(
     imports = _TopLevelImportStatementCollector(identity)
     imports.walk_top_level(tree.body)
     top_bindings = imports.top_bindings
-    cls_probe = _ClassDefListProbe()
-    for stmt in tree.body:
-        cls_probe.visit(stmt)
-    class_defs = cls_probe.class_defs
+    class_defs = _collect_class_defs(tree.body)
     local_names = frozenset(cls_node.name for cls_node in class_defs)
     collector = _ReferenceAndFieldCollector.for_external(
         identity, top_bindings, local_names, tree

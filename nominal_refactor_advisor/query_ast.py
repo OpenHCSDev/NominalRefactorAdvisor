@@ -14,6 +14,7 @@ from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
+from nominal_refactor_advisor.class_symbols import _synthetic_dynamic_class_def
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore, module_callees
 from nominal_refactor_advisor.import_cycle_cuts import collect_module_lightweight_declarations
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
@@ -1029,13 +1030,21 @@ class _TopLevelNameProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
             if ident:
                 self._names.add(ident)
 
+    def visit_Expr(self, node: ast.Expr) -> None:
+        if (synth := _synthetic_dynamic_class_def(node)) is not None:
+            self._names.add(synth.name)
 
-class _ClassDefListProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.class_defs: list[ast.ClassDef] = []
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.class_defs.append(node)
+def _collect_class_defs(stmts: Sequence[ast.stmt]) -> list[ast.ClassDef]:
+    out: list[ast.ClassDef] = []
+    for stmt in stmts:
+        match stmt:
+            case ast.ClassDef():
+                out.append(stmt)
+            case _:
+                if (synth := _synthetic_dynamic_class_def(stmt)) is not None:
+                    out.append(synth)
+    return out
 
 
 class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, ShallowAstNodeProbe):
@@ -1101,10 +1110,7 @@ class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, S
                 decl_kind=ClassDecl.label,
                 call_sig=sig,
             )
-        nested = _ClassDefListProbe()
-        for child in cls_stmt.body:
-            nested.visit(child)
-        for child_cls in nested.class_defs:
+        for child_cls in _collect_class_defs(cls_stmt.body):
             self._collect_class_symbols(child_cls, qual)
 
     def _append_symbol(
@@ -1365,10 +1371,7 @@ def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: Query
     for stmt, _guard_names in top_level_decls:
         name_probe.visit(stmt)
     local_top_level = frozenset(local_top_level_names)
-    top_class_probe = _ClassDefListProbe()
-    for stmt, _guard in top_level_decls:
-        top_class_probe.visit(stmt)
-    local_class_names = frozenset((cls_node.name for cls_node in top_class_probe.class_defs))
+    local_class_names = frozenset((cls_node.name for cls_node in _collect_class_defs([stmt for stmt, _guard in top_level_decls])))
     runtime_bases = _ModuleSyntaxFacts.of(tree)
     collector = _ReferenceAndFieldCollector(module_name=module_name, module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs), top_bindings=top_bindings, local_top_level=local_top_level, local_class_names=local_class_names, first_uses=runtime_bases)
     collector.precollect_module(tree)
@@ -1378,10 +1381,7 @@ def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: Query
     classes: list[QueryClassRecord] = []
 
     def _collect_classes(stmts: Sequence[ast.stmt], prefix: str) -> None:
-        cls_probe = _ClassDefListProbe()
-        for stmt in stmts:
-            cls_probe.visit(stmt)
-        for cls_node in cls_probe.class_defs:
+        for cls_node in _collect_class_defs(stmts):
             qual = f'{prefix}.{cls_node.name}' if prefix else cls_node.name
             fqn = f'{module_name}.{qual}'
             creation_store = CreatedClassStore.of_module_callees(cls_node, callees)
