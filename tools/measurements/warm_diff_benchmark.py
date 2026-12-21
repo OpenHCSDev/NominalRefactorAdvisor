@@ -30,6 +30,7 @@ _RSS_WRAPPER_CODE = (
     "sys.exit(rc)"
 )
 _WARM_DIFF_SENTINEL = "\n# nra-warm-diff-benchmark-sentinel\n"
+_REAL_EDIT_SNIPPET = "\n\ndef _nra_benchmark_real_edit(value: int) -> int:\n    return value + 1\n"
 _SILENT_FALLBACK_SNIPPET = (
     "\n\ndef _nra_benchmark_silent_fallback() -> object:\n"
     "    try:\n"
@@ -327,7 +328,9 @@ def _remove_temp_worktree(repo_root: Path, worktree_dir: Path) -> None:
     )
 
 
-def run_warm_diff_1file_scenario(
+def _run_warm_diff_scenario(
+    scenario_name: str,
+    edit_snippet: str,
     repo_root: Path,
     target_relpath: str,
     *,
@@ -364,11 +367,11 @@ def run_warm_diff_1file_scenario(
             )
             target_file = worktree_dir / target_relpath
             target_file.write_text(
-                target_file.read_text(encoding="utf-8") + _WARM_DIFF_SENTINEL,
+                target_file.read_text(encoding="utf-8") + edit_snippet,
                 encoding="utf-8",
             )
             return measure_subprocess(
-                "warm_diff_1file",
+                scenario_name,
                 command,
                 cwd=worktree_dir,
                 env=env,
@@ -376,6 +379,41 @@ def run_warm_diff_1file_scenario(
             )
         finally:
             _remove_temp_worktree(repo_root, worktree_dir)
+
+
+
+def run_warm_diff_1file_scenario(
+    repo_root: Path,
+    target_relpath: str,
+    *,
+    python_executable: Path,
+    cache_root: Path,
+) -> ScenarioMeasurement:
+    return _run_warm_diff_scenario(
+        "warm_diff_1file",
+        _WARM_DIFF_SENTINEL,
+        repo_root,
+        target_relpath,
+        python_executable=python_executable,
+        cache_root=cache_root,
+    )
+
+
+def run_warm_diff_1file_real_edit_scenario(
+    repo_root: Path,
+    target_relpath: str,
+    *,
+    python_executable: Path,
+    cache_root: Path,
+) -> ScenarioMeasurement:
+    return _run_warm_diff_scenario(
+        "warm_diff_1file_real_edit",
+        _REAL_EDIT_SNIPPET,
+        repo_root,
+        target_relpath,
+        python_executable=python_executable,
+        cache_root=cache_root,
+    )
 
 
 def run_target_scoped_fix_scenario(
@@ -418,6 +456,14 @@ def run_target_scoped_fix_scenario(
                 f"{target_relpath}:{except_line}",
                 "--json",
             )
+            subprocess.run(
+                command,
+                cwd=str(worktree_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             return measure_subprocess(
                 "target_scoped_fix_hit",
                 command,
@@ -432,6 +478,7 @@ def run_target_scoped_fix_scenario(
 ScenarioRunner = Callable[..., ScenarioMeasurement]
 SCENARIO_RUNNERS: Mapping[str, ScenarioRunner] = {
     "warm_diff_1file": run_warm_diff_1file_scenario,
+    "warm_diff_1file_real_edit": run_warm_diff_1file_real_edit_scenario,
     "target_scoped_fix_hit": run_target_scoped_fix_scenario,
 }
 
@@ -456,7 +503,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--scenarios",
-        default="warm_diff_1file,target_scoped_fix_hit",
+        default="warm_diff_1file,warm_diff_1file_real_edit,target_scoped_fix_hit",
         help="Comma-separated scenarios to run: warm_diff_1file, target_scoped_fix_hit.",
     )
     parser.add_argument(

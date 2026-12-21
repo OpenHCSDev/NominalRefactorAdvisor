@@ -140,6 +140,7 @@ def test_pinned_baseline_json_schema_is_valid() -> None:
     assert report.passed is True
     names = {scenario.name for scenario in report.scenarios}
     assert "warm_diff_1file" in names
+    assert "warm_diff_1file_real_edit" in names
     assert "target_scoped_fix_hit" in names
     for scenario in report.scenarios:
         assert scenario.exit_code == 0
