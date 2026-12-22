@@ -1,10 +1,9 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Generic, Hashable, TypeAlias, TypeVar
+from typing import Hashable, TypeAlias, TypeVar
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.semantic_algebra import FiniteAxisSystem, ObjectFamilyShape, structural_key
@@ -34,16 +33,10 @@ class FactorizationRow:
         raise KeyError(axis_name)
     def project(self, axis_names: Iterable[AxisName]) -> AxisSignature: return tuple(((axis_name, self.value_for(axis_name)) for axis_name in axis_names))
 
-class FiniteCoverRelation(ABC, Generic[CoverNodeT]):
-    @property
-    @abstractmethod
-    def cover_elements(self) -> tuple[CoverNodeT, ...]: raise NotImplementedError
-    @abstractmethod
-    def refines(self, child: CoverNodeT, parent: CoverNodeT) -> bool: raise NotImplementedError
 FormalConcept = declare_record('FormalConcept', [('extent', 'frozenset[str]'), ('intent', 'frozenset[ConceptAttribute]')], namespace={'refines': lambda self, other: self.extent <= other.extent and self.intent >= other.intent, 'axis_names': property(lambda self: frozenset((axis_name for axis_name, _ in self.intent)))})
 
 @dataclass(frozen=True)
-class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
+class FormalConceptLattice:
     concepts: tuple[FormalConcept, ...]
     cover_elements = AliasProperty[tuple[FormalConcept, ...]]('concepts')
     @classmethod

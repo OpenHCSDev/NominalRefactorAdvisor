@@ -804,7 +804,8 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
     boundary_replacements: tuple[ParallelBoundaryReplacement, ...] = ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         NeedsInput.fail_if(not self.duplicates, '`merge-parallel-classes` requires at least one `--drop` duplicate class.', NeededInput.OPERATION)
-        keep = OverlapClass.require(snapshot, self.target)
+        try: keep = OverlapClass.require(snapshot, self.target)
+        except ValueError as exc: raise NeedsInput(f'`{self.target.qualname or self.target.target_id}` is not a rewritable `class` statement ({exc}); merge-parallel-classes requires a `class` statement.', NeededInput.OPERATION) from exc
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         keep_parsed = parsed_by_path[keep.file_path]
         keep_params, keep_has_var_kwargs = _constructor_signature(snapshot, keep)
@@ -814,7 +815,11 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
             if (facts := index.classes_by_symbol.get(anc) or verdicts.ancestor(anc)) is not None:
                 keep_m.update(facts.method_names); keep_m.update(facts.direct_declared_member_names)
         keep_members = frozenset(keep_m)
-        dup_specs = tuple(_validate_parallel_duplicate(snapshot=snapshot, keep=keep, keep_params=keep_params, keep_has_var_kwargs=keep_has_var_kwargs, keep_members=keep_members, dup=(dc := OverlapClass.require(snapshot, dt)), dup_parsed=parsed_by_path[dc.file_path], allow_missing_required_via_boundary=bool(self.boundary_replacements)) for dt in self.duplicates)
+        dup_objs: list[OverlapClass] = []
+        for dt in self.duplicates:
+            try: dup_objs.append(OverlapClass.require(snapshot, dt))
+            except ValueError as exc: raise NeedsInput(f'duplicate `{dt.qualname or dt.target_id}` is not a rewritable `class` statement ({exc}); merge-parallel-classes requires a `class` statement.', NeededInput.OPERATION) from exc
+        dup_specs = tuple(_validate_parallel_duplicate(snapshot=snapshot, keep=keep, keep_params=keep_params, keep_has_var_kwargs=keep_has_var_kwargs, keep_members=keep_members, dup=dc, dup_parsed=parsed_by_path[dc.file_path], allow_missing_required_via_boundary=bool(self.boundary_replacements)) for dc in dup_objs)
         dups_by_name: dict[str, _DuplicateClassSpec] = {}
         for spec in dup_specs:
             NeedsInput.fail_if(spec.simple_name in dups_by_name, f'duplicate class simple name `{spec.simple_name}` in merge batch.', NeededInput.OPERATION)

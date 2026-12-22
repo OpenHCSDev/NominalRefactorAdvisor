@@ -17,7 +17,7 @@ from collections.abc import Collection, Hashable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import MISSING, Field, dataclass, field, replace, fields as dataclass_fields
 from enum import StrEnum, nonmember
-from functools import cache, cached_property, singledispatchmethod
+from functools import cache, cached_property
 from pathlib import Path
 from types import MappingProxyType
 from tree_sitter import Node
@@ -2437,58 +2437,40 @@ class FieldDeclarationSignature(NamedTuple):
     def supplied(self, call: CompactFieldDeclarationCall) -> frozenset[str] | None: return None if call.splats or call.positional_count > len(self.positional) else frozenset((*self.positional[:call.positional_count], *call.keywords))
     def declares_bare_field(self, call: CompactFieldDeclarationCall) -> bool | None: return None if (supplied := self.supplied(call)) is None else not self.defaulted and (not supplied.intersection(self.missing))
 
-_FieldDeclarationFoldOutcome = declare_member('_FieldDeclarationFoldOutcome', (ABC,), then=lambda self, fold, rest: self, returned=lambda self: None)
-_FieldDeclarationReturned = declare_record('_FieldDeclarationReturned', [('value', 'ast.expr')], _bases=(_FieldDeclarationFoldOutcome,), namespace={'returned': lambda self: self.value})
-_FieldDeclarationRaised = declare_member('_FieldDeclarationRaised', (_FieldDeclarationFoldOutcome,))
-_FieldDeclarationFellThrough = declare_member('_FieldDeclarationFellThrough', (_FieldDeclarationFoldOutcome,), then=lambda self, fold, rest: fold.statements(rest))
-_FieldDeclarationUnfolded = declare_member('_FieldDeclarationUnfolded', (_FieldDeclarationFoldOutcome,))
-_ReturnedFieldDeclaration = declare_member('_ReturnedFieldDeclaration', (StatementValueQuestion[_FieldDeclarationFoldOutcome],), supplied=lambda self, value: _FieldDeclarationReturned(value.value), bare=lambda self, value: _FieldDeclarationUnfolded())
+def _fold_qualified_name(reference: ast.expr, snapshot: ModuleNominalBindingSnapshot) -> str | None:
+    if (parts := ExpressionReference.decoded(reference).attribute_chain) is None or (binding := snapshot.binding_for(parts[0])) is None: return None
+    return '.'.join((binding.qualified_name, *parts[1:]))
 
-@dataclass(frozen=True)
-class _FieldDeclarationFold:
-    snapshot: ModuleNominalBindingSnapshot
-    absent: frozenset[str]
-    def statements(self, statements: Sequence[ast.stmt]) -> _FieldDeclarationFoldOutcome: return _FieldDeclarationFellThrough() if not statements else self.statement(statements[0]).then(self, statements[1:])
-    @singledispatchmethod
-    def statement(self, statement: ast.stmt) -> _FieldDeclarationFoldOutcome: return _FieldDeclarationUnfolded()
-    @statement.register
-    def _return(self, statement: ast.Return) -> _FieldDeclarationFoldOutcome: return StatementValue.of(statement).answer(_ReturnedFieldDeclaration())
-    @statement.register
-    def _raise(self, statement: ast.Raise) -> _FieldDeclarationFoldOutcome: return _FieldDeclarationRaised()
-    @statement.register
-    def _pass(self, statement: ast.Pass) -> _FieldDeclarationFoldOutcome: return _FieldDeclarationFellThrough()
-    @statement.register
-    def _if(self, statement: ast.If) -> _FieldDeclarationFoldOutcome: return _FieldDeclarationUnfolded() if (taken := self.test(statement.test)) is None else self.statements(statement.body if taken else statement.orelse)
-    @singledispatchmethod
-    def test(self, test: ast.expr) -> bool | None: return None
-    @test.register
-    def _compare(self, test: ast.Compare) -> bool | None:
-        match test:
-            case ast.Compare(left=ast.Name(id=name), ops=[op], comparators=[right]) if name in self.absent and self.qualified(right) == _MISSING_QUALIFIED_NAME: return self.absence(op)
-        return None
-    @singledispatchmethod
-    def absence(self, op: ast.cmpop) -> bool | None: return None
-    @absence.register
-    def _is(self, op: ast.Is) -> bool | None: return True
-    @absence.register
-    def _is_not(self, op: ast.IsNot) -> bool | None: return False
-    @test.register
-    def _boolean(self, test: ast.BoolOp) -> bool | None: return None if None in (values := tuple((self.test(value) for value in test.values))) else self.combined(test.op, values)
-    @singledispatchmethod
-    def combined(self, op: ast.boolop, values: tuple[bool, ...]) -> bool: raise TypeError(f'no boolean operator {type(op).__name__}')
-    @combined.register
-    def _all(self, op: ast.And, values: tuple[bool, ...]) -> bool: return all(values)
-    @combined.register
-    def _any(self, op: ast.Or, values: tuple[bool, ...]) -> bool: return any(values)
-    @test.register
-    def _unary(self, test: ast.UnaryOp) -> bool | None: return None if (value := self.test(test.operand)) is None else self.unary(test.op, value)
-    @singledispatchmethod
-    def unary(self, op: ast.unaryop, value: bool) -> bool | None: return None
-    @unary.register
-    def _not(self, op: ast.Not, value: bool) -> bool: return not value
-    def qualified(self, reference: ast.expr) -> str | None: return None if (parts := ExpressionReference.decoded(reference).attribute_chain) is None else None if (binding := self.snapshot.binding_for(parts[0])) is None else '.'.join((binding.qualified_name, *parts[1:]))
-    def returned_call(self, value: ast.expr) -> CompactFieldDeclarationCall | None:
-        return None if not isinstance(value, ast.Call) else None if (callee := self.qualified(value.func)) is None else self.returned_call(value.args[1]) if callee == _CAST_QUALIFIED_NAME and len(value.args) == 2 and (not value.keywords) else CompactFieldDeclarationCall.of_call(callee, value, self.absent)
+def _fold_test_expr(test: ast.expr, snapshot: ModuleNominalBindingSnapshot, absent: frozenset[str]) -> bool | None:
+    match test:
+        case ast.Compare(left=ast.Name(id=name), ops=[op], comparators=[right]) if name in absent and _fold_qualified_name(right, snapshot) == _MISSING_QUALIFIED_NAME:
+            return True if isinstance(op, ast.Is) else False if isinstance(op, ast.IsNot) else None
+        case ast.BoolOp(op=op, values=vals):
+            if None in (ev := tuple(_fold_test_expr(v, snapshot, absent) for v in vals)): return None
+            if isinstance(op, ast.And): return all(ev)
+            if isinstance(op, ast.Or): return any(ev)
+            raise TypeError(f'no boolean operator {type(op).__name__}')
+        case ast.UnaryOp(op=ast.Not(), operand=inner):
+            return None if (v := _fold_test_expr(inner, snapshot, absent)) is None else not v
+    return None
+
+def _fold_returned_expr(statements: Sequence[ast.stmt], snapshot: ModuleNominalBindingSnapshot, absent: frozenset[str]) -> ast.expr | None:
+    for stmt in statements:
+        match stmt:
+            case ast.Return(value=val): return val
+            case ast.Raise(): return None
+            case ast.Pass(): continue
+            case ast.If():
+                if (taken := _fold_test_expr(stmt.test, snapshot, absent)) is None: return None
+                return _fold_returned_expr(stmt.body if taken else stmt.orelse, snapshot, absent)
+            case _: return None
+    return None
+
+def _fold_returned_call(value: ast.expr, snapshot: ModuleNominalBindingSnapshot, absent: frozenset[str]) -> CompactFieldDeclarationCall | None:
+    if not isinstance(value, ast.Call) or (callee := _fold_qualified_name(value.func, snapshot)) is None: return None
+    if callee == _CAST_QUALIFIED_NAME and len(value.args) == 2 and not value.keywords:
+        return _fold_returned_call(value.args[1], snapshot, absent)
+    return CompactFieldDeclarationCall.of_call(callee, value, absent)
 
 class CompactFieldDeclarationWrapper(NamedTuple):
     qualified_name: str
@@ -2499,11 +2481,10 @@ class CompactFieldDeclarationWrapper(NamedTuple):
         if variadic_parameters((arguments := function.args)): return None
         positional = (*arguments.posonlyargs, *arguments.args)
         defaulted = (*zip(positional[len(positional) - len(arguments.defaults):], arguments.defaults), *((argument, default) for argument, default in zip(arguments.kwonlyargs, arguments.kw_defaults) if default is not None))
-        fold = _FieldDeclarationFold(snapshot, frozenset())
-        missing = tuple((argument.arg for argument, default in defaulted if fold.qualified(default) == _MISSING_QUALIFIED_NAME))
-        fold = _FieldDeclarationFold(snapshot, frozenset(missing))
-        value = fold.statements(statements_without_docstring(function.body)).returned()
-        return None if (returned := (None if value is None else fold.returned_call(value))) is None or (not missing and DataclassRuntimeDeclaration.for_qualified_name(returned.callee) is None) else cls(qualified_name=f'{module_name}.{function.name}', signature=FieldDeclarationSignature(positional=tuple((argument.arg for argument in positional)), missing=missing), returned=returned)
+        missing = tuple(argument.arg for argument, default in defaulted if _fold_qualified_name(default, snapshot) == _MISSING_QUALIFIED_NAME)
+        absent = frozenset(missing)
+        value = _fold_returned_expr(statements_without_docstring(function.body), snapshot, absent)
+        return None if (returned := (None if value is None else _fold_returned_call(value, snapshot, absent))) is None or (not missing and DataclassRuntimeDeclaration.for_qualified_name(returned.callee) is None) else cls(qualified_name=f'{module_name}.{function.name}', signature=FieldDeclarationSignature(positional=tuple(argument.arg for argument in positional), missing=missing), returned=returned)
 
 def module_field_declaration_wrappers(parsed_module: ParsedModule, snapshot: ModuleNominalBindingSnapshot) -> tuple[CompactFieldDeclarationWrapper, ...]:
     return tuple((wrapper for statement in parsed_module.module.body if isinstance(statement, ast.FunctionDef) if (wrapper := CompactFieldDeclarationWrapper.of_function(parsed_module.module_name, statement, snapshot)) is not None))
@@ -2547,7 +2528,6 @@ def _collect_module_field_declaration_constants(parsed_module: ParsedModule, sna
     collector = ScopeBindingCollector()
     for statement in parsed_module.module.body: collector.visit(statement)
     global_names = frozenset((name for node in ast.walk(parsed_module.module) if isinstance(node, ast.Global) for name in node.names)) if 'global ' in parsed_module.source else frozenset()
-    fold = _FieldDeclarationFold(snapshot, frozenset())
     known_literals: set[str] = set()
     constants: list[CompactFieldDeclarationConstant] = []
     for statement in parsed_module.module.body:
@@ -2565,7 +2545,7 @@ def _collect_module_field_declaration_constants(parsed_module: ParsedModule, sna
             known_literals.add(name)
             constants.append(CompactFieldDeclarationConstant(qualified_name=f'{parsed_module.module_name}.{name}', value_call=None))
             continue
-        if (value_call := fold.returned_call(value)) is None:
+        if (value_call := _fold_returned_call(value, snapshot, frozenset())) is None:
             if (refs := _constant_expr_references(value, snapshot, _EMPTY_STR_MAPPING, frozenset(), parsed_module.module_name)) is None: continue
             if not refs:
                 known_literals.add(name)

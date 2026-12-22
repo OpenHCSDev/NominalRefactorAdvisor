@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.report_text import LineReport
 import ast
@@ -25,17 +24,13 @@ def _logical_loc(source: str) -> int:
         if (stripped := line.strip()) and (not stripped.startswith('#')): count += 1
     return count
 
-class _ModuleSizeVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.node_count: int = 0
-        self.classes: dict[str, int] = {}
-    def generic_visit(self, node: ast.AST) -> None:
-        self.node_count += 1
-        super().generic_visit(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.node_count += 1
-        self.classes.setdefault(node.name, node.lineno)
-        super().generic_visit(node)
+def _module_size_stats(tree: ast.AST) -> tuple[int, dict[str, int]]:
+    node_count = 0
+    classes: dict[str, int] = {}
+    for node in ast.walk(tree):
+        node_count += 1
+        if isinstance(node, ast.ClassDef): classes.setdefault(node.name, node.lineno)
+    return (node_count, classes)
 CodeSizeDelta = declare_record('CodeSizeDelta', [('class_delta', 'int', 0), ('loc_delta', 'int', 0), ('ast_node_delta', 'int', 0)], _bases=(DataclassJsonReport,))
 
 @dataclass(frozen=True)
@@ -53,10 +48,9 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
         added_shapes: list[_ClassShape] = []
         for idx, rel, mod in non_test_modules:
             if rel not in added_rels: continue
-            collector = _ClassShapeCollector(rel)
-            collector.visit(mod.module)
-            shapes_by_idx[idx] = collector.shapes
-            for shape in collector.shapes:
+            shapes = _collect_class_shapes(mod.module, rel)
+            shapes_by_idx[idx] = shapes
+            for shape in shapes:
                 subclassed_names.update(shape.bases)
                 if ((loc := shape.location).file_path, loc.symbol) in added_keys: added_shapes.append(shape)
         if not (thin_added := [shape for shape in added_shapes if shape.is_thin_candidate and shape.location.symbol not in subclassed_names]): return ()
@@ -66,18 +60,15 @@ class ChangedCodeSizeDelta(CodeSizeDelta):
             if idx in shapes_by_idx: continue
             source = mod.source
             if not any((token in source for token in pass2_tokens)): continue
-            collector = _ClassShapeCollector(rel)
-            collector.visit(mod.module)
-            shapes_by_idx[idx] = collector.shapes
-            for shape in collector.shapes: subclassed_names.update(shape.bases)
+            shapes = _collect_class_shapes(mod.module, rel)
+            shapes_by_idx[idx] = shapes
+            for shape in shapes: subclassed_names.update(shape.bases)
         if needed_bases and (candidate_sibling_names := {shape.location.symbol for shapes in shapes_by_idx.values() for shape in shapes if shape.is_unsubclassed_candidate_sibling(added_keys=added_keys, subclassed_names=subclassed_names, needed_bases=needed_bases)}):
             for idx, rel, mod in non_test_modules:
                 if idx in shapes_by_idx: continue
                 source = mod.source
                 if not any((name in source for name in candidate_sibling_names)): continue
-                collector = _ClassShapeCollector(rel, bases_only=True)
-                collector.visit(mod.module)
-                subclassed_names.update(collector.bases_seen)
+                subclassed_names.update(_collect_class_bases(mod.module))
         existing_by_base: dict[str, list[_ClassShape]] = {}
         existing_thin_dc_by_rel: dict[str, list[_ClassShape]] = {}
         shapes_by_symbol: dict[str, _ClassShape] = {}
@@ -105,11 +96,10 @@ def compute_changed_code_size_delta(*, repo_root: Path, head_modules: Iterable[P
     for mod in head_modules:
         if mod.resolved_file_path not in target_paths: continue
         head_loc += _logical_loc(mod.source)
-        visitor = _ModuleSizeVisitor()
-        visitor.visit(mod.module)
-        head_ast += visitor.node_count
+        n_nodes, cls_map = _module_size_stats(mod.module)
+        head_ast += n_nodes
         rel = relative_posix_path(mod.resolved_file_path, repo_root)
-        for cls_name, lineno in visitor.classes.items(): head_classes[rel, cls_name] = lineno
+        for cls_name, lineno in cls_map.items(): head_classes[rel, cls_name] = lineno
     base_loc = 0
     base_ast = 0
     base_class_names: set[str] = set()
@@ -117,11 +107,10 @@ def compute_changed_code_size_delta(*, repo_root: Path, head_modules: Iterable[P
     for mod in base_modules:
         if mod.resolved_file_path not in target_paths: continue
         base_loc += _logical_loc(mod.source)
-        visitor = _ModuleSizeVisitor()
-        visitor.visit(mod.module)
-        base_ast += visitor.node_count
-        base_class_count += len(visitor.classes)
-        base_class_names.update(visitor.classes.keys())
+        n_nodes, cls_map = _module_size_stats(mod.module)
+        base_ast += n_nodes
+        base_class_count += len(cls_map)
+        base_class_names.update(cls_map.keys())
     return ChangedCodeSizeDelta(loc_delta=head_loc - base_loc, ast_node_delta=head_ast - base_ast, class_delta=len(head_classes) - base_class_count, added_classes=tuple(sorted(((rel, cls_name, lineno) for (rel, cls_name), lineno in head_classes.items() if cls_name not in base_class_names))))
 _MIXIN_COLLAPSE_DETECTORS: frozenset[str] = frozenset({'single_consumer_mixin', 'unnecessary_mixin'})
 _TOUCHED_COLLAPSE_DETECTORS: frozenset[str] = _MIXIN_COLLAPSE_DETECTORS | frozenset({'single_subclass_hierarchy', 'trivial_subclass', 'dead_subclass', 'empty_subclass', 'redundant_wrapper_class', 'single_impl_base_class'})
@@ -367,41 +356,27 @@ _ADAPTER_NAME_SUFFIXES = ('Adapter', 'Wrapper', 'Bridge', 'Shim')
 GeneralizationTaxRecord = declare_record('GeneralizationTaxRecord', [('abstraction_kind', 'str'), ('class_loc', 'int'), ('consumer_count', 'int'), ('effective_loc_delta', 'int')], _bases=(_LocatedGateRecord,))
 
 def _expr_tail_name(node: ast.expr) -> str:
-    class _TailNameVisitor(ast.NodeVisitor):
-        def __init__(self) -> None: self.name = ''
-        def visit_Name(self, n: ast.Name) -> None: self.name = n.id
-        def visit_Attribute(self, n: ast.Attribute) -> None: self.name = n.attr
-        def visit_Subscript(self, n: ast.Subscript) -> None: self.visit(n.value)
-    visitor = _TailNameVisitor()
-    visitor.visit(node)
-    return visitor.name
+    cur: ast.expr = node
+    while isinstance(cur, ast.Subscript): cur = cur.value
+    return cur.id if isinstance(cur, ast.Name) else cur.attr if isinstance(cur, ast.Attribute) else ''
 
 def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:
-    _result: list[tuple[str, int, str, int]] = [(node.name, node.lineno, kind, max(1, (node.end_lineno or node.lineno) - node.lineno + 1)) for node in iter_ast_nodes(root, ast.ClassDef) if node.name in target_names and (kind := ('protocol_or_generic_base' if {_expr_tail_name(base) for base in node.bases} & _ABSTRACTION_BASE_NAMES else next(('adapter_wrapper' for suffix in _ADAPTER_NAME_SUFFIXES if node.name.endswith(suffix)), '')))]
-    return _result
-def _consumer_counter_visitor(_root, tracked_names: frozenset[str], module_key: str):
-    _s__current_class = ''
-    _s_consumers = {name: set() for name in tracked_names}
-    def _visit(_node):
-        nonlocal _s__current_class
-        match _node:
-            case ast.ClassDef() as node:
-                prev = _s__current_class
-                _s__current_class = node.name
+    return [(node.name, node.lineno, kind, max(1, (node.end_lineno or node.lineno) - node.lineno + 1)) for node in iter_ast_nodes(root, ast.ClassDef) if node.name in target_names and (kind := ('protocol_or_generic_base' if {_expr_tail_name(base) for base in node.bases} & _ABSTRACTION_BASE_NAMES else next(('adapter_wrapper' for suffix in _ADAPTER_NAME_SUFFIXES if node.name.endswith(suffix)), '')))]
+
+def _count_consumers(root: ast.AST, tracked_names: frozenset[str], module_key: str) -> dict[str, set[str]]:
+    consumers: dict[str, set[str]] = {name: set() for name in tracked_names}
+    def scan(node: ast.AST, cur_cls: str) -> None:
+        match node:
+            case ast.ClassDef():
                 for base in node.bases:
-                    if (bname := _expr_tail_name(base)) in tracked_names and node.name != bname: _s_consumers[bname].add(f'{module_key}:{node.name}')
-                for stmt in node.body: _visit(stmt)
-                _s__current_class = prev
-            case ast.Name() as node:
-                if node.id in tracked_names and _s__current_class != node.id: _s_consumers[node.id].add(f'{module_key}:{_s__current_class or module_key}')
-            case ast.Attribute() as node:
-                if node.attr in tracked_names and _s__current_class != node.attr: _s_consumers[node.attr].add(f'{module_key}:{_s__current_class or module_key}')
-                visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    if isinstance(_root, ast.AST): _visit(_root)
-    else:
-        for _item in _root: _visit(_item)
-    return _s_consumers
+                    if (bname := _expr_tail_name(base)) in tracked_names and node.name != bname: consumers[bname].add(f'{module_key}:{node.name}')
+                for stmt in node.body: scan(stmt, node.name)
+                return
+            case ast.Name() if node.id in tracked_names and cur_cls != node.id: consumers[node.id].add(f'{module_key}:{cur_cls or module_key}')
+            case ast.Attribute() if node.attr in tracked_names and cur_cls != node.attr: consumers[node.attr].add(f'{module_key}:{cur_cls or module_key}')
+        for child in ast.iter_child_nodes(node): scan(child, cur_cls)
+    scan(root, '')
+    return consumers
 
 def _iter_sibling_py_trees(context_roots: Sequence[Path]) -> list[tuple[str, ast.Module]]:
     trees: list[tuple[str, ast.Module]] = []
@@ -429,11 +404,9 @@ def detect_generalization_tax(size_delta: ChangedCodeSizeDelta, *, repo_root: Pa
     consumers_by_name: dict[str, set[str]] = {name: set() for name in tracked}
     for mod in modules_list:
         if _is_test_relpath((rel := relative_posix_path(mod.resolved_file_path, repo_root))): continue
-        _counter_consumers = _consumer_counter_visitor(mod.module, tracked, rel)
-        for name, sites in _counter_consumers.items(): consumers_by_name[name].update(sites)
+        for name, sites in _count_consumers(mod.module, tracked, rel).items(): consumers_by_name[name].update(sites)
     for sib_key, sib_tree in _iter_sibling_py_trees(context_roots):
-        _counter_consumers = _consumer_counter_visitor(sib_tree, tracked, sib_key)
-        for name, sites in _counter_consumers.items(): consumers_by_name[name].update(sites)
+        for name, sites in _count_consumers(sib_tree, tracked, sib_key).items(): consumers_by_name[name].update(sites)
     return tuple((GeneralizationTaxRecord(rel_path=rel, line=lineno, symbol=cls_name, abstraction_kind=kind, class_loc=cls_loc, consumer_count=consumer_count, effective_loc_delta=effective_loc_delta) for rel, cls_name, lineno, kind, cls_loc in candidates if (consumer_count := len(consumers_by_name[cls_name])) <= 1))
 _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS = 4
 _THIN_LEAF_MIN_THIN_SIBLINGS = 2
@@ -460,117 +433,56 @@ class _ClassShape:
     @property
     def is_behavioral(self) -> bool: return self.is_abc or self.non_trivial_method_count > 0
 
-def _trivial_return_expr_visitor_fn(_target: ast.AST):
-    match _target:
+def _is_trivial_return_expr(node: ast.AST) -> bool:
+    match node:
         case ast.Constant() | ast.Name() | ast.Attribute(): return True
-        case ast.Tuple(elts=elts): return all((_trivial_return_expr_visitor_fn(elt) for elt in elts))
+        case ast.Tuple(elts=elts): return all(_is_trivial_return_expr(elt) for elt in elts)
     return False
 
-def _trivial_stmt_visitor_fn(_target: ast.AST):
-    trivial = False
-    is_docstring = False
-    match _target:
-        case ast.Pass() as node: trivial = True
-        case ast.Expr() as node:
-            if (_probe_trivial := _trivial_return_expr_visitor_fn(node.value)):
-                trivial = True
-                is_docstring = True
-        case ast.Return() as node:
-            if not (children := list(ast.iter_child_nodes(node))): return (True, is_docstring)
-            _probe_trivial = _trivial_return_expr_visitor_fn(children[0])
-            trivial = _probe_trivial
-    return (trivial, is_docstring)
-
 def _is_trivial_method_body(body: Sequence[ast.stmt]) -> bool:
-    meaningful: list[ast.stmt] = []
-    for idx, stmt in enumerate(body):
-        _v_trivial, _v_is_docstring = _trivial_stmt_visitor_fn(stmt)
-        if idx == 0 and _v_is_docstring: continue
-        meaningful.append(stmt)
-    if not meaningful: return True
-    if len(meaningful) > 1: return False
-    _only_trivial, _only_is_docstring = _trivial_stmt_visitor_fn(meaningful[0])
-    return _only_trivial
+    start = 1 if body and isinstance(body[0], ast.Expr) and _is_trivial_return_expr(body[0].value) else 0
+    rest = body[start:]
+    if not rest: return True
+    if len(rest) > 1: return False
+    stmt = rest[0]
+    if isinstance(stmt, ast.Pass): return True
+    if isinstance(stmt, ast.Expr): return _is_trivial_return_expr(stmt.value)
+    if isinstance(stmt, ast.Return): return stmt.value is None or _is_trivial_return_expr(stmt.value)
+    return False
 
-def _class_body_shape_visitor(_roots):
-    data_field_count = 0
-    non_trivial_method_count = 0
-    (field_names): list[str] = []
-    def _visit(_node):
-        nonlocal data_field_count, non_trivial_method_count
-        match _node:
-            case ast.AnnAssign() as node:
-                if _expr_tail_name(node.annotation) in _NON_DATA_ANNOTATION_NAMES: return
-                data_field_count += 1
-                if (field_name := _expr_tail_name(node.target)): field_names.append(field_name)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                if not _is_trivial_method_body(node.body): non_trivial_method_count += 1
+def _scan_class_body_shape(body: Sequence[ast.stmt]) -> tuple[int, int, list[str]]:
+    data_fields = non_trivial = 0
+    field_names: list[str] = []
+    def scan(node: ast.AST) -> None:
+        nonlocal data_fields, non_trivial
+        match node:
+            case ast.AnnAssign():
+                if _expr_tail_name(node.annotation) not in _NON_DATA_ANNOTATION_NAMES:
+                    data_fields += 1
+                    if (fname := _expr_tail_name(node.target)): field_names.append(fname)
+                return
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                if not _is_trivial_method_body(node.body): non_trivial += 1
+                return
             case ast.ClassDef(): return
-            case _: visit_children(_node, _visit)
-    for _item in _roots: _visit(_item)
-    return (non_trivial_method_count, data_field_count, field_names)
+        for child in ast.iter_child_nodes(node): scan(child)
+    for stmt in body: scan(stmt)
+    return (non_trivial, data_fields, field_names)
 
-class StatementBlockWalker(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self._scope_stack: list[str] = []
-        self._class_stack: list[ast.ClassDef] = []
-    def visit_Module(self, node: ast.Module) -> None: self._walk_stmts(node.body)
-    def _walk_stmts(self, stmts: Sequence[ast.stmt]) -> None:
-        for stmt in stmts: self.visit(stmt)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._enter_class_scope(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._on_function(node)
-    def _walk_body_and_orelse(self, node: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
-        self._walk_stmts(node.body)
-        self._walk_stmts(node.orelse)
-    visit_If = _walk_body_and_orelse
-    visit_For = _walk_body_and_orelse
-    visit_AsyncFor = _walk_body_and_orelse
-    visit_While = _walk_body_and_orelse
-    def _walk_body(self, node: ast.With | ast.AsyncWith) -> None: self._walk_stmts(node.body)
-    visit_With = _walk_body
-    visit_AsyncWith = _walk_body
-    def _walk_try(self, node: ast.Try | ast.TryStar) -> None:
-        self._walk_stmts(node.body)
-        for handler in node.handlers: self._walk_stmts(handler.body)
-        self._walk_stmts(node.orelse)
-        self._walk_stmts(node.finalbody)
-    visit_Try = _walk_try
-    visit_TryStar = _walk_try
-    def visit_Match(self, node: ast.Match) -> None:
-        for case in node.cases: self._walk_stmts(case.body)
-    def _enter_class_scope(self, node: ast.ClassDef) -> None:
-        self._scope_stack.append(node.name)
-        self._class_stack.append(node)
-        self._enter_class(node)
-        self._walk_stmts(node.body)
-        self._class_stack.pop()
-        self._scope_stack.pop()
-    def _enter_class(self, node: ast.ClassDef) -> None: del node
-    def _enter_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: del node
-    def _on_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._scope_stack.append(node.name)
-        self._enter_function(node)
-        self._walk_stmts(node.body)
-        self._scope_stack.pop()
+def _collect_class_bases(tree: ast.Module) -> set[str]:
+    return {name for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for b in node.bases if (name := _expr_tail_name(b))}
 
-class _ClassShapeCollector(StatementBlockWalker):
-    def __init__(self, rel_path: str, *, bases_only: bool=False) -> None:
-        super().__init__()
-        self._rel_path = rel_path
-        self._bases_only = bases_only
-        self.shapes: list[_ClassShape] = []
-        self.bases_seen: set[str] = set()
-    def _enter_class(self, node: ast.ClassDef) -> None:
-        bases = tuple((name for b in node.bases if (name := _expr_tail_name(b))))
-        if self._bases_only:
-            self.bases_seen.update(bases)
-            return
-        non_excluded = tuple((b for b in bases if b not in _THIN_LEAF_EXCLUDED_BASES))
-        has_excluded_base = any((b in _THIN_LEAF_EXCLUDED_BASES for b in bases))
-        is_dc = any((_expr_tail_name(dec) == 'dataclass' for dec in node.decorator_list))
-        _body_visitor_non_trivial_method_count, _body_visitor_data_field_count, _body_visitor_field_names = _class_body_shape_visitor(node.body)
-        is_thin = _body_visitor_non_trivial_method_count == 0 and _body_visitor_data_field_count <= _THIN_LEAF_MAX_DATA_FIELDS
-        self.shapes.append(_ClassShape(location=SourceLocation(self._rel_path, node.lineno, node.name), bases=bases, non_excluded_bases=non_excluded, is_thin=is_thin, is_thin_candidate=is_thin and (not has_excluded_base), is_standalone_thin_dataclass=is_thin and is_dc and (not non_excluded), data_field_count=_body_visitor_data_field_count, field_names=frozenset(_body_visitor_field_names), non_trivial_method_count=_body_visitor_non_trivial_method_count, is_abc='ABC' in bases or 'ABCMeta' in bases))
+def _collect_class_shapes(tree: ast.Module, rel_path: str) -> list[_ClassShape]:
+    shapes: list[_ClassShape] = []
+    for node in iter_ast_nodes(tree, ast.ClassDef):
+        bases = tuple(name for b in node.bases if (name := _expr_tail_name(b)))
+        non_excluded = tuple(b for b in bases if b not in _THIN_LEAF_EXCLUDED_BASES)
+        has_excluded = any(b in _THIN_LEAF_EXCLUDED_BASES for b in bases)
+        is_dc = any(_expr_tail_name(dec) == 'dataclass' for dec in node.decorator_list)
+        non_trivial, data_fields, field_names = _scan_class_body_shape(node.body)
+        is_thin = non_trivial == 0 and data_fields <= _THIN_LEAF_MAX_DATA_FIELDS
+        shapes.append(_ClassShape(location=SourceLocation(rel_path, node.lineno, node.name), bases=bases, non_excluded_bases=non_excluded, is_thin=is_thin, is_thin_candidate=is_thin and not has_excluded, is_standalone_thin_dataclass=is_thin and is_dc and not non_excluded, data_field_count=data_fields, field_names=frozenset(field_names), non_trivial_method_count=non_trivial, is_abc='ABC' in bases or 'ABCMeta' in bases))
+    return shapes
 
 def _is_heterogeneous_sum_family(shape: _ClassShape, base_is_behavioral: bool, siblings: Sequence[_ClassShape]) -> bool:
     if shape.field_names and sum((1 for sib in siblings if sib.is_thin and sib.field_names == shape.field_names)) >= _THIN_LEAF_MIN_THIN_SIBLINGS: return False

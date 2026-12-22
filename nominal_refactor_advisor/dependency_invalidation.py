@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
-from nominal_refactor_advisor.ast_projection import ExpressionReference, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, checkout_relative_paths, inferred_checkout_roots
 from nominal_refactor_advisor.case_root import Case
@@ -22,7 +22,25 @@ def _bound_target_name(target: ast.expr) -> str | None: return ExpressionReferen
 def _loaded_names(node: ast.AST) -> frozenset[str]: return frozenset((name for child in ast.walk(node) if (name := ExpressionReference.decoded(child).terminal_name) is not None))
 
 def _docstring_stmt(node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> ast.stmt | None: return node.body[0] if node.body and ast.get_docstring(node, clean=False) is not None else None
-_ImportTimeCodeReducer = declare_member('_ImportTimeCodeReducer', (ast.NodeTransformer,), visit_FunctionDef=lambda self, node: ast.FunctionDef(name=node.name, args=node.args, body=[doc_stmt] if (doc_stmt := _docstring_stmt(node)) is not None else [ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params), visit_AsyncFunctionDef=lambda self, node: ast.AsyncFunctionDef(name=node.name, args=node.args, body=[doc_stmt] if (doc_stmt := _docstring_stmt(node)) is not None else [ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params))
+
+def _reduce_import_time_code(node: ast.AST) -> ast.AST:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return type(node)(name=node.name, args=node.args, body=[doc_stmt] if (doc_stmt := _docstring_stmt(node)) is not None else [ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
+    changed = False
+    fields: dict[str, object] = {}
+    for field_name, old_val in ast.iter_fields(node):
+        if isinstance(old_val, list):
+            new_list = [_reduce_import_time_code(v) if isinstance(v, ast.AST) else v for v in old_val]
+            if any(a is not b for a, b in zip(old_val, new_list)):
+                changed = True
+                fields[field_name] = new_list
+            else: fields[field_name] = old_val
+        elif isinstance(old_val, ast.AST):
+            new_val = _reduce_import_time_code(old_val)
+            if new_val is not old_val: changed = True
+            fields[field_name] = new_val
+        else: fields[field_name] = old_val
+    return type(node)(**fields) if changed else node
 _ModuleDeltaAccumulator = declare_record('_ModuleDeltaAccumulator', [('classes', 'set[str]', field(default_factory=set)), ('members', 'set[str]', field(default_factory=set)), ('top_level', 'set[str]', field(default_factory=set)), ('interface_names', 'set[str]', field(default_factory=set)), ('changed_unannotated', 'set[str]', field(default_factory=set)), ('has_side_effect', 'bool', False), ('has_non_function_change', 'bool', False)], frozen=False)
 _TrackedUsageUnit = declare_member('_TrackedUsageUnit', collect_used_key=classmethod(lambda cls, key, target: (target.append(key), None)[1]), is_selected_by_reads=classmethod(lambda cls, key, qualified, path, reads: key in reads.used))
 
@@ -98,11 +116,70 @@ class ModuleDeclarationUnits:
     def empty(cls, module_name: str) -> ModuleDeclarationUnits: return cls(module_name=module_name, units={}, bases={}, imported=(), module_imports={}, name_imports={}, loads={}, unannotated_functions=frozenset())
     @classmethod
     def from_ast(cls, module_name: str, tree: ast.Module) -> ModuleDeclarationUnits:
-        collector = _ModuleUnitCollector(docstring_stmt=_docstring_stmt(tree))
-        for stmt in tree.body: collector.visit(stmt)
-        reduced = _ImportTimeCodeReducer().visit(tree)
-        collector.add_text(WholeModuleUnit.key(''), ast.dump(reduced, annotate_fields=False))
-        return cls(module_name=module_name, units={key: hashlib.blake2s('\n'.join(texts).encode(), digest_size=12).hexdigest() for key, texts in sorted(collector.texts.items())}, bases={qualified: tuple(bases) for qualified, bases in sorted(collector.bases.items())}, imported=tuple(sorted(collector.imported)), module_imports=dict(sorted(collector.module_imports.items())), name_imports=dict(sorted(collector.name_imports.items())), loads={key: tuple(sorted(names)) for key, names in sorted(collector.loads.items()) if names}, unannotated_functions=frozenset(collector.unannotated_functions))
+        texts: dict[str, list[str]] = {}
+        bases: dict[str, list[str]] = {}
+        imported: set[str] = set()
+        module_imports: dict[str, str] = {}
+        name_imports: dict[str, tuple[str, str]] = {}
+        loads: dict[str, set[str]] = {}
+        unannotated_functions: set[str] = set()
+        def add_text(key: str, text: str) -> None: texts.setdefault(key, []).append(text)
+        def bind_node(key: str, node: ast.AST) -> None:
+            add_text(key, ast.dump(node, annotate_fields=False))
+            loads.setdefault(key, set()).update(_loaded_names(node))
+        def record_func(node: ast.FunctionDef | ast.AsyncFunctionDef, owner: str) -> None:
+            qualified = f'{owner}{node.name}'
+            add_text(FunctionUnit.key(qualified), ast.dump(node, annotate_fields=False))
+            if not node.returns: unannotated_functions.add(qualified)
+            sig = type(node)(name=node.name, args=node.args, body=[ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
+            bind_node((MemberUnit if owner else BindingUnit).key(qualified), sig)
+        def record_targets(node: ast.stmt, targets: Sequence[ast.expr], unit_kind: type[DeclarationUnit], prefix: str) -> None:
+            names = [name for target in targets if (name := _bound_target_name(target)) is not None]
+            if len(names) != len(targets): add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
+            else:
+                for name in names: bind_node(unit_kind.key(f'{prefix}{name}'), node)
+        def record_class(node: ast.ClassDef, owner: str) -> None:
+            qualified = f'{owner}{node.name}'
+            doc_stmt = _docstring_stmt(node)
+            header = ast.ClassDef(name=node.name, bases=node.bases, keywords=node.keywords, decorator_list=node.decorator_list, type_params=node.type_params, body=[doc_stmt] if doc_stmt is not None else [])
+            add_text(ClassHeaderUnit.key(qualified), ast.dump(header, annotate_fields=False))
+            bases[qualified] = [name for base in node.bases if (name := _terminal_name(base)) is not None]
+            prefix = f'{qualified}.'
+            for stmt in node.body:
+                match stmt:
+                    case ast.FunctionDef() | ast.AsyncFunctionDef(): record_func(stmt, prefix)
+                    case ast.ClassDef():
+                        add_text(MemberUnit.key(f'{prefix}{stmt.name}'), stmt.name)
+                        record_class(stmt, prefix)
+                    case ast.Assign(): record_targets(stmt, stmt.targets, MemberUnit, prefix)
+                    case ast.AnnAssign(): record_targets(stmt, (stmt.target,), MemberUnit if _terminal_name(stmt.annotation) == 'ClassVar' else FieldUnit, prefix)
+                    case ast.AugAssign(): record_targets(stmt, (stmt.target,), MemberUnit, prefix)
+                    case ast.Expr():
+                        if stmt is not doc_stmt: add_text(SideEffectUnit.key(''), ast.dump(stmt, annotate_fields=False))
+                    case _: add_text(SideEffectUnit.key(''), ast.dump(stmt, annotate_fields=False))
+        mod_doc = _docstring_stmt(tree)
+        for stmt in tree.body:
+            match stmt:
+                case ast.Import():
+                    for alias in stmt.names:
+                        top = alias.name.split('.', 1)[0]
+                        module_imports[alias.asname or top] = alias.name if alias.asname else top
+                        imported.add(alias.name)
+                case ast.ImportFrom():
+                    if (module := (stmt.module or '')): imported.add(module)
+                    for alias in stmt.names:
+                        if module: imported.add(f'{module}.{alias.name}')
+                        if alias.name == '*': add_text(SideEffectUnit.key(''), ast.dump(stmt, annotate_fields=False))
+                        else: name_imports[alias.asname or alias.name] = (module, alias.name)
+                case ast.FunctionDef() | ast.AsyncFunctionDef(): record_func(stmt, '')
+                case ast.ClassDef(): record_class(stmt, '')
+                case ast.Assign(): record_targets(stmt, stmt.targets, BindingUnit, '')
+                case ast.AnnAssign() | ast.AugAssign(): record_targets(stmt, (stmt.target,), BindingUnit, '')
+                case ast.Expr():
+                    if stmt is not mod_doc: add_text(SideEffectUnit.key(''), ast.dump(stmt, annotate_fields=False))
+                case _: add_text(SideEffectUnit.key(''), ast.dump(stmt, annotate_fields=False))
+        add_text(WholeModuleUnit.key(''), ast.dump(_reduce_import_time_code(tree), annotate_fields=False))
+        return cls(module_name=module_name, units={key: hashlib.blake2s('\n'.join(val).encode(), digest_size=12).hexdigest() for key, val in sorted(texts.items())}, bases={qualified: tuple(b) for qualified, b in sorted(bases.items())}, imported=tuple(sorted(imported)), module_imports=dict(sorted(module_imports.items())), name_imports=dict(sorted(name_imports.items())), loads={key: tuple(sorted(names)) for key, names in sorted(loads.items()) if names}, unannotated_functions=frozenset(unannotated_functions))
     @classmethod
     def from_parsed_module(cls, module: ParsedModule) -> ModuleDeclarationUnits: return cls.from_ast(module.module_name, module.module)
     @classmethod
@@ -116,84 +193,6 @@ class ModuleDeclarationUnits:
             targets.update((ancestor for depth in range(1, len(parts)) if (ancestor := '.'.join(parts[:depth])) in known_modules))
         targets.discard(self.module_name)
         return frozenset(targets)
-
-class _ModuleUnitCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    CLASS_VAR_NAME: ClassVar[str] = 'ClassVar'
-    def __init__(self, *, docstring_stmt: ast.stmt | None=None) -> None:
-        self._docstring_stmt = docstring_stmt
-        self.texts: dict[str, list[str]] = {}
-        self.bases: dict[str, list[str]] = {}
-        self.imported: set[str] = set()
-        self.module_imports: dict[str, str] = {}
-        self.name_imports: dict[str, tuple[str, str]] = {}
-        self.loads: dict[str, set[str]] = {}
-        self.unannotated_functions: set[str] = set()
-    def add_text(self, key: str, text: str) -> None: self.texts.setdefault(key, []).append(text)
-    def bind_node(self, key: str, node: ast.AST) -> None:
-        self.add_text(key, ast.dump(node, annotate_fields=False))
-        self.loads.setdefault(key, set()).update(_loaded_names(node))
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            top = alias.name.split('.', 1)[0]
-            self.module_imports[alias.asname or top] = alias.name if alias.asname else top
-            self.imported.add(alias.name)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if (module := (node.module or '')): self.imported.add(module)
-        for alias in node.names:
-            if module: self.imported.add(f'{module}.{alias.name}')
-            if alias.name == '*': self.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-            else: self.name_imports[alias.asname or alias.name] = (module, alias.name)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._record_function(node, '')
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._record_class(node, '')
-    def visit_Assign(self, node: ast.Assign) -> None: self._record_binding(node, node.targets)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self._record_binding(node, (node.target,))
-    def visit_AugAssign(self, node: ast.AugAssign) -> None: self._record_binding(node, (node.target,))
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if node is not self._docstring_stmt: self.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-    def generic_visit(self, node: ast.AST) -> None: self.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-    def _record_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, owner: str) -> None:
-        qualified = f'{owner}{node.name}'
-        whole = ast.dump(node, annotate_fields=False)
-        self.add_text(FunctionUnit.key(qualified), whole)
-        if not node.returns: self.unannotated_functions.add(qualified)
-        signature = type(node)(name=node.name, args=node.args, body=[ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
-        if owner: self.bind_node(MemberUnit.key(qualified), signature)
-        else: self.bind_node(BindingUnit.key(qualified), signature)
-    def _record_binding(self, node: ast.stmt, targets: Sequence[ast.expr]) -> None:
-        names = [name for target in targets if (name := _bound_target_name(target)) is not None]
-        if len(names) != len(targets):
-            self.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-            return
-        for name in names: self.bind_node(BindingUnit.key(name), node)
-    def _record_class(self, node: ast.ClassDef, owner: str) -> None:
-        qualified = f'{owner}{node.name}'
-        doc_stmt = _docstring_stmt(node)
-        header = ast.ClassDef(name=node.name, bases=node.bases, keywords=node.keywords, decorator_list=node.decorator_list, type_params=node.type_params, body=[doc_stmt] if doc_stmt is not None else [])
-        self.add_text(ClassHeaderUnit.key(qualified), ast.dump(header, annotate_fields=False))
-        self.bases[qualified] = [name for base in node.bases if (name := _terminal_name(base)) is not None]
-        _class_body_unit_collector(self, qualified, node.body, docstring_stmt=doc_stmt)
-
-def _class_body_unit_collector(module_collector: _ModuleUnitCollector, qualified: str, body: Sequence[ast.stmt], *, docstring_stmt: ast.stmt | None=None):
-    def _h__record_member(node: ast.stmt, targets: Sequence[ast.expr], unit_kind: type[DeclarationUnit]) -> None:
-        names = [name for target in targets if (name := _bound_target_name(target)) is not None]
-        if len(names) != len(targets):
-            module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-            return
-        for name in names: module_collector.bind_node(unit_kind.key(f'{qualified}.{name}'), node)
-    def _generic_visit(node: ast.AST) -> None: module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-    for _node in body:
-        match _node:
-            case ast.FunctionDef() as node: module_collector._record_function(node, f'{qualified}.')
-            case ast.ClassDef() as node:
-                module_collector.add_text(MemberUnit.key(f'{qualified}.{node.name}'), node.name)
-                module_collector._record_class(node, f'{qualified}.')
-            case ast.Assign() as node: _h__record_member(node, node.targets, MemberUnit)
-            case ast.AnnAssign() as node: _h__record_member(node, (node.target,), MemberUnit if _terminal_name(node.annotation) == _ModuleUnitCollector.CLASS_VAR_NAME else FieldUnit)
-            case ast.AugAssign() as node: _h__record_member(node, (node.target,), MemberUnit)
-            case ast.Expr() as node:
-                if node is not docstring_stmt: module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-            case ast.AsyncFunctionDef() as node: module_collector._record_function(node, f'{qualified}.')
-            case _: _generic_visit(_node)
 
 @dataclass(frozen=True)
 class SourceDependencyGraph:

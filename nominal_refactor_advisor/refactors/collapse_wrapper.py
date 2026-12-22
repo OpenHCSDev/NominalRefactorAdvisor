@@ -430,17 +430,6 @@ def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: Over
     return (frozenset(taken_members), frozenset(taken_attrs), tuple(unresolved_bases))
 
 
-class _ExternalAttrScanner(ast.NodeVisitor):
-    def __init__(self, attr_name: str, ranges: tuple[tuple[int, int], ...]) -> None:
-        self.attr_name, self.ranges, self.hit_line = attr_name, ranges, 0
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.hit_line: return
-        if node.attr == self.attr_name and not any(lo <= node.lineno <= hi for lo, hi in self.ranges) and not (self.attr_name.startswith('_') and (name_id(node.value) or '') == 'self'):
-            self.hit_line = node.lineno
-            return
-        self.generic_visit(node)
-
-
 def _external_attribute_access_exists(snapshot: CodemodSourceSnapshot, attr_name: str, owner_ranges: Mapping[str, tuple[tuple[int, int], ...]]) -> str:
     for parsed in snapshot.parsed_modules:
         if f'.{attr_name}' not in snapshot.sources_by_file_path.get(parsed.file_path, ''): continue

@@ -1,9 +1,7 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children
 import ast
-from collections.abc import Sequence, Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from functools import singledispatch
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_line_numbers, statement_start_line
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -28,53 +26,29 @@ def _decorator_leaf_name(node: ast.AST) -> str:
     return ''
 
 def _collect_local_annotations(source: str, stmts: Sequence[ast.stmt]) -> dict[str, str]:
-    annotations: dict[str, str] = {}
-    for stmt in stmts:
-        if isinstance(stmt, ast.AnnAssign):
-            if (target_name := _plain_name_id(stmt.target)) and (rendered := _source_segment_single_line(source, stmt.annotation)): annotations[target_name] = rendered
-    return annotations
+    return {stmt.target.id: rendered for stmt in stmts if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (rendered := _source_segment_single_line(source, stmt.annotation))}
 
-def _function_locator(_root, owner_qualname: str, method_name: str):
-    _s__target_parts = tuple((p for p in owner_qualname.split('.') if p))
-    _s__class_stack = []
-    _s_matched = []
-    _s_sibling_names = set()
-    def _h__visit_scope_body(body: Sequence[ast.stmt]):
-        if tuple(_s__class_stack) == _s__target_parts:
+def _locate_function(root: ast.Module, owner_qualname: str, method_name: str) -> tuple[list[_FunctionNode], set[str]]:
+    target_parts = tuple(p for p in owner_qualname.split('.') if p)
+    matched: list[_FunctionNode] = []
+    siblings: set[str] = set()
+    def walk_body(body: Sequence[ast.stmt], stack: tuple[str, ...]) -> None:
+        if stack == target_parts:
             for stmt in body:
-                match stmt:
-                    case ast.FunctionDef() | ast.AsyncFunctionDef():
-                        _s_sibling_names.add(stmt.name)
-                        if stmt.name == method_name: _s_matched.append(stmt)
-                    case ast.ClassDef(): _s_sibling_names.add(stmt.name)
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    siblings.add(stmt.name)
+                    if stmt.name == method_name: matched.append(stmt)
+                elif isinstance(stmt, ast.ClassDef):
+                    siblings.add(stmt.name)
             return
         for stmt in body:
-            if isinstance(stmt, ast.ClassDef): _visit(stmt)
-    def _visit(_node):
-        match _node:
-            case ast.Module() as node: _h__visit_scope_body(node.body)
-            case ast.ClassDef() as node:
-                _s__class_stack.append(node.name)
-                _h__visit_scope_body(node.body)
-                _s__class_stack.pop()
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return (_s_matched, _s_sibling_names)
+            if isinstance(stmt, ast.ClassDef):
+                walk_body(stmt.body, (*stack, stmt.name))
+    walk_body(root.body, ())
+    return (matched, siblings)
 
-@singledispatch
 def _collect_target_names(node: ast.AST, out: set[str]) -> None:
-    for child in ast.iter_child_nodes(node): _collect_target_names(child, out)
-
-@_collect_target_names.register
-def _collect_target_names_name(node: ast.Name, out: set[str]) -> None: out.add(node.id)
-
-def _plain_name_id(node: ast.AST) -> str:
-    if isinstance(node, ast.Name): return node.id
-    return ''
-
-def _is_async_fn(_node: ast.AST) -> bool:
-    if isinstance(_node, ast.AsyncFunctionDef): return True
-    return False
+    out.update(n.id for n in ast.walk(node) if isinstance(n, ast.Name))
 
 class _ScopeBindingCollector:
     def __init__(self) -> None:
@@ -117,10 +91,10 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
                 case ast.Load(): collector._record_read(node.id)
                 case ast.Store() | ast.Del(): collector._record_store(node.id)
         case ast.AugAssign():
-            if (target_name := _plain_name_id(node.target)):
-                collector._record_read(target_name)
+            if isinstance(node.target, ast.Name):
+                collector._record_read(node.target.id)
                 collector.scan(node.value)
-                collector._record_store(target_name)
+                collector._record_store(node.target.id)
                 return
             collector.scan(node.target)
             collector.scan(node.value)
@@ -162,40 +136,22 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
         case _:
             for child in ast.iter_child_nodes(node): _scan_scope_binding(child, collector)
 
-def _control_flow_probe(_roots: Iterable[ast.AST]):
-    has_return = False
-    has_yield = False
-    has_scope_mutation = False
-    has_outer_loop_jump = False
-    _loop_depth = 0
-    def _visit(_node: ast.AST) -> None:
-        nonlocal _loop_depth, has_outer_loop_jump, has_return, has_scope_mutation, has_yield
-        match _node:
+def _control_flow_probe(roots: Iterable[ast.AST]) -> tuple[bool, bool, bool, bool]:
+    has_outer_loop_jump = has_return = has_scope_mutation = has_yield = False
+    def scan(node: ast.AST, loop_depth: int) -> None:
+        nonlocal has_outer_loop_jump, has_return, has_scope_mutation, has_yield
+        match node:
             case ast.Return(): has_return = True
-            case ast.Yield(): has_yield = True
-            case ast.YieldFrom(): has_yield = True
-            case ast.Global(): has_scope_mutation = True
-            case ast.Nonlocal(): has_scope_mutation = True
-            case ast.Break():
-                if _loop_depth == 0: has_outer_loop_jump = True
-            case ast.Continue():
-                if _loop_depth == 0: has_outer_loop_jump = True
-            case ast.For():
-                _loop_depth += 1
-                visit_children(_node, _visit)
-                _loop_depth -= 1
-            case ast.AsyncFor():
-                _loop_depth += 1
-                visit_children(_node, _visit)
-                _loop_depth -= 1
-            case ast.While():
-                _loop_depth += 1
-                visit_children(_node, _visit)
-                _loop_depth -= 1
-            case ast.FunctionDef() | ast.AsyncFunctionDef(): return
-            case ast.ClassDef(): return
-            case _: visit_children(_node, _visit)
-    for _root in _roots: _visit(_root)
+            case ast.Yield() | ast.YieldFrom(): has_yield = True
+            case ast.Global() | ast.Nonlocal(): has_scope_mutation = True
+            case ast.Break() | ast.Continue():
+                if loop_depth == 0: has_outer_loop_jump = True
+            case ast.For() | ast.AsyncFor() | ast.While():
+                for child in ast.iter_child_nodes(node): scan(child, loop_depth + 1)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
+            case _:
+                for child in ast.iter_child_nodes(node): scan(child, loop_depth)
+    for root in roots: scan(root, 0)
     return (has_outer_loop_jump, has_return, has_scope_mutation, has_yield)
 
 def _stmt_always_returns(_stmt: ast.stmt) -> bool:
@@ -229,12 +185,12 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         if self.start_line < 1 or self.end_line < self.start_line: raise ValueError(f'invalid line range {self.start_line}-{self.end_line}: must satisfy 1 <= start <= end')
         if not (source_path := self.target.file_path): raise ValueError('extract-method requires a target file_path')
         parsed = snapshot.parsed_module_for_source_path(source_path)
-        _locator_matched, _locator_sibling_names = _function_locator(parsed.module, self.owner_qualname, self.method_name)
+        _locator_matched, _locator_sibling_names = _locate_function(parsed.module, self.owner_qualname, self.method_name)
         if len(_locator_matched) != 1:
             raise ValueError(f"expected exactly one definition of {(f'{self.owner_qualname}.' if self.owner_qualname else '')}{self.method_name} in {source_path}; found {len(_locator_matched)}")
         if self.helper_name in _locator_sibling_names: raise ValueError(f'helper name {self.helper_name!r} already exists in target scope')
         fn_node = _locator_matched[0]
-        is_async = _is_async_fn(fn_node)
+        is_async = isinstance(fn_node, ast.AsyncFunctionDef)
         selected_indices: list[int] = []
         for idx, stmt in enumerate(fn_node.body):
             s_start = statement_start_line(stmt)

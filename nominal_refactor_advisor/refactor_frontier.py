@@ -12,7 +12,7 @@ import shlex
 from typing import Self
 from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.ast_tools import _replace_atomically, release_process_heap_pages, suspend_cyclic_gc, ParsedModuleSet
-from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableLocator
+from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableMap
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipePlan
 from nominal_refactor_advisor.codemod_workflow import CodemodWorkflowScan
@@ -182,7 +182,7 @@ def collect_horizontal_unification_candidates(index: RepositoryQueryIndex, *, su
         if estimated_removable_loc <= 0 or key in seen: return
         seen.add(key)
         candidates.append(HorizontalUnificationCandidate(kind=kind, title=title, estimated_removable_loc=estimated_removable_loc, member_count=member_count, command=command, detail=detail))
-    shared_locator_cache: dict[str, tuple[str, _CallableLocator]] = {}
+    shared_locator_cache: dict[str, tuple[str, _CallableMap]] = {}
     precomputed_motif_profiles = _extract_scope_motifs(index, subtrees, min_ops=3) if use_stage_cache else None
     def _motif_entries_with_scopes() -> tuple[frozenset[str], tuple[tuple[str, str, int, int, str, str], ...]]:
         with suspend_cyclic_gc():

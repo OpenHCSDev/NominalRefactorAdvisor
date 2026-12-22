@@ -31,66 +31,64 @@ def _expressions(slots: Iterable[ast.expr | None]) -> Iterator[ast.expr]: return
 _Reference = declare_record('_Reference', [('name', 'ast.Name'), ('nested', 'bool')], namespace={'before': lambda self, mark: (self.name.lineno, self.name.col_offset) < mark, 'binds': property(lambda self: not any(NameRead.within((self.name.ctx,))))})
 
 @dataclass
-class _CapturedReferences(ast.NodeVisitor):
+class _CapturedReferences:
     captured: frozenset[str]
     skipped: frozenset[ast.AST] = frozenset()
     found: list[_Reference] = field(default_factory=list)
     unwritable: list[tuple[int, str]] = field(default_factory=list)
-    _hidden: list[frozenset[str]] = field(default_factory=list)
-    def live(self, name: str) -> bool: return name in self.captured and (not any((name in hidden for hidden in self._hidden)))
-    def _binds(self, line: int, *names: str | None) -> None: self.unwritable.extend(((line, name) for name in filter(None, names) if self.live(name)))
-    def visit_Name(self, node: ast.Name) -> None:
-        if self.live(node.id): self.found.append(_Reference(node, bool(self._hidden)))
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self._binds(node.lineno, node.target.id)
-        self.visit(node.value)
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        self._binds(node.lineno, node.name)
-        self.generic_visit(node)
-    def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None:
-        for alias in node.names: self._binds(node.lineno, alias.asname or alias.name.split('.')[0])
-    visit_ImportFrom = visit_Import
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        self._binds(node.lineno, node.name)
-        self.generic_visit(node)
-    def visit_MatchStar(self, node: ast.MatchStar) -> None: self._binds(node.lineno, node.name)
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        self._binds(node.lineno, node.rest)
-        self.generic_visit(node)
-    def visit_FunctionDef(self, node: _Function) -> None:
-        if node in self.skipped: return
-        self._binds(node.lineno, node.name)
-        for expression in _expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)): self.visit(expression)
-        self._scope(FunctionBindingProjection.from_function(node), node.body, node.lineno)
-    visit_AsyncFunctionDef = visit_FunctionDef
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        for expression in _expressions((*node.args.defaults, *node.args.kw_defaults)): self.visit(expression)
-        self._scope(FunctionBindingProjection.from_function(node), (node.body,), node.lineno)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._binds(node.lineno, node.name)
-        for expression in (*node.decorator_list, *node.bases, *(keyword.value for keyword in node.keywords)): self.visit(expression)
-        self._scope(ScopeBindingProjection.from_nodes(node.body, node=node), node.body, node.lineno)
-    def _comprehension(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, parts: tuple[ast.expr, ...]) -> None:
-        self.visit(node.generators[0].iter)
-        self._hidden.append(FunctionBindingProjection.from_comprehension(node).local_names)
-        for position, generator in enumerate(node.generators):
-            if position: self.visit(generator.iter)
-            for condition in generator.ifs: self.visit(condition)
-        for part in parts: self.visit(part)
-        self._hidden.pop()
-    def visit_ListComp(self, node: ast.ListComp | ast.SetComp | ast.GeneratorExp) -> None: self._comprehension(node, (node.elt,))
-    visit_SetComp = visit_GeneratorExp = visit_ListComp
-    def visit_DictComp(self, node: ast.DictComp) -> None: self._comprehension(node, (node.key, node.value))
-    def _scope(self, projection: ScopeBindingProjection, body: Iterable[ast.AST], line: int) -> None:
-        for name in projection.nonlocal_names: self._binds(line, name)
-        self._hidden.append(projection.local_names)
-        for statement in body: self.visit(statement)
-        self._hidden.pop()
+
     @classmethod
-    def under(cls, nodes: Iterable[ast.AST], captured: frozenset[str], skipped: frozenset[ast.AST]=frozenset()) -> _CapturedReferences:
-        references = cls(captured, skipped)
-        for node in nodes: references.visit(node)
-        return references
+    def under(cls, nodes: Iterable[ast.AST], captured: frozenset[str], skipped: frozenset[ast.AST] = frozenset()) -> _CapturedReferences:
+        refs = cls(captured, skipped)
+        hidden: list[frozenset[str]] = []
+        def live(name: str) -> bool: return name in captured and not any(name in h for h in hidden)
+        def binds(line: int, *names: str | None) -> None: refs.unwritable.extend((line, n) for n in filter(None, names) if live(n))
+        def enter_scope(proj: ScopeBindingProjection, body: Iterable[ast.AST], line: int) -> None:
+            for n in proj.nonlocal_names: binds(line, n)
+            hidden.append(proj.local_names)
+            for st in body: scan(st)
+            hidden.pop()
+        def scan(node: ast.AST) -> None:
+            match node:
+                case ast.Name():
+                    if live(node.id): refs.found.append(_Reference(node, bool(hidden)))
+                    return
+                case ast.NamedExpr():
+                    binds(node.lineno, node.target.id)
+                    scan(node.value); return
+                case ast.ExceptHandler() | ast.MatchAs():
+                    binds(node.lineno, node.name)
+                case ast.MatchStar():
+                    binds(node.lineno, node.name); return
+                case ast.MatchMapping():
+                    binds(node.lineno, node.rest)
+                case ast.Import() | ast.ImportFrom():
+                    for a in node.names: binds(node.lineno, a.asname or a.name.split('.')[0])
+                    return
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    if node in skipped: return
+                    binds(node.lineno, node.name)
+                    for expr in _expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)): scan(expr)
+                    enter_scope(FunctionBindingProjection.from_function(node), node.body, node.lineno); return
+                case ast.Lambda():
+                    for expr in _expressions((*node.args.defaults, *node.args.kw_defaults)): scan(expr)
+                    enter_scope(FunctionBindingProjection.from_function(node), (node.body,), node.lineno); return
+                case ast.ClassDef():
+                    binds(node.lineno, node.name)
+                    for expr in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): scan(expr)
+                    enter_scope(ScopeBindingProjection.from_nodes(node.body, node=node), node.body, node.lineno); return
+                case ast.ListComp() | ast.SetComp() | ast.GeneratorExp() | ast.DictComp():
+                    scan(node.generators[0].iter)
+                    hidden.append(FunctionBindingProjection.from_comprehension(node).local_names)
+                    for pos, gen in enumerate(node.generators):
+                        if pos: scan(gen.iter)
+                        for cond in gen.ifs: scan(cond)
+                    for part in ((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)): scan(part)
+                    hidden.pop(); return
+            for child in ast.iter_child_nodes(node): scan(child)
+        for node in nodes: scan(node)
+        return refs
+
     def own(self) -> Iterator[_Reference]: return (reference for reference in self.found if not reference.nested)
 
 @dataclass(frozen=True)

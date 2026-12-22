@@ -321,114 +321,67 @@ def _subject_value_type_is_object(function_node: ast.FunctionDef | ast.AsyncFunc
     for stmt in function_node.body:
         if (first_line := ast.unparse(stmt).splitlines()[0]).startswith(prefix) and _annotation_text_is_object_valued_mapping(first_line[len(prefix):].split('=', 1)[0].strip()): return True
     return False
-_ORDERING_COMPARE_OP_NAMES: frozenset[str] = frozenset({'Lt', 'LtE', 'Gt', 'GtE'})
-_MEMBERSHIP_COMPARE_OP_NAMES: frozenset[str] = frozenset({'In', 'NotIn'})
-
-class _ObjectConsumerCollector(ast.NodeVisitor):
-    def __init__(self, *, return_requires_narrow_type: bool) -> None:
-        self.return_requires_narrow_type = return_requires_narrow_type
-        self.narrowed_names: set[str] = set()
-        self.store_counts: dict[str, int] = {}
-        self.loads_by_name: dict[str, list[ast.AST]] = {}
-        self.simple_alias_by_value_id: dict[int, str] = {}
-        self.violations_by_node_id: dict[int, str] = {}
-        self.transparent_parent_id: dict[int, int] = {}
-    def _record(self, node: ast.AST, reason: str) -> None: self.violations_by_node_id.setdefault(id(node), reason)
-    def violation_for(self, node: ast.AST) -> str | None:
-        current_id = id(node)
-        seen: set[int] = set()
-        while current_id not in seen:
-            seen.add(current_id)
-            if (reason := self.violations_by_node_id.get(current_id)) is not None: return reason
-            if (parent_id := self.transparent_parent_id.get(current_id)) is None: return None
-            current_id = parent_id
-        return None
-    def _record_store(self, node: ast.Name) -> None: self.store_counts[node.id] = self.store_counts.get(node.id, 0) + 1
-    def _record_load(self, node: ast.Name) -> None: self.loads_by_name.setdefault(node.id, []).append(node)
-    def is_unnarrowed_single_store(self, name: str) -> bool: return name not in self.narrowed_names and self.store_counts.get(name, 0) == 1
-    def visit_Name(self, node: ast.Name) -> None:
-        if (handler := {ast.Store: self._record_store, ast.Load: self._record_load}.get(type(node.ctx))) is not None: handler(node)
-        self.generic_visit(node)
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        node_id = id(node)
-        for val in node.values: self.transparent_parent_id[id(val)] = node_id
-        self.generic_visit(node)
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        node_id = id(node)
-        self.transparent_parent_id[id(node.body)] = node_id
-        self.transparent_parent_id[id(node.orelse)] = node_id
-        self.generic_visit(node)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and type(node.targets[0]).__name__ == 'Name': self.simple_alias_by_value_id[id(node.value)] = ast.unparse(node.targets[0])
-        self.generic_visit(node)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr not in _OBJECT_SAFE_ATTRS: self._record(node.value, f'attribute access `.{node.attr}`')
-        self.generic_visit(node)
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self._record(node.value, 'subscripting (`[...]`)')
-        self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        if ast.unparse(node.func) == 'isinstance' and node.args and (first_arg := ast.unparse(node.args[0])).isidentifier(): self.narrowed_names.add(first_arg)
-        self._record(node.func, 'calling (`(...)`)')
-        self.generic_visit(node)
-    def visit_For(self, node: ast.For) -> None:
-        self._record(node.iter, 'iteration')
-        self.generic_visit(node)
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._record(node.iter, 'iteration')
-        self.generic_visit(node)
-    def visit_comprehension(self, node: ast.comprehension) -> None:
-        self._record(node.iter, 'iteration')
-        self.generic_visit(node)
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self._record(node.value, 'iterable unpacking (`*...`)')
-        self.generic_visit(node)
-    def visit_keyword(self, node: ast.keyword) -> None:
-        if ast.unparse(node).startswith('**'): self._record(node.value, 'mapping unpacking (`**...`)')
-        self.generic_visit(node)
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        self._record(node.left, 'a binary operator')
-        self._record(node.right, 'a binary operator')
-        self.generic_visit(node)
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
-        if type(node.op).__name__ != 'Not': self._record(node.operand, 'a unary operator')
-        self.generic_visit(node)
-    def visit_Compare(self, node: ast.Compare) -> None:
-        for cmp_op, comp in zip(node.ops, node.comparators):
-            if (op_name := type(cmp_op).__name__) in _ORDERING_COMPARE_OP_NAMES:
-                self._record(node.left, 'an ordering comparison')
-                self._record(comp, 'an ordering comparison')
-            elif op_name in _MEMBERSHIP_COMPARE_OP_NAMES: self._record(comp, 'a membership test (`in`)')
-        self.generic_visit(node)
-    def visit_Await(self, node: ast.Await) -> None:
-        self._record(node.value, '`await`')
-        self.generic_visit(node)
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self._record(node.value, '`yield from`')
-        self.generic_visit(node)
-    def visit_withitem(self, node: ast.withitem) -> None:
-        self._record(node.context_expr, 'a `with` context manager')
-        self.generic_visit(node)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not _annotation_terminal_name(node.annotation) in _OBJECT_OR_ANY_ANNOTATION_NAMES:
-            for child in ast.iter_child_nodes(node):
-                if child is not node.target and child is not node.annotation: self._record(child, f'typed assignment (`{ast.unparse(node.annotation)}`)')
-        self.generic_visit(node)
-    def visit_Return(self, node: ast.Return) -> None:
-        if self.return_requires_narrow_type:
-            for child in ast.iter_child_nodes(node): self._record(child, 'a typed return value')
-        self.generic_visit(node)
-
 def _narrowed_consumer_refusal_reason(function_node: ast.FunctionDef | ast.AsyncFunctionDef, occurrences: Sequence[_ReadOccurrence], subject_expr: str) -> str | None:
-    collector = _ObjectConsumerCollector(return_requires_narrow_type=_return_annotation_requires_narrow_type(function_node))
-    collector.visit(function_node)
+    return_narrow = _return_annotation_requires_narrow_type(function_node)
+    narrowed_names: set[str] = set()
+    store_counts: dict[str, int] = {}
+    loads_by_name: dict[str, list[ast.AST]] = {}
+    simple_alias: dict[int, str] = {}
+    violations: dict[int, str] = {}
+    transparent_parent: dict[int, int] = {}
+    for node in ast.walk(function_node):
+        match node:
+            case ast.Name(ctx=ast.Store()): store_counts[node.id] = store_counts.get(node.id, 0) + 1
+            case ast.Name(ctx=ast.Load()): loads_by_name.setdefault(node.id, []).append(node)
+            case ast.BoolOp():
+                nid = id(node)
+                for val in node.values: transparent_parent[id(val)] = nid
+            case ast.IfExp():
+                nid = id(node)
+                transparent_parent[id(node.body)] = nid
+                transparent_parent[id(node.orelse)] = nid
+            case ast.Assign(targets=[ast.Name() as tgt]): simple_alias[id(node.value)] = tgt.id
+            case ast.Attribute() if node.attr not in _OBJECT_SAFE_ATTRS: violations.setdefault(id(node.value), f'attribute access `.{node.attr}`')
+            case ast.Subscript(): violations.setdefault(id(node.value), 'subscripting (`[...]`)')
+            case ast.Call():
+                if ast.unparse(node.func) == 'isinstance' and node.args and (first := ast.unparse(node.args[0])).isidentifier(): narrowed_names.add(first)
+                violations.setdefault(id(node.func), 'calling (`(...)`)')
+            case ast.For() | ast.AsyncFor() | ast.comprehension(): violations.setdefault(id(node.iter), 'iteration')
+            case ast.Starred(): violations.setdefault(id(node.value), 'iterable unpacking (`*...`)')
+            case ast.keyword() if node.arg is None: violations.setdefault(id(node.value), 'mapping unpacking (`**...`)')
+            case ast.BinOp():
+                violations.setdefault(id(node.left), 'a binary operator')
+                violations.setdefault(id(node.right), 'a binary operator')
+            case ast.UnaryOp() if not isinstance(node.op, ast.Not): violations.setdefault(id(node.operand), 'a unary operator')
+            case ast.Compare():
+                for cmp_op, comp in zip(node.ops, node.comparators):
+                    if isinstance(cmp_op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+                        violations.setdefault(id(node.left), 'an ordering comparison')
+                        violations.setdefault(id(comp), 'an ordering comparison')
+                    elif isinstance(cmp_op, (ast.In, ast.NotIn)): violations.setdefault(id(comp), 'a membership test (`in`)')
+            case ast.Await(): violations.setdefault(id(node.value), '`await`')
+            case ast.YieldFrom(): violations.setdefault(id(node.value), '`yield from`')
+            case ast.withitem(): violations.setdefault(id(node.context_expr), 'a `with` context manager')
+            case ast.AnnAssign() if node.value is not None and _annotation_terminal_name(node.annotation) not in _OBJECT_OR_ANY_ANNOTATION_NAMES:
+                violations.setdefault(id(node.value), f'typed assignment (`{ast.unparse(node.annotation)}`)')
+            case ast.Return() if return_narrow and node.value is not None:
+                violations.setdefault(id(node.value), 'a typed return value')
+    def violation_for(target: ast.AST | None) -> str | None:
+        if target is None: return None
+        cur, seen = id(target), set()
+        while cur not in seen:
+            seen.add(cur)
+            if (reason := violations.get(cur)) is not None: return reason
+            if (parent := transparent_parent.get(cur)) is None: return None
+            cur = parent
+        return None
     for occ in occurrences:
-        if (direct_violation := collector.violation_for(occ.node)) is not None:
-            return f"decoded read `{subject_expr}[{occ.key!r}]` is consumed by {direct_violation}, which requires a narrower static type than `MappingRecord`'s `object` field/accessor"
-        if (alias_name := collector.simple_alias_by_value_id.get(id(occ.node))) is not None and collector.is_unnarrowed_single_store(alias_name):
-            for load_node in collector.loads_by_name.get(alias_name, ()):
-                if (alias_violation := collector.violation_for(load_node)) is not None:
-                    return f"decoded read `{subject_expr}[{occ.key!r}]` (bound to `{alias_name}`) is consumed by {alias_violation}, which requires a narrower static type than `MappingRecord`'s `object` field/accessor"
+        if (direct := violation_for(occ.node)) is not None:
+            return f"decoded read `{subject_expr}[{occ.key!r}]` is consumed by {direct}, which requires a narrower static type than `MappingRecord`'s `object` field/accessor"
+        if (alias := simple_alias.get(id(occ.node))) is not None and alias not in narrowed_names and store_counts.get(alias, 0) == 1:
+            for load_node in loads_by_name.get(alias, ()):
+                if (alias_v := violation_for(load_node)) is not None:
+                    return f"decoded read `{subject_expr}[{occ.key!r}]` (bound to `{alias}`) is consumed by {alias_v}, which requires a narrower static type than `MappingRecord`'s `object` field/accessor"
     return None
 
 def _subject_annotation_excludes_get(function_node: ast.FunctionDef | ast.AsyncFunctionDef, root_name: str, canonical_subject: str) -> bool:

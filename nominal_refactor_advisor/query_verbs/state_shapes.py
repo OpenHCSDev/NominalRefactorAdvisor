@@ -3,7 +3,6 @@ from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import hashlib
-from functools import singledispatchmethod
 import sqlite3
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 import pickle
@@ -146,47 +145,29 @@ class _SlotCollector:
             for owner, names, writers, line in nonlocal_facts:
                 for token, slots in _by_leading_word(names).items(): yield StateSlotGroup.of(owner, _ClosureState, token, slots, f'{rel_path}:{line}', writers, ())
 
-@dataclass
-class _NonlocalVisitor:
-    scope: list[str]
-    found: dict[str, tuple[set[str], set[str], int]]
-    def walk_body(self, stmts: Sequence[ast.stmt]) -> None:
-        for stmt in stmts: self._walk_stmt(stmt)
-    @singledispatchmethod
-    def _walk_stmt(self, stmt: ast.stmt) -> None: return None
-    @_walk_stmt.register
-    def _walk_nonlocal(self, stmt: ast.Nonlocal) -> None:
-        owner = '.'.join(self.scope[:-1])
-        names, writers, _line = self.found.setdefault(owner, (set(), set(), stmt.lineno))
-        names.update(stmt.names)
-        writers.add(self.scope[-1])
-    @_walk_stmt.register(ast.FunctionDef)
-    @_walk_stmt.register(ast.AsyncFunctionDef)
-    @_walk_stmt.register(ast.ClassDef)
-    def _walk_scoped(self, stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        self.scope.append(stmt.name)
-        self.walk_body(stmt.body)
-        self.scope.pop()
-    @_walk_stmt.register(ast.If)
-    @_walk_stmt.register(ast.For)
-    @_walk_stmt.register(ast.AsyncFor)
-    @_walk_stmt.register(ast.While)
-    def _walk_branch(self, stmt: ast.If | ast.For | ast.AsyncFor | ast.While) -> None:
-        self.walk_body(stmt.body)
-        if stmt.orelse: self.walk_body(stmt.orelse)
-    @_walk_stmt.register(ast.With)
-    @_walk_stmt.register(ast.AsyncWith)
-    def _walk_with(self, stmt: ast.With | ast.AsyncWith) -> None: self.walk_body(stmt.body)
-    @_walk_stmt.register(ast.Try)
-    @_walk_stmt.register(ast.TryStar)
-    def _walk_try(self, stmt: ast.Try | ast.TryStar) -> None:
-        self.walk_body(stmt.body)
-        for handler in stmt.handlers: self.walk_body(handler.body)
-        if stmt.orelse: self.walk_body(stmt.orelse)
-        if stmt.finalbody: self.walk_body(stmt.finalbody)
-    @_walk_stmt.register
-    def _walk_match(self, stmt: ast.Match) -> None:
-        for case in stmt.cases: self.walk_body(case.body)
+def _collect_nonlocals(stmts: Sequence[ast.stmt], scope: list[str], found: dict[str, tuple[set[str], set[str], int]]) -> None:
+    for stmt in stmts:
+        match stmt:
+            case ast.Nonlocal():
+                names, writers, _ = found.setdefault('.'.join(scope[:-1]), (set(), set(), stmt.lineno))
+                names.update(stmt.names)
+                writers.add(scope[-1])
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                scope.append(stmt.name)
+                _collect_nonlocals(stmt.body, scope, found)
+                scope.pop()
+            case ast.If() | ast.For() | ast.AsyncFor() | ast.While():
+                _collect_nonlocals(stmt.body, scope, found)
+                if stmt.orelse: _collect_nonlocals(stmt.orelse, scope, found)
+            case ast.With() | ast.AsyncWith():
+                _collect_nonlocals(stmt.body, scope, found)
+            case ast.Try() | ast.TryStar():
+                _collect_nonlocals(stmt.body, scope, found)
+                for h in stmt.handlers: _collect_nonlocals(h.body, scope, found)
+                if stmt.orelse: _collect_nonlocals(stmt.orelse, scope, found)
+                if stmt.finalbody: _collect_nonlocals(stmt.finalbody, scope, found)
+            case ast.Match():
+                for case in stmt.cases: _collect_nonlocals(case.body, scope, found)
 
 def find_state_shape_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str) -> list[tuple[StateShapeCluster, tuple[StateSlotGroup, ...]]]:
     collector = _SlotCollector(index, tuple(subtrees))
@@ -449,9 +430,9 @@ def _extract_file_ast_facts_from_bytes(source_path: str, import_name: str, raw_b
     except (SyntaxError, UnicodeDecodeError): return ((), ())
     nonlocal_facts: tuple[_NonlocalFact, ...] = ()
     if 'nonlocal ' in source_text:
-        nl_visitor = _NonlocalVisitor([import_name], {})
-        nl_visitor.walk_body(tree.body)
-        nonlocal_facts = tuple(((owner, tuple(sorted(names)), tuple(sorted(writers)), line) for owner, (names, writers, line) in nl_visitor.found.items()))
+        found_nl: dict[str, tuple[set[str], set[str], int]] = {}
+        _collect_nonlocals(tree.body, [import_name], found_nl)
+        nonlocal_facts = tuple((owner, tuple(sorted(names)), tuple(sorted(writers)), line) for owner, (names, writers, line) in found_nl.items())
     return (nonlocal_facts, tuple(_raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(source_path, import_name, tree))))
 
 def _record_file_ast_facts(key: tuple[str, str, int, int], facts: _FileAstFacts, result: dict[str, _FileAstFacts]) -> None:

@@ -22,7 +22,7 @@ expression it could not prove.
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders, GlobalTypeVariableSources, _AstReadShapeVisitor
+from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders, GlobalTypeVariableSources
 import inspect
 import types
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -1266,22 +1266,22 @@ class CreationReads:
                     self.proof.require_subclass_walk_kept(filter_symbol, elt_attrs, attribute, self)
                     return True
             return False
-        if walk is None or (for_walk := _AstReadShapeVisitor.for_of(walk)) is None or for_walk.orelse or ((loop_var := _AstReadShapeVisitor.name_of(for_walk.target)) is None) or ((extracted := self._extract_subclass_loop_body(for_walk.body, loop_var)) is None):
+        if not isinstance(walk, ast.For) or walk.orelse or not isinstance(walk.target, ast.Name) or (extracted := self._extract_subclass_loop_body(walk.body, (loop_var := walk.target.id))) is None:
             return False
         filter_expr, extra_guards, if_body = extracted
         if filter_expr is None or (owner := self.code.owner) is None or (filter_symbol := self.proof.resolved(owner, filter_expr, self.proof.module_end(owner))) is None: return False
-        if (leaked := self._leaked_loop_read(for_walk, (loop_var,))) is not None: self.refuse(leaked, 'reads what the subclass-filtered MRO walk left behind')
+        if (leaked := self._leaked_loop_read(walk, (loop_var,))) is not None: self.refuse(leaked, 'reads what the subclass-filtered MRO walk left behind')
         if (read_attrs := self._collect_visited_attrs((*extra_guards, *if_body), loop_var)) is None: return False
         self.proof.require_subclass_walk_kept(filter_symbol, read_attrs, attribute, self)
         return True
     def _issubclass_target_expr(self, conjunct: ast.expr, visited: str) -> ast.expr | None:
-        if (call_parts := _AstReadShapeVisitor.call_of(conjunct)) is None: return None
-        check_fn, args, keywords = call_parts
-        return None if keywords or len(args) != 2 else None if (fn_name := _AstReadShapeVisitor.name_node_of(check_fn)) is None or _AstReadShapeVisitor.name_of(args[0]) != visited else args[1] if self.is_builtin(fn_name, 'builtins.issubclass') else None
+        match conjunct:
+            case ast.Call(func=ast.Name() as fn_name, args=[ast.Name(id=arg0), target], keywords=[]) if arg0 == visited and self.is_builtin(fn_name, 'builtins.issubclass'): return target
+        return None
     def _extract_subclass_filter_exprs(self, exprs: Sequence[ast.expr], visited: str) -> tuple[ast.expr | None, tuple[ast.expr, ...]]:
         conjuncts: list[ast.expr] = []
         for expr in exprs:
-            if (and_vals := _AstReadShapeVisitor.boolop_and_of(expr)) is not None: conjuncts.extend(and_vals)
+            if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.And): conjuncts.extend(expr.values)
             else: conjuncts.append(expr)
         filter_expr: ast.expr | None = None
         extra: list[ast.expr] = []
@@ -1295,12 +1295,11 @@ class CreationReads:
         extra_guards: list[ast.expr] = []
         filter_expr: ast.expr | None = None
         for index, stmt in enumerate(body):
-            if (if_parts := _AstReadShapeVisitor.if_of(stmt)) is None: break
-            test, if_body, orelse = if_parts
-            if orelse: break
-            if _AstReadShapeVisitor.is_single_continue(if_body):
-                if (negated := _AstReadShapeVisitor.unary_not_of(test)) is not None:
-                    found, more = self._extract_subclass_filter_exprs((negated,), visited)
+            if not isinstance(stmt, ast.If) or stmt.orelse: break
+            test, if_body = stmt.test, stmt.body
+            if len(if_body) == 1 and isinstance(if_body[0], ast.Continue):
+                if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                    found, more = self._extract_subclass_filter_exprs((test.operand,), visited)
                     if found is not None and filter_expr is None:
                         filter_expr = found
                         extra_guards.extend(more)
@@ -1319,19 +1318,18 @@ class CreationReads:
             break
         return (filter_expr, tuple(extra_guards), body) if filter_expr is not None else None
     def _is_vars_call_on(self, node_parent: ast.AST, target_node: ast.AST) -> bool:
-        if (call_parts := _AstReadShapeVisitor.call_of(node_parent)) is None: return False
-        fn, args, kw = call_parts
-        return False if kw or len(args) != 1 or args[0] is not target_node else (fn_name := _AstReadShapeVisitor.name_node_of(fn)) is not None and self.is_builtin(fn_name, 'builtins.vars')
+        return isinstance(node_parent, ast.Call) and not node_parent.keywords and len(node_parent.args) == 1 and node_parent.args[0] is target_node and isinstance(node_parent.func, ast.Name) and self.is_builtin(node_parent.func, 'builtins.vars')
     def _collect_visited_attrs(self, nodes: Sequence[ast.AST], visited: str) -> frozenset[str] | None:
         read_attrs: set[str] = set()
         for root in nodes:
             for node in ast.walk(root):
-                if _AstReadShapeVisitor.name_of(node) != visited or (node_parent := self.parents.get(node)) is None: continue
-                if (attr_pair := _AstReadShapeVisitor.attr_of(node_parent)) is not None and attr_pair[0] is node:
-                    if (attr := attr_pair[1]) == '__dict__':
-                        if (checked := (_AstReadShapeVisitor.dict_membership_attr(grand, node_parent) if (grand := self.parents.get(node_parent)) is not None else None)) is not None:
-                            read_attrs.add(checked)
-                            continue
+                if not isinstance(node, ast.Name) or node.id != visited or (node_parent := self.parents.get(node)) is None: continue
+                if isinstance(node_parent, ast.Attribute) and node_parent.value is node:
+                    if (attr := node_parent.attr) == '__dict__':
+                        match self.parents.get(node_parent):
+                            case ast.Compare(left=ast.Constant(value=str() as checked), ops=[ast.In() | ast.NotIn()], comparators=[comp]) if comp is node_parent:
+                                read_attrs.add(checked)
+                                continue
                         return None
                     if attr in INTROSPECTION: return None
                     read_attrs.add(attr)

@@ -21,14 +21,14 @@ from typing import ClassVar, Generic, TypeAlias, TypeVar, cast
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
-from nominal_refactor_advisor.ast_projection import ExpressionReference, CallKeywords, StatementValue, StatementValueQuestion, SuppliedValue
+from nominal_refactor_advisor.ast_projection import ExpressionReference, CallKeywords
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ClassFamilyIndexBuilder, ModuleClassReferenceResolver
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.foreign_family import CallExpression, ElementDisplay, FunctionDefinition, NameExpression, NestedScope, ReturnStatement
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation, CacheCheckoutPathError, checkout_relative_path, inferred_checkout_roots, presentation_root_texts, rebase_checkout_path
-from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, ClassFunctionStackNodeVisitor, CollectedFamily, CollectedFamilyDemand, CompactModuleIdentity, ParsedModule, ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, python_module_path_identities_for_roots, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamily, CollectedFamilyDemand, CompactModuleIdentity, ParsedModule, ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, python_module_path_identities_for_roots, suspend_cyclic_gc
 from nominal_refactor_advisor.cache_paths import default_semantic_descent_cache_dir
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.class_index import ClassDeclaration, ClassDeclarationIndex, DefinedOrAbsent, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index
@@ -432,32 +432,27 @@ class DeferredModuleClassReferenceCollector:
             if (reference_parts := _class_reference_parts(value.func)) is not None: assignments[target_name] = reference_parts
         return assignments
     def reference_parts_for_node(self, node: ast.AST) -> tuple[tuple[str, ...], ...]:
-        collector = _DeferredClassReferencePartsVisitor(self.constructor_assignment_reference_parts)
-        collector.visit(node)
-        return sorted_tuple(collector.reference_parts)
+        return _collect_deferred_class_reference_parts(node, self.constructor_assignment_reference_parts, collection_mode=False)
     def collection_reference_parts_for_node(self, node: ast.AST) -> tuple[tuple[str, ...], ...]:
-        collector = _CollectionDeferredClassReferencePartsVisitor(self.constructor_assignment_reference_parts)
-        collector.visit(node)
-        return sorted_tuple(collector.reference_parts)
+        return _collect_deferred_class_reference_parts(node, self.constructor_assignment_reference_parts, collection_mode=True)
 
-class _DeferredClassReferencePartsVisitor(ast.NodeVisitor):
-    def __init__(self, constructor_assignment_reference_parts: dict[str, tuple[str, ...]]) -> None:
-        self.constructor_assignment_reference_parts = constructor_assignment_reference_parts
-        self.reference_parts: set[tuple[str, ...]] = set()
-    def visit_Call(self, node: ast.Call) -> None:
-        self._add(_class_reference_parts(node.func))
-        for argument in node.args: self.visit(argument)
-        for keyword in node.keywords: self.visit(keyword.value)
-    def visit_Attribute(self, node: ast.Attribute) -> None: self._add(_class_reference_parts(node))
-    def visit_Name(self, node: ast.Name) -> None: self._add(self.constructor_assignment_reference_parts.get(node.id, (node.id,)))
-    def _add(self, reference_parts: tuple[str, ...] | None) -> None:
-        if reference_parts is not None: self.reference_parts.add(reference_parts)
-
-class _CollectionDeferredClassReferencePartsVisitor(_DeferredClassReferencePartsVisitor):
-    def visit_Call(self, node: ast.Call) -> None: self._add(_class_reference_parts(node.func))
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._add(_class_reference_parts(node))
-        self.visit(node.value)
+def _collect_deferred_class_reference_parts(root: ast.AST, constructor_assignment_reference_parts: dict[str, tuple[str, ...]], *, collection_mode: bool) -> tuple[tuple[str, ...], ...]:
+    parts: set[tuple[str, ...]] = set()
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.Call):
+            if (p := _class_reference_parts(node.func)) is not None: parts.add(p)
+            if not collection_mode:
+                for arg in node.args: walk(arg)
+                for kw in node.keywords: walk(kw.value)
+        elif isinstance(node, ast.Attribute):
+            if (p := _class_reference_parts(node)) is not None: parts.add(p)
+            if collection_mode: walk(node.value)
+        elif isinstance(node, ast.Name):
+            parts.add(constructor_assignment_reference_parts.get(node.id, (node.id,)))
+        else:
+            for child in ast.iter_child_nodes(node): walk(child)
+    walk(root)
+    return sorted_tuple(parts)
 
 ProjectionSuppressionIntent = StrEnum('ProjectionSuppressionIntent', {'EXCLUDE': 'exclude', 'EXCLUDED': 'excluded', 'GENERIC': 'generic', 'OPAQUE': 'opaque', 'STOP': 'stop', 'STOPWORD': 'stopword', 'STOPWORDS': 'stopwords', 'WEAK': 'weak'}, module=__name__)
 ProjectionSuppressionPolicy = declare_record('ProjectionSuppressionPolicy', [('label', 'str')], namespace={'label_tokens': cached_property(lambda self: token_set(self.label)), 'suppresses_semantic_projection': lambda self: any((intent.value in self.label_tokens for intent in ProjectionSuppressionIntent))})
@@ -1602,24 +1597,7 @@ class CompactSemanticDescentRepository:
 def build_compact_semantic_descent_graph(semantic_projections: Sequence[CompactSemanticModuleProjection], class_projections: Sequence[CompactModuleClassProjection], *, class_index: CompactClassFamilyIndex | None=None) -> SemanticDescentGraph:
     return CompactSemanticDescentRepository.from_projections(semantic_projections, class_projections, class_index=class_index).graph()
 
-class MappingReadProjectionCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.reads: dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]] = {}
-        self.parents: list[ast.AST] = []
-    def visit(self, node: ast.AST) -> None:
-        self.parents.append(node)
-        try: super().visit(node)
-        finally: self.parents.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: pass
-    visit_AsyncFunctionDef = visit_FunctionDef
-    visit_ClassDef = visit_FunctionDef
-    visit_Lambda = visit_FunctionDef
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if isinstance(node.ctx, ast.Load): self._record(node, node.value, node.slice)
-        self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        if isinstance(node.func, ast.Attribute) and node.func.attr == 'get' and (1 <= len(node.args) <= 2) and (not node.keywords): self._record(node, node.func.value, node.args[0])
-        self.generic_visit(node)
+class MappingReadProjectionCollector:
     @classmethod
     def _constructions_for_ancestors(cls, parents: Sequence[ast.AST], key: str) -> set[MappingReadArgument]:
         constructions: set[MappingReadArgument] = set()
@@ -1806,11 +1784,6 @@ class MappingReadProjectionCollector(ast.NodeVisitor):
             for read_node, key, constructions in read_list:
                 constructions.update((KeywordMappingReadArgument(parts, key, key) for parts in kw_parts))
                 for var_name in read_node_to_vars.get(id(read_node), ()): constructions.update((replace(template, key=key) for template in var_call_templates.get(var_name, ())))
-    def _record(self, node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
-        if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str) or (not ExpressionReference.decoded(subject).attribute_chain): return
-        key = key_node.value
-        constructions = self._constructions_for_ancestors(self.parents, key)
-        self.reads.setdefault(ast.unparse(subject), []).append((node, key, constructions))
 
 ProjectionOwnerConstructionFrame = declare_record('ProjectionOwnerConstructionFrame', [('constructions', 'set[PresentationAuthorityConstruction]'), ('projection_indices', 'list[int]')], frozen=False)
 
@@ -1835,7 +1808,6 @@ class ProjectionTypeScope:
         return sorted_tuple({type_name for name in frozenset((child.id for child in ast.walk(node) if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load))) for type_name in self.type_names_by_value.get(name, ())} | (set(self.return_type_names) if include_return else set()))
 
 CompactSemanticClassSupplementFrame = declare_record('CompactSemanticClassSupplementFrame', [('node', 'ast.ClassDef'), ('qualname', 'str'), ('direct_method_ids', 'frozenset[int]'), ('supplement_index', 'int'), ('constructed_type_names', 'set[str]', field(default_factory=set))], frozen=False)
-_ProjectionStatementValueQuestion = declare_record('_ProjectionStatementValueQuestion', [('visitor', '_ProjectionVisitor'), ('statement', 'ast.stmt')], _bases=(StatementValueQuestion[None],), namespace={'bare': lambda self, value: (self.visitor.generic_visit(self.statement), None)[1]})
 _MAPPING_READ_FUNCTION_TYPES: frozenset[type[ast.AST]] = frozenset({ast.FunctionDef, ast.AsyncFunctionDef})
 _MAPPING_READ_CLASS_TYPES: frozenset[type[ast.AST]] = frozenset({ast.ClassDef})
 _MAPPING_READ_LAMBDA_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Lambda})
@@ -1845,21 +1817,10 @@ _MAPPING_READ_LOAD_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Load})
 _MAPPING_READ_ATTR_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Attribute})
 _PROJECTION_VISITOR_LEAF_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.BitOr, ast.BitAnd, ast.BitXor, ast.LShift, ast.RShift, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.And, ast.Or, ast.Not, ast.USub, ast.UAdd, ast.Invert))
 
-@dataclass(frozen=True)
-class _AnnotatedPresentation(_ProjectionStatementValueQuestion):
-    statement: ast.AnnAssign
-    def supplied(self, value: SuppliedValue) -> None:
-        if not self.visitor._collect_assignment_projection(self.statement, value.value, annotation=self.statement.annotation): self.visitor.generic_visit(self.statement)
-
-@dataclass(frozen=True)
-class _ReturnedPresentation(_ProjectionStatementValueQuestion):
-    statement: ast.Return
-    def supplied(self, value: SuppliedValue) -> None:
-        if not self.visitor._collect_return_projection(self.statement, value.value): self.visitor.generic_visit(self.statement)
-
-class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
+class _ProjectionVisitor:
     def __init__(self, parsed_module: ParsedModule, class_index: ClassFamilyIndex | None, *, include_presentations: bool=True) -> None:
-        super().__init__()
+        self.class_stack: list[str] = []
+        self.function_stack: list[str] = []
         self.parsed_module = parsed_module
         self.include_presentations = include_presentations
         self.class_reference_resolver = None if class_index is None or not include_presentations else ModuleClassReferenceResolver(parsed_module, class_index)
@@ -1871,6 +1832,10 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         self.active_class_method_frames: list[CompactSemanticClassSupplementFrame] = []
         self._class_supplements: list[SemanticClassSupplement | None] = []
         self.mapping_reads_by_function = MappingReadProjectionCollector.by_function(parsed_module) if include_presentations else {}
+    @property
+    def current_function_name(self) -> str | None: return self.function_stack[-1] if self.function_stack else None
+    @property
+    def qualname(self) -> str: return '.'.join((*self.class_stack, *self.function_stack)) or '<module>'
     def visit(self, node: ast.AST) -> None:
         if (node_type := type(node)) in _PROJECTION_VISITOR_LEAF_TYPES: return
         if (handler := _PROJECTION_VISITOR_DISPATCH.get(node_type)) is not None:
@@ -1897,8 +1862,10 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
             frame = CompactSemanticClassSupplementFrame(node=node, qualname='.'.join((*self.class_stack, node.name)), direct_method_ids=frozenset((id(statement) for statement in FunctionDefinition.within(node.body))), supplement_index=len(self._class_supplements))
             self._class_supplements.append(None)
             self.class_supplement_stack.append(frame)
-        try: super().visit_ClassDef(node)
+        self.class_stack.append(node.name)
+        try: self.generic_visit(node)
         finally:
+            self.class_stack.pop()
             if frame is not None:
                 self.class_supplement_stack.pop()
                 self._class_supplements[frame.supplement_index] = SemanticClassSupplement.from_class_declaration(f'{self.parsed_module.module_name}.{frame.qualname}', node, constructed_type_names=frame.constructed_type_names)
@@ -1908,7 +1875,9 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         if (frame := (ProjectionOwnerConstructionFrame(constructions=set(), projection_indices=[]) if self.include_presentations else None)) is not None: self.owner_construction_stack.append(frame)
         self.type_scopes.append(ProjectionTypeScope.from_function(node, self.type_scopes[-1] if self.type_scopes else None))
         try:
-            super().visit_FunctionDef(node)
+            self.function_stack.append(node.name)
+            try: self.generic_visit(node)
+            finally: self.function_stack.pop()
             if self.include_presentations and (reads_by_subject := self.mapping_reads_by_function.get(node)):
                 body_bound_names: frozenset[str] | None = None
                 bound_names: frozenset[str] | None = None
@@ -1959,15 +1928,11 @@ class _ProjectionVisitor(ClassFunctionStackNodeVisitor):
         if self._collect_assignment_projection(node, node.value): return
         self.generic_visit(node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not self.include_presentations:
-            self.generic_visit(node)
-            return
-        StatementValue.of(node).answer(_AnnotatedPresentation(self, node))
+        if self.include_presentations and node.value is not None and self._collect_assignment_projection(node, node.value, annotation=node.annotation): return
+        self.generic_visit(node)
     def visit_Return(self, node: ast.Return) -> None:
-        if not self.include_presentations:
-            self.generic_visit(node)
-            return
-        StatementValue.of(node).answer(_ReturnedPresentation(self, node))
+        if self.include_presentations and node.value is not None and self._collect_return_projection(node, node.value): return
+        self.generic_visit(node)
     def visit_If(self, node: ast.If) -> None:
         if not self.include_presentations:
             self.generic_visit(node)

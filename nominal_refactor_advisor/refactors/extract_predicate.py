@@ -1,11 +1,10 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefVisitorMixin, iter_ast_preorder
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
 import copy
-from functools import singledispatch
 import symtable
 from dataclasses import dataclass
 from typing import cast
@@ -42,74 +41,55 @@ class _MethodKindInfo:
         return cls(kind=_STATIC_HELPER, receiver_name='') if 'staticmethod' in decorators else cls(kind=_CLASSMETHOD_HELPER, receiver_name=first_arg or 'cls') if 'classmethod' in decorators else cls(kind=_INSTANCE_HELPER, receiver_name=first_arg or 'self')
     def call_prefix(self, cls_name: str) -> str: return self.receiver_name or cls_name
 
-def _class_locate_visitor(_root, target_qualname: str):
-    _s_target_qualname = target_qualname
-    (_stack): list[str] = []
-    (matched_class): ast.ClassDef | None = None
-    def _visit(_node):
-        nonlocal matched_class
-        match _node:
-            case ast.ClassDef() as node:
-                _stack.append(node.name)
-                if ('.'.join(_stack) == _s_target_qualname or ('.' not in _s_target_qualname and node.name == _s_target_qualname)) and matched_class is None: matched_class = node
-                visit_children(node, _visit)
-                _stack.pop()
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return matched_class
+def _locate_class(root: ast.AST, target_qualname: str) -> ast.ClassDef | None:
+    stack: list[str] = []
+    def scan(node: ast.AST) -> ast.ClassDef | None:
+        if isinstance(node, ast.ClassDef):
+            stack.append(node.name)
+            try:
+                if '.'.join(stack) == target_qualname or ('.' not in target_qualname and node.name == target_qualname):
+                    return node
+                for child in ast.iter_child_nodes(node):
+                    if (hit := scan(child)) is not None: return hit
+            finally: stack.pop()
+            return None
+        for child in ast.iter_child_nodes(node):
+            if (hit := scan(child)) is not None: return hit
+        return None
+    return scan(root)
 
-def _direct_class_member_collector(_root):
-    _s_methods = []
-    _s_member_names = set()
-    def _h_collect(cls_node: ast.ClassDef) -> None:
-        for stmt in cls_node.body: _visit(stmt)
-    def _h__record_target(target: ast.expr) -> None: _target_name_recorder(target, _s_member_names)
-    def _visit(_node):
-        match _node:
-            case ast.FunctionDef() as node:
-                _s_methods.append(node)
-                _s_member_names.add(node.name)
-            case ast.ClassDef() as node: _s_member_names.add(node.name)
-            case ast.Assign() as node:
-                for target in node.targets: _h__record_target(target)
-            case ast.AnnAssign() as node: _h__record_target(node.target)
-            case ast.AsyncFunctionDef() as node:
-                _s_methods.append(node)
-                _s_member_names.add(node.name)
-            case _: visit_children(_node, _visit)
-    if isinstance(_root, ast.AST): _h_collect(_root)
-    else:
-        for _item in _root: _h_collect(_item)
-    return (_s_member_names, _s_methods)
+def _collect_direct_class_members(cls_node: ast.ClassDef) -> tuple[set[str], list[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    member_names: set[str] = set()
+    for stmt in cls_node.body:
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                methods.append(stmt)
+                member_names.add(stmt.name)
+            case ast.ClassDef(): member_names.add(stmt.name)
+            case ast.Assign():
+                for target in stmt.targets: member_names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            case ast.AnnAssign(): member_names.update(n.id for n in ast.walk(stmt.target) if isinstance(n, ast.Name))
+    return (member_names, methods)
 
-def _target_name_recorder(_root, names: set[str]):
-    def _visit(_node):
-        match _node:
-            case ast.Name() as node: names.add(node.id)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-
-class _MethodLocalCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, source: str) -> None:
-        self.source = source
-        self.bound_names: set[str] = set()
-        self.param_annotations: dict[str, str] = {}
-        self._pending_name: str = ''
-    def collect_method(self, method: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for arg in [*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs, *variadic_parameters(method.args)]:
-            self.bound_names.add(arg.arg)
-            for annotation in declared_annotations(arg): self.param_annotations[arg.arg] = ast.get_source_segment(self.source, annotation) or ast.unparse(annotation)
-        for stmt in method.body: self.visit(stmt)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self.bound_names.add(node.name)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.bound_names.add(node.name)
-    def visit_Name(self, node: ast.Name) -> None:
-        self._pending_name = node.id
-        self.visit(node.ctx)
-    def visit_Store(self, _node: ast.Store) -> None: self.bound_names.add(self._pending_name)
-    def visit_Del(self, _node: ast.Del) -> None: self.bound_names.add(self._pending_name)
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name: self.bound_names.add(node.name)
-        self.generic_visit(node)
+def _collect_method_locals(source: str, method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], dict[str, str]]:
+    bound: set[str] = set()
+    anns: dict[str, str] = {}
+    for arg in [*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs, *variadic_parameters(method.args)]:
+        bound.add(arg.arg)
+        for ann in declared_annotations(arg): anns[arg.arg] = ast.get_source_segment(source, ann) or ast.unparse(ann)
+    def scan(node: ast.AST) -> None:
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): bound.add(node.name)
+            case ast.Name():
+                if isinstance(node.ctx, (ast.Store, ast.Del)): bound.add(node.id)
+            case ast.ExceptHandler():
+                if node.name: bound.add(node.name)
+                for child in ast.iter_child_nodes(node): scan(child)
+            case _:
+                for child in ast.iter_child_nodes(node): scan(child)
+    for stmt in method.body: scan(stmt)
+    return (bound, anns)
 
 def _symtable_free_names(expr_source: str) -> frozenset[str]:
     root = symtable.symtable(expr_source, '<predicate>', 'eval')
@@ -117,30 +97,13 @@ def _symtable_free_names(expr_source: str) -> frozenset[str]:
     stack = [root]
     while stack:
         table = stack.pop()
-        free_names.update((sym.get_name() for sym in table.get_symbols() if sym.is_referenced() and sym.is_global()))
+        free_names.update(sym.get_name() for sym in table.get_symbols() if sym.is_referenced() and sym.is_global())
         stack.extend(table.get_children())
     return frozenset(free_names)
 
-def _ordered_free_name_collector(_root, allowed_free_names: frozenset[str]):
-    _allowed = allowed_free_names
-    (_seen): set[str] = set()
-    (_pending_name): str = ''
-    (names): list[str] = []
-    def _visit(_node):
-        nonlocal _pending_name
-        match _node:
-            case ast.Name() as node:
-                _pending_name = node.id
-                _visit(node.ctx)
-            case ast.Load():
-                if (name := _pending_name) in _allowed and name not in _seen:
-                    _seen.add(name)
-                    names.append(name)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return names
-
-def _ordered_free_load_names(expr: ast.expr) -> tuple[str, ...]: return tuple(_ordered_free_name_collector(expr, _symtable_free_names(ast.unparse(expr))))
+def _ordered_free_load_names(expr: ast.expr) -> tuple[str, ...]:
+    allowed = _symtable_free_names(ast.unparse(expr))
+    return tuple(dict.fromkeys(n.id for n in iter_ast_preorder(expr) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in allowed))
 
 def _ast_key(node: ast.AST) -> str: return ast.dump(node, include_attributes=False)
 
@@ -219,16 +182,15 @@ def narrowing_loss_sites(predicate_ast: ast.expr, methods: Sequence[ast.Function
     for method in methods: _scan_block_for_narrowing_loss(method.body, predicate_dump, targets, method.name, losses)
     return losses
 
-class _PredicateExprMatcher(ast.NodeVisitor):
-    def __init__(self, target_dump: str) -> None:
-        self.target_dump = target_dump
-        self.matches: list[ast.expr] = []
-    def generic_visit(self, node: ast.AST) -> None:
-        if ast.dump(node, include_attributes=False) == self.target_dump:
-            # target_dump is produced from an ast.expr, so any exact dump match is an ast.expr.
-            self.matches.append(cast(ast.expr, node))
+def _match_predicate_exprs(root: ast.AST, target_dump: str) -> list[ast.expr]:
+    matches: list[ast.expr] = []
+    def scan(node: ast.AST) -> None:
+        if ast.dump(node, include_attributes=False) == target_dump:
+            matches.append(cast(ast.expr, node))
             return
-        super().generic_visit(node)
+        for child in ast.iter_child_nodes(node): scan(child)
+    scan(root)
+    return matches
 
 def _line_start_offsets(source: str) -> list[int]:
     offsets = [0]
@@ -243,7 +205,8 @@ def _expr_char_span(node: ast.expr, line_offsets: list[int], lines: list[str]) -
     end_cols = end_column_offsets(node)
     return (start_line_offset + start_col, line_offsets[end_line - 1] + len(lines[end_line - 1].encode('utf-8')[:end_cols[0] if end_cols else node.col_offset].decode('utf-8')))
 
-def _shared_param_annotations(params: tuple[str, ...], locals_by_method: list[_MethodLocalCollector]) -> dict[str, str]: return {param: next(iter(seen)) for param in params if len((seen := {collector.param_annotations[param] for collector in locals_by_method if param in collector.param_annotations})) == 1}
+def _shared_param_annotations(params: tuple[str, ...], locals_by_method: list[tuple[set[str], dict[str, str]]]) -> dict[str, str]:
+    return {param: next(iter(seen)) for param in params if len((seen := {anns[param] for _, anns in locals_by_method if param in anns})) == 1}
 
 @dataclass(frozen=True)
 class ExtractPredicateOperation(RepositorySourceReprovedOperation):
@@ -267,34 +230,28 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
     def _render_helper(self, helper_kind: _HelperKind, params: tuple[str, ...], annotations: dict[str, str], indent: str) -> str: return f"{helper_kind.render_header(self.helper_name, [f'{param}: {annotations[param]}' if param in annotations else param for param in params], indent)}{indent}    return {self.predicate_expr.strip()}\n\n"
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         predicate_ast, target_dump = self._parse_predicate()
-        if (cls_node := (_locator_matched_class := _class_locate_visitor((parsed := snapshot.parsed_module_for_source_path((source_path := self.target.file_path))).module, self.class_qualname))) is None:
+        if (cls_node := _locate_class((parsed := snapshot.parsed_module_for_source_path((source_path := self.target.file_path))).module, self.class_qualname)) is None:
             raise ValueError(f'class {self.class_qualname!r} not found in {source_path!r}')
-        _members_member_names, _members_methods = _direct_class_member_collector(cls_node)
+        _members_member_names, _members_methods = _collect_direct_class_members(cls_node)
         if self.helper_name in _members_member_names: raise ValueError(f'class {self.class_qualname!r} already defines member {self.helper_name!r}')
         allowed_methods = frozenset(self.method_names) if self.method_names else None
         matched_methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         matched_nodes: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
         for method in _members_methods:
             if allowed_methods is not None and method.name not in allowed_methods: continue
-            matcher = _PredicateExprMatcher(target_dump)
-            matcher.visit(method)
-            if matcher.matches:
+            if (found_matches := _match_predicate_exprs(method, target_dump)):
                 matched_methods.append(method)
-                matched_nodes.append((method, matcher.matches))
+                matched_nodes.append((method, found_matches))
         if len(matched_methods) < 2: raise ValueError(f'expected at least 2 sibling methods on {self.class_qualname!r} matching {self.predicate_expr!r}, found {len(matched_methods)}')
         if (narrowing_losses := narrowing_loss_sites(predicate_ast, matched_methods)):
             raise ValueError(f"extracting {self.predicate_expr!r} into a `-> bool` helper would lose Optional/type narrowing ({', '.join((f'{m_name}:{line} dereferences `{expr}`' for m_name, line, expr in narrowing_losses))}); instead extract a helper that returns the narrowed value `{narrowing_losses[0][2]}` (or `None`) so callers keep static narrowing")
         free_names = _ordered_free_load_names(predicate_ast)
         kinds = [_MethodKindInfo.from_method(method) for method in matched_methods]
         helper_kind, param_candidates = self._select_helper_kind(free_names, kinds)
-        locals_by_method: list[_MethodLocalCollector] = []
-        for method in matched_methods:
-            collector = _MethodLocalCollector(parsed.source)
-            collector.collect_method(method)
-            locals_by_method.append(collector)
+        locals_by_method = [_collect_method_locals(parsed.source, method) for method in matched_methods]
         _params: list[str] = []
         for name in param_candidates:
-            if not any((bound_flags := [name in _collector.bound_names for _collector in locals_by_method])): continue
+            if not any((bound_flags := [name in bound for bound, _ in locals_by_method])): continue
             if not all(bound_flags):
                 raise ValueError(f"predicate variable {name!r} is not bound in matched method(s): {', '.join([_method_2.name for _method_2, has_name in zip(matched_methods, bound_flags, strict=True) if not has_name])}")
             _params.append(name)
@@ -330,45 +287,18 @@ def _collect_consumer_funcs_in_stmt(stmt: ast.stmt, class_prefix: tuple[str, ...
             for child in stmt.body: _collect_consumer_funcs_in_stmt(child, next_prefix, out)
         case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(('.'.join((*class_prefix, stmt.name)), stmt))
 
-@singledispatch
-def _as_str(_value: object) -> str | None: return None
-
-@_as_str.register(str)
-def _as_str_hit(value: str) -> str | None: return value
-
-def _load_name_id(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Name): return node.id if _is_load_ctx(node.ctx) else None
-    return None
-
-def _is_load_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Load)
-
-def _call_func(node: ast.AST) -> ast.expr | None:
-    if isinstance(node, ast.Call): return node.func
-    return None
-
 def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
     match node:
         case ast.Name(): return (node.id,)
         case ast.Attribute(): return None if (base := _dotted_expr_parts(node.value)) is None else (*base, node.attr)
-        case ast.Constant():
-            if (text := _as_str(node.value)) is None: return None
-            try: parsed = ast.parse(text, mode='eval')
+        case ast.Constant() if isinstance(node.value, str):
+            try: parsed = ast.parse(node.value, mode='eval')
             except SyntaxError: return None
             return _dotted_expr_parts(parsed.body)
     return None
 
-def _attribute_base_name_collector(_root: ast.AST, allowed_free_names: frozenset[str]):
-    _allowed = allowed_free_names
-    _seen: set[str] = set()
-    names: list[str] = []
-    def _record_if_eligible(base_name: str) -> None:
-        if base_name in _allowed and base_name not in _seen:
-            _seen.add(base_name)
-            names.append(base_name)
-    for _node in iter_ast_preorder(_root):
-        if isinstance(_node, ast.Attribute):
-            if (base_name := _load_name_id(_node.value)) is not None: _record_if_eligible(base_name)
-    return names
+def _attribute_base_name_collector(root: ast.AST, allowed_free_names: frozenset[str]) -> list[str]:
+    return list(dict.fromkeys(n.value.id for n in iter_ast_preorder(root) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and isinstance(n.value.ctx, ast.Load) and n.value.id in allowed_free_names))
 
 _ModuleBindings = declare_record('_ModuleBindings', [('import_bindings', 'dict[str, tuple[str, str]]'), ('module_aliases', 'dict[str, str]'), ('local_classes', 'set[str]'), ('resolve_import_from', 'Callable[..., str | None] | None')], frozen=False)
 
@@ -453,8 +383,8 @@ def _scan_receiver_stmt(_stmt: ast.stmt, _state: _ReceiverBindingState) -> None:
         case ast.Assign():
             for target in _stmt.targets:
                 if name_id(target) == _state.receiver:
-                    if (callee := _call_func(_stmt.value)) is None: _state.record_unproved()
-                    else: _state.record_expr(callee)
+                    if isinstance(_stmt.value, ast.Call): _state.record_expr(_stmt.value.func)
+                    else: _state.record_unproved()
         case _:
             for nested in _nested_stmt_lists(_stmt):
                 for child in nested: _scan_receiver_stmt(child, _state)
@@ -468,15 +398,24 @@ def _collect_receiver_bindings(func: ast.FunctionDef | ast.AsyncFunctionDef, rec
     for stmt in func.body: _scan_receiver_stmt(stmt, state)
     return state
 
-class _ReplaceReceiverTransformer(ast.NodeTransformer):
-    def __init__(self, receiver_name: str) -> None: self._receiver = receiver_name
-    def visit_Name(self, node: ast.Name) -> ast.AST: return ast.copy_location(ast.Name(id='self', ctx=ast.Load()), node) if node.id == self._receiver and _is_load_ctx(node.ctx) else node
-    def visit_Lambda(self, node: ast.Lambda) -> ast.AST: return node if self._receiver in {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)} else self.generic_visit(node)
-    def _comprehension_shadows_receiver(self, generators: list[ast.comprehension]) -> bool: return any((name_id(node) == self._receiver for gen in generators for node in ast.walk(gen.target)))
-    def visit_ListComp(self, node: ast.ListComp) -> ast.AST: return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
-    def visit_SetComp(self, node: ast.SetComp) -> ast.AST: return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST: return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
-    def visit_DictComp(self, node: ast.DictComp) -> ast.AST: return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
+def _replace_receiver_name(root: ast.expr, receiver: str) -> ast.expr:
+    def rewrite(node: ast.AST) -> ast.AST:
+        match node:
+            case ast.Name() if node.id == receiver and isinstance(node.ctx, ast.Load):
+                return ast.copy_location(ast.Name(id='self', ctx=ast.Load()), node)
+            case ast.Lambda() if receiver in {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}:
+                return node
+            case ast.ListComp() | ast.SetComp() | ast.GeneratorExp() | ast.DictComp() if any(name_id(n) == receiver for gen in node.generators for n in ast.walk(gen.target)):
+                return node
+        for field_name, val in ast.iter_fields(node):
+            if isinstance(val, list):
+                setattr(node, field_name, [rewrite(x) if isinstance(x, ast.AST) else x for x in val])
+            elif isinstance(val, ast.AST):
+                setattr(node, field_name, rewrite(val))
+        return node
+    out = cast(ast.expr, rewrite(copy.deepcopy(root)))
+    ast.fix_missing_locations(out)
+    return out
 
 def _resolve_owner_class(snapshot: CodemodSourceSnapshot, owner_qualname: str, file_paths: tuple[str, ...], *, single_file_scoped: bool) -> _DeclaredOwnerClass:
     candidates: list[_DeclaredOwnerClass] = []
@@ -550,9 +489,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
         matched: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
         for qualname, func in consumer_functions:
             if allowed is not None and qualname not in allowed: continue
-            matcher = _PredicateExprMatcher(target_dump)
-            matcher.visit(func)
-            if matcher.matches: matched.append((qualname, func, matcher.matches))
+            if (found_matches := _match_predicate_exprs(func, target_dump)): matched.append((qualname, func, found_matches))
         if not matched: raise ValueError(f'no occurrences of {self.predicate_expr!r} found in {consumer_path!r}')
         matched_funcs = [(qualname, func) for qualname, func, _ in matched]
         if (narrowing_losses := narrowing_loss_sites(predicate_ast, [func for _, func in matched_funcs])):
@@ -561,15 +498,11 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
         owner_resolver = _ModuleTypeResolver(snapshot, owner.owner_file_path)
         free_names = _ordered_free_load_names(predicate_ast)
         receiver = self._select_receiver(predicate_ast, free_names, owner, matched_funcs, consumer_resolver)
-        locals_by_func: list[_MethodLocalCollector] = []
-        for _, func in matched_funcs:
-            local_collector = _MethodLocalCollector(consumer_parsed.source)
-            local_collector.collect_method(func)
-            locals_by_func.append(local_collector)
+        locals_by_func = [_collect_method_locals(consumer_parsed.source, func) for _, func in matched_funcs]
         extra_params: list[str] = []
         for name in free_names:
             if name == receiver or name in _BUILTIN_NAMES: continue
-            if all((bound_flags := [name in col.bound_names for col in locals_by_func])):
+            if all((bound_flags := [name in bound for bound, _ in locals_by_func])):
                 extra_params.append(name)
                 continue
             if any(bound_flags): raise ValueError(f"predicate variable {name!r} is not bound in matched consumer(s): {', '.join([q for (q, _), is_bound in zip(matched_funcs, bound_flags, strict=True) if not is_bound])}")
@@ -577,9 +510,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
                 raise ValueError(f'predicate references non-local name {name!r} not identically bound in owner module {owner.owner_file_path!r}')
         safe_annotations = {param: ann for param, ann in _shared_param_annotations(tuple(extra_params), locals_by_func).items() if consumer_resolver.can_keep_annotation(ann, owner_resolver)}
         formatted_params = [f'{param}: {safe_annotations[param]}' if param in safe_annotations else param for param in extra_params]
-        rewritten_ast = _ReplaceReceiverTransformer(receiver).visit(copy.deepcopy(predicate_ast))
-        ast.fix_missing_locations(rewritten_ast)
-        rewritten_expr = ast.unparse(rewritten_ast)
+        rewritten_expr = ast.unparse(_replace_receiver_name(predicate_ast, receiver))
         owner_lines = owner.source_authority.source.splitlines(keepends=True)
         member_indent = ' ' * owner.source_authority.node.body[0].col_offset if owner.source_authority.node.body else ' ' * (owner.source_authority.node.col_offset + 4)
         sig_args = ', '.join(['self', *formatted_params])

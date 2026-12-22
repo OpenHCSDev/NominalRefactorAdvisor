@@ -56,7 +56,7 @@ class RecordDecoratorObservation(RecordContractObservation):
         NeedsInput.fail_if(self.changed_options, f'The owner renderer drops dataclass options {self.changed_options}; keep the variants until those declared protocols are preserved.', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(self.unprojected_options, f'Dataclass options {self.unprojected_options} need their actual declared values before tagging.', NeededInput.PROOF)
 
-class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
+class RecordSyntaxCollector(ReceiverPathBuilder):
     uncertain_globals: frozenset[str]
     def __init__(self, parsed: ParsedModule) -> None:
         aliases = module_import_aliases(parsed)
@@ -68,77 +68,49 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
         self.uncertain_globals = uncertain
         self.file_path = parsed.file_path
         self.observations: list[RecordContractObservation] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for decorator in node.decorator_list:
-            reference = ExpressionReference.decoded(decorator)
-            changed: list[str] = []
-            unprojected: list[str] = []
-            for keyword in reference.keywords.entries:
-                if not keyword.names or keyword.names[0] not in _DATACLASS_DEFAULTS:
-                    unprojected.append(keyword.source())
-                    continue
-                try: value = ast.literal_eval(keyword.value)
-                except (ValueError, TypeError):
-                    unprojected.append(keyword.source())
-                    continue
-                if value is not True and value is not False: unprojected.append(keyword.source())
-                elif keyword.names[0] != 'frozen' and value != _DATACLASS_DEFAULTS[keyword.names[0]]: changed.append(keyword.source())
-            self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
-        self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> None:
-        self.observations.append(RecordCallObservation(self.file_path, node.lineno, tuple((self.path_of(argument) for argument in (*node.args, *(kw.value for kw in node.keywords)))), self.observed_callable(node.func)))
-        self.generic_visit(node)
+    def collect_all(self) -> list[RecordContractObservation]:
+        for node in ast.walk(self.module):
+            match node:
+                case ast.ClassDef():
+                    for decorator in node.decorator_list:
+                        reference = ExpressionReference.decoded(decorator)
+                        changed: list[str] = []
+                        unprojected: list[str] = []
+                        for kw in reference.keywords.entries:
+                            if not kw.names or kw.names[0] not in _DATACLASS_DEFAULTS:
+                                unprojected.append(kw.source()); continue
+                            try: val = ast.literal_eval(kw.value)
+                            except (ValueError, TypeError):
+                                unprojected.append(kw.source()); continue
+                            if val is not True and val is not False: unprojected.append(kw.source())
+                            elif kw.names[0] != 'frozen' and val != _DATACLASS_DEFAULTS[kw.names[0]]: changed.append(kw.source())
+                        self.observations.append(RecordDecoratorObservation(self.file_path, decorator.lineno, (), f'{self.module_name}.{self.class_qualnames[id(node)]}', self.observed_callable(reference.callee.referenced), len(reference.arguments), tuple(changed), tuple(unprojected)))
+                case ast.Call():
+                    self.observations.append(RecordCallObservation(self.file_path, node.lineno, tuple(self.path_of(a) for a in (*node.args, *(kw.value for kw in node.keywords))), self.observed_callable(node.func)))
+                case ast.Return() | ast.Yield():
+                    for val in optional_values(node): self.observe_escape(node, val, 'a returned or yielded value')
+                case ast.YieldFrom(): self.observe_escape(node, node.value, 'a returned or yielded value')
+                case ast.FormattedValue(): self.observe_escape(node, node.value, 'a formatted string')
+                case ast.Assign(): self.observe_binding(node, node.targets, node.value)
+                case ast.AnnAssign():
+                    for val in optional_values(node): self.observe_binding(node, (node.target,), val)
+                case ast.AugAssign() | ast.NamedExpr(): self.observe_binding(node, (node.target,), node.value)
+                case ast.For() | ast.AsyncFor(): self.observe_binding(node, (node.target,), node.iter)
+                case ast.Lambda(): self.observe_escape(node, node.body, 'a returned or yielded value')
+                case ast.Match(): self.observe_escape(node, node.subject, 'pattern matching')
+                case ast.Attribute() if node.attr in _SCHEMA_ATTRIBUTES:
+                    self.observations.append(RecordLayoutObservation(self.file_path, node.lineno, (self.path_of(node.value),), node.attr))
+        return self.observations
     def observe_escape(self, node: ast.stmt | ast.expr, value: ast.expr, boundary: str) -> None: self.observations.append(RecordEscapeObservation(self.file_path, node.lineno, (self.path_of(value),), boundary))
-    def visit_Return(self, node: ast.Return) -> None:
-        for value in optional_values(node): self.observe_escape(node, value, 'a returned or yielded value')
-        self.generic_visit(node)
-    def visit_Yield(self, node: ast.Yield) -> None:
-        for value in optional_values(node): self.observe_escape(node, value, 'a returned or yielded value')
-        self.generic_visit(node)
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self.observe_escape(node, node.value, 'a returned or yielded value')
-        self.generic_visit(node)
-    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
-        self.observe_escape(node, node.value, 'a formatted string')
-        self.generic_visit(node)
     def observe_binding(self, node: ast.stmt | ast.expr, targets: Sequence[ast.expr], value: ast.expr) -> None:
         if not self.assignment_targets_are_local(targets): self.observe_escape(node, value, 'nonlocal storage')
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.observe_binding(node, node.targets, node.value)
-        self.generic_visit(node)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        for value in optional_values(node): self.observe_binding(node, (node.target,), value)
-        self.generic_visit(node)
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        self.observe_binding(node, (node.target,), node.value)
-        self.generic_visit(node)
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self.observe_binding(node, (node.target,), node.value)
-        self.generic_visit(node)
-    def visit_For(self, node: ast.For) -> None:
-        self.observe_binding(node, (node.target,), node.iter)
-        self.generic_visit(node)
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self.observe_binding(node, (node.target,), node.iter)
-        self.generic_visit(node)
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.observe_escape(node, node.body, 'a returned or yielded value')
-        self.generic_visit(node)
-    def visit_Match(self, node: ast.Match) -> None:
-        self.observe_escape(node, node.subject, 'pattern matching')
-        self.generic_visit(node)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in _SCHEMA_ATTRIBUTES: self.observations.append(RecordLayoutObservation(self.file_path, node.lineno, (self.path_of(node.value),), node.attr))
-        self.generic_visit(node)
     def observed_callable(self, expression: ast.expr) -> RecordCallable: return ImportedRecordCallable(path) if (path := self.path_of(expression)).reference_visible_from(self.module_name, self.uncertain_globals) else RecordCallable(path)
 
 class RecordContractObservationFamily(AstFreeCollectedFamily[RecordContractObservation]):
     item_type = RecordContractObservation
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[RecordContractObservation]:
-        collector = RecordSyntaxCollector(parsed_module)
-        collector.visit(collector.module)
-        return collector.observations
+        return RecordSyntaxCollector(parsed_module).collect_all()
 
 @dataclass(frozen=True)
 class RecordContractIndex:

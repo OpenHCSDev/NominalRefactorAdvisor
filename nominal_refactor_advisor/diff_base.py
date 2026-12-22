@@ -60,7 +60,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
 from nominal_refactor_advisor.subgraph_leverage import CleanSiblingCluster, CoRelocationCluster, SeamGrowthComparison, TransitiveTaintReport, compute_co_relocation_clusters, compute_proactive_stratum_nudges, compute_seam_growth_comparisons, partition_partial_class_survivors
 from nominal_refactor_advisor.diff_report_grouping import format_compact_new_summary, format_grouped_type_errors, group_type_and_name_cascades, partition_new_findings
-from nominal_refactor_advisor.diff_compression_gate import StatementBlockWalker as _StatementBlockWalker, CrossRepoProdNetLoc, GeneralizationTaxRecord, ThinLeafCreationRecord, compute_cross_repo_prod_net_loc, detect_generalization_tax, AutoFixPlanCoverage, ChangedCodeSizeDelta, CodeSizeDelta, CompressionGateVerdict, UncompressedHierarchySplitRecord, YieldGateVerdict, compute_changed_code_size_delta, detect_uncompressed_hierarchy_split, certify_nominal_composition_compression, evaluate_compression_gate, evaluate_yield_gate, is_low_leverage_micro_finding
+from nominal_refactor_advisor.diff_compression_gate import CrossRepoProdNetLoc, GeneralizationTaxRecord, ThinLeafCreationRecord, compute_cross_repo_prod_net_loc, detect_generalization_tax, AutoFixPlanCoverage, ChangedCodeSizeDelta, CodeSizeDelta, CompressionGateVerdict, UncompressedHierarchySplitRecord, YieldGateVerdict, compute_changed_code_size_delta, detect_uncompressed_hierarchy_split, certify_nominal_composition_compression, evaluate_compression_gate, evaluate_yield_gate, is_low_leverage_micro_finding
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _constant_str_values
 from nominal_refactor_advisor.query_index import QueryIndexIdentity, QueryRetentionPolicy, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import ReadAccess, WriteAccess
@@ -79,38 +79,31 @@ def is_erased_type_text(text: str) -> bool:
 
 TypeWideningRecord = declare_record('TypeWideningRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol_key', 'str'), ('slot_label', 'str'), ('before_type', 'str'), ('after_type', 'str'), ('relocation_hint', 'str', '')], slots=True)
 
-def _simple_name_target_extractor(root: ast.AST) -> str:
-    _result: str = ''
-    for node in iter_ast_nodes(root, ast.Name): _result = node.id
-    return _result
-
-def _annotation_map_collector(_root, module_name: str):
-    _s__class_stack = []
-    _s_slots = {}
-    def _h__prefix(): return module_name if not _s__class_stack else f"{module_name}.{'.'.join(_s__class_stack)}"
-    def _h__record_arg_annotation(sym: str, prefix: str, arg: ast.arg):
-        if (ann := arg.annotation) is None: return
-        _s_slots[sym, f'param `{prefix}{arg.arg}`'] = (ast.unparse(ann), arg.lineno)
-    def _h__record_function(node: ast.FunctionDef | ast.AsyncFunctionDef):
-        sym = f'{_h__prefix()}.{node.name}'
-        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs): _h__record_arg_annotation(sym, '', arg)
-        for prefix, extra_arg in (('*', node.args.vararg), ('**', node.args.kwarg)):
-            if extra_arg is not None: _h__record_arg_annotation(sym, prefix, extra_arg)
-        if (ret := node.returns) is not None: _s_slots[sym, 'return type'] = (ast.unparse(ret), node.lineno)
-    def _visit(_node):
-        match _node:
-            case ast.ClassDef() as node:
-                _s__class_stack.append(node.name)
-                for stmt in node.body: _visit(stmt)
-                _s__class_stack.pop()
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _h__record_function(node)
-            case ast.AnnAssign() as node:
-                if not (_s__class_stack and node.simple) or not (extractor := _simple_name_target_extractor(node.target)): return
-                sym = f'{_h__prefix()}.{extractor}'
-                _s_slots[sym, 'field'] = (ast.unparse(node.annotation), node.lineno)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return _s_slots
+def _collect_annotation_map(root: ast.AST, module_name: str) -> dict[tuple[str, str], tuple[str, int]]:
+    class_stack: list[str] = []
+    slots: dict[tuple[str, str], tuple[str, int]] = {}
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.ClassDef):
+            class_stack.append(node.name)
+            for stmt in node.body: walk(stmt)
+            class_stack.pop()
+            return
+        prefix = f"{module_name}.{'.'.join(class_stack)}" if class_stack else module_name
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            sym = f'{prefix}.{node.name}'
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                if arg.annotation is not None: slots[sym, f'param `{arg.arg}`'] = (ast.unparse(arg.annotation), arg.lineno)
+            for pfx, extra in (('*', node.args.vararg), ('**', node.args.kwarg)):
+                if extra is not None and extra.annotation is not None: slots[sym, f'param `{pfx}{extra.arg}`'] = (ast.unparse(extra.annotation), extra.lineno)
+            if node.returns is not None: slots[sym, 'return type'] = (ast.unparse(node.returns), node.lineno)
+            return
+        if isinstance(node, ast.AnnAssign):
+            if class_stack and node.simple and isinstance(node.target, ast.Name):
+                slots[f'{prefix}.{node.target.id}', 'field'] = (ast.unparse(node.annotation), node.lineno)
+            return
+        for child in ast.iter_child_nodes(node): walk(child)
+    walk(root)
+    return slots
 
 def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[ParsedModule], base_modules: Sequence[ParsedModule], changed_files: Sequence[str]) -> tuple[TypeWideningRecord, ...]:
     resolved_root = repo_root.resolve()
@@ -120,11 +113,11 @@ def collect_type_widening_records(*, repo_root: Path, head_modules: Sequence[Par
     records: list[TypeWideningRecord] = []
     for mod_name, head_mod in sorted(head_changed.items()):
         if (base_mod := base_by_name.get(mod_name)) is None: continue
-        _base_col_slots = _annotation_map_collector(base_mod.module, mod_name)
-        _head_col_slots = _annotation_map_collector(head_mod.module, mod_name)
+        base_slots = _collect_annotation_map(base_mod.module, mod_name)
+        head_slots = _collect_annotation_map(head_mod.module, mod_name)
         rel_path = relative_posix_path(head_mod.resolved_file_path, repo_root)
-        for key, (head_ann, head_line) in sorted(_head_col_slots.items()):
-            if (base_entry := _base_col_slots.get(key)) is None: continue
+        for key, (head_ann, head_line) in sorted(head_slots.items()):
+            if (base_entry := base_slots.get(key)) is None: continue
             base_ann, _base_line = base_entry
             if base_ann == head_ann: continue
             if not is_erased_type_text(base_ann) and is_erased_type_text(head_ann):
@@ -182,26 +175,16 @@ def _import_only_changed_files(head_modules: ParsedModuleSet, *, repo_root: Path
 def _ast_node_digest(node: ast.AST) -> str: return hashlib.blake2s(ast.dump(node, include_attributes=False).encode('utf-8'), digest_size=16).hexdigest()
 type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
 
-def _direct_method_node_probe(_roots: Iterable[ast.AST]):
-    methods: dict[str, _MethodAst] = {}
-    for _node in _roots:
-        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)): methods[_node.name] = _node
-    return methods
-
-def _top_level_decl_collector(_roots):
-    (classes): dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]] = {}
-    (functions): dict[str, _MethodAst] = {}
-    def _visit(_node):
-        match _node:
-            case ast.ClassDef() as node: classes[node.name] = (node, _direct_method_node_probe(node.body))
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: functions[node.name] = node
-            case _: visit_children(_node, _visit)
-    for _item in _roots: _visit(_item)
-    return (classes, functions)
-
 def _collect_top_level_decls(module: ParsedModule) -> tuple[dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]], dict[str, _MethodAst]]:
-    _collector_classes, _collector_functions = _top_level_decl_collector(module.module.body)
-    return (_collector_classes, _collector_functions)
+    classes: dict[str, tuple[ast.ClassDef, dict[str, _MethodAst]]] = {}
+    functions: dict[str, _MethodAst] = {}
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.ClassDef): classes[node.name] = (node, {s.name: s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))})
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): functions[node.name] = node
+        else:
+            for child in ast.iter_child_nodes(node): walk(child)
+    for stmt in module.module.body: walk(stmt)
+    return (classes, functions)
 
 @dataclass(frozen=True)
 class _RelocatedSymbols:
@@ -506,48 +489,26 @@ def _edges_absent_from_untouched_subpackages(candidate_edges: frozenset[str], mo
         if not remaining: return ()
     return tuple(sorted(remaining))
 
-def _changed_module_structure_visitor(_root, module_name: str):
-    class_defs = 0
-    none_checks = 0
-    type_checks = 0
-    (cross_subpackage_edges): set[str] = set()
-    def _record_import_target(target_module: str) -> None:
-        if (edge := _cross_subpackage_edge(module_name, target_module)) is not None: cross_subpackage_edges.add(edge)
-    def _visit(_node):
-        nonlocal class_defs, none_checks, type_checks
-        match _node:
-            case ast.ClassDef() as node:
-                class_defs += 1
-                visit_children(node, _visit)
-            case ast.Compare() as node:
-                left: ast.expr = node.left
-                for operator, comparator in zip(node.ops, node.comparators, strict=True):
-                    if isinstance(operator, (ast.Is, ast.IsNot)) and ((isinstance(left, ast.Constant) and left.value is None) or (isinstance(comparator, ast.Constant) and comparator.value is None)): none_checks += 1
-                    left = comparator
-                visit_children(node, _visit)
-            case ast.Call() as node:
-                if isinstance(node.func, ast.Name) and node.func.id in {'isinstance', 'issubclass', 'type'}: type_checks += 1
-                visit_children(node, _visit)
-            case ast.Import() as node:
-                for alias in node.names: _record_import_target(alias.name)
-            case ast.ImportFrom() as node:
-                if node.level == 0: _record_import_target(node.module or '')
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return (class_defs, none_checks, type_checks, cross_subpackage_edges)
-
 def _measure_changed_modules(modules: ParsedModuleSet, target_paths: frozenset[str]) -> tuple[int, int, int, frozenset[str]]:
-    class_defs = 0
-    none_checks = 0
-    type_checks = 0
+    class_defs = none_checks = type_checks = 0
     edges: set[str] = set()
     for module in modules:
         if module.resolved_file_path not in target_paths: continue
-        _visitor_class_defs, _visitor_none_checks, _visitor_type_checks, _visitor_cross_subpackage_edges = _changed_module_structure_visitor(module.module, module.module_name)
-        class_defs += _visitor_class_defs
-        none_checks += _visitor_none_checks
-        type_checks += _visitor_type_checks
-        edges.update(_visitor_cross_subpackage_edges)
+        mod_name = module.module_name
+        for node in ast.walk(module.module):
+            if isinstance(node, ast.ClassDef): class_defs += 1
+            elif isinstance(node, ast.Compare):
+                left: ast.expr = node.left
+                for op, comp in zip(node.ops, node.comparators, strict=True):
+                    if isinstance(op, (ast.Is, ast.IsNot)) and ((isinstance(left, ast.Constant) and left.value is None) or (isinstance(comp, ast.Constant) and comp.value is None)): none_checks += 1
+                    left = comp
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in {'isinstance', 'issubclass', 'type'}: type_checks += 1
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if (edge := _cross_subpackage_edge(mod_name, alias.name)) is not None: edges.add(edge)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                if (edge := _cross_subpackage_edge(mod_name, node.module or '')) is not None: edges.add(edge)
     return (class_defs, none_checks, type_checks, frozenset(edges))
 
 @dataclass(frozen=True)
@@ -580,18 +541,8 @@ class StructuralCouplingDelta(CodeSizeDelta):
             out.append('Proxy check: ' + '; '.join(relocation_signals) + ' — verify this couples real shared states at their owning type/mixin instead of relocating checks into wrappers or coupling unrelated packages.')
         return tuple(out)
 
-def _declaration_span_collector(_root):
-    (spans): list[tuple[int, int]] = []
-    def _record(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        spans.append((node.lineno, node.end_lineno if node.end_lineno else node.lineno))
-        visit_children(node, _visit)
-    def _visit(_node):
-        match _node:
-            case ast.ClassDef() as node: _record(node)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _record(node)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
-    return spans
+def _declaration_span_collector(root: ast.AST) -> list[tuple[int, int]]:
+    return [(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(root) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
 
 def _line_overlaps_changed(start: int, stop: int, changed_lines: frozenset[int], whole_file: bool) -> bool: return True if whole_file else any((start <= line <= stop for line in changed_lines))
 
@@ -905,9 +856,7 @@ class _FamilyImplementationIndex:
         return self.bindings_by_path[path].get(declaration.symbol, {})
     def method(self, declaration: CompactIndexedClass, name: str) -> str | None:
         if (path := declaration.file_path) not in self._methods_by_path:
-            collector = _ClassMethodImplementationCollector()
-            if (module := self.modules.get(path)) is not None: collector.visit(module.module)
-            self._methods_by_path[path] = collector.methods
+            self._methods_by_path[path] = _collect_class_method_implementations(module.module) if (module := self.modules.get(path)) is not None else {}
             self._digests_by_path[path] = {}
         if (key := (declaration.qualname, name)) not in (digests := self._digests_by_path[path]):
             method_node = self._methods_by_path[path].get(key)
@@ -1597,66 +1546,92 @@ def _is_dataclass_or_family_class(node: ast.ClassDef) -> bool:
 
 def _is_public_concrete_method(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, dec_names: frozenset[str]) -> bool: return not fn_node.name.startswith('_') and 'abstractmethod' not in dec_names
 
-class _ClassMethodImplementationCollector(_StatementBlockWalker):
-    def __init__(self) -> None:
-        super().__init__()
-        self.methods: dict[tuple[str, str], _MethodAst] = {}
-    def _enter_class(self, node: ast.ClassDef) -> None:
-        owner = '.'.join(self._scope_stack)
-        for declaration in FunctionDefinition.within(node.body): self.methods[owner, declaration.name] = cast(_MethodAst, declaration)
+def _child_stmt_blocks(stmt: ast.stmt) -> Iterator[Sequence[ast.stmt]]:
+    if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)): yield stmt.body; yield stmt.orelse
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)): yield stmt.body
+    elif isinstance(stmt, (ast.Try, ast.TryStar)):
+        yield stmt.body
+        for h in stmt.handlers: yield h.body
+        yield stmt.orelse; yield stmt.finalbody
+    elif isinstance(stmt, ast.Match):
+        for c in stmt.cases: yield c.body
 
-class _ModuleDiffGateFacts(_StatementBlockWalker):
-    def __init__(self, parsed: ParsedModule) -> None:
-        super().__init__()
-        self._module = parsed
-        self.capability_methods: dict[tuple[str, str], tuple[str, int, str, _MethodAst]] = {}
-        self.producers: dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]] = {}
-    def _enter_function(self, node: _MethodAst) -> None:
-        if self._class_stack and len(self._scope_stack) == len(self._class_stack) + 1 and ((owner := self._class_stack[-1]).name.endswith(_CAPABILITY_CLASS_SUFFIXES) and (not owner.name.startswith('_'))) and (not node.name.startswith('_')) and _is_public_concrete_method(node, (dec_names := frozenset((ExpressionReference.decoded(dec).called_name for dec in node.decorator_list)))) and (not bool(dec_names & {'property', 'cached_property', 'setter', 'deleter'})):
-            qualname = '.'.join((cls_node.name for cls_node in self._class_stack))
-            self.capability_methods[f'{self._module.module_name}.{qualname}', node.name] = (self._module.file_path, node.lineno, qualname, node)
-        if not node.name.startswith('_') and (ret_names := _return_type_short_names(node.returns)):
-            enclosing_cls = f"{self._module.module_name}.{'.'.join((cls_node.name for cls_node in self._class_stack))}" if self._class_stack else ''
-            fn_qual = '.'.join(self._scope_stack)
-            self.producers[self._module.module_name, fn_qual] = (self._module.file_path, node.lineno, enclosing_cls, fn_qual, ret_names, node)
+def _collect_class_method_implementations(tree: ast.Module) -> dict[tuple[str, str], _MethodAst]:
+    methods: dict[tuple[str, str], _MethodAst] = {}
+    scope_stack: list[str] = []
+    def walk(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                scope_stack.append(stmt.name)
+                owner = '.'.join(scope_stack)
+                for decl in FunctionDefinition.within(stmt.body): methods[owner, decl.name] = cast(_MethodAst, decl)
+                walk(stmt.body)
+                scope_stack.pop()
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope_stack.append(stmt.name)
+                walk(stmt.body)
+                scope_stack.pop()
+            else:
+                for block in _child_stmt_blocks(stmt): walk(block)
+    walk(tree.body)
+    return methods
 
-def _module_diff_gate_context_facts(_root, parsed: ParsedModule, *, needed_refs: frozenset[str], needed_domain_names: frozenset[str]):
-    _module = parsed
-    (_class_stack): list[tuple[str, bool, list[str]]] = []
-    (_scope_stack): list[str] = []
-    (domain_factories): dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
-    (refs_by_name): dict[str, set[str]] = defaultdict(set)
-    def _current_scope() -> str: return _module.module_name if not _scope_stack else f"{_module.module_name}.{'.'.join(_scope_stack)}"
-    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if not needed_refs: return
-        _scope_stack.append(node.name)
-        for child in node.body: _visit(child)
-        _scope_stack.pop()
-    def _visit(_node):
-        match _node:
-            case ast.ClassDef() as node:
-                is_target_domain = node.name in needed_domain_names and (not node.name.startswith('_')) and _is_dataclass_or_family_class(node)
-                cls_factories: list[str] = []
-                _class_stack.append((node.name, is_target_domain, cls_factories))
-                _scope_stack.append(node.name)
-                qualname = '.'.join((name for name, _, _ in _class_stack))
-                cls_symbol = f'{_module.module_name}.{qualname}'
-                for child in node.body:
-                    if is_target_domain and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_public_concrete_method(child, (dec_names := frozenset((ExpressionReference.decoded(dec).called_name for dec in child.decorator_list)))) and ('classmethod' in dec_names):
-                        cls_factories.append(child.name)
-                    if needed_refs or isinstance(child, ast.ClassDef): _visit(child)
-                if is_target_domain and len(cls_factories) >= 2: domain_factories[cls_symbol] = (node.name, _module.file_path, node.lineno, tuple(sorted(cls_factories)))
-                _scope_stack.pop()
-                _class_stack.pop()
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _visit_function(node)
-            case ast.Attribute() as node:
-                if node.attr in needed_refs: refs_by_name[node.attr].add(_current_scope())
-                visit_children(node, _visit)
-            case ast.Name() as node:
-                if node.id in needed_refs: refs_by_name[node.id].add(_current_scope())
-                visit_children(node, _visit)
-            case _: visit_children(_node, _visit)
-    _visit(_root)
+def _collect_module_diff_gate_facts(parsed: ParsedModule) -> tuple[dict[tuple[str, str], tuple[str, int, str, _MethodAst]], dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]]]:
+    capability_methods: dict[tuple[str, str], tuple[str, int, str, _MethodAst]] = {}
+    producers: dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]] = {}
+    scope_stack: list[str] = []
+    class_stack: list[ast.ClassDef] = []
+    def walk(stmts: Sequence[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                scope_stack.append(stmt.name); class_stack.append(stmt)
+                walk(stmt.body)
+                class_stack.pop(); scope_stack.pop()
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                scope_stack.append(stmt.name)
+                if class_stack and len(scope_stack) == len(class_stack) + 1 and ((owner := class_stack[-1]).name.endswith(_CAPABILITY_CLASS_SUFFIXES) and not owner.name.startswith('_')) and not stmt.name.startswith('_') and _is_public_concrete_method(stmt, (dec_names := frozenset((ExpressionReference.decoded(dec).called_name for dec in stmt.decorator_list)))) and not bool(dec_names & {'property', 'cached_property', 'setter', 'deleter'}):
+                    qualname = '.'.join((c.name for c in class_stack))
+                    capability_methods[f'{parsed.module_name}.{qualname}', stmt.name] = (parsed.file_path, stmt.lineno, qualname, stmt)
+                if not stmt.name.startswith('_') and (ret_names := _return_type_short_names(stmt.returns)):
+                    enclosing_cls = f"{parsed.module_name}.{'.'.join((c.name for c in class_stack))}" if class_stack else ''
+                    fn_qual = '.'.join(scope_stack)
+                    producers[parsed.module_name, fn_qual] = (parsed.file_path, stmt.lineno, enclosing_cls, fn_qual, ret_names, stmt)
+                walk(stmt.body)
+                scope_stack.pop()
+            else:
+                for block in _child_stmt_blocks(stmt): walk(block)
+    walk(parsed.module.body)
+    return (capability_methods, producers)
+
+def _collect_diff_gate_context_facts(parsed: ParsedModule, *, needed_refs: frozenset[str], needed_domain_names: frozenset[str]) -> tuple[dict[str, set[str]], dict[str, tuple[str, str, int, tuple[str, ...]]]]:
+    class_stack: list[str] = []
+    scope_stack: list[str] = []
+    domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
+    refs_by_name: dict[str, set[str]] = defaultdict(set)
+    def walk(node: ast.AST) -> None:
+        if isinstance(node, ast.ClassDef):
+            is_target_domain = node.name in needed_domain_names and not node.name.startswith('_') and _is_dataclass_or_family_class(node)
+            cls_factories: list[str] = []
+            class_stack.append(node.name); scope_stack.append(node.name)
+            cls_symbol = f"{parsed.module_name}.{'.'.join(class_stack)}"
+            for child in node.body:
+                if is_target_domain and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_public_concrete_method(child, (dec_names := frozenset((ExpressionReference.decoded(dec).called_name for dec in child.decorator_list)))) and 'classmethod' in dec_names:
+                    cls_factories.append(child.name)
+                if needed_refs or isinstance(child, ast.ClassDef): walk(child)
+            if is_target_domain and len(cls_factories) >= 2: domain_factories[cls_symbol] = (node.name, parsed.file_path, node.lineno, tuple(sorted(cls_factories)))
+            scope_stack.pop(); class_stack.pop()
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not needed_refs: return
+            scope_stack.append(node.name)
+            for child in node.body: walk(child)
+            scope_stack.pop()
+            return
+        cur_scope = f"{parsed.module_name}.{'.'.join(scope_stack)}" if scope_stack else parsed.module_name
+        if isinstance(node, ast.Attribute) and node.attr in needed_refs: refs_by_name[node.attr].add(cur_scope)
+        elif isinstance(node, ast.Name) and node.id in needed_refs: refs_by_name[node.id].add(cur_scope)
+        for child in ast.iter_child_nodes(node): walk(child)
+    walk(parsed.module)
     return (refs_by_name, domain_factories)
 
 def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str], class_index_holder: _HeadClassFamilyIndexHolder, base_relocation_files: Sequence[str]=(), uncovered_context_roots: tuple[Path, ...]=()) -> tuple[tuple[RefactorFinding, ...], tuple[UnverifiedZeroCallerCandidate, ...]]:
@@ -1668,10 +1643,9 @@ def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSe
     head_producers: dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]] = {}
     for parsed in head_modules:
         if parsed.resolved_file_path not in changed_paths: continue
-        collector = _ModuleDiffGateFacts(parsed)
-        collector.visit(parsed.module)
-        head_cap_methods.update(collector.capability_methods)
-        head_producers.update(collector.producers)
+        cap_m, prods = _collect_module_diff_gate_facts(parsed)
+        head_cap_methods.update(cap_m)
+        head_producers.update(prods)
     if not head_cap_methods and (not head_producers): return ((), ())
     base_cap_methods: set[tuple[str, str]] = set()
     base_cap_nodes_by_name: dict[tuple[str, str], list[_MethodAst]] = defaultdict(list)
@@ -1679,12 +1653,11 @@ def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSe
     base_producer_nodes_by_qual: dict[str, list[_MethodAst]] = defaultdict(list)
     for parsed in base_modules:
         if parsed.resolved_file_path not in base_scan_paths: continue
-        collector = _ModuleDiffGateFacts(parsed)
-        collector.visit(parsed.module)
-        base_cap_methods.update(collector.capability_methods)
-        for (_cls_sym, method_name), (_fp, _ln, qualname, fn_node) in collector.capability_methods.items(): base_cap_nodes_by_name[qualname, method_name].append(fn_node)
-        base_producers.update(collector.producers)
-        for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, fn_node) in collector.producers.items(): base_producer_nodes_by_qual[fn_qual].append(fn_node)
+        cap_m, prods = _collect_module_diff_gate_facts(parsed)
+        base_cap_methods.update(cap_m)
+        for (_cls_sym, method_name), (_fp, _ln, qualname, fn_node) in cap_m.items(): base_cap_nodes_by_name[qualname, method_name].append(fn_node)
+        base_producers.update(prods)
+        for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, fn_node) in prods.items(): base_producer_nodes_by_qual[fn_qual].append(fn_node)
     base_cap_relocated_cache: dict[tuple[str, str], set[str]] = {}
     new_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
     for key, (file_path, lineno, qualname, fn_node) in head_cap_methods.items():
@@ -1721,7 +1694,7 @@ def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSe
         scan_refs = bool(needed_method_names) and any((name in source for name in needed_method_names))
         scan_domains = parsed.resolved_file_path in domain_candidate_paths
         if not scan_refs and (not scan_domains): continue
-        _ctx_collector_refs_by_name, _ctx_collector_domain_factories = _module_diff_gate_context_facts(parsed.module, parsed, needed_refs=needed_method_names if scan_refs else frozenset(), needed_domain_names=needed_return_names if scan_domains else frozenset())
+        _ctx_collector_refs_by_name, _ctx_collector_domain_factories = _collect_diff_gate_context_facts(parsed, needed_refs=needed_method_names if scan_refs else frozenset(), needed_domain_names=needed_return_names if scan_domains else frozenset())
         if scan_refs:
             for ref_name, scopes in _ctx_collector_refs_by_name.items(): refs_by_name[ref_name].update(scopes)
         if scan_domains: head_domain_factories.update(_ctx_collector_domain_factories)
@@ -1763,49 +1736,63 @@ def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSe
             findings.append(DuplicateDomainTypeFactory(location=SourceLocation(rel_path, lineno, fn_qual), domain_location=SourceLocation(dom_rel, dom_line, ret_name), producer=fn_qual, return_name=ret_name, domain_symbol=dom_sym, factory_list=factory_list).finding())
     return (tuple(findings), tuple(unverified_zero_callers))
 
-class _KeywordParameters(_StatementBlockWalker):
-    def __init__(self, module_name: str) -> None:
-        super().__init__()
-        self._scope_stack = [module_name]
-        self.by_function: dict[str, frozenset[str]] = {}
-    def _enter_function(self, node: _MethodAst) -> None: self.by_function['.'.join(self._scope_stack)] = frozenset((arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)))
-
-class _DeclaredMemberNames(_StatementBlockWalker):
-    def __init__(self, module_name: str) -> None:
-        super().__init__()
-        self._module_name = module_name
-        self.names_by_class: dict[str, set[str]] = {}
-    def _current_class_names(self) -> set[str] | None: return None if not self._class_stack or len(self._scope_stack) != len(self._class_stack) else self.names_by_class.setdefault(f"{self._module_name}.{'.'.join((cls_node.name for cls_node in self._class_stack))}", set())
-    def _enter_class(self, node: ast.ClassDef) -> None: self._current_class_names()
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (names := self._current_class_names()) is None: return
-        if (attr_name := _bare_name_id(node.target)): names.add(attr_name)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if (names := self._current_class_names()) is None: return
-        for target in node.targets:
-            if not (attr_name := _bare_name_id(target)): continue
-            names.add(attr_name)
-            if attr_name == '__slots__':
-                for item in ast.walk(node.value): names.update(_constant_str_values(item))
-    def _on_function(self, node: _MethodAst) -> None:
-        if not self._class_stack:
-            self._walk_stmts(node.body)
-            return
-        names = self.names_by_class[f"{self._module_name}.{'.'.join((cls_node.name for cls_node in self._class_stack))}"]
-        names.add(node.name)
-        for sub in ast.walk(node):
-            match sub:
-                case ast.Attribute(value=ast.Name(id='self'), ctx=ast.Store(), attr=attr_name): names.add(attr_name)
-                case ast.ClassDef(): self._enter_class_scope(sub)
-
-def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, set[str]]:
-    names: dict[str, set[str]] = {}
+def _collect_keyword_parameters(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, frozenset[str]]:
+    by_function: dict[str, frozenset[str]] = {}
     for module in modules:
         if module.resolved_file_path not in paths: continue
-        collector = _DeclaredMemberNames(module.module_name)
-        collector.visit(module.module)
-        for fqn, member_names in collector.names_by_class.items(): names.setdefault(fqn, set()).update(member_names)
-    return names
+        scope_stack = [module.module_name]
+        def walk(stmts: Sequence[ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.ClassDef):
+                    scope_stack.append(stmt.name); walk(stmt.body); scope_stack.pop()
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope_stack.append(stmt.name)
+                    by_function['.'.join(scope_stack)] = frozenset((arg.arg for arg in (*stmt.args.args, *stmt.args.kwonlyargs)))
+                    walk(stmt.body); scope_stack.pop()
+                else:
+                    for block in _child_stmt_blocks(stmt): walk(block)
+        walk(module.module.body)
+    return by_function
+
+def _declared_member_names(modules: ParsedModuleSet, paths: frozenset[str]) -> dict[str, set[str]]:
+    names_by_class: dict[str, set[str]] = {}
+    for module in modules:
+        if module.resolved_file_path not in paths: continue
+        mod_name = module.module_name
+        scope_stack: list[str] = []
+        class_stack: list[ast.ClassDef] = []
+        def cur_class_names() -> set[str] | None:
+            return names_by_class.setdefault(f"{mod_name}.{'.'.join((c.name for c in class_stack))}", set()) if class_stack and len(scope_stack) == len(class_stack) else None
+        def walk(stmts: Sequence[ast.stmt]) -> None:
+            for stmt in stmts:
+                if isinstance(stmt, ast.ClassDef):
+                    scope_stack.append(stmt.name); class_stack.append(stmt)
+                    cur_class_names(); walk(stmt.body)
+                    class_stack.pop(); scope_stack.pop()
+                elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if not class_stack: walk(stmt.body)
+                    else:
+                        cls_names = names_by_class[f"{mod_name}.{'.'.join((c.name for c in class_stack))}"]
+                        cls_names.add(stmt.name)
+                        for sub in ast.walk(stmt):
+                            if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id == 'self' and isinstance(sub.ctx, ast.Store): cls_names.add(sub.attr)
+                            elif isinstance(sub, ast.ClassDef):
+                                scope_stack.append(sub.name); class_stack.append(sub)
+                                cur_class_names(); walk(sub.body)
+                                class_stack.pop(); scope_stack.pop()
+                elif isinstance(stmt, ast.AnnAssign):
+                    if (ns := cur_class_names()) is not None and (attr_name := _bare_name_id(stmt.target)): ns.add(attr_name)
+                elif isinstance(stmt, ast.Assign):
+                    if (ns := cur_class_names()) is not None:
+                        for target in stmt.targets:
+                            if not (attr_name := _bare_name_id(target)): continue
+                            ns.add(attr_name)
+                            if attr_name == '__slots__':
+                                for item in ast.walk(stmt.value): ns.update(_constant_str_values(item))
+                else:
+                    for block in _child_stmt_blocks(stmt): walk(block)
+        walk(module.module.body)
+    return names_by_class
 
 def _newly_written_index_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, index: RepositoryQueryIndex, changed_files: Sequence[str], renamed: Mapping[str, str], relocated: _RelocatedSymbols | None=None) -> tuple[RefactorFinding, ...]:
     resolved_root = index.root
@@ -1822,18 +1809,8 @@ def _newly_written_index_findings(head_modules: ParsedModuleSet, base_modules: P
     head_module_paths = {module.file_path for module in head_modules}
     head_changed_paths = {module.file_path for module in head_modules if module.resolved_file_path in changed}
     within = {path for path in index.field_accesses_by_path if path in changed or path in head_changed_paths or (path not in head_module_paths and str(Path(path).resolve()) in changed)}
-    base_keywords: dict[str, frozenset[str]] = {}
-    for module in base_modules:
-        if module.resolved_file_path in changed:
-            collector = _KeywordParameters(module.module_name)
-            collector.visit(module.module)
-            base_keywords.update(collector.by_function)
-    head_keywords: dict[str, frozenset[str]] = {}
-    for module in head_modules:
-        if module.resolved_file_path in changed:
-            collector = _KeywordParameters(module.module_name)
-            collector.visit(module.module)
-            head_keywords.update(collector.by_function)
+    base_keywords = _collect_keyword_parameters(base_modules, changed)
+    head_keywords = _collect_keyword_parameters(head_modules, changed)
     stale = StaleReferences(index)
     def absolute(rel_path: str) -> str: return str((resolved_root / rel_path).resolve())
     removed_keywords = frozenset((keyword for fn, names in base_keywords.items() for keyword in names - head_keywords.get(fn, frozenset())))
@@ -1853,18 +1830,8 @@ def _diff_query_retention_policy(repo_root: Path, head_modules: ParsedModuleSet,
     base_names = _declared_member_names(base_modules, changed_paths)
     head_names = _declared_member_names(head_modules, changed_paths)
     deleted_names = frozenset((name for fqn, names in base_names.items() if fqn in head_names for name in names - head_names[fqn]))
-    base_keywords: dict[str, frozenset[str]] = {}
-    for module in base_modules:
-        if module.resolved_file_path in changed_paths:
-            collector = _KeywordParameters(module.module_name)
-            collector.visit(module.module)
-            base_keywords.update(collector.by_function)
-    head_keywords: dict[str, frozenset[str]] = {}
-    for module in head_modules:
-        if module.resolved_file_path in changed_paths:
-            collector = _KeywordParameters(module.module_name)
-            collector.visit(module.module)
-            head_keywords.update(collector.by_function)
+    base_keywords = _collect_keyword_parameters(base_modules, changed_paths)
+    head_keywords = _collect_keyword_parameters(head_modules, changed_paths)
     return QueryRetentionPolicy(full_paths=changed_paths, deleted_member_names=deleted_names, removed_keywords=frozenset((keyword for fn, names in base_keywords.items() for keyword in names - head_keywords.get(fn, frozenset()))))
 
 def _newly_orphaned_attribute_read_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, index: RepositoryQueryIndex, changed_files: Sequence[str]) -> tuple[RefactorFinding, ...]:
