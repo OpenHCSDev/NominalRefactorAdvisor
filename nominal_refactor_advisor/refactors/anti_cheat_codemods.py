@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_annotations, exception_types, optional_values, variadic_parameters
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.models import RefactorFinding
@@ -561,9 +561,7 @@ def evaluate_inline_delegating_wrapper_finding(synthesizer: FindingRecipeSynthes
     if (wrapper_sym := index.symbol_for(file_path=wrapper_ev.file_path, qualname=wrapper_ev.symbol)) is None or wrapper_sym not in index.classes_by_symbol:
         return synthesizer.rejected_evaluation(f'`{wrapper_ev.symbol}` is no longer present in the class index', (NeededInput.PROOF,))
     operation = InlineDelegatingWrapperOperation(target=source_rewrite_target(index.classes_by_symbol[wrapper_sym]))
-    try: recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Folds single-owner delegating wrapper `{wrapper_ev.symbol}` onto its sole owner class and deletes `{wrapper_ev.symbol}`.').with_proved_operation(operation, context)
-    except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
-    return synthesizer.executable_evaluation(recipe)
+    return synthesizer.prove_operation_for_finding(finding, context, operation, f'Folds single-owner delegating wrapper `{wrapper_ev.symbol}` onto its sole owner class and deletes `{wrapper_ev.symbol}`.')
 
 def evaluate_move_free_functions_finding(synthesizer: FindingRecipeSynthesizer, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
     if not finding.evidence: return synthesizer.rejected_evaluation('free-function cluster finding must name the free functions', (NeededInput.PROOF,))
@@ -584,8 +582,6 @@ def evaluate_move_free_functions_finding(synthesizer: FindingRecipeSynthesizer, 
     promote_all = finding.pattern_id is PatternId.FREE_FUNCTION_RECEIVER_CLUSTER
     operation = MoveFreeFunctionsToOwnerOperation(target=source_rewrite_target(index.classes_by_symbol[owner_sym]), function_names=() if promote_all else func_names)
     label = f'Moves receiver-typed free-function cluster onto `{owner_type_name}`.' if promote_all else f'Moves {len(func_names)} private-attribute free functions onto `{owner_type_name}`.'
-    try: recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=label).with_proved_operation(operation, context)
-    except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
-    return synthesizer.executable_evaluation(recipe)
+    return synthesizer.prove_operation_for_finding(finding, context, operation, label)
 
 __all__ = ('InlineDelegatingWrapperOperation', 'MoveFreeFunctionsToOwnerOperation', 'evaluate_inline_delegating_wrapper_finding', 'evaluate_move_free_functions_finding')

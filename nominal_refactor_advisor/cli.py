@@ -21,8 +21,8 @@ from nominal_refactor_advisor.analysis import AnalysisResultQuestion, CachedGrap
 from nominal_refactor_advisor.analysis_cache import AnalysisCacheIdentity, AnalysisCacheStatus, AnalysisCacheStorage, AnalysisExecutionPlanCacheIdentity, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, Disabled, Hit, Miss
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, SourceModule, flush_family_sqlite_stores, parse_python_module_roots, parse_python_modules, python_source_paths_for_roots, release_process_heap_pages, suspend_cyclic_gc
+from nominal_refactor_advisor.heavy_run_client import heavy_run
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, ParseCachePolicy, default_parse_cache_dir, maintain_default_cache
-from nominal_refactor_advisor.calibration import CalibrationReport, format_calibration_markdown, run_calibration_manifest
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
@@ -46,7 +46,6 @@ from nominal_refactor_advisor.finding_counts import FindingPatternCount, Finding
 from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.git_changes import changed_python_paths
-from nominal_refactor_advisor.heavy_run_client import heavy_run
 from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -66,15 +65,368 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClas
 from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_descent import SemanticDescentGraph, SemanticDescentGraphPayloadReport, build_finding_backed_semantic_descent_graph
-from nominal_refactor_advisor.semantic_refactor_gate import SemanticRefactorGateReport, ssot_authority_findings
 from nominal_refactor_advisor.source_index import AstTargetDigestFamily, AstTargetNodeIndex, IndexedSourceAuthority, build_lazy_source_index_artifacts, build_source_index
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.structural_overlap import StructuralOverlapReport, StructuralOverlapReportLimits, build_structural_overlap_report
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
 from pathlib import Path
 from time import perf_counter
 from typing import ClassVar, Iterable, Self, TypeAlias, cast
+from nominal_refactor_advisor.class_families.declarative import declare_record
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import MISSING, field, fields
+from typing import Generic, TypeVar, cast
+from nominal_refactor_advisor.analysis import analyze_modules
+from nominal_refactor_advisor.ast_tools import parse_python_modules
+from nominal_refactor_advisor.detectors._base import DetectorConfig
+from nominal_refactor_advisor.economics import ScanEconomicsProof
+from nominal_refactor_advisor.finding_counts import FindingDetectorCount, FindingSummary
+from nominal_refactor_advisor.planner import build_refactor_plans
+from nominal_refactor_advisor.json_reports import SemanticRecord, DataclassJsonReport, json_report_field, json_report_property
+import hashlib
+from collections import defaultdict
+from collections.abc import Iterable
+from typing import ClassVar
+from nominal_refactor_advisor.detectors._base import IssueDetector
+from nominal_refactor_advisor.detectors._semantic_descent import SemanticMirrorWithoutDescentDetector
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport, SemanticRecord, json_report_alias, json_report_field, json_report_property
+from nominal_refactor_advisor.models import RefactorFinding
+from nominal_refactor_advisor.semantic_descent import AuthorityClaimResolution, AuthorityDiscoveryRequired, FindingDescentCertificateAuthority, PresentationProjectionKind, RepositoryBackedDescentCertificateSelection, ResolvedDescentCertificate, SemanticAuthorityKind, SemanticDescentGraph, build_finding_backed_semantic_descent_graph
+from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
+from collections.abc import Callable, Iterable
+from dataclasses import field
+from enum import StrEnum
+from functools import cache, cached_property
+from typing import TypeAlias
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
+from nominal_refactor_advisor.models import FindingMetrics, RefactorFinding
+from nominal_refactor_advisor.source_index import SourceIndex
+from nominal_refactor_advisor.json_reports import SemanticRecord, DataclassJsonReport, json_report_property
+
+_DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS = 20.0
+ManifestT = TypeVar('ManifestT')
+@dataclass(frozen=True)
+class TypedManifestDecoder(Generic[ManifestT]):
+    expected_types: tuple[type[object], ...]
+    type_label: str
+    projection: Callable[[object], ManifestT]
+    reject_bool: bool = False
+    allow_none: bool = False
+    none_value: ManifestT | None = None
+    validation_error: Callable[[ManifestT], str | None] = lambda value: None
+    def __call__(self, value: object, context: str) -> ManifestT: return self.decode(value, context)
+    def decode(self, value: object, context: str) -> ManifestT:
+        if value is None and self.allow_none: return cast(ManifestT, self.none_value)
+        if self.reject_bool and isinstance(value, bool): raise TypeError(f'{context} must be {self.type_label}')
+        if not isinstance(value, self.expected_types): raise TypeError(f'{context} must be {self.type_label}')
+        if (error := self.validation_error((result := self.projection(value)))): raise ValueError(f'{context} must be {error}')
+        return result
+MANIFEST_MAPPING = TypedManifestDecoder[Mapping[str, object]](expected_types=(Mapping,), type_label='an object', projection=lambda value: cast(Mapping[str, object], value))
+MANIFEST_SEQUENCE = TypedManifestDecoder[tuple[object, ...]](expected_types=(list, tuple), type_label='a sequence', projection=lambda value: tuple(cast(Iterable[object], value)), allow_none=True, none_value=())
+MANIFEST_STRING = TypedManifestDecoder[str](expected_types=(str,), type_label='a non-empty string', projection=lambda value: cast(str, value), validation_error=lambda value: None if value else 'a non-empty string')
+MANIFEST_INT = TypedManifestDecoder[int](expected_types=(int,), type_label='an integer', projection=lambda value: cast(int, value), reject_bool=True)
+MANIFEST_FLOAT = TypedManifestDecoder[float](expected_types=(int, float), type_label='a number', projection=float, reject_bool=True, validation_error=lambda value: None if value >= 0 else 'non-negative')
+MANIFEST_BOOL = TypedManifestDecoder[bool](expected_types=(bool,), type_label='a boolean', projection=lambda value: cast(bool, value))
+def _non_negative_int(value: object, context: str) -> int:
+    if (number := MANIFEST_INT(value, context)) < 0: raise ValueError(f'{context} must be non-negative')
+    return number
+def _optional_non_negative_int(value: object | None, context: str) -> int | None: return None if value is None else _non_negative_int(value, context)
+@dataclass(frozen=True)
+class DetectorExpectation(SemanticRecord):
+    detector_id: str
+    min_count: int = 1
+    max_count: int | None = None
+    @classmethod
+    def from_manifest(cls, value: object) -> DetectorExpectation:
+        if isinstance(value, str): return cls(detector_id=value)
+        row = MANIFEST_MAPPING(value, 'detector expectation')
+        detector_id = MANIFEST_STRING(row.get('detector_id'), 'detector_id')
+        min_count = _non_negative_int(row.get('min_count', 1), 'min_count')
+        if (max_count := _optional_non_negative_int(row.get('max_count'), 'max_count')) is not None and max_count < min_count: raise ValueError('max_count must be greater than or equal to min_count')
+        return cls(detector_id=detector_id, min_count=min_count, max_count=max_count)
+    def underflow_reason(self, observed_count: int) -> str | None: return f'missing_detector:{self.detector_id}' if observed_count == 0 and self.min_count > 0 else f'under_min:{self.detector_id}:{observed_count}<{self.min_count}' if observed_count < self.min_count else None
+    def overflow_reason(self, observed_count: int) -> str | None: return f'over_max:{self.detector_id}:{observed_count}>{self.max_count}' if self.max_count is not None and observed_count > self.max_count else None
+def _manifest_path(value: object, context: str, manifest_dir: Path) -> str:
+    if not (path := Path(MANIFEST_STRING(value, context))).is_absolute(): path = manifest_dir / path
+    return str(path)
+def _manifest_expected_detectors(value: object, context: str, _manifest_dir: Path) -> tuple[DetectorExpectation, ...]: return tuple((DetectorExpectation.from_manifest(item) for item in MANIFEST_SEQUENCE(value, context)))
+def _manifest_forbidden_detectors(value: object, context: str, _manifest_dir: Path) -> tuple[str, ...]: return sorted_tuple((MANIFEST_STRING(item, f'{context} item') for item in MANIFEST_SEQUENCE(value, context)))
+def _manifest_decoder(decoder: Callable[[object, str], ManifestT], *, context: str | None=None) -> dict[str, object]:
+    metadata: dict[str, object] = {'manifest_decoder': lambda value, ctx, _manifest_dir: decoder(value, ctx)}
+    if context is not None: metadata['manifest_context'] = context
+    return metadata
+@dataclass(frozen=True)
+class CalibrationTarget(SemanticRecord):
+    name: str = field(metadata=_manifest_decoder(MANIFEST_STRING, context="target.name"))
+    path: str = field(metadata={'manifest_decoder': _manifest_path, 'manifest_context': 'target.path'})
+    expected_detectors: tuple[DetectorExpectation, ...] = field(default_factory=tuple, metadata={'manifest_decoder': _manifest_expected_detectors})
+    forbidden_detectors: tuple[str, ...] = field(default_factory=tuple, metadata={'manifest_decoder': _manifest_forbidden_detectors})
+    max_production_findings: int | None = field(default=None, metadata=_manifest_decoder(_optional_non_negative_int))
+    max_test_only_findings: int | None = field(default=None, metadata=_manifest_decoder(_optional_non_negative_int))
+    require_payoff_guard: bool = field(default=True, metadata=_manifest_decoder(MANIFEST_BOOL))
+    max_scan_seconds: float = field(default=_DEFAULT_CALIBRATION_SCAN_BUDGET_SECONDS, metadata=_manifest_decoder(MANIFEST_FLOAT))
+    min_certified_description_length_savings: int = field(default=0, metadata=_manifest_decoder(_non_negative_int))
+    min_backend_lower_bound_removable_loc: int = field(default=0, metadata=_manifest_decoder(_non_negative_int))
+    @classmethod
+    def from_manifest(
+        cls,
+        value: object,
+        *,
+        manifest_dir: Path,
+    ) -> CalibrationTarget:
+        row = MANIFEST_MAPPING(value, "calibration target")
+        decoded: dict[str, object] = {}
+        for target_field in fields(cls):
+            decoder = cast(
+                Callable[[object, str, Path], object],
+                target_field.metadata["manifest_decoder"],
+            )
+            context = cast(
+                str,
+                target_field.metadata.get("manifest_context", target_field.name),
+            )
+            raw = (
+                row.get(target_field.name, target_field.default)
+                if target_field.default is not MISSING
+                else row.get(target_field.name)
+            )
+            decoded[target_field.name] = decoder(raw, context, manifest_dir)
+        return cls(**decoded)  # type: ignore[arg-type]
+CalibrationManifest = declare_record('CalibrationManifest', [('targets', 'tuple[CalibrationTarget, ...]')], _bases=(SemanticRecord,), namespace={'from_file': classmethod(lambda cls, manifest_path: cls(targets=tuple((CalibrationTarget.from_manifest(item, manifest_dir=manifest_path.resolve().parent) for item in MANIFEST_SEQUENCE(MANIFEST_MAPPING(json.loads(manifest_path.read_text(encoding='utf-8')), 'calibration manifest').get('targets'), 'targets')))))})
+@dataclass(frozen=True)
+class CalibrationTargetResult(DataclassJsonReport):
+    target: CalibrationTarget
+    scan: ScanEconomicsProof
+    finding_summary: FindingSummary = json_report_field(included=False, default_factory=FindingSummary.empty)
+    unavailable_reason: str | None = None
+    def detector_count(self, detector_id: str) -> int: return self.finding_summary.detector_count(detector_id)
+    @json_report_property()
+    def regression_reasons(self) -> tuple[str, ...]:
+        reasons: list[str] = []
+        if self.unavailable_reason is not None: reasons.append(f'target_unavailable:{self.target.name}')
+        for expectation in self.target.expected_detectors:
+            observed_count = self.detector_count(expectation.detector_id)
+            reasons.extend((reason for reason in (expectation.underflow_reason(observed_count), expectation.overflow_reason(observed_count)) if reason is not None))
+        reasons.extend((f'forbidden_detector:{detector_id}:{observed_count}' for detector_id in self.target.forbidden_detectors for observed_count in (self.detector_count(detector_id),) if observed_count))
+        if not self.scan.scan_budget_passes: reasons.append(f'scan_budget:{self.scan.elapsed_seconds:.3f}>{self.scan.scan_budget_seconds:.3f}')
+        if self.target.max_production_findings is not None and self.scan.production_finding_count > self.target.max_production_findings:
+            reasons.append(f'production_finding_budget:{self.scan.production_finding_count}>{self.target.max_production_findings}')
+        if self.target.max_test_only_findings is not None and self.scan.test_only_finding_count > self.target.max_test_only_findings:
+            reasons.append(f'test_only_finding_budget:{self.scan.test_only_finding_count}>{self.target.max_test_only_findings}')
+        if self.target.require_payoff_guard and (not self.scan.economics.evidence_guard_passes): reasons.append('payoff_guard')
+        if self.scan.economics.certified_description_length_savings < self.target.min_certified_description_length_savings:
+            reasons.append(f'semantic_savings:{self.scan.economics.certified_description_length_savings}<{self.target.min_certified_description_length_savings}')
+        if self.scan.economics.backend_lower_bound_removable_loc < self.target.min_backend_lower_bound_removable_loc:
+            reasons.append(f'backend_loc_savings:{self.scan.economics.backend_lower_bound_removable_loc}<{self.target.min_backend_lower_bound_removable_loc}')
+        return tuple(reasons)
+    @json_report_property()
+    def passes(self) -> bool: return not self.regression_reasons
+    @json_report_property()
+    def detector_counts(self) -> tuple[FindingDetectorCount, ...]: return self.finding_summary.detector_counts
+    def append_unavailable_reason(self, lines):
+        if self.unavailable_reason is not None: lines.append(f'     unavailable: {self.unavailable_reason}')
+CalibrationReport = declare_record('CalibrationReport', [('manifest_path', 'str'), ('target_results', 'tuple[CalibrationTargetResult, ...]')], _bases=(DataclassJsonReport,), namespace={'passes': json_report_property()(lambda self: all((target_result.passes for target_result in self.target_results))), 'regression_reasons': json_report_property()(lambda self: tuple((f'{target_result.target.name}:{reason}' for target_result in self.target_results for reason in target_result.regression_reasons)))})
+def empty_calibration_scan_authority_target_result(target: CalibrationTarget, unavailable_reason: str) -> CalibrationTargetResult:
+    return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=Path(target.path), elapsed_seconds=0.0, scan_budget_seconds=target.max_scan_seconds, findings=(), plans=()), unavailable_reason=unavailable_reason)
+def run_calibration_target(target: CalibrationTarget, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationTargetResult:
+    if not (path := Path(target.path)).exists(): return empty_calibration_scan_authority_target_result(target, f'path does not exist: {path}')
+    started = perf_counter()
+    findings = analyze_modules(parse_python_modules(path, cache_dir=cache_dir, use_parse_cache=use_parse_cache), config)
+    return CalibrationTargetResult(target=target, scan=ScanEconomicsProof.from_findings_and_plans(label=target.name, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=target.max_scan_seconds, findings=findings, plans=build_refactor_plans(findings, path)), finding_summary=FindingSummary.from_findings(findings))
+def run_calibration_manifest(manifest_path: Path, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> CalibrationReport:
+    manifest = CalibrationManifest.from_file(manifest_path)
+    detector_config = config or DetectorConfig()
+    return CalibrationReport(manifest_path=str(manifest_path), target_results=tuple((run_calibration_target(target, config=detector_config, cache_dir=cache_dir, use_parse_cache=use_parse_cache) for target in manifest.targets)))
+def format_calibration_markdown(report: CalibrationReport) -> str:
+    lines = ['Calibration:', f"   - Overall: {('pass' if report.passes else 'fail')}"]
+    if report.regression_reasons: lines.append('   - Regression reasons: ' + ', '.join(report.regression_reasons))
+    for target_result in report.target_results:
+        scan = target_result.scan
+        economics = scan.economics
+        counts = target_result.finding_summary.detector_counts_text()
+        lines.append(f"   - {target_result.target.name}: {('pass' if target_result.passes else 'fail')}; {scan.finding_count} finding(s), {scan.production_finding_count} production, {scan.test_only_finding_count} test-only; {scan.elapsed_seconds:.3f}s/{scan.scan_budget_seconds:.3f}s")
+        lines.append(f"     evidence: {('pass' if economics.evidence_guard_passes else 'fail')}; semantic savings {economics.certified_description_length_savings}; backend LOC {economics.backend_lower_bound_removable_loc}-{economics.backend_upper_bound_removable_loc}")
+        if counts: lines.append(f'     detectors: {counts}')
+        target_result.append_unavailable_reason(lines)
+        if target_result.regression_reasons: lines.append('     target reasons: ' + ', '.join(target_result.regression_reasons))
+    return '\n'.join(lines)
+
+UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID = 'unresolved_authority_claim'
+def ssot_authority_findings(findings: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]: return tuple((finding for finding in findings if finding.detector_id in IssueDetector.ssot_authority_detector_ids()))
+@dataclass(frozen=True)
+class DescentCertificateFindingAuthority(FindingDescentCertificateAuthority):
+    def group_key_for_finding(self, finding: RefactorFinding) -> SemanticRefactorFindingGroupKey: return self.group_key_for_certificate(self.resolved_certificate_for_finding(finding))
+    @staticmethod
+    def group_key_for_certificate(resolved: ResolvedDescentCertificate) -> SemanticRefactorFindingGroupKey: return SemanticRefactorFindingGroupKey(authority_label=resolved.authority.name, descent_path=resolved.certificate.missing_derivation_path)
+    def finding_groups(self, findings: tuple[RefactorFinding, ...]) -> tuple[tuple[RefactorFinding, ...], ...]:
+        groups: dict[SemanticRefactorFindingGroupKey, list[RefactorFinding]] = defaultdict(list)
+        for finding in findings: groups[self.group_key_for_finding(finding)].append(finding)
+        return tuple((tuple(group) for group in groups.values()))
+RepositoryBackedDescentAuthority = declare_record('RepositoryBackedDescentAuthority', [('repository_graph', 'SemanticDescentGraph')], _bases=(DescentCertificateFindingAuthority,), namespace={'_selection': lambda self, certificates: RepositoryBackedDescentCertificateSelection(graph=self.graph, certificates=certificates, repository_graph=self.repository_graph)})
+FindingCoverage = declare_record('FindingCoverage', [('target_count', 'int'), ('finding_count', 'int', json_report_field(field_name='covered_finding_count'))], _bases=(DataclassJsonReport,))
+SemanticRefactorFindingGroupKey = declare_record('SemanticRefactorFindingGroupKey', [('authority_label', 'str'), ('descent_path', 'str')])
+@dataclass(frozen=True)
+class SemanticRefactorBoundaryEvidence(SemanticRecord):
+    group_key: SemanticRefactorFindingGroupKey = json_report_field(included=False)
+    label: str
+    authority_candidates: tuple[str, ...]
+    detector_ids: tuple[str, ...]
+    finding_ids: tuple[str, ...]
+    finding_coverage: FindingCoverage = json_report_field(flattened=True)
+    certificate_count: int
+    matched_fact_count: int
+    authority_kinds: tuple[SemanticAuthorityKind, ...]
+    projection_kinds: tuple[PresentationProjectionKind, ...]
+    authority_claims: tuple[AuthorityClaimResolution, ...]
+    evidence_symbols: tuple[str, ...]
+    evidence_locations: tuple[SourceLocation, ...] = json_report_field(included=False, default=())
+    @classmethod
+    def from_ssot_finding_group(cls, findings: tuple[RefactorFinding, ...], *, certificate_authority: DescentCertificateFindingAuthority) -> SemanticRefactorBoundaryEvidence:
+        certificate_selection = certificate_authority.resolved_selection_for_findings(findings)
+        authority_candidates = certificate_selection.authority_names
+        evidence_symbols = _unique_strings((location.symbol for finding in findings for location in finding.evidence))
+        evidence_locations = tuple(dict.fromkeys((location for finding in findings for location in finding.evidence)))
+        detector_ids = _unique_strings((finding.detector_id for finding in findings))
+        group_key = certificate_authority.group_key_for_certificate(certificate_selection.certificates[0])
+        label = findings[0].title
+        if len(findings) > 1: label = f'{label} ({len(findings)} raw signals)'
+        if len(authority_candidates) == 1: label = f'{authority_candidates[0]} semantic descent boundary'
+        return cls(group_key=group_key, label=label, authority_candidates=authority_candidates, detector_ids=detector_ids, finding_ids=tuple((finding.stable_id for finding in findings)), finding_coverage=FindingCoverage(target_count=max(1, len(evidence_symbols)), finding_count=len(findings)), certificate_count=len(certificate_selection.certificates), matched_fact_count=certificate_selection.matched_fact_count, authority_kinds=certificate_selection.authority_kinds, projection_kinds=certificate_selection.projection_kinds, authority_claims=certificate_selection.authority_claims, evidence_symbols=evidence_symbols, evidence_locations=evidence_locations)
+    @json_report_property()
+    def stable_id(self) -> str: return hashlib.blake2s('|'.join((self.primary_detector_id, self.group_key.authority_label, self.group_key.descent_path, *self.detector_ids, *self.finding_ids)).encode('utf-8'), digest_size=5).hexdigest()
+    @json_report_property(field_name='detector_id')
+    def primary_detector_id(self) -> str:
+        if (detector_id := SemanticMirrorWithoutDescentDetector.effective_detector_id()) is None: raise TypeError('SemanticMirrorWithoutDescentDetector has no detector id')
+        return detector_id
+    @json_report_property()
+    def summary(self) -> str: return f"`{self.group_key.authority_label}` has {self.finding_coverage.finding_count} raw mirror signal(s) from {', '.join(self.detector_ids)}; missing derivation path: {self.group_key.descent_path}."
+    @json_report_property(field_name='relation_context')
+    def relation_context(self) -> str: return self.group_key.descent_path
+    @json_report_property(field_name='authority_candidate')
+    def authority_candidate(self) -> str: return self.group_key.authority_label
+    @json_report_property(field_name='authority_discovery_required')
+    def discovery_required(self) -> bool: return any((not claim.is_actionable for claim in self.authority_claims))
+synthetic_file_path: str = '<semantic-refactor-gate>'
+def findings_for_boundary_evidence(boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...]) -> tuple[RefactorFinding, ...]: return tuple((finding_for_resolution(item, resolution) for item in boundary_evidence for resolution in item.authority_claims if not resolution.is_actionable))
+def finding_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: AuthorityClaimResolution) -> RefactorFinding:
+    discovery = discovery_for_resolution(resolution)
+    return RefactorFinding(pattern_id=PatternId.AUTHORITATIVE_SCHEMA, title='Authority discovery required', why='Unknown authority is acceptable, but fabricated authority is not. A refactor gate evidence group that names an authority must carry a unique proof path or explicitly ask for discovery.', capability_gap='resolved AuthorityClaim with source/graph proof edge, or an explicit DeclareAuthority operation', relation_context='semantic refactor gate encountered an authority claim without a unique source-backed proof path', confidence=ConfidenceLevel.HIGH, certification=CertificationLevel.CERTIFIED, detector_id=UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID, summary=f'You claimed `{resolution.claim.claimed_symbol}`, but NRA found {discovery.candidate_count} candidate authority proof path(s) after searching {discovery.searched_symbols}: {discovery.reason}.', evidence=evidence_for_resolution(item, resolution))
+def discovery_for_resolution(resolution: AuthorityClaimResolution) -> AuthorityDiscoveryRequired:
+    if resolution.discovery_required is None: raise ValueError('non-actionable authority claim resolution must carry AuthorityDiscoveryRequired evidence')
+    return resolution.discovery_required
+def evidence_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: AuthorityClaimResolution) -> tuple[SourceLocation, ...]:
+    return proof_evidence if (proof_evidence := tuple((SourceLocation(edge.file_path, edge.line, edge.symbol) for edge in resolution.proof_edges if edge.file_path))) else item.evidence_locations[:6] if item.evidence_locations else (SourceLocation(synthetic_file_path, 0, resolution.claim.claimed_symbol),)
+@dataclass(frozen=True)
+class SemanticRefactorGateReport(SemanticRecord):
+    policy: ClassVar[str] = 'authority_boundary_proof'
+    raw_findings_default: ClassVar[str] = 'suppressed_when_active'
+    boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...]
+    authority_discovery_findings: tuple[RefactorFinding, ...]
+    @json_report_property()
+    def active(self) -> bool: return bool(self.boundary_evidence)
+    @json_report_property()
+    def ssot_authority_finding_count(self) -> int: return sum((item.finding_coverage.finding_count for item in self.boundary_evidence))
+    @classmethod
+    def from_certificate_authority(cls, ssot_findings: tuple[RefactorFinding, ...], authority: DescentCertificateFindingAuthority) -> SemanticRefactorGateReport:
+        return cls(boundary_evidence=(boundary_evidence := cls._boundary_evidence(ssot_findings, authority)), authority_discovery_findings=findings_for_boundary_evidence(boundary_evidence))
+    @classmethod
+    def from_findings(cls, findings: tuple[RefactorFinding, ...]=()) -> SemanticRefactorGateReport: return cls.from_certificate_authority((ssot_findings := ssot_authority_findings(findings)), DescentCertificateFindingAuthority(build_finding_backed_semantic_descent_graph(ssot_findings)))
+    @classmethod
+    def from_repository_graph(cls, findings: tuple[RefactorFinding, ...], repository_graph: SemanticDescentGraph) -> SemanticRefactorGateReport:
+        return cls.from_certificate_authority((ssot_findings := ssot_authority_findings(findings)), RepositoryBackedDescentAuthority(graph=build_finding_backed_semantic_descent_graph(ssot_findings), repository_graph=repository_graph))
+    @classmethod
+    def inactive(cls) -> SemanticRefactorGateReport: return cls(boundary_evidence=(), authority_discovery_findings=())
+    report_policy = json_report_alias('policy', field_name='policy')
+    report_raw_findings_default = json_report_alias('raw_findings_default', field_name='raw_findings_default')
+    @staticmethod
+    def _boundary_evidence(ssot_findings: tuple[RefactorFinding, ...], certificate_authority: DescentCertificateFindingAuthority) -> tuple[SemanticRefactorBoundaryEvidence, ...]:
+        return tuple(sorted((SemanticRefactorBoundaryEvidence.from_ssot_finding_group(group, certificate_authority=certificate_authority) for group in certificate_authority.finding_groups(ssot_findings)), key=lambda item: (item.group_key.authority_label, item.group_key.descent_path, item.finding_ids)))
+    @property
+    def finding_reports(self) -> tuple[JsonReport, ...]: return (*self.boundary_evidence, *self.authority_discovery_findings)
+    @property
+    def count_line(self) -> str: return f'   - Gate counts: {len(self.boundary_evidence)} graph-backed boundary group(s); {len(self.authority_discovery_findings)} requiring authority discovery.'
+    def markdown(self) -> str: return '\n'.join(self.markdown_lines())
+    def markdown_lines(self) -> tuple[str, ...]:
+        return () if not self.active else (*('Semantic refactor gate:', '   - Status: ACTIVE. Raw findings are supporting evidence only.', '   - Application gate: each touched projection requires a proved descent from its load-bearing authority.', '   - Ownership rule: own shared state on a base, subclass, or mixin (hoist-base, adopt-mixin, bind-leading-arg) rather than threading `= None` parameters or pass-through wrappers.', '   - A boundary evidence group is not an application order or a trajectory recommendation.', self.count_line, *self._evidence_context_lines()), *self._boundary_evidence_lines(), *self._authority_discovery_lines(), *('   - Raw findings: suppressed by default under this gate; use --raw-findings to inspect the evidence supporting these groups.',))
+    def _evidence_context_lines(self) -> tuple[str, ...]:
+        lines = []
+        if self.ssot_authority_finding_count: lines.append(f'   - SSOT-critical signals: {self.ssot_authority_finding_count}.')
+        if self.ssot_authority_finding_count: lines.append('   - Boundary groups come only from the semantic-descent graph; structural-overlap evidence does not order these groups.')
+        return tuple(lines)
+    def _boundary_evidence_lines(self) -> tuple[str, ...]:
+        if not self.boundary_evidence: return ()
+        lines = ['   - Boundary evidence groups:']
+        for item in self.boundary_evidence[:5]:
+            lines.append(f'     - {item.label}')
+            lines.append(f'        authority candidate: {item.group_key.authority_label}')
+            lines.append(f'        missing descent: {item.group_key.descent_path}')
+            if item.certificate_count: lines.append(f'        descent certificates: {item.certificate_count}, matched facts: {item.matched_fact_count}')
+        return tuple(lines)
+    def _authority_discovery_lines(self) -> tuple[str, ...]:
+        if not self.authority_discovery_findings: return ()
+        lines = ['   - Authority discovery required:']
+        lines.extend((f'     {index}. {finding.summary}' for index, finding in enumerate(self.authority_discovery_findings[:5], start=1)))
+        return tuple(lines)
+def _unique_strings(values: Iterable[str]) -> tuple[str, ...]: return tuple(dict.fromkeys(values))
+
+MetricCoordinateProjection: TypeAlias = Callable[[FindingMetrics], tuple[str, ...]]
+class MetricStructuralOverlapAxis(AttributedStrEnum):
+    CLASS_FAMILY = ('class-family', lambda metrics: metrics.plan_class_names)
+    FIELD_FAMILY = ('field-family', lambda metrics: metrics.plan_field_names)
+    IDENTITY_FIELD_FAMILY = ('identity-field-family', lambda metrics: metrics.plan_identity_field_names)
+    CLASS_KEY_FAMILY = ('class-key-family', lambda metrics: metrics.plan_class_key_pairs)
+    MAPPING = ('mapping', lambda metrics: _optional_coordinate(metrics.plan_mapping_name))
+    SOURCE_AUTHORITY = ('source-authority', lambda metrics: _optional_coordinate(metrics.plan_source_name))
+    DISPATCH_AXIS = ('dispatch-axis', lambda metrics: _optional_coordinate(metrics.plan_dispatch_axis))
+    DISPATCH_CASE_FAMILY = ('dispatch-case-family', lambda metrics: (metrics.plan_dispatch_axis, *metrics.plan_literal_cases) if metrics.plan_dispatch_axis and metrics.plan_literal_cases else ())
+    _coordinate_projection: MetricCoordinateProjection
+    def coordinate_values(self, metrics: FindingMetrics) -> tuple[str, ...]: return self._coordinate_projection(metrics)
+class SourceStructuralOverlapAxis(StrEnum):
+    AST_TARGET = 'ast-target'
+StructuralOverlapAxis: TypeAlias = MetricStructuralOverlapAxis | SourceStructuralOverlapAxis
+class StructuralOverlapActionability(StrEnum):
+    EVIDENCE_ONLY = 'structural_evidence_only'
+def _optional_coordinate(value: str | None) -> tuple[str, ...]: return (value,) if value else ()
+StructuralOverlapReportLimits = declare_record('StructuralOverlapReportLimits', [('maximum_group_count', 'int', 25), ('minimum_finding_count', 'int', 2)], _bases=(SemanticRecord,))
+StructuralOverlapKey = declare_record('StructuralOverlapKey', [('axis', 'StructuralOverlapAxis'), ('value', 'str'), ('label', 'str')], _bases=(SemanticRecord,))
+StructuralOverlapGroup = declare_record('StructuralOverlapGroup', [('key', 'StructuralOverlapKey'), ('covered_finding_ids', 'tuple[str, ...]'), ('detector_ids', 'tuple[str, ...]'), ('pattern_ids', 'tuple[int, ...]'), ('confidence_levels', 'tuple[str, ...]'), ('certification_levels', 'tuple[str, ...]'), ('file_paths', 'tuple[str, ...]'), ('symbols', 'tuple[str, ...]'), ('evidence_count', 'int')], _bases=(DataclassJsonReport,), namespace={'finding_count': json_report_property()(lambda self: len(self.covered_finding_ids)), 'detector_count': json_report_property()(lambda self: len(self.detector_ids)), 'file_count': json_report_property()(lambda self: len(self.file_paths))})
+StructuralOverlapReport = declare_record('StructuralOverlapReport', [('groups', 'tuple[StructuralOverlapGroup, ...]'), ('limits', 'StructuralOverlapReportLimits', field(default_factory=StructuralOverlapReportLimits)), ('observed_key_count', 'int', 0), ('actionability', 'StructuralOverlapActionability', StructuralOverlapActionability.EVIDENCE_ONLY)], _bases=(DataclassJsonReport,), namespace={'group_count': json_report_property()(lambda self: len(self.groups))})
+@dataclass(frozen=True)
+class StructuralOverlapRequest:
+    findings: tuple[RefactorFinding, ...]
+    source_index: SourceIndex
+    limits: StructuralOverlapReportLimits = field(default_factory=StructuralOverlapReportLimits)
+    def report(self) -> StructuralOverlapReport: return StructuralOverlapReport(groups=self._groups[:self.limits.maximum_group_count], limits=self.limits, observed_key_count=len(self._finding_ids_by_key))
+    @cached_property
+    def _findings_by_id(self) -> dict[str, RefactorFinding]: return UniqueIdentityIndexAuthority.declarations_by_handle(self.findings, lambda finding: finding.stable_id)
+    @cached_property
+    def _keys_by_finding_id(self) -> dict[str, tuple[StructuralOverlapKey, ...]]: return {finding.stable_id: self._keys_for_finding(finding) for finding in self.findings}
+    @cached_property
+    def _finding_ids_by_key(self) -> dict[StructuralOverlapKey, frozenset[str]]:
+        grouped: dict[StructuralOverlapKey, set[str]] = {}
+        for finding in self.findings:
+            finding_id = finding.stable_id
+            for key in self._keys_by_finding_id[finding_id]: grouped.setdefault(key, set()).add(finding_id)
+        return {key: frozenset(finding_ids) for key, finding_ids in grouped.items()}
+    @cached_property
+    def _groups(self) -> tuple[StructuralOverlapGroup, ...]:
+        minimum_finding_count = max(self.limits.minimum_finding_count, 1)
+        return tuple(sorted((self._group(key, tuple((self._findings_by_id[finding_id] for finding_id in sorted(indexed_finding_ids)))) for key, indexed_finding_ids in self._finding_ids_by_key.items() if len(indexed_finding_ids) >= minimum_finding_count), key=lambda item: (item.key.axis.value, item.key.value)))
+    def _keys_for_finding(self, finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:
+        return tuple(sorted(set([*self._metric_keys(finding), *tuple((StructuralOverlapKey(axis=SourceStructuralOverlapAxis.AST_TARGET, value=target.target_id, label=target.label) for target in self.source_index.source_target_keys_for_finding(finding)))]), key=lambda item: (item.axis.value, item.value)))
+    @staticmethod
+    def _metric_keys(finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:
+        keys = []
+        for axis in MetricStructuralOverlapAxis:
+            if (values := axis.coordinate_values(finding.metrics)):
+                value = '|'.join(values)
+                keys.append(StructuralOverlapKey(axis=axis, value=value, label=value))
+        return tuple(keys)
+    @staticmethod
+    def _group(key: StructuralOverlapKey, findings: tuple[RefactorFinding, ...]) -> StructuralOverlapGroup:
+        evidence = tuple((source_location for finding in findings for source_location in finding.evidence))
+        return StructuralOverlapGroup(key=key, covered_finding_ids=tuple((finding.stable_id for finding in findings)), detector_ids=tuple(sorted({finding.detector_id for finding in findings})), pattern_ids=tuple(sorted({finding.pattern_id.value for finding in findings})), confidence_levels=tuple(sorted({finding.confidence.value for finding in findings})), certification_levels=tuple(sorted({finding.certification.value for finding in findings})), file_paths=tuple(sorted({source_location.file_path for source_location in evidence})), symbols=tuple(sorted({source_location.symbol for source_location in evidence})), evidence_count=len({(source_location.file_path, source_location.line, source_location.symbol) for source_location in evidence}))
+def build_structural_overlap_report(findings: Iterable[RefactorFinding], source_index: SourceIndex, *, limits: StructuralOverlapReportLimits | None=None) -> StructuralOverlapReport: return StructuralOverlapRequest(findings=tuple(findings), source_index=source_index, limits=limits or StructuralOverlapReportLimits()).report()
 
 class DetectorContributionRole(AttributedStrEnum):
     REQUIRED_RELATION_OBSERVATION = ('required_relation_observation', IssueDetector, 'Executes one declaration-owned required-relation observation.')

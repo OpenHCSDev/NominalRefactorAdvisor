@@ -7,11 +7,75 @@ language that is not prohibiting it; a heuristic, so read each line), consistenc
 shared-abstractions table agrees with every surface header), style (em dashes).
 Exits 1 when any check fails; lines needing review do not fail the run.
 """
-
 from __future__ import annotations
 import argparse
 from pathlib import Path
-from nominal_refactor_advisor.audit.plan_package import Check, PlanPackage
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+import re
+import zipfile
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from functools import cached_property
+from typing import ClassVar, Iterator, TypeVar
+from nominal_refactor_advisor.audit.family import Family
+
+def anchor(heading: str) -> str: return re.sub('[^a-z0-9 -]', '', heading.lower()).strip().replace(' ', '-')
+Link = declare_record('Link', [('source', 'str'), ('target', 'str'), ('fragment', 'str')])
+Document = declare_record('Document', [('name', 'str'), ('text', 'str'), ('link_pattern', 'ClassVar[re.Pattern]', re.compile('\\]\\(([^)#\\s]+\\.md)(?:#([a-z0-9-]+))?\\)'))], namespace={'claims': classmethod(lambda cls, name: False), 'anchors': cached_property(lambda self: frozenset((anchor(h) for h in re.findall('^#{1,4} (.+)$', self.text, re.M)))), 'links': cached_property(lambda self: tuple((Link(self.name, target, fragment) for target, fragment in self.link_pattern.findall(self.text))))})
+@dataclass(frozen=True)
+class SurfaceDocument(Document):
+    id_pattern: ClassVar[re.Pattern] = re.compile('([A-Z]+\\d+[a-z]?)[-_]')
+    @classmethod
+    def claims(cls, name: str) -> bool: return bool(cls.id_pattern.match(name))
+    @property
+    def surface_id(self) -> str:
+        match self.id_pattern.match(self.name):
+            case re.Match() as found: return found.group(1)
+        raise ValueError(f'{self.name} is not named by a surface ID')
+    @cached_property
+    def declared_abstractions(self) -> frozenset[str] | None: return None if (header := next((line for line in self.text.splitlines() if line.startswith('**Shared abstractions**')), None)) is None else frozenset(re.findall('\\[(A\\d+)\\]', header))
+AbstractionsDocument = declare_record('AbstractionsDocument', [('row_pattern', 'ClassVar[re.Pattern]', re.compile('^\\| \\[(A\\d+)\\]\\([^)]*\\) \\|[^|]*\\|([^|]*)\\|[^|]*\\|([^|]*)\\|', re.M))], _bases=(Document,), namespace={'claims': classmethod(lambda cls, name: bool(re.search('shared.abstractions', name, re.I))), 'surfaces_by_abstraction': cached_property(lambda self: {row.group(1): frozenset(re.findall('\\b([A-Z]+\\d+)\\b', row.group(2) + ' ' + row.group(3))) for row in self.row_pattern.finditer(self.text)})})
+D = TypeVar('D', bound=Document)
+DOCUMENT_KINDS: tuple[type[Document], ...] = (AbstractionsDocument, SurfaceDocument)
+@dataclass(frozen=True)
+class PlanPackage:
+    root: Path
+    documents: tuple[Document, ...]
+    @classmethod
+    def load(cls, root: Path) -> PlanPackage:
+        def document(path: Path) -> Document: return next((kind for kind in DOCUMENT_KINDS if kind.claims(path.name)), Document)(path.name, path.read_text())
+        return cls(root, tuple((document(path) for path in sorted(root.glob('*.md')))))
+    def named(self, name: str) -> Document | None: return next((d for d in self.documents if d.name == name), None)
+    def of_kind(self, kind: type[D]) -> tuple[D, ...]: return tuple((d for d in self.documents if isinstance(d, kind)))
+    def zip(self, out: Path) -> int:
+        ordered = sorted(self.documents, key=lambda d: (d.name != 'README.md', d.name))
+        with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for document in ordered: archive.write(self.root / document.name, f'{self.root.name}/{document.name}')
+        return len(ordered)
+CheckResult = declare_member('CheckResult', (ABC,), _annotations={'fails': 'ClassVar[bool]'}, fails=False, render=abstractmethod(lambda self, check: None))
+Passed = declare_member('Passed', (CheckResult,), render=lambda self, check: f'{check}: OK')
+NeedsReview = declare_record('NeedsReview', [('lines', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'render': lambda self, check: '\n'.join([f'{check}: {len(self.lines)} lines to review', *(f'    {line}' for line in self.lines[:30])])})
+Failed = declare_record('Failed', [('problems', 'tuple[str, ...]')], _bases=(CheckResult,), namespace={'fails': True, 'render': lambda self, check: '\n'.join([f'{check}: {len(self.problems)} FAILED', *(f'    {p}' for p in self.problems)])})
+Check = declare_member('Check', (Family, ABC), _kwds={'root': True, 'affix': 'Check'}, run=abstractmethod(lambda self, package: None))
+class LinksCheck(Check):
+    def run(self, package: PlanPackage) -> CheckResult: return Failed(problems) if (problems := tuple(self._broken(package))) else Passed()
+    @staticmethod
+    def _broken(package: PlanPackage) -> Iterator[str]:
+        for document in package.documents:
+            for link in document.links:
+                if (target := package.named(link.target)) is None: yield f'{link.source}: missing file {link.target}'
+                elif link.fragment and link.fragment not in target.anchors: yield f'{link.source}: missing anchor {link.target}#{link.fragment}'
+LeaksCheck = declare_member('LeaksCheck', (Check,), _annotations={'suspect': 'ClassVar[re.Pattern]', 'prohibits': 'ClassVar[re.Pattern]'}, suspect=re.compile('backward|compat\\w*|legacy|fallback|byte-identical|read identically|keep reading|remain readable|for now|follow-up|to be safe|first phase|phase 1', re.I), prohibits=re.compile('\\b(no|never|not|delete[sd]?|without|revoked|forbid\\w*|zero|none|remove[sd]?|ends?|nothing|cannot|there is no|instead of|replac\\w*)\\b|by another name', re.I), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{number}: {line.strip()[:110]}' for d in package.documents for number, line in enumerate(d.text.splitlines(), 1) if self.suspect.search(line) and (not self.prohibits.search(line))))) else Passed())
+class ConsistencyCheck(Check):
+    def run(self, package: PlanPackage) -> CheckResult:
+        match package.of_kind(AbstractionsDocument):
+            case []: return Passed()
+            case [table, *_]: pass
+        declared = {s.surface_id: s.declared_abstractions for s in package.of_kind(SurfaceDocument) if s.declared_abstractions is not None}
+        problems = [f'{abstraction}: table says {sorted(expected)}, headers say {sorted(headers)}' for abstraction, table_surfaces in table.surfaces_by_abstraction.items() if (expected := (table_surfaces & declared.keys())) != (headers := frozenset((surface for surface, abstractions in declared.items() if abstraction in abstractions)))]
+        return Failed(tuple(problems)) if problems else Passed()
+HedgeCheck = declare_member('HedgeCheck', (Check,), _annotations={'hedges': 'ClassVar[re.Pattern]'}, hedges=re.compile('\\bprovisional\\b|not (independently )?verified|\\bunverified\\b|do not (claim|interpret|label|treat)|not (yet )?(an? )?(admitted|proof|proven|established|validated|validation|result)\\b|remains? (to be|open|unproven|unverified)|\\btentative\\b|should not be (read|interpreted|taken)|no (run|claim|result) (here )?(establishes|proves|implies)|cannot yet|it is possible that', re.I), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{n}: {line.strip()[:110]}' for d in package.documents if d.name != 'README.md' for n, line in enumerate(d.text.splitlines(), 1) if self.hedges.search(line)))) else Passed())
+StyleCheck = declare_member('StyleCheck', (Check,), run=lambda self, package: NeedsReview(lines) if (lines := tuple((f'{d.name}:{n}' for d in package.documents for n, line in enumerate(d.text.splitlines(), 1) if '—' in line))) else Passed())
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -23,5 +87,4 @@ def main() -> int:
     for check, result in results.items(): print(result.render(check.family_name))
     if args.zip: print(f'zipped {package.zip(args.zip)} files to {args.zip}')
     return 1 if any((result.fails for result in results.values())) else 0
-
 if __name__ == '__main__': raise SystemExit(main())

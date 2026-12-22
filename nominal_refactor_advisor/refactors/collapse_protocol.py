@@ -8,7 +8,7 @@ import re
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceFileDeletion, SourceSpanEdit
@@ -804,9 +804,7 @@ def evaluate_collapse_protocol_finding(synthesizer: FindingRecipeSynthesizer, fi
     else:
         op = CollapseProtocolOperation(target=source_rewrite_target(proto_cls))
         reason = f'Deletes dead unreferenced protocol `{proto_ev.symbol}`.'
-    try: recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=reason).with_proved_operation(op, context)
-    except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
-    return synthesizer.executable_evaluation(recipe)
+    return synthesizer.prove_operation_for_finding(finding, context, op, reason)
 
 
 __all__ = ('CollapseProtocolOperation', 'evaluate_collapse_protocol_finding')

@@ -11,7 +11,7 @@ from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceSpanEdit
 from nominal_refactor_advisor.declared_c3 import InconsistentDeclaredC3, c3_merge as _c3_merge
@@ -1341,9 +1341,7 @@ def evaluate_collapse_mixin_finding(synthesizer: FindingRecipeSynthesizer, findi
     if (mixin_sym := index.symbol_for(file_path=mixin_ev.file_path, qualname=mixin_ev.symbol)) is None or mixin_sym not in index.classes_by_symbol:
         return synthesizer.rejected_evaluation(f'`{mixin_ev.symbol}` is no longer present in the class index', (NeededInput.PROOF,))
     op = CollapseSingleConsumerMixinOperation(target=source_rewrite_target(index.classes_by_symbol[mixin_sym]))
-    try: recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=f'Folds single-consumer mixin `{mixin_ev.symbol}` back into its sole concrete owner `{owner_ev.symbol}` and deletes `{mixin_ev.symbol}`.').with_proved_operation(op, context)
-    except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
-    return synthesizer.executable_evaluation(recipe)
+    return synthesizer.prove_operation_for_finding(finding, context, op, f'Folds single-consumer mixin `{mixin_ev.symbol}` back into its sole concrete owner `{owner_ev.symbol}` and deletes `{mixin_ev.symbol}`.')
 
 
 __all__ = ('CollapseSingleConsumerMixinOperation', 'evaluate_collapse_mixin_finding')

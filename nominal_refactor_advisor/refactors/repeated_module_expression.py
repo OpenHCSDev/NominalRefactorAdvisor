@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.models import RefactorFinding
@@ -138,5 +138,5 @@ class RepeatedModuleExpressionFindingRecipeSynthesizer(FindingEvidenceActionKeys
         owner_file_path, constant_name = declarations[0]
         proof = ReuseModuleExpressionConstantProof.proved(snapshot, owner_file_path, constant_name, expression_key)
         operation = ReuseModuleExpressionConstantOperation(owner_file_path=owner_file_path, constant_name=constant_name, expression_key=expression_key)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
 __all__ = ('RepeatedModuleExpressionFindingRecipeSynthesizer', 'ReuseModuleExpressionConstantOperation', 'ReuseModuleExpressionConstantProof')

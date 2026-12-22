@@ -24,7 +24,7 @@ from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEsc
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.foreign_family import AttributeAccess, ClassDefinition, FunctionDefinition, NameExpression
 from nominal_refactor_advisor.models import AggregateSiteCountMetrics, ForeignTypeSwitchMetrics, MappingMetrics, RefactorFinding, RepeatedModuleExpressionMetrics
-from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_families import ModuleExpressionShapeFamily, TypeTestModuleFamily
 from nominal_refactor_advisor.observation_shapes import DeclaredClassScope, ModuleExpressionShape, RestatingSite, TypeTestModule, TypeTestShape
 from nominal_refactor_advisor.patterns import PatternId
@@ -168,8 +168,6 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
                     break
                 if matched: break
     return tuple(sites)
-def find_base_methods_shadowing_sibling_mixins(modules: Sequence[ParsedModule]) -> tuple[ShadowedSiblingMixinSite, ...]:
-    return _find_shadowed_sites_from_compact(CompactClassFamilyIndex.from_modules(tuple(modules)), tuple((ClassMethodStubModule(module_name=mod.module_name, sites=tuple(ClassMethodStubProjectionFamily.sites(mod))) for mod in modules)))
 class BaseMethodShadowsSiblingMixinDetector(CompactClassIndexMultiProjectionDetector, IssueDetector):
     detector_id = 'base_method_shadows_sibling_mixin'
     supports_focused_report_scope = True
@@ -860,7 +858,7 @@ class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer
         target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         proof = PassAvailableOptionalArgProof.proved(snapshot, target, call_loc.line, param_name)
         op = PassAvailableOptionalArgOperation(target=target, call_line=call_loc.line, param_name=param_name)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=proof.rationale()).with_proved_operation(op, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
 _DISPATCH_DECORATOR_NAMES = frozenset({'singledispatch', 'singledispatchmethod'})
 OwnedSingleDispatchSite = declare_record('OwnedSingleDispatchSite', [('module_name', 'str'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('registered_targets', 'tuple[tuple[tuple[str, ...], int], ...]')], _bases=(RestatingSite,))
 OwnedSingleDispatchModule = declare_record('OwnedSingleDispatchModule', [('sites', 'tuple[OwnedSingleDispatchSite, ...]')], _bases=(RestatingSiteModule,))
@@ -1024,10 +1022,7 @@ class RepeatedLeafMixinDetector(CompactClassRepositoryCandidateDetector[Repeated
         covered_targets = tuple((source_rewrite_target(index.classes_by_symbol[sym]) for ev in evidence_items[2:] if (sym := index.symbol_for(file_path=ev.file_path, qualname=ev.symbol)) is not None))
         if not covered_targets: return self.rejected_evaluation(f'no covered leaf subclasses remain for `{mixin_cls.qualname}` under `{base_cls.qualname}`', (NeededInput.PROOF,))
         operation = HoistRepeatedLeafMixinOperation(target=source_rewrite_target(base_cls), mixin_target=source_rewrite_target(mixin_cls), covered_targets=covered_targets)
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves inherit it once from their shared base.').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(finding, context, operation, f'Hoist `{mixin_cls.qualname}` onto `{base_cls.qualname}` so covered leaves inherit it once from their shared base.')
 _ENUM_BASE_LEAF_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag'})
 _ENUM_VALUE_ATTR_NAMES: frozenset[str] = frozenset({'value'})
 ShadowEnumLeafBinding = declare_record('ShadowEnumLeafBinding', [('leaf_symbol', 'str'), ('leaf_qualname', 'str'), ('leaf_file_path', 'str'), ('leaf_line', 'int'), ('enum_member_name', 'str')])

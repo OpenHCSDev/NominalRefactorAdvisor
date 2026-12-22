@@ -786,7 +786,7 @@ class SeveredCooperativeSuperDetector(SourceContextFindingRecipeSynthesizer, Nom
         if len(sub_resolved) != 1 or len(mixin_resolved) != 1: return self.rejected_evaluation('source paths did not resolve uniquely', (NeededInput.PROOF,))
         mixin_target = SourceRewriteTarget.for_symbol(next(iter(mixin_resolved)), mixin_qualname)
         operation = RestoreCooperativeSuperOperation(target=mixin_target, site=SeveredCooperativeSuperSpec(file_path=next(iter(sub_resolved)), line=sub_loc.line, subclass_qualname=subclass_qualname, method_name=method_name, mixin_qualname=mixin_qualname))
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.').with_authority_claim(ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, operation, f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.', authority_claim=ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY))
 CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
 class TypeErasedParameterProjectionFamily(RestatingSiteFamily[CompactTypeErasedParamModule]):
@@ -841,4 +841,4 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
         target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         proof = TightenTypeErasedParameterProof.proved(snapshot, target, param_name, assert_loc.line)
         operation = TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())

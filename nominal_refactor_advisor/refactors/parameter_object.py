@@ -25,11 +25,6 @@ from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads
 from nominal_refactor_advisor.refactors.parameter_rename import all_parameter_names, as_function_node, declaring_class, geometry_for, overriding_declarations, parameter_body_names
 from nominal_refactor_advisor.semantic_match import is_ast
 
-def _starred_expr_probe(_root):
-    _s_found = False
-    if isinstance(_root, ast.Starred): _s_found = True
-    return _s_found
-
 def _scope_directive_visitor(_roots):
     (names): set[str] = set()
     def _visit(_node):
@@ -165,41 +160,27 @@ def _span_replacement(start_offset: int, end_offset: int, replacement_source: st
 
 def _add_import_mutation(file_path: str, import_source: str, rationale: str) -> ModuleImportMutation: return ModuleImportMutation.from_source(file_path=file_path, import_source=import_source, rationale=rationale)
 
-def _render_dataclass_source(fn: FunctionNode, geometry: SourceTextGeometry, class_header: str, method_name: str, frozen: bool, promoted: Sequence[_ExtractedParameter], remaining: Sequence[_ExtractedParameter]) -> str:
-    decorator_args: list[str] = []
-    if frozen: decorator_args.append('frozen=True')
-    if _needs_kw_only_dataclass(promoted): decorator_args.append('kw_only=True')
+def _render_dataclass_header_and_fields(class_header: str, frozen: bool, promoted: Sequence[_ExtractedParameter]) -> list[str]:
+    decorator_args = [arg for arg, cond in (('frozen=True', frozen), ('kw_only=True', _needs_kw_only_dataclass(promoted))) if cond]
     decorator = f"@dataclass({', '.join(decorator_args)})" if decorator_args else '@dataclass'
-    body_replacements: list[SourceTextSpanReplacement] = []
-    for param in promoted:
-        for name_node in parameter_body_names(fn, param.name):
-            start, end = geometry.required_node_offsets(name_node)
-            body_replacements.append(_span_replacement(start, end, f'self.{param.name}'))
-    body_replacements.sort(key=lambda item: (item.start_offset, item.end_offset))
-    ret_anns = declared_annotations(fn)
-    return_suffix = ''
-    if ret_anns:
-        r_start, r_end = geometry.required_node_offsets(ret_anns[0])
-        return_suffix = f' -> {geometry.source[r_start:r_end]}'
+    field_lines = [f'    {p.field_declaration()}' for p in promoted if not p.kwonly]
+    if _needs_kw_only_sentinel(promoted): field_lines.append('    _: KW_ONLY')
+    field_lines.extend((f'    {p.field_declaration()}' for p in promoted if p.kwonly))
+    return [decorator, class_header, *field_lines]
+
+def _render_dataclass_source(fn: FunctionNode, geometry: SourceTextGeometry, class_header: str, method_name: str, frozen: bool, promoted: Sequence[_ExtractedParameter], remaining: Sequence[_ExtractedParameter]) -> str:
+    body_replacements = sorted((_span_replacement(*geometry.required_node_offsets(name_node), f'self.{param.name}') for param in promoted for name_node in parameter_body_names(fn, param.name)), key=lambda item: (item.start_offset, item.end_offset))
+    return_suffix = f' -> {geometry.source[slice(*geometry.required_node_offsets(ret_anns[0]))]}' if (ret_anns := declared_annotations(fn)) else ''
     method_header = _format_method_signature(method_name, remaining, return_suffix, is_ast(fn, ast.AsyncFunctionDef))
-    fn_start_line = fn.lineno
-    fn_end_line = fn.end_lineno or fn.lineno
+    fn_start_line, fn_end_line = (fn.lineno, fn.end_lineno or fn.lineno)
     body_first = fn.body[0]
     body_start_line = statement_start_line(body_first)
-    while body_start_line - 1 > fn_start_line:
-        if not geometry.lines[body_start_line - 2].lstrip().startswith('#'): break
-        body_start_line -= 1
+    while body_start_line - 1 > fn_start_line and geometry.lines[body_start_line - 2].lstrip().startswith('#'): body_start_line -= 1
     if body_start_line == fn_start_line:
-        first_start, _ = geometry.required_node_offsets(body_first)
-        _, fn_end_offset = geometry.required_node_offsets(fn)
-        indented_body_lines = [f'        {geometry.source_with_replacements_in_span(first_start, fn_end_offset, body_replacements).strip()}']
+        indented_body_lines = [f'        {geometry.source_with_replacements_in_span(geometry.required_node_offsets(body_first)[0], geometry.required_node_offsets(fn)[1], body_replacements).strip()}']
     else:
-        body_span_start, body_span_end = geometry.line_span_offsets(body_start_line, fn_end_line)
-        indented_body_lines = [f'    {line}' if line.strip() else '' for line in geometry.source_with_replacements_in_span(body_span_start, body_span_end, body_replacements).splitlines()]
-    field_lines = [f'    {param.field_declaration()}' for param in promoted if not param.kwonly]
-    if _needs_kw_only_sentinel(promoted): field_lines.append('    _: KW_ONLY')
-    field_lines.extend((f'    {param.field_declaration()}' for param in promoted if param.kwonly))
-    return '\n'.join([decorator, class_header, *field_lines, '', method_header, *indented_body_lines])
+        indented_body_lines = [f'    {line}' if line.strip() else '' for line in geometry.source_with_replacements_in_span(*geometry.line_span_offsets(body_start_line, fn_end_line), body_replacements).splitlines()]
+    return '\n'.join([*_render_dataclass_header_and_fields(class_header, frozen, promoted), '', method_header, *indented_body_lines])
 
 def _bind_call_arguments(call: ast.Call | CallExpression, geometry: SourceTextGeometry, file_path: str, qualname: str, all_params: Sequence[_ExtractedParameter]) -> dict[str, str]:
     pos_params = tuple((param for param in all_params if not param.kwonly))
@@ -207,7 +188,7 @@ def _bind_call_arguments(call: ast.Call | CallExpression, geometry: SourceTextGe
     bound: dict[str, str] = {}
     if len(call.args) > len(pos_params): raise NeedsInput(f'{file_path}:{call.lineno} passes {len(call.args)} positional arguments to `{qualname}` which accepts at most {len(pos_params)}', NeededInput.PROOF)
     for index, arg_expr in enumerate(call.args):
-        NeedsInput.fail_if(_starred_expr_probe(arg_expr), f'{file_path}:{call.lineno} passes `*args` splat to `{qualname}`; expand positional arguments before introducing a parameter object', NeededInput.PROOF)
+        NeedsInput.fail_if(isinstance(arg_expr, ast.Starred), f'{file_path}:{call.lineno} passes `*args` splat to `{qualname}`; expand positional arguments before introducing a parameter object', NeededInput.PROOF)
         start, end = geometry.required_node_offsets(arg_expr)
         bound[pos_params[index].name] = geometry.source[start:end]
     if (keywords := CallKeywords.of(call.keywords)).splats:
@@ -220,6 +201,56 @@ def _bind_call_arguments(call: ast.Call | CallExpression, geometry: SourceTextGe
         bound[named.name] = geometry.source[start:end]
     for param in all_params: param.require_bound(bound, file_path, call.lineno, qualname)
     return bound
+
+def _partition_promoted_parameters(all_params: tuple[_ExtractedParameter, ...], requested_names: tuple[str, ...], file_path: str, lineno: int, label: str, unknown_kind: NeededInput) -> tuple[tuple[_ExtractedParameter, ...], tuple[_ExtractedParameter, ...]]:
+    if not requested_names: return (all_params, ())
+    requested = tuple(dict.fromkeys(requested_names))
+    known_names = {p.name for p in all_params}
+    NeedsInput.fail_if((unknown := [name for name in requested if name not in known_names]), f'{file_path}:{lineno} `{label}` declares no parameter(s) {unknown!r}', unknown_kind)
+    requested_set = frozenset(requested)
+    return (tuple((p for p in all_params if p.name in requested_set)), tuple((p for p in all_params if p.name not in requested_set)))
+
+def _validate_promoted_parameter_uses(fn: FunctionNode, promoted: Sequence[_ExtractedParameter], file_path: str, mutation_suffix: str = '') -> None:
+    scope_names = _scope_directive_visitor(fn.body)
+    for param in promoted:
+        NeedsInput.fail_if(param.name in scope_names, f'{file_path}:{fn.lineno} declares `global`/`nonlocal` for promoted parameter {param.name!r}', NeededInput.SOURCE_CHANGE)
+        for name_node in parameter_body_names(fn, param.name):
+            NeedsInput.fail_if(not isinstance(name_node.ctx, ast.Load), f'{file_path}:{name_node.lineno} {mutation_suffix or "reassigns"} promoted parameter {param.name!r}', NeededInput.SOURCE_CHANGE)
+
+def _param_list_offsets(geom: SourceTextGeometry, decl_fn: FunctionNode) -> tuple[int, int]:
+    fn_start, fn_end = geom.required_node_offsets(decl_fn)
+    body_start, _ = geom.required_node_offsets(decl_fn.body[0])
+    header_slice = geom.source[fn_start:min(body_start, fn_end)]
+    line_starts = [0]
+    for line in header_slice.splitlines(keepends=True): line_starts.append(line_starts[-1] + len(line))
+    open_rel, close_rel, depth = (-1, -1, 0)
+    for tok in tokenize.generate_tokens(io.StringIO(header_slice).readline):
+        if tok.exact_type == tokenize.LPAR:
+            if depth == 0: open_rel = line_starts[tok.start[0] - 1] + tok.start[1]
+            depth += 1
+        elif tok.exact_type == tokenize.RPAR and depth > 0:
+            depth -= 1
+            if depth == 0:
+                close_rel = line_starts[tok.start[0] - 1] + tok.start[1]
+                break
+    NeedsInput.fail_if(open_rel < 0 or close_rel < 0, f'Could not locate parameter list for `{decl_fn.name}`', NeededInput.PROOF)
+    return (fn_start + open_rel + 1, fn_start + close_rel)
+
+def _physical_edits_without_overlap(snapshot: CodemodSourceSnapshot, geometries: dict[str, SourceTextGeometry], replacements_by_file: Mapping[str, list[SourceTextSpanReplacement]], rationale: str, overlap_detail: str, *, sort_files: bool = False) -> list[NominalSourceEdit]:
+    edits: list[NominalSourceEdit] = []
+    items = sorted(replacements_by_file.items()) if sort_files else replacements_by_file.items()
+    for file_path, raw_reps in items:
+        ordered = tuple(sorted(raw_reps, key=lambda r: (r.start_offset, r.end_offset)))
+        for prev, curr in zip(ordered, ordered[1:], strict=False):
+            NeedsInput.fail_if(curr.start_offset < prev.end_offset, f'{file_path} {overlap_detail}', NeededInput.SOURCE_CHANGE)
+        edits.extend(geometry_for(snapshot, geometries, file_path).physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
+    return edits
+
+def _append_dataclass_imports(edits: list[NominalSourceEdit], file_path: str, module: ast.Module, promoted: Sequence[_ExtractedParameter], add_import: str | None, rationale: str) -> None:
+    runtime_bindings = ModuleImportScope.RUNTIME.bindings(module)
+    if (needed_dc := [name for name, req in (('KW_ONLY', _needs_kw_only_sentinel(promoted)), ('dataclass', True)) if req and name not in runtime_bindings]):
+        edits.append(_add_import_mutation(file_path, f"from dataclasses import {', '.join(needed_dc)}", rationale))
+    if add_import is not None: edits.append(_add_import_mutation(file_path, add_import, rationale))
 
 @dataclass(frozen=True, kw_only=True)
 class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
@@ -238,204 +269,114 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
         consumer_expression = _validate_expression(self.consumer_expression, 'consumer_expression') if self.consumer_expression is not None else None
         _target_id, target, target_node = self.target_node_from_context(snapshot)
         if (fn_node := as_function_node(target_node)) is None: raise NeedsInput(f'{self.operation_key()} requires a function target, got {type(target_node).__name__}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(variadic_parameters(fn_node.args), f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` accepts `*args`/`**kwargs`; explicit parameters are required to declare dataclass fields', NeededInput.SOURCE_CHANGE)
+        class_header = f'class {class_name}({base_class}):' if base_class is not None else f'class {class_name}:'
+        decl_module = snapshot.parsed_module_for_source_path(target.file_path)
+        geometries: dict[str, SourceTextGeometry] = {}
+        decl_geometry = geometry_for(snapshot, geometries, target.file_path)
         if '.' in target.qualname:
-            if variadic_parameters(fn_node.args):
-                raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` accepts `*args`/`**kwargs`; explicit parameters are required to declare dataclass fields', NeededInput.SOURCE_CHANGE)
-            class_header = f'class {class_name}({base_class}):' if base_class is not None else f'class {class_name}:'
             source_class, target_method_name = declaring_class(snapshot, target.file_path, target.qualname)
             answered = FamilySuperReads(snapshot, source_class, fn_node)
             NeedsInput.fail_if((ancestors := snapshot.compact_class_index.declaring_ancestors(answered.symbol, target_method_name)), f'{target.qualname!r} overrides {ancestors!r}; target the base declaring method so the parameter object threads across the entire method family', NeededInput.OPERATION)
-            _decl_module = snapshot.parsed_module_for_source_path(target.file_path)
-            if len((full_params := _extract_parameters(fn_node, (_decl_geometry := geometry_for(snapshot, (_geometries := {}), target.file_path))))) < 2:
-                raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{target.qualname}` has no non-receiver parameters to promote', NeededInput.SOURCE_CHANGE)
-            _all_params = full_params[1:]
-            if self.parameters:
-                _requested = tuple(dict.fromkeys(self.parameters))
-                _known_names = {_param_2.name for _param_2 in _all_params}
-                NeedsInput.fail_if((_unknown := [_name for _name in _requested if _name not in _known_names]), f'{target.file_path}:{fn_node.lineno} `{target.qualname}` declares no parameter(s) {_unknown!r}', NeededInput.OPERATION)
-                _requested_set = frozenset(_requested)
-                _promoted = tuple((_param_2 for _param_2 in _all_params if _param_2.name in _requested_set))
-                _remaining = tuple((_param_2 for _param_2 in _all_params if _param_2.name not in _requested_set))
-            else:
-                _promoted = _all_params
-                _remaining = ()
-            promoted_names = frozenset((_param_2.name for _param_2 in _promoted))
-            record_is_kwonly = _promoted[0].kwonly
-            NeedsInput.fail_if((param_name := (method_name if method_name != 'build' else re.sub('([a-z0-9])([A-Z])', '\\1_\\2', re.sub('(.)([A-Z][a-z]+)', '\\1_\\2', class_name)).lower())) == full_params[0].name or param_name in {p.name for p in _remaining}, f'Parameter object name {param_name!r} collides with an existing parameter on `{target.qualname}`', NeededInput.OPERATION)
-            family_decls: list[tuple[str, FunctionNode]] = [(target.file_path, fn_node), *overriding_declarations(answered, target_method_name)]
+            NeedsInput.fail_if(len((full_params := _extract_parameters(fn_node, decl_geometry))) < 2, f'{target.file_path}:{fn_node.lineno} `{target.qualname}` has no non-receiver parameters to promote', NeededInput.SOURCE_CHANGE)
+            all_params = full_params[1:]
+            promoted, remaining = _partition_promoted_parameters(all_params, self.parameters, target.file_path, fn_node.lineno, target.qualname, NeededInput.OPERATION)
+            promoted_names = frozenset((p.name for p in promoted))
+            record_is_kwonly = promoted[0].kwonly
+            param_name = method_name if method_name != 'build' else re.sub('([a-z0-9])([A-Z])', '\\1_\\2', re.sub('(.)([A-Z][a-z]+)', '\\1_\\2', class_name)).lower()
+            NeedsInput.fail_if(param_name == full_params[0].name or param_name in {p.name for p in remaining}, f'Parameter object name {param_name!r} collides with an existing parameter on `{target.qualname}`', NeededInput.OPERATION)
             family_param_maps: list[tuple[str, FunctionNode, _ExtractedParameter, tuple[_ExtractedParameter, ...]]] = []
-            for decl_path, decl_fn in family_decls:
+            for decl_path, decl_fn in [(target.file_path, fn_node), *overriding_declarations(answered, target_method_name)]:
                 NeedsInput.fail_if(variadic_parameters(decl_fn.args), f'{decl_path}:{decl_fn.lineno} `{decl_fn.name}` accepts `*args`/`**kwargs`', NeededInput.SOURCE_CHANGE)
-                if len((decl_full := _extract_parameters(decl_fn, geometry_for(snapshot, _geometries, decl_path)))) < 2:
-                    raise NeedsInput(f'{decl_path}:{decl_fn.lineno} `{decl_fn.name}` has too few parameters', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if(len((decl_full := _extract_parameters(decl_fn, geometry_for(snapshot, geometries, decl_path)))) < 2, f'{decl_path}:{decl_fn.lineno} `{decl_fn.name}` has too few parameters', NeededInput.SOURCE_CHANGE)
                 decl_non_recv = decl_full[1:]
                 decl_names = {p.name for p in decl_non_recv}
-                NeedsInput.fail_if((missing := [p.name for p in _promoted if p.name not in decl_names]), f'{decl_path}:{decl_fn.lineno} override `{decl_fn.name}` is missing promoted parameter(s) {missing!r}', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if((missing := [p.name for p in promoted if p.name not in decl_names]), f'{decl_path}:{decl_fn.lineno} override `{decl_fn.name}` is missing promoted parameter(s) {missing!r}', NeededInput.SOURCE_CHANGE)
                 NeedsInput.fail_if(param_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(decl_fn.body), f'{decl_path}:{decl_fn.lineno} `{decl_fn.name}` already binds local `{param_name}`', NeededInput.SOURCE_CHANGE)
-                __scope_visitor_names = _scope_directive_visitor(decl_fn.body)
-                for _param_2 in _promoted:
-                    if _param_2.name in __scope_visitor_names: raise NeedsInput(f'{decl_path}:{decl_fn.lineno} declares `global`/`nonlocal` for promoted parameter {_param_2.name!r}', NeededInput.SOURCE_CHANGE)
-                    for _name_node in parameter_body_names(decl_fn, _param_2.name):
-                        if not isinstance(_name_node.ctx, ast.Load): raise NeedsInput(f'{decl_path}:{_name_node.lineno} reassigns promoted parameter {_param_2.name!r}', NeededInput.SOURCE_CHANGE)
+                _validate_promoted_parameter_uses(decl_fn, promoted, decl_path)
                 family_param_maps.append((decl_path, decl_fn, decl_full[0], decl_non_recv))
             answered_calls = answered.answering_calls()
-            _replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
+            replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
             handled_call_nodes: set[tuple[str, int, int]] = set()
             needs_class_import_files: set[str] = set()
-            if (emit_dataclass := (class_name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(_decl_module.module.body))):
-                decorator_args: list[str] = []
-                if self.frozen: decorator_args.append('frozen=True')
-                if _needs_kw_only_dataclass(_promoted): decorator_args.append('kw_only=True')
-                decorator = f"@dataclass({', '.join(decorator_args)})" if decorator_args else '@dataclass'
-                field_lines = [f'    {_param_3.field_declaration()}' for _param_3 in _promoted if not _param_3.kwonly]
-                if _needs_kw_only_sentinel(_promoted): field_lines.append('    _: KW_ONLY')
-                field_lines.extend((f'    {_param_3.field_declaration()}' for _param_3 in _promoted if _param_3.kwonly))
-                dc_source = '\n'.join([decorator, class_header, *field_lines])
-                class_start_offset, __ = _decl_geometry.required_node_offsets(source_class.node)
-                insert_offset, __ = _decl_geometry.required_node_offsets(self._require_top_level_stmt_containing(_decl_module.module, class_start_offset, _decl_geometry, source_class.qualname))
-                _replacements_by_file.setdefault(target.file_path, []).append(_span_replacement(insert_offset, insert_offset, f'{dc_source}\n\n\n'))
+            if (emit_dataclass := (class_name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(decl_module.module.body))):
+                dc_source = '\n'.join(_render_dataclass_header_and_fields(class_header, self.frozen, promoted))
+                insert_offset = decl_geometry.required_node_offsets(self._require_top_level_stmt_containing(decl_module.module, decl_geometry.required_node_offsets(source_class.node)[0], decl_geometry, source_class.qualname))[0]
+                replacements_by_file.setdefault(target.file_path, []).append(_span_replacement(insert_offset, insert_offset, f'{dc_source}\n\n\n'))
             for decl_path, decl_fn, decl_recv, decl_non_recv in family_param_maps:
-                geom = geometry_for(snapshot, _geometries, decl_path)
+                geom = geometry_for(snapshot, geometries, decl_path)
                 if decl_path != target.file_path: needs_class_import_files.add(decl_path)
-                _fn_start, _fn_end = geom.required_node_offsets(decl_fn)
-                body_start, ___2 = geom.required_node_offsets(decl_fn.body[0])
-                header_slice = geom.source[_fn_start:min(body_start, _fn_end)]
-                line_starts = [0]
-                for line in header_slice.splitlines(keepends=True): line_starts.append(line_starts[-1] + len(line))
-                open_rel = -1
-                close_rel = -1
-                depth = 0
-                for tok in tokenize.generate_tokens(io.StringIO(header_slice).readline):
-                    if tok.exact_type == tokenize.LPAR:
-                        if depth == 0: open_rel = line_starts[tok.start[0] - 1] + tok.start[1]
-                        depth += 1
-                    elif tok.exact_type == tokenize.RPAR and depth > 0:
-                        depth -= 1
-                        if depth == 0:
-                            close_rel = line_starts[tok.start[0] - 1] + tok.start[1]
-                            break
-                NeedsInput.fail_if(open_rel < 0 or close_rel < 0, f'Could not locate parameter list for `{decl_fn.name}`', NeededInput.PROOF)
-                p_start, p_end = (_fn_start + open_rel + 1, _fn_start + close_rel)
-                parts: list[str] = [decl_recv.method_parameter()]
-                saw_posonly = False
-                emitted_kwonly_star = False
-                inserted_record = False
-                for _param_4 in decl_non_recv:
-                    if _param_4.name in promoted_names:
+                p_start, p_end = _param_list_offsets(geom, decl_fn)
+                parts, saw_posonly, emitted_kwonly_star, inserted_record = ([decl_recv.method_parameter()], False, False, False)
+                for p in decl_non_recv:
+                    if p.name in promoted_names:
                         if not inserted_record:
-                            if saw_posonly:
-                                parts.append('/')
-                                saw_posonly = False
-                            if _param_4.kwonly and (not emitted_kwonly_star):
-                                parts.append('*')
-                                emitted_kwonly_star = True
+                            if saw_posonly: parts.append('/'); saw_posonly = False
+                            if p.kwonly and not emitted_kwonly_star: parts.append('*'); emitted_kwonly_star = True
                             parts.append(f'{param_name}: {class_name}')
                             inserted_record = True
                         continue
-                    if _param_4.posonly:
-                        saw_posonly = True
-                        parts.append(_param_4.method_parameter())
-                        continue
-                    if saw_posonly:
-                        parts.append('/')
-                        saw_posonly = False
-                    if _param_4.kwonly and (not emitted_kwonly_star):
-                        parts.append('*')
-                        emitted_kwonly_star = True
-                    parts.append(_param_4.method_parameter())
+                    if p.posonly: saw_posonly = True; parts.append(p.method_parameter()); continue
+                    if saw_posonly: parts.append('/'); saw_posonly = False
+                    if p.kwonly and not emitted_kwonly_star: parts.append('*'); emitted_kwonly_star = True
+                    parts.append(p.method_parameter())
                 if saw_posonly: parts.append('/')
-                new_params_clause = ', '.join(parts)
-                _replacements_by_file.setdefault(decl_path, []).append(_span_replacement(p_start, p_end, new_params_clause))
+                replacements_by_file.setdefault(decl_path, []).append(_span_replacement(p_start, p_end, ', '.join(parts)))
                 fn_start, fn_end = geom.required_node_offsets(decl_fn)
                 internal_call_spans: list[tuple[int, int]] = []
-                for _call in answered_calls:
-                    if _call.file_path != decl_path: continue
-                    c_start, c_end = geom.required_node_offsets(_call.node)
-                    if not (fn_start <= c_start and c_end <= fn_end) or (call_node := next(CallExpression.within((_call.node,)), None)) is None: continue
+                for call in answered_calls:
+                    if call.file_path != decl_path: continue
+                    c_start, c_end = geom.required_node_offsets(call.node)
+                    if not (fn_start <= c_start and c_end <= fn_end) or (call_node := next(CallExpression.within((call.node,)), None)) is None: continue
                     internal_call_spans.append((c_start, c_end))
-                    handled_call_nodes.add((_call.file_path, c_start, c_end))
-                    _bound = _bind_call_arguments(call_node, geom, decl_path, target.qualname, _all_params)
-                    callee_start, callee_end = geom.required_node_offsets(call_node.func)
-                    callee_src = geom.source[callee_start:callee_end]
-                    if all((_bound.get(p.name, '').strip() == p.name for p in _promoted)): record_arg_src = param_name
+                    handled_call_nodes.add((call.file_path, c_start, c_end))
+                    bound = _bind_call_arguments(call_node, geom, decl_path, target.qualname, all_params)
+                    callee_src = geom.source[slice(*geom.required_node_offsets(call_node.func))]
+                    if all((bound.get(p.name, '').strip() == p.name for p in promoted)): record_arg_src = param_name
                     else:
-                        _ctor_items: list[str] = []
-                        for p in _promoted:
-                            if p.name in _bound:
-                                arg_val = _bound[p.name]
-                                for q in _promoted: arg_val = re.sub(f'\\b{re.escape(q.name)}\\b', f'{param_name}.{q.name}', arg_val)
-                                _ctor_items.append(f'{p.name}={arg_val}')
-                        record_arg_src = f"{class_name}({', '.join(_ctor_items)})"
-                    rewritten_call = self._render_method_call_replacement(callee_src, _all_params, promoted_names, _bound, record_arg_src, param_name, record_is_kwonly)
-                    _replacements_by_file.setdefault(decl_path, []).append(_span_replacement(c_start, c_end, rewritten_call))
-                for _param_2 in _promoted:
-                    for _name_node in parameter_body_names(decl_fn, _param_2.name):
-                        n_start, n_end = geom.required_node_offsets(_name_node)
-                        if any((cs <= n_start and n_end <= ce for cs, ce in internal_call_spans)): continue
-                        _replacements_by_file.setdefault(decl_path, []).append(_span_replacement(n_start, n_end, f'{param_name}.{_param_2.name}'))
-            for _call in answered_calls:
-                geom = geometry_for(snapshot, _geometries, _call.file_path)
-                c_start, c_end = geom.required_node_offsets(_call.node)
-                if (_call.file_path, c_start, c_end) in handled_call_nodes or (call_node := next(CallExpression.within((_call.node,)), None)) is None: continue
-                if _call.file_path != target.file_path: needs_class_import_files.add(_call.file_path)
-                _bound = _bind_call_arguments(call_node, geom, _call.file_path, target.qualname, _all_params)
-                callee_start, callee_end = geom.required_node_offsets(call_node.func)
-                callee_src = geom.source[callee_start:callee_end]
-                _ctor_items = [f'{p.name}={_bound[p.name]}' for p in _promoted if p.name in _bound]
-                record_arg_src = f"{class_name}({', '.join(_ctor_items)})"
-                rewritten_call = self._render_method_call_replacement(callee_src, _all_params, promoted_names, _bound, record_arg_src, param_name, record_is_kwonly)
-                _replacements_by_file.setdefault(_call.file_path, []).append(_span_replacement(c_start, c_end, rewritten_call))
-            _rationale = f'Introduce parameter object `{class_name}` for method family `{target.qualname}`'
-            _edits: list[NominalSourceEdit] = []
-            for _file_path, raw_replacements in _replacements_by_file.items():
-                _ordered = tuple(sorted(raw_replacements, key=lambda r: (r.start_offset, r.end_offset)))
-                for _prev, _curr in zip(_ordered, _ordered[1:], strict=False):
-                    NeedsInput.fail_if(_curr.start_offset < _prev.end_offset, f'{_file_path} contains overlapping edits for `{target.qualname}`', NeededInput.SOURCE_CHANGE)
-                _edits.extend(geometry_for(snapshot, _geometries, _file_path).physical_edits(file_path=_file_path, replacements=_ordered, rationale=_rationale))
-            if emit_dataclass:
-                _runtime_bindings = ModuleImportScope.RUNTIME.bindings(_decl_module.module)
-                if (_needed_dc_imports := [_name for _name, _required in (('KW_ONLY', _needs_kw_only_sentinel(_promoted)), ('dataclass', True)) if _required and _name not in _runtime_bindings]):
-                    _edits.append(_add_import_mutation(target.file_path, f"from dataclasses import {', '.join(_needed_dc_imports)}", _rationale))
-                if self.add_import is not None: _edits.append(_add_import_mutation(target.file_path, self.add_import, _rationale))
-            for _ext_path in sorted(needs_class_import_files):
-                ext_module = snapshot.parsed_module_for_source_path(_ext_path)
-                if not _has_imported_target_name(ext_module.module, _decl_module.module_name, class_name): _edits.append(_add_import_mutation(_ext_path, f'from {_decl_module.module_name} import {class_name}', _rationale))
-            return tuple(_edits)
-        if fn_node.decorator_list:
-            raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` carries decorators; remove or migrate decorators before converting to a parameter object', NeededInput.SOURCE_CHANGE)
-        if variadic_parameters(fn_node.args):
-            raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` accepts `*args`/`**kwargs`; explicit parameters are required to declare dataclass fields', NeededInput.SOURCE_CHANGE)
-        if fn_node not in (decl_module := snapshot.parsed_module_for_source_path(target.file_path)).module.body:
-            raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` is not a direct module-body function', NeededInput.OPERATION)
+                        ctor_items = []
+                        for p in promoted:
+                            if p.name in bound:
+                                arg_val = bound[p.name]
+                                for q in promoted: arg_val = re.sub(f'\\b{re.escape(q.name)}\\b', f'{param_name}.{q.name}', arg_val)
+                                ctor_items.append(f'{p.name}={arg_val}')
+                        record_arg_src = f"{class_name}({', '.join(ctor_items)})"
+                    replacements_by_file.setdefault(decl_path, []).append(_span_replacement(c_start, c_end, self._render_method_call_replacement(callee_src, all_params, promoted_names, bound, record_arg_src, param_name, record_is_kwonly)))
+                for p in promoted:
+                    for name_node in parameter_body_names(decl_fn, p.name):
+                        n_start, n_end = geom.required_node_offsets(name_node)
+                        if not any((cs <= n_start and n_end <= ce for cs, ce in internal_call_spans)):
+                            replacements_by_file.setdefault(decl_path, []).append(_span_replacement(n_start, n_end, f'{param_name}.{p.name}'))
+            for call in answered_calls:
+                geom = geometry_for(snapshot, geometries, call.file_path)
+                c_start, c_end = geom.required_node_offsets(call.node)
+                if (call.file_path, c_start, c_end) in handled_call_nodes or (call_node := next(CallExpression.within((call.node,)), None)) is None: continue
+                if call.file_path != target.file_path: needs_class_import_files.add(call.file_path)
+                bound = _bind_call_arguments(call_node, geom, call.file_path, target.qualname, all_params)
+                callee_src = geom.source[slice(*geom.required_node_offsets(call_node.func))]
+                record_arg_src = f"{class_name}({', '.join((f'{p.name}={bound[p.name]}' for p in promoted if p.name in bound))})"
+                replacements_by_file.setdefault(call.file_path, []).append(_span_replacement(c_start, c_end, self._render_method_call_replacement(callee_src, all_params, promoted_names, bound, record_arg_src, param_name, record_is_kwonly)))
+            rationale = f'Introduce parameter object `{class_name}` for method family `{target.qualname}`'
+            edits = _physical_edits_without_overlap(snapshot, geometries, replacements_by_file, rationale, f'contains overlapping edits for `{target.qualname}`')
+            if emit_dataclass: _append_dataclass_imports(edits, target.file_path, decl_module.module, promoted, self.add_import, rationale)
+            for ext_path in sorted(needs_class_import_files):
+                if not _has_imported_target_name(snapshot.parsed_module_for_source_path(ext_path).module, decl_module.module_name, class_name):
+                    edits.append(_add_import_mutation(ext_path, f'from {decl_module.module_name} import {class_name}', rationale))
+            return tuple(edits)
+        NeedsInput.fail_if(bool(fn_node.decorator_list), f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` carries decorators; remove or migrate decorators before converting to a parameter object', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(fn_node not in decl_module.module.body, f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` is not a direct module-body function', NeededInput.OPERATION)
         NeedsInput.fail_if(class_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(decl_module.module.body) and class_name != fn_node.name, f'{target.file_path} already binds {class_name!r} at module scope', NeededInput.SOURCE_CHANGE)
-        if not (all_params := _extract_parameters(fn_node, (decl_geometry := geometry_for(snapshot, (geometries := {}), target.file_path)))):
-            raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` has no parameters to promote', NeededInput.SOURCE_CHANGE)
-        if self.parameters:
-            requested = tuple(dict.fromkeys(self.parameters))
-            known_names = {param.name for param in all_params}
-            NeedsInput.fail_if((unknown := [name for name in requested if name not in known_names]), f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` declares no parameter(s) {unknown!r}', NeededInput.SOURCE_CHANGE)
-            requested_set = frozenset(requested)
-            promoted = tuple((param for param in all_params if param.name in requested_set))
-            remaining = tuple((param for param in all_params if param.name not in requested_set))
-        else:
-            promoted = all_params
-            remaining = ()
-        NeedsInput.fail_if(consumer_expression is not None and remaining, f'{self.operation_key()} with consumer_expression {consumer_expression!r} requires promoting all parameters so no extra method arguments remain', NeededInput.SOURCE_CHANGE)
-        NeedsInput.fail_if(method_name in frozenset((param.name for param in promoted)), f'method_name {method_name!r} collides with promoted parameter {method_name!r}', NeededInput.SOURCE_CHANGE)
-        if 'self' in all_parameter_names(fn_node.args): raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` already declares a `self` parameter', NeededInput.SOURCE_CHANGE)
-        if 'self' in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn_node.body): raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` binds local `self`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not (all_params := _extract_parameters(fn_node, decl_geometry)), f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` has no parameters to promote', NeededInput.SOURCE_CHANGE)
+        promoted, remaining = _partition_promoted_parameters(all_params, self.parameters, target.file_path, fn_node.lineno, fn_node.name, NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(consumer_expression is not None and bool(remaining), f'{self.operation_key()} with consumer_expression {consumer_expression!r} requires promoting all parameters so no extra method arguments remain', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(method_name in frozenset((p.name for p in promoted)), f'method_name {method_name!r} collides with promoted parameter {method_name!r}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if('self' in all_parameter_names(fn_node.args), f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` already declares a `self` parameter', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if('self' in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(fn_node.body), f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` binds local `self`', NeededInput.SOURCE_CHANGE)
         for self_read in parameter_body_names(fn_node, 'self'): raise NeedsInput(f'{target.file_path}:{self_read.lineno} `{fn_node.name}` reads free name `self`', NeededInput.SOURCE_CHANGE)
-        _scope_visitor_names = _scope_directive_visitor(fn_node.body)
-        for param in promoted:
-            if param.name in _scope_visitor_names: raise NeedsInput(f'{target.file_path}:{fn_node.lineno} declares `global`/`nonlocal` for promoted parameter {param.name!r}', NeededInput.SOURCE_CHANGE)
-            for name_node in parameter_body_names(fn_node, param.name):
-                if not isinstance(name_node.ctx, ast.Load):
-                    raise NeedsInput(f'{target.file_path}:{name_node.lineno} mutates or deletes promoted parameter {param.name!r}; bind a local variable first', NeededInput.SOURCE_CHANGE)
-        call_wrap: _CallWrapStrategy
-        call_wrap = _MethodCallWrap(method_name) if consumer_expression is None else _DotConsumerWrap(consumer_expression) if consumer_expression.startswith('.') else _FunctionConsumerWrap(consumer_expression)
-        class_source = _render_dataclass_source(fn_node, decl_geometry, f'class {class_name}({base_class}):' if base_class is not None else f'class {class_name}:', method_name, self.frozen, promoted, remaining)
+        _validate_promoted_parameter_uses(fn_node, promoted, target.file_path, 'mutates or deletes')
+        call_wrap: _CallWrapStrategy = _MethodCallWrap(method_name) if consumer_expression is None else _DotConsumerWrap(consumer_expression) if consumer_expression.startswith('.') else _FunctionConsumerWrap(consumer_expression)
         fn_start_offset, fn_end_offset = decl_geometry.required_node_offsets(fn_node)
-        replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {target.file_path: [_span_replacement(fn_start_offset, fn_end_offset, class_source)]}
+        replacements_by_file = {target.file_path: [_span_replacement(fn_start_offset, fn_end_offset, _render_dataclass_source(fn_node, decl_geometry, class_header, method_name, self.frozen, promoted, remaining))]}
         target_symbol = f'{decl_module.module_name}.{fn_node.name}'
         bare_caller_files: set[str] = set()
         any_caller_files: set[str] = set()
@@ -446,44 +387,27 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
             geometry = geometry_for(snapshot, geometries, parsed.file_path)
             for ref_node, is_attr in [*((node, False) for node in name_refs), *((node, True) for node in attr_refs)]:
                 ref_start, _ = geometry.required_node_offsets(ref_node)
-                if parsed.file_path == target.file_path and fn_start_offset <= ref_start < fn_end_offset:
-                    raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} recursively references `{fn_node.name}` inside its own body', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if(parsed.file_path == target.file_path and fn_start_offset <= ref_start < fn_end_offset, f'{parsed.file_path}:{ref_node.lineno} recursively references `{fn_node.name}` inside its own body', NeededInput.SOURCE_CHANGE)
                 if not isinstance((parent := parsed.syntax_index.parent_by_node.get(ref_node)), ast.Call) or parent.func is not ref_node:
                     raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} references `{fn_node.name}` outside a direct call; migrate this reference before replacing `{fn_node.name}` with `{class_name}`', NeededInput.SOURCE_CHANGE)
-                call = parent
-                bound = _bind_call_arguments(call, geometry, parsed.file_path, target.qualname, all_params)
+                bound = _bind_call_arguments(parent, geometry, parsed.file_path, target.qualname, all_params)
                 if is_attr:
-                    if (owner_proj := ExpressionReference.decoded(ref_node).attribute_projection) is None:
-                        raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} could not project attribute owner for `{fn_node.name}`', NeededInput.PROOF)
+                    if (owner_proj := ExpressionReference.decoded(ref_node).attribute_projection) is None: raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} could not project attribute owner for `{fn_node.name}`', NeededInput.PROOF)
                     ctor_target = f'{owner_proj[0]}.{class_name}'
                 else:
                     ctor_target = class_name
                     if parsed.file_path != target.file_path:
-                        existing_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(parsed.module.body)
-                        NeedsInput.fail_if(class_name in existing_bound and (not _has_imported_target_name(parsed.module, decl_module.module_name, class_name)), f'{parsed.file_path} already binds {class_name!r}; rename or import via module attribute before migrating', NeededInput.SOURCE_CHANGE)
+                        NeedsInput.fail_if(class_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(parsed.module.body) and not _has_imported_target_name(parsed.module, decl_module.module_name, class_name), f'{parsed.file_path} already binds {class_name!r}; rename or import via module attribute before migrating', NeededInput.SOURCE_CHANGE)
                         bare_caller_files.add(parsed.file_path)
                 any_caller_files.add(parsed.file_path)
-                call_start, call_end = geometry.required_node_offsets(call)
+                call_start, call_end = geometry.required_node_offsets(parent)
                 call_indent = geometry.line_indent(call_start)
-                ctor_items = [f'{_param.name}={bound[_param.name]}' for _param in promoted if _param.name in bound]
-                if len((single_ctor := f"{ctor_target}({', '.join(ctor_items)})")) <= 72 and '\n' not in single_ctor: ctor_source = single_ctor
-                else:
-                    inner_indent = f'{call_indent}    '
-                    item_lines = [f'{inner_indent}{_item},' for _item in ctor_items]
-                    ctor_source = f'{ctor_target}(\n' + '\n'.join(item_lines) + f'\n{call_indent})'
-                rewritten = call_wrap.wrap(ctor_source, remaining, bound)
-                replacements_by_file.setdefault(parsed.file_path, []).append(_span_replacement(call_start, call_end, rewritten))
+                ctor_items = [f'{p.name}={bound[p.name]}' for p in promoted if p.name in bound]
+                ctor_source = single_ctor if len((single_ctor := f"{ctor_target}({', '.join(ctor_items)})")) <= 72 and '\n' not in single_ctor else f'{ctor_target}(\n' + '\n'.join((f'{call_indent}    {item},' for item in ctor_items)) + f'\n{call_indent})'
+                replacements_by_file.setdefault(parsed.file_path, []).append(_span_replacement(call_start, call_end, call_wrap.wrap(ctor_source, remaining, bound)))
         rationale = self.rationale or f'Introduce parameter object `{class_name}` from `{target.qualname}` and migrate all callers.'
-        edits: list[NominalSourceEdit] = []
-        for file_path, file_reps in sorted(replacements_by_file.items()):
-            ordered = sorted(file_reps, key=lambda item: (item.start_offset, item.end_offset))
-            for prev, curr in zip(ordered, ordered[1:], strict=False):
-                NeedsInput.fail_if(curr.start_offset < prev.end_offset, f'{file_path} contains nested calls to `{target.qualname}`; bind the inner call to a local variable before introducing a parameter object', NeededInput.SOURCE_CHANGE)
-            edits.extend(geometry_for(snapshot, geometries, file_path).physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
-        runtime_bindings = ModuleImportScope.RUNTIME.bindings(decl_module.module)
-        if (needed_dc_imports := [name for name, required in (('KW_ONLY', _needs_kw_only_sentinel(promoted)), ('dataclass', True)) if required and name not in runtime_bindings]):
-            edits.append(_add_import_mutation(target.file_path, f"from dataclasses import {', '.join(needed_dc_imports)}", rationale))
-        if self.add_import is not None: edits.append(_add_import_mutation(target.file_path, self.add_import, rationale))
+        edits = _physical_edits_without_overlap(snapshot, geometries, replacements_by_file, rationale, f'contains nested calls to `{target.qualname}`; bind the inner call to a local variable before introducing a parameter object', sort_files=True)
+        _append_dataclass_imports(edits, target.file_path, decl_module.module, promoted, self.add_import, rationale)
         edits.extend((ModuleImportMutation.remove_names(file_path=ext_path, module_name=decl_module.module_name, names=(fn_node.name,), rationale=rationale) for ext_path in sorted(imported_func_files)))
         edits.extend((_add_import_mutation(caller_path, f'from {decl_module.module_name} import {class_name}', rationale) for caller_path in sorted(bare_caller_files)))
         if self.consumer_import is not None: edits.extend((_add_import_mutation(caller_path, self.consumer_import, rationale) for caller_path in sorted(any_caller_files)))

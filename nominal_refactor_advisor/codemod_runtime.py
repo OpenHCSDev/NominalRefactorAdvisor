@@ -16,14 +16,13 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import combinations, product
 from pathlib import Path
 from types import MethodType
 from typing import ClassVar, Self, cast
 from nominal_refactor_advisor.codemod_call_binding import ChangedCallBindingProof
 from nominal_refactor_advisor.codemod_composed_imports import composed_import_report
-from nominal_refactor_advisor.codemod_cross_repo_safety import cross_repo_consumer_report, path_within_writable_roots, require_no_uncovered_cross_repo_consumers
 from nominal_refactor_advisor.worker_plan import RecipeSynthesisWorkerPlan, SynthesisWorkerMemoryCost, fork_run_tasks
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -67,19 +66,597 @@ from nominal_refactor_advisor.semantic_descent import AuthorityClaim
 from nominal_refactor_advisor.source_identity import canonical_source_mapping
 from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeIndex, CodemodSourceIndexReport, IndexedSourceAuthority, SourceIndex, SourceIndexBuildArtifacts, build_lazy_source_index_artifacts
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
-ARCHITECTURE_GUARDS_PAYLOAD_FIELD = 'architecture_guards'
+import importlib.metadata as importlib_metadata
+import json
+import tomllib
+from collections.abc import Iterable, Iterator, Mapping
+from functools import cache
+from urllib.parse import unquote, urlparse
+from nominal_refactor_advisor.ast_tools import ParsedModule
+from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
+from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
+from nominal_refactor_advisor.json_reports import DataclassJsonReport
+from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.runtime_dependency_sources import distribution_name
+from nominal_refactor_advisor.source_identity import ModuleNameSite
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
+_REQ_NAME_RE = re.compile('^\\s*([A-Za-z0-9][A-Za-z0-9._-]*)')
+_MAX_SIBLING_PARENT_ENTRIES = 64
+_MAX_REPORTED_REFERENCES = 12
+_GENERIC_ENTRY_POINT_GROUPS: frozenset[str] = frozenset({'console_scripts', 'gui_scripts'})
+_SKIPPED_CONSUMER_DIRS: frozenset[str] = frozenset({'__pycache__', 'build', 'dist', 'docs', 'node_modules', 'test', 'tests', 'venv'})
+def _requirement_name(spec: str) -> str | None: return None if (match := _REQ_NAME_RE.match(spec)) is None else distribution_name(match.group(1))
+def _is_test_path(file_path: str | Path) -> bool:
+    path = Path(file_path)
+    return True if any((part in {'test', 'tests'} for part in path.parts)) else (stem := path.stem).startswith('test_') or stem.endswith('_test')
+def _is_skipped_consumer_name(name: str) -> bool: return True if name in _SKIPPED_CONSUMER_DIRS else name.startswith('.') or name.endswith('.egg-info')
+def _nonempty_str(value: object) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+def _as_mapping(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, dict) else {}
+def _toml_table(data: Mapping[str, object], *path: str) -> Mapping[str, object]:
+    current: Mapping[str, object] = data
+    for key in path:
+        if not (current := _as_mapping(current.get(key))): return {}
+    return current
+def _str_sequence(value: object) -> tuple[str, ...]:
+    return tuple(text for item in value if (text := _nonempty_str(item)) is not None) if isinstance(value, list) else ()
+def _load_pyproject(pyproject_path: Path) -> Mapping[str, object]:
+    try: return _as_mapping(tomllib.loads(pyproject_path.read_text(encoding='utf-8')))
+    except (OSError, tomllib.TOMLDecodeError): return {}
+def _project_name_from_pyproject(data: Mapping[str, object]) -> str | None: return distribution_name(raw) if (raw := _nonempty_str(_toml_table(data, 'project').get('name'))) is not None else None
+def _entry_points_from_pyproject(data: Mapping[str, object]) -> tuple[tuple[str, str, str], ...]:
+    entries: list[tuple[str, str, str]] = []
+    for section, group in (('scripts', 'console_scripts'), ('gui-scripts', 'gui_scripts')):
+        for ep_name, ep_value in _toml_table(data, 'project', section).items():
+            name_str = _nonempty_str(ep_name)
+            val_str = _nonempty_str(ep_value)
+            if name_str is not None and val_str is not None: entries.append((group, name_str, val_str))
+    for group, raw_mapping in _toml_table(data, 'project', 'entry-points').items():
+        if (group_str := _nonempty_str(group)) is not None:
+            for ep_name, ep_value in _as_mapping(raw_mapping).items():
+                name_str = _nonempty_str(ep_name)
+                val_str = _nonempty_str(ep_value)
+                if name_str is not None and val_str is not None: entries.append((group_str, name_str, val_str))
+    return tuple(entries)
+def _enclosing_repo_root(path: Path) -> Path | None:
+    if (cursor := lexical_absolute_path(path)).is_file() or cursor.suffix == '.py': cursor = cursor.parent
+    return next((candidate for candidate in (cursor, *cursor.parents) if (candidate / 'pyproject.toml').is_file() or (candidate / '.git').exists()), None)
+def _git_main_checkout_root(repo_root: Path) -> Path:
+    if not (git_marker := (repo_root / '.git')).is_file(): return repo_root
+    try: first_line = git_marker.read_text(encoding='utf-8').splitlines()[0].strip()
+    except (OSError, IndexError): return repo_root
+    if not first_line.startswith('gitdir:'): return repo_root
+    gitdir = Path(first_line.partition(':')[2].strip())
+    return gitdir.parent.parent.parent if (gitdir := (gitdir.resolve() if gitdir.is_absolute() else (repo_root / gitdir).resolve())).parent.name == 'worktrees' and gitdir.parent.parent.name == '.git' else repo_root
+def _source_roots_for_checkout(checkout_root: Path) -> tuple[Path, ...]:
+    if (src_dir := (checkout_root / 'src')).is_dir():
+        roots = [src_dir]
+        roots.extend((candidate for extra in ('tools', 'scripts', 'stack') if (candidate := (checkout_root / extra)).is_dir()))
+        return tuple(roots)
+    return (checkout_root,)
+def _is_scannable_python_file(entry: Path, seen: set[Path]) -> bool: return False if entry.suffix != '.py' or entry in seen else not _is_test_path(entry)
+def _iter_consumer_python_files(roots: tuple[Path, ...]) -> Iterator[Path]:
+    seen: set[Path] = set()
+    for root in roots:
+        if not root.exists(): continue
+        if root.is_file():
+            if _is_scannable_python_file(root, seen):
+                seen.add(root)
+                yield root
+            continue
+        stack = [root]
+        while stack:
+            current = stack.pop()
+            try: entries = sorted(current.iterdir(), key=lambda p: p.name)
+            except OSError: continue
+            for entry in entries:
+                if not _is_skipped_consumer_name(entry.name):
+                    if entry.is_dir():
+                        if entry != root and (entry / '.git').exists(): continue
+                        stack.append(entry)
+                    elif entry.is_file() and _is_scannable_python_file(entry, seen):
+                        seen.add(entry)
+                        yield entry
+CrossRepoConsumerReference = declare_record('CrossRepoConsumerReference', [('consumer_repo', 'str'), ('reason', 'str'), ('with_hint', 'str')], _bases=(ModuleNameSite, DataclassJsonReport), namespace={'format_reference': lambda self: f"[{self.consumer_repo}] {(f'{self.file_path}:{self.lineno}' if self.lineno > 0 else self.file_path)} ({self.reason})"})
+CrossRepoConsumers = declare_record('CrossRepoConsumers', [('references', 'tuple[CrossRepoConsumerReference, ...]')], _bases=(DataclassJsonReport,))
+SiblingConsumerRepository = declare_record('SiblingConsumerRepository', [('project_name', 'str'), ('display_name', 'str'), ('repo_root', 'Path'), ('source_roots', 'tuple[Path, ...]'), ('entry_points', 'tuple[tuple[str, str, str], ...]'), ('top_packages', 'frozenset[str]'), ('with_hint', 'str')], _bases=(ABC,), namespace={'preferred_over': abstractmethod(lambda self, existing: None), 'entry_point_location': property(abstractmethod(lambda self: None)), 'is_covered': abstractmethod(lambda self, covered_project_names, covered_repos, covered_top_packages: None), 'build_reference': lambda self, *, module, name, file_path, lineno, reason: CrossRepoConsumerReference(module=module, name=name, file_path=file_path, lineno=lineno, consumer_repo=self.display_name, reason=reason, with_hint=self.with_hint)})
+@dataclass(frozen=True)
+class CheckoutConsumerRepository(SiblingConsumerRepository):
+    pyproject_location: str
+    @classmethod
+    def from_checkout(cls, checkout_root: Path, *, data: Mapping[str, object] | None=None, own_pyproject_only: bool=False) -> CheckoutConsumerRepository:
+        resolved = lexical_absolute_path(checkout_root)
+        pyproject_path = resolved / 'pyproject.toml'
+        parsed = data if data is not None else _load_pyproject(pyproject_path)
+        project_name = _project_name_from_pyproject(parsed) or distribution_name(resolved.name)
+        source_roots = () if own_pyproject_only else _source_roots_for_checkout(resolved)
+        return cls(project_name=project_name, display_name=f'{project_name} pyproject.toml' if own_pyproject_only else project_name, repo_root=resolved, source_roots=source_roots, entry_points=_entry_points_from_pyproject(parsed), top_packages=frozenset() if own_pyproject_only else _top_packages_for_checkout(source_roots), with_hint='' if own_pyproject_only else str(source_roots[0] if source_roots else resolved), pyproject_location=str(pyproject_path))
+    def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository: return self
+    entry_point_location = AliasProperty[str]('pyproject_location')
+    def is_covered(self, covered_project_names: frozenset[str], covered_repos: frozenset[Path], covered_top_packages: frozenset[str]) -> bool:
+        return True if self.project_name in covered_project_names else any((self.repo_root == covered or self.repo_root.is_relative_to(covered) or covered.is_relative_to(self.repo_root) for covered in covered_repos))
+InstalledConsumerRepository = declare_record('InstalledConsumerRepository', _bases=(SiblingConsumerRepository,), namespace={'preferred_over': lambda self, existing: existing, 'entry_point_location': property(lambda self: f'{self.project_name} entry-points'), 'is_covered': lambda self, covered_project_names, covered_repos, covered_top_packages: True if self.project_name in covered_project_names else bool(self.top_packages) and self.top_packages.issubset(covered_top_packages)})
+def _top_packages_for_checkout(source_roots: tuple[Path, ...]) -> frozenset[str]:
+    packages: set[str] = set()
+    for root in source_roots:
+        if not root.is_dir(): continue
+        try: entries = tuple(root.iterdir())
+        except OSError: continue
+        packages.update((name for entry in entries if not (_is_skipped_consumer_name((name := entry.name)) or not name.isidentifier()) if entry.is_dir() and (entry / '__init__.py').is_file()))
+    return frozenset(packages)
+def _explicit_consumer_paths(repo_root: Path, data: Mapping[str, object]) -> tuple[Path, ...]:
+    paths: list[Path] = []
+    nra_cfg = _toml_table(data, 'tool', 'nominal-refactor-advisor')
+    for key in ('consumer-repos', 'consumer_repos'): paths.extend((candidate for item in _str_sequence(nra_cfg.get(key)) if (candidate := lexical_absolute_path(repo_root / item)).is_dir()))
+    for pattern in _str_sequence(_toml_table(data, 'tool', 'uv', 'workspace').get('members')): paths.extend((lexical_absolute_path(matched) for matched in sorted(repo_root.glob(pattern)) if matched.is_dir()))
+    return tuple(dict.fromkeys(paths))
+def _local_editable_checkout_from_dist(dist: importlib_metadata.Distribution) -> Path | None:
+    if not (raw := dist.read_text('direct_url.json')): return None
+    try: payload = _as_mapping(json.loads(raw))
+    except ValueError: return None
+    return None if (url := _nonempty_str(payload.get('url'))) is None or not url.startswith('file://') else None if not (candidate := Path(unquote(urlparse(url).path))).is_dir() else lexical_absolute_path(candidate)
+def _installed_dist_source_roots(dist: importlib_metadata.Distribution, site_packages: Path) -> tuple[tuple[Path, ...], frozenset[str]]:
+    top_names: list[str] = []
+    if (top_level_txt := dist.read_text('top_level.txt')): top_names.extend((line.strip() for line in top_level_txt.splitlines() if line.strip() and (not line.strip().startswith('#'))))
+    if not top_names and dist.files:
+        for file_entry in dist.files:
+            if not (parts := file_entry.parts) or (head := parts[0]).endswith(('.dist-info', '.data')) or head.startswith('_'): continue
+            if len(parts) > 1 and head.isidentifier(): top_names.append(head)
+            elif len(parts) == 1 and head.endswith('.py'): top_names.append(head[:-3])
+    roots: list[Path] = []
+    packages: set[str] = set()
+    for name in dict.fromkeys(top_names):
+        if (pkg_dir := (site_packages / name)).is_dir():
+            roots.append(pkg_dir)
+            packages.add(name)
+            continue
+        if (mod_file := (site_packages / f'{name}.py')).is_file():
+            roots.append(mod_file)
+            packages.add(name)
+    return (tuple(roots), frozenset(packages))
+def _site_packages_dirs_for_repo(repo_root: Path, main_root: Path) -> tuple[Path, ...]:
+    candidates: list[Path] = []
+    for base in dict.fromkeys((repo_root, main_root)):
+        for venv_dir in (base / '.venv', base / 'stack' / '.venv'):
+            if not (lib_dir := (venv_dir / 'lib')).is_dir(): continue
+            try: py_dirs = sorted(lib_dir.glob('python*/site-packages'))
+            except OSError: continue
+            candidates.extend((sp for sp in py_dirs if sp.is_dir()))
+    return tuple(dict.fromkeys(candidates))
+def _dir_mtime_ns(path: Path) -> int:
+    try: return path.stat().st_mtime_ns
+    except OSError: return 0
+@lru_cache(maxsize=64)
+def _cached_discover_sibling_consumers(repo_root_str: str, pyproject_mtime_ns: int, parent_mtime_ns: int, main_parent_mtime_ns: int) -> tuple[SiblingConsumerRepository, ...]:
+    repo_root = Path(repo_root_str)
+    main_root = _git_main_checkout_root(repo_root)
+    own_data = _load_pyproject(repo_root / 'pyproject.toml')
+    own_name = _project_name_from_pyproject(own_data)
+    own_ep_groups = frozenset((group for group, _, _ in _entry_points_from_pyproject(own_data) if group not in _GENERIC_ENTRY_POINT_GROUPS))
+    by_project: dict[str, SiblingConsumerRepository] = {}
+    def _register(consumer: SiblingConsumerRepository) -> None:
+        if own_name is not None and consumer.project_name == own_name or consumer.repo_root in {repo_root, main_root}: return
+        existing = by_project.get(consumer.project_name)
+        by_project[consumer.project_name] = consumer if existing is None else consumer.preferred_over(existing)
+    for explicit_root in _explicit_consumer_paths(repo_root, own_data): _register(CheckoutConsumerRepository.from_checkout(explicit_root))
+    for member_root in _explicit_consumer_paths(repo_root.parent, _load_pyproject(repo_root.parent / 'pyproject.toml')): _register(CheckoutConsumerRepository.from_checkout(member_root))
+    if own_name is not None:
+        scan_parents: list[Path] = []
+        for candidate_parent in dict.fromkeys((main_root.parent, repo_root.parent)):
+            if candidate_parent == repo_root or not candidate_parent.is_dir(): continue
+            try: children = tuple(candidate_parent.iterdir())
+            except OSError: continue
+            if len(children) <= _MAX_SIBLING_PARENT_ENTRIES: scan_parents.append(candidate_parent)
+        for parent_dir in scan_parents:
+            try: child_entries = sorted(parent_dir.iterdir(), key=lambda p: p.name)
+            except OSError: continue
+            for child in child_entries:
+                if not child.is_dir() or child.name.startswith('.') or (resolved_child := lexical_absolute_path(child)) in {repo_root, main_root} or (not (child_data := _load_pyproject(resolved_child / 'pyproject.toml'))):
+                    continue
+                data = child_data
+                deps: set[str] = set()
+                def _add_spec_list(values: object) -> None: deps.update((name for item in _str_sequence(values) if (name := _requirement_name(item)) is not None))
+                _add_spec_list(_toml_table(data, 'project').get('dependencies'))
+                for group_deps in _toml_table(data, 'project', 'optional-dependencies').values(): _add_spec_list(group_deps)
+                for group_deps in _toml_table(data, 'dependency-groups').values(): _add_spec_list(group_deps)
+                for table_path in (('tool', 'uv', 'sources'), ('tool', 'poetry', 'dependencies')):
+                    deps.update((distribution_name(key_str) for key in _toml_table(data, *table_path) if (key_str := _nonempty_str(key)) is not None))
+                if own_name in frozenset(deps) or not own_ep_groups.isdisjoint(frozenset((group for group, _, _ in _entry_points_from_pyproject(child_data) if group not in _GENERIC_ENTRY_POINT_GROUPS))):
+                    _register(CheckoutConsumerRepository.from_checkout(resolved_child, data=child_data))
+        for site_packages in _site_packages_dirs_for_repo(repo_root, main_root):
+            try: dists = tuple(importlib_metadata.distributions(path=[str(site_packages)]))
+            except OSError: continue
+            for dist in dists:
+                if not (raw_name := dist.metadata.get('Name')) or (dist_name := distribution_name(raw_name)) == own_name: continue
+                depends_on_own = any((_requirement_name(spec) == own_name for spec in dist.requires or ()))
+                dist_eps = tuple(((ep.group, ep.name, ep.value) for ep in dist.entry_points))
+                if not depends_on_own and (not any((group in own_ep_groups for group, _, _ in dist_eps))): continue
+                if (editable_root := _local_editable_checkout_from_dist(dist)) is not None:
+                    _register(CheckoutConsumerRepository.from_checkout(editable_root))
+                    continue
+                if dist_name in by_project: continue
+                dist_roots, top_packages = _installed_dist_source_roots(dist, site_packages)
+                if not dist_roots and (not dist_eps): continue
+                _register(InstalledConsumerRepository(project_name=dist_name, display_name=f'{dist_name} (installed in {site_packages.parent.parent.parent.name})', repo_root=site_packages, source_roots=dist_roots, entry_points=dist_eps, top_packages=top_packages, with_hint=f'<path-to-{dist_name}-checkout>'))
+    return tuple(sorted(by_project.values(), key=lambda c: c.project_name))
+def discover_sibling_consumer_repositories(repo_root: Path) -> tuple[SiblingConsumerRepository, ...]: return _cached_discover_sibling_consumers(str((resolved := lexical_absolute_path(repo_root))), _dir_mtime_ns(resolved / 'pyproject.toml'), _dir_mtime_ns(resolved.parent), _dir_mtime_ns(_git_main_checkout_root(resolved).parent))
+def _ast_string_literal(node: object) -> str | None:
+    return _nonempty_str(node.value) if isinstance(node, ast.Constant) else None
+def _direct_name_ids(nodes: Iterable[ast.expr]) -> tuple[str, ...]:
+    return tuple(n.id for n in nodes if isinstance(n, ast.Name))
+def _class_base_names(node: ast.ClassDef) -> frozenset[str]:
+    collected: set[str] = set()
+    for base in node.bases:
+        cur: ast.expr = base
+        while isinstance(cur, ast.Subscript):
+            cur = cur.value
+        if isinstance(cur, ast.Name): collected.add(cur.id)
+        elif isinstance(cur, ast.Attribute): collected.add(cur.attr)
+    return frozenset(collected)
+def _is_private_symbol(name: str) -> bool: return name.startswith('_') and (not (name.startswith('__') and name.endswith('__')))
+def _repo_module_name(file_path: Path, source_roots: tuple[Path, ...]) -> str | None:
+    resolved = lexical_absolute_path(file_path)
+    for root in source_roots:
+        if not resolved.is_relative_to((resolved_root := lexical_absolute_path(root))) or (rel := resolved.relative_to(resolved_root)).suffix != '.py': continue
+        if (parts := list(rel.with_suffix('').parts)) and parts[-1] == '__init__': parts = parts[:-1]
+        if parts: return '.'.join(parts)
+    return None
+def _consumer_package_name(file_path: Path, source_roots: tuple[Path, ...]) -> str | None:
+    if (mod_name := _repo_module_name(file_path, source_roots)) is None: return None
+    if file_path.name == '__init__.py': return mod_name
+    pkg, dot, _ = mod_name.rpartition('.')
+    return pkg if dot else ''
+def _resolve_relative_import(consumer_package: str, level: int, module: str | None) -> str | None:
+    if level <= 0 or (up := (level - 1)) > len((parts := (consumer_package.split('.') if consumer_package else []))): return None
+    anchor = parts[:len(parts) - up]
+    if module: anchor.extend(module.split('.'))
+    return '.'.join(anchor) if anchor else None
+def _dotted_expr_name(expr: ast.expr) -> str | None:
+    parts: list[str] = []
+    cur: ast.expr = expr
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if not isinstance(cur, ast.Name): return None
+    parts.append(cur.id)
+    parts.reverse()
+    return '.'.join(parts)
+def _scan_class_body_surface(stmts: Iterable[ast.stmt]) -> tuple[set[str], set[str]]:
+    members: set[str] = set()
+    ep_groups: set[str] = set()
+    for stmt in stmts:
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                if not stmt.name.startswith('_'): members.add(stmt.name)
+            case ast.Assign() | ast.AnnAssign():
+                names = _direct_name_ids(stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,))
+                members.update(n for n in names if not n.startswith('_'))
+                if 'entry_point_group' in names and (val := _ast_string_literal(stmt.value)) is not None: ep_groups.add(val)
+    return (ep_groups, members)
+def _scan_module_top_level_surface(stmts: Iterable[ast.stmt]) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]], dict[str, frozenset[str]], bool, set[str], set[str]]:
+    symbols: set[str] = set()
+    private_symbols: set[str] = set()
+    class_members: dict[str, frozenset[str]] = {}
+    class_bases: dict[str, frozenset[str]] = {}
+    class_ep_groups: dict[str, frozenset[str]] = {}
+    has_dynamic_exports = False
+    def record_name(name: str) -> None:
+        if not name.startswith('_'): symbols.add(name)
+        elif _is_private_symbol(name): private_symbols.add(name)
+    for stmt in stmts:
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                if stmt.name == '__getattr__': has_dynamic_exports = True
+                else: record_name(stmt.name)
+            case ast.ClassDef():
+                if stmt.name.startswith('_'):
+                    if _is_private_symbol(stmt.name): private_symbols.add(stmt.name)
+                    continue
+                symbols.add(stmt.name)
+                ep_groups, members = _scan_class_body_surface(stmt.body)
+                for kw in stmt.keywords:
+                    if kw.arg == 'entry_point_group' and (val := _ast_string_literal(kw.value)) is not None: ep_groups.add(val)
+                class_members[stmt.name] = frozenset(members)
+                class_bases[stmt.name] = _class_base_names(stmt)
+                if ep_groups: class_ep_groups[stmt.name] = frozenset(ep_groups)
+            case ast.Assign():
+                for name in _direct_name_ids(stmt.targets): record_name(name)
+            case ast.AnnAssign():
+                for name in _direct_name_ids((stmt.target,)): record_name(name)
+            case ast.TypeAlias():
+                record_name(stmt.name.id)
+            case ast.ImportFrom():
+                for alias in stmt.names:
+                    if alias.name == '*': has_dynamic_exports = True
+                    else: record_name(alias.asname or alias.name)
+            case ast.Import():
+                for alias in stmt.names: record_name(alias.asname or alias.name.split('.', 1)[0])
+    return (class_bases, class_ep_groups, class_members, has_dynamic_exports, private_symbols, symbols)
+@dataclass(frozen=True)
+class _ModulePublicSurface:
+    top_level_symbols: frozenset[str]
+    private_top_level_symbols: frozenset[str]
+    class_members: Mapping[str, frozenset[str]]
+    class_base_names: Mapping[str, frozenset[str]]
+    class_entry_point_groups: Mapping[str, frozenset[str]]
+    has_dynamic_exports: bool
+    @classmethod
+    @ScanCache.cached
+    def from_source(cls, source: str, file_path: str) -> _ModulePublicSurface: return cls.from_ast(ast.parse(source, filename=file_path))
+    @staticmethod
+    def member_union(surfaces: Iterable[_ModulePublicSurface]) -> dict[str, set[str]]:
+        members_by_name: dict[str, set[str]] = {}
+        for surface in surfaces:
+            for name, members in surface.class_members.items(): members_by_name.setdefault(name, set()).update(members)
+        return members_by_name
+    @classmethod
+    def from_ast(cls, tree: ast.Module) -> _ModulePublicSurface:
+        _visitor_class_bases, _visitor_class_ep_groups, _visitor_class_members, _visitor_has_dynamic_exports, _visitor_private_symbols, _visitor_symbols = _scan_module_top_level_surface(tree.body)
+        inherited_ep_groups: dict[str, set[str]] = {name: set(groups) for name, groups in _visitor_class_ep_groups.items()}
+        changed = True
+        while changed:
+            changed = False
+            for cls_name, bases in _visitor_class_bases.items():
+                for base_name in bases:
+                    if not (base_groups := inherited_ep_groups.get(base_name)): continue
+                    target_set = inherited_ep_groups.setdefault(cls_name, set())
+                    before_len = len(target_set)
+                    target_set.update(base_groups)
+                    if len(target_set) > before_len: changed = True
+        return cls(top_level_symbols=frozenset(_visitor_symbols), private_top_level_symbols=frozenset(_visitor_private_symbols), class_members=_visitor_class_members, class_base_names=_visitor_class_bases, class_entry_point_groups={name: frozenset(groups) for name, groups in inherited_ep_groups.items() if groups}, has_dynamic_exports=_visitor_has_dynamic_exports)
+@dataclass(frozen=True)
+class _RemovedPublicSurface:
+    repo_root: Path
+    deleted_modules: frozenset[str]
+    removed_symbols: frozenset[tuple[str, str]]
+    removed_private_symbols: frozenset[tuple[str, str]]
+    removed_members: frozenset[tuple[str, str, str]]
+    removed_entry_point_groups: Mapping[str, tuple[str, str]]
+    @property
+    def has_removals(self) -> bool: return bool(self.deleted_modules or self.removed_symbols or self.removed_members or self.removed_entry_point_groups)
+    @property
+    def has_same_repo_removals(self) -> bool: return self.has_removals or bool(self.removed_private_symbols)
+    def with_private_symbols(self) -> _RemovedPublicSurface:
+        return self if not self.removed_private_symbols else _RemovedPublicSurface(repo_root=self.repo_root, deleted_modules=self.deleted_modules, removed_symbols=self.removed_symbols | self.removed_private_symbols, removed_private_symbols=frozenset(), removed_members=self.removed_members, removed_entry_point_groups=self.removed_entry_point_groups)
+    @property
+    def top_packages(self) -> frozenset[str]:
+        pkgs = {mod.split('.', 1)[0] for mod in self.deleted_modules}
+        pkgs.update((mod.split('.', 1)[0] for mod, _ in self.removed_symbols))
+        pkgs.update((mod.split('.', 1)[0] for mod, _, _ in self.removed_members))
+        return frozenset(pkgs)
+    @property
+    def prefilter_tokens(self) -> frozenset[str]:
+        tokens: set[str] = {mod.rsplit('.', 1)[-1] for mod in self.deleted_modules}
+        tokens.update((sym for _, sym in self.removed_symbols))
+        tokens.update((cls_name for _, cls_name, _ in self.removed_members))
+        return frozenset(tokens)
+@ScanCache.scope()
+def _removed_public_surfaces_by_repo(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str]) -> tuple[_RemovedPublicSurface, ...]:
+    if not (touched_paths := frozenset((*rewritten_sources_by_path, *deleted_file_paths))): return ()
+    before_by_path = {mod.file_path: mod for mod in before_modules}
+    after_surfaces: dict[str, _ModulePublicSurface] = {}
+    for file_path, source in rewritten_sources_by_path.items():
+        if not _is_test_path(file_path):
+            try: after_surfaces[file_path] = _ModulePublicSurface.from_source(source, file_path)
+            except SyntaxError: continue
+    members_by_class_name = _ModulePublicSurface.member_union(after_surfaces.values())
+    @cache
+    def unchanged_members_by_class_name() -> dict[str, set[str]]: return _ModulePublicSurface.member_union((_ModulePublicSurface.from_source(mod.source, mod.file_path) for mod in before_modules if mod.file_path not in touched_paths))
+    deleted_by_repo: dict[Path, set[str]] = {}
+    symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
+    private_symbols_by_repo: dict[Path, set[tuple[str, str]]] = {}
+    members_by_repo: dict[Path, set[tuple[str, str, str]]] = {}
+    ep_groups_by_repo: dict[Path, dict[str, tuple[str, str]]] = {}
+    source_roots_by_repo: dict[Path, tuple[Path, ...]] = {}
+    for file_path in sorted(touched_paths):
+        if _is_test_path(file_path) or (before_mod := before_by_path.get(file_path)) is None or (repo_root := _enclosing_repo_root(Path(file_path))) is None: continue
+        before_surface = _ModulePublicSurface.from_source(before_mod.source, before_mod.file_path)
+        if (repo_source_roots := source_roots_by_repo.get(repo_root)) is None:
+            repo_source_roots = _source_roots_for_checkout(repo_root)
+            source_roots_by_repo[repo_root] = repo_source_roots
+        repo_mod_name = _repo_module_name(Path(file_path), repo_source_roots)
+        mod_names = (before_mod.module_name, repo_mod_name) if repo_mod_name is not None and repo_mod_name != before_mod.module_name else (before_mod.module_name,)
+        if file_path in deleted_file_paths:
+            for mod_name in mod_names:
+                deleted_by_repo.setdefault(repo_root, set()).add(mod_name)
+                for sym in before_surface.top_level_symbols: symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+                for sym in before_surface.private_top_level_symbols: private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+            primary_mod = repo_mod_name or before_mod.module_name
+            for cls_name, groups in before_surface.class_entry_point_groups.items():
+                for group in groups: ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, cls_name)
+            continue
+        if (after_surface := after_surfaces.get(file_path)) is None or after_surface.has_dynamic_exports: continue
+        removed_top = before_surface.top_level_symbols - after_surface.top_level_symbols
+        primary_mod = repo_mod_name or before_mod.module_name
+        for sym in removed_top:
+            for mod_name in mod_names: symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+            for group in before_surface.class_entry_point_groups.get(sym, ()): ep_groups_by_repo.setdefault(repo_root, {})[group] = (primary_mod, sym)
+        for sym in before_surface.private_top_level_symbols - after_surface.private_top_level_symbols:
+            for mod_name in mod_names: private_symbols_by_repo.setdefault(repo_root, set()).add((mod_name, sym))
+        for cls_name, before_cls_members in before_surface.class_members.items():
+            if cls_name in removed_top or cls_name not in after_surface.class_members or (not (missing_members := (before_cls_members - after_surface.class_members[cls_name]))): continue
+            added_bases = after_surface.class_base_names.get(cls_name, frozenset()) - before_surface.class_base_names.get(cls_name, frozenset())
+            hoisted: set[str] = set()
+            if added_bases:
+                for base_name in added_bases: hoisted.update(members_by_class_name.get(base_name, ()))
+                if missing_members - hoisted:
+                    unchanged_members = unchanged_members_by_class_name()
+                    for base_name in added_bases: hoisted.update(unchanged_members.get(base_name, ()))
+            for member in missing_members - hoisted:
+                for mod_name in mod_names: members_by_repo.setdefault(repo_root, set()).add((mod_name, cls_name, member))
+    all_repos = sorted(set(deleted_by_repo) | set(symbols_by_repo) | set(private_symbols_by_repo) | set(members_by_repo) | set(ep_groups_by_repo))
+    return tuple((surface_diff for repo_root in all_repos if (surface_diff := _RemovedPublicSurface(repo_root=repo_root, deleted_modules=frozenset(deleted_by_repo.get(repo_root, ())), removed_symbols=frozenset(symbols_by_repo.get(repo_root, ())), removed_private_symbols=frozenset(private_symbols_by_repo.get(repo_root, ())), removed_members=frozenset(members_by_repo.get(repo_root, ())), removed_entry_point_groups=ep_groups_by_repo.get(repo_root, {}))).has_same_repo_removals))
+def _check_entry_points(consumer: SiblingConsumerRepository, removed: _RemovedPublicSurface) -> list[CrossRepoConsumerReference]:
+    hits: list[CrossRepoConsumerReference] = []
+    location = consumer.entry_point_location
+    for group, ep_name, ep_value in consumer.entry_points:
+        if (owner := removed.removed_entry_point_groups.get(group)) is not None:
+            mod_name, cls_name = owner
+            hits.append(consumer.build_reference(module=mod_name, name=cls_name, file_path=location, lineno=0, reason=f'entry-point group {group!r} declares {ep_name!r} = {ep_value!r}'))
+            continue
+        ep_mod, sep, ep_attr = ep_value.partition(':')
+        if (ep_mod := ep_mod.strip()) in removed.deleted_modules:
+            hits.append(consumer.build_reference(module=ep_mod, name=ep_attr.strip() or ep_mod, file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets deleted module {ep_mod!r}'))
+            continue
+        if not sep: continue
+        if (attr_parts := tuple((part for part in ep_attr.strip().split('.') if part))) and (ep_mod, attr_parts[0]) in removed.removed_symbols:
+            hits.append(consumer.build_reference(module=ep_mod, name=attr_parts[0], file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets {ep_mod}:{ep_attr.strip()}'))
+        elif len(attr_parts) >= 2 and (ep_mod, attr_parts[0], attr_parts[1]) in removed.removed_members:
+            hits.append(consumer.build_reference(module=ep_mod, name=f'{attr_parts[0]}.{attr_parts[1]}', file_path=location, lineno=0, reason=f'entry point {group}:{ep_name} targets {ep_mod}:{ep_attr.strip()}'))
+    return hits
+@ScanCache.cached
+def _consumer_files_mentioning_package(source_roots: tuple[Path, ...], top_package: str) -> tuple[tuple[Path, str], ...]:
+    matches: list[tuple[Path, str]] = []
+    for file_path in _iter_consumer_python_files(source_roots):
+        try: text = file_path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError): continue
+        if top_package in text: matches.append((file_path, text))
+    return tuple(matches)
+def _scan_consumer_python_text(file_path: Path, text: str, consumer: SiblingConsumerRepository, removed: _RemovedPublicSurface, removed_members_by_class: Mapping[tuple[str, str], frozenset[str]], *, consumer_package: str | None=None) -> list[CrossRepoConsumerReference]:
+    if not any(token in text for token in removed.prefilter_tokens): return []
+    try: tree = ast.parse(text, filename=str(file_path))
+    except SyntaxError: return []
+    rel_display = str(file_path.relative_to(consumer.repo_root)) if file_path.is_relative_to(consumer.repo_root) else str(file_path)
+    hits: list[CrossRepoConsumerReference] = []
+    imported_modules: dict[str, str] = {}
+    imported_classes: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            target_mod = _resolve_relative_import(consumer_package, node.level, node.module) if node.level > 0 and consumer_package is not None else (node.module if node.level == 0 else None)
+            if not target_mod or target_mod.split('.', 1)[0] not in removed.top_packages: continue
+            if target_mod in removed.deleted_modules:
+                hits.extend(consumer.build_reference(module=target_mod, name=alias.name, file_path=rel_display, lineno=node.lineno, reason=f'imports {alias.name!r} from deleted module {target_mod}') for alias in node.names)
+                continue
+            for alias in node.names:
+                if alias.name == '*': continue
+                local = alias.asname or alias.name
+                if (target_mod, alias.name) in removed.removed_symbols:
+                    hits.append(consumer.build_reference(module=target_mod, name=alias.name, file_path=rel_display, lineno=node.lineno, reason=f'imports {alias.name!r} from {target_mod}'))
+                elif (target_mod, alias.name) in removed_members_by_class: imported_classes[local] = (target_mod, alias.name)
+                else: imported_modules[local] = f'{target_mod}.{alias.name}'
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split('.', 1)[0] not in removed.top_packages: continue
+                if alias.name in removed.deleted_modules:
+                    hits.append(consumer.build_reference(module=alias.name, name=alias.name, file_path=rel_display, lineno=node.lineno, reason=f'imports deleted module {alias.name}'))
+                imported_modules[alias.asname or alias.name] = alias.name
+    if imported_modules or imported_classes:
+        watched = frozenset(m for ck in imported_classes.values() for m in removed_members_by_class.get(ck, ()))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Attribute): continue
+            chain = _dotted_expr_name(node.value)
+            if chain is not None and chain in imported_modules:
+                if ((resolved_mod := imported_modules[chain]), node.attr) in removed.removed_symbols:
+                    hits.append(consumer.build_reference(module=resolved_mod, name=node.attr, file_path=rel_display, lineno=node.lineno, reason=f'references {resolved_mod}.{node.attr}'))
+            elif chain is not None and chain in imported_classes:
+                tmod, tcls = imported_classes[chain]
+                if (tmod, tcls, node.attr) in removed.removed_members:
+                    hits.append(consumer.build_reference(module=tmod, name=f'{tcls}.{node.attr}', file_path=rel_display, lineno=node.lineno, reason=f'references {tcls}.{node.attr} from {tmod}'))
+            elif node.attr in watched:
+                for tmod, tcls in imported_classes.values():
+                    if (tmod, tcls, node.attr) in removed.removed_members:
+                        hits.append(consumer.build_reference(module=tmod, name=f'{tcls}.{node.attr}', file_path=rel_display, lineno=node.lineno, reason=f'accesses .{node.attr} while importing {tcls} from {tmod}'))
+                        break
+    return hits
+def path_within_writable_roots(file_path: str | Path, writable_roots: tuple[Path, ...]) -> bool:
+    if not writable_roots: return True
+    candidate = Path(file_path)
+    lexical = lexical_absolute_path(candidate)
+    if any((lexical.is_relative_to(root) for root in writable_roots)): return True
+    resolved = candidate.resolve()
+    return any((resolved.is_relative_to(root.resolve()) for root in writable_roots))
+def _read_only_sibling_modules(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str], writable_roots: tuple[Path, ...]) -> tuple[ParsedModule, ...]:
+    if not writable_roots: return ()
+    mutated = frozenset((*rewritten_sources_by_path, *deleted_file_paths))
+    return tuple((mod for mod in before_modules if mod.file_path not in mutated and (not path_within_writable_roots(mod.file_path, writable_roots))))
+def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str], recipe_ids: tuple[str, ...], *, writable_roots: tuple[Path, ...]=()) -> CodemodOperationPreflightReport | None:
+    if not (removed_surfaces := _removed_public_surfaces_by_repo(before_modules, rewritten_sources_by_path, deleted_file_paths)): return None
+    writable_modules = tuple((mod for mod in before_modules if path_within_writable_roots(mod.file_path, writable_roots))) if writable_roots else before_modules
+    read_only_modules = _read_only_sibling_modules(before_modules, rewritten_sources_by_path, deleted_file_paths, writable_roots)
+    _covered_project_names: set[str] = set()
+    _covered_repos: set[Path] = set()
+    _covered_top_packages: set[str] = set()
+    seen_dirs: set[Path] = set()
+    for _mod in writable_modules:
+        _covered_top_packages.add(_mod.module_name.split('.', 1)[0])
+        if (parent := Path(_mod.file_path).parent) in seen_dirs: continue
+        seen_dirs.add(parent)
+        if (repo_root := _enclosing_repo_root(parent)) is None or repo_root in _covered_repos: continue
+        _covered_repos.add(repo_root)
+        if (name := _project_name_from_pyproject(_load_pyproject(repo_root / 'pyproject.toml'))) is not None: _covered_project_names.add(name)
+    covered_project_names, covered_repos, covered_top_packages = (frozenset(_covered_project_names), frozenset(_covered_repos), frozenset(_covered_top_packages))
+    covered_files: frozenset[Path] = frozenset((lexical_absolute_path(Path(mod.file_path)) for mod in writable_modules))
+    references: list[CrossRepoConsumerReference] = []
+    for removed in removed_surfaces:
+        removed_members_by_class: dict[tuple[str, str], set[str]] = {}
+        for mod_name, cls_name, member_name in removed.removed_members: removed_members_by_class.setdefault((mod_name, cls_name), set()).add(member_name)
+        frozen_members_by_class = {key: frozenset(values) for key, values in removed_members_by_class.items()}
+        if (own_data := _load_pyproject(removed.repo_root / 'pyproject.toml')) and removed.has_removals:
+            references.extend(_check_entry_points(CheckoutConsumerRepository.from_checkout(removed.repo_root, data=own_data, own_pyproject_only=True), removed))
+        own_repo_consumer = CheckoutConsumerRepository.from_checkout(removed.repo_root, data=own_data)
+        same_repo_removed = removed.with_private_symbols()
+        same_repo_packages = tuple(sorted(same_repo_removed.top_packages))
+        same_repo_tokens = same_repo_removed.prefilter_tokens
+        if same_repo_removed.has_same_repo_removals and same_repo_tokens:
+            for consumer_file in _iter_consumer_python_files(own_repo_consumer.source_roots):
+                if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in covered_files: continue
+                try: text = consumer_file.read_text(encoding='utf-8')
+                except (OSError, UnicodeDecodeError): continue
+                if not (any((pkg in text for pkg in same_repo_packages)) or ('from .' in text and any((token in text for token in same_repo_tokens)))): continue
+                references.extend(_scan_consumer_python_text(consumer_file, text, own_repo_consumer, same_repo_removed, frozen_members_by_class, consumer_package=_consumer_package_name(consumer_file, own_repo_consumer.source_roots)))
+        if not removed.has_removals: continue
+        ordered_packages = tuple(sorted(removed.top_packages))
+        seen_read_only_files: set[Path] = set()
+        if read_only_modules:
+            consumer_by_root: dict[Path, CheckoutConsumerRepository] = {}
+            for ro_mod in read_only_modules:
+                ro_path = lexical_absolute_path(Path(ro_mod.file_path))
+                if not any((pkg in ro_mod.source for pkg in ordered_packages)): continue
+                if (ro_consumer := consumer_by_root.get((ro_root := (_enclosing_repo_root(ro_path.parent) or ro_path.parent)))) is None:
+                    ro_consumer = CheckoutConsumerRepository.from_checkout(ro_root)
+                    consumer_by_root[ro_root] = ro_consumer
+                    references.extend(_check_entry_points(ro_consumer, removed))
+                seen_read_only_files.add(ro_path)
+                references.extend(_scan_consumer_python_text(ro_path, ro_mod.source, ro_consumer, removed, frozen_members_by_class))
+        for consumer in discover_sibling_consumer_repositories(removed.repo_root):
+            if consumer.is_covered(covered_project_names, covered_repos, covered_top_packages): continue
+            references.extend(_check_entry_points(consumer, removed))
+            seen_consumer_files: set[Path] = set(seen_read_only_files)
+            for pkg in ordered_packages:
+                for consumer_file, text in _consumer_files_mentioning_package(consumer.source_roots, pkg):
+                    if (resolved_consumer_file := lexical_absolute_path(consumer_file)) in seen_consumer_files: continue
+                    seen_consumer_files.add(resolved_consumer_file)
+                    references.extend(_scan_consumer_python_text(consumer_file, text, consumer, removed, frozen_members_by_class))
+    if not references: return None
+    deduped: list[CrossRepoConsumerReference] = []
+    seen_keys: set[tuple[str, str, int, str, str]] = set()
+    for ref in references:
+        if (key := (ref.consumer_repo, ref.file_path, ref.lineno, ref.module, ref.name)) in seen_keys: continue
+        seen_keys.add(key)
+        deduped.append(ref)
+    shown = deduped[:_MAX_REPORTED_REFERENCES]
+    extra = len(deduped) - len(shown)
+    with_hints = tuple(dict.fromkeys((ref.with_hint for ref in deduped if ref.with_hint)))
+    guidance = f"pass {' '.join((f'--with {hint}' for hint in with_hints))} --mutate-siblings to rewrite both repositories atomically" if with_hints else 'update pyproject.toml entry points in the same change'
+    summary = '; '.join((ref.format_reference() for ref in shown))
+    if extra > 0: summary = f'{summary} (+{extra} more)'
+    return CodemodOperationPreflightReport('cross_repo_consumers', CodemodPreflightStatus.FAILED, f"applying {(', '.join(recipe_ids) if recipe_ids else 'codemod')} removes exported API or entry-point contract still used outside the writable snapshot: {summary}. Needs cross-repo scope: {guidance}", CrossRepoConsumers(tuple(deduped)), (NeededInput.SOURCE_CHANGE,))
+def require_no_uncovered_cross_repo_consumers(before_modules: tuple[ParsedModule, ...], rewritten_sources_by_path: Mapping[str, str], deleted_file_paths: frozenset[str], recipe_ids: tuple[str, ...], *, writable_roots: tuple[Path, ...]=()) -> None:
+    if (report := cross_repo_consumer_report(before_modules, rewritten_sources_by_path, deleted_file_paths, recipe_ids, writable_roots=writable_roots)) is not None: raise CodemodOperationPreflightError(report)
+
+ARCHITECTURE_GUARDS_PAYLOAD_FIELD = 'architecture_guards'
 def _parsed_modules_from_source_mapping(source_by_path: Mapping[str, str], *, analysis_roots: Iterable[Path]=()) -> tuple[ParsedModule, ...]:
     module_path_authority = PythonModulePathAuthority.from_parsed_modules((), analysis_roots=analysis_roots)
     return tuple((module_path_authority.source_module(Path(file_path), source).parse() for file_path, source in sorted(source_by_path.items())))
-
 def _invalidates_unchanged_field_settlement(parent_by_path: Mapping[str, CompactModuleClassProjection], updated_by_path: Mapping[str, CompactModuleClassProjection], parsed_modules: tuple[ParsedModule, ...]) -> bool:
     current_paths = {mod.file_path for mod in parsed_modules}
     removed = tuple((proj for path, proj in parent_by_path.items() if path not in current_paths))
     old_changed = tuple((parent_by_path[path] for path in updated_by_path if path in parent_by_path))
     new_changed = tuple(updated_by_path.values())
     return True if any((p.star_import_origins for p in (*new_changed, *old_changed, *removed))) or tuple((w for p in (*old_changed, *removed) for w in p.field_declaration_wrappers)) != tuple((w for p in new_changed for w in p.field_declaration_wrappers)) else tuple((c for p in (*old_changed, *removed) for c in p.field_declaration_constants)) != tuple((c for p in new_changed for c in p.field_declaration_constants))
-
 @dataclass(frozen=True)
 class CodemodSourceSnapshot(CodemodSelectorContext):
     text_files: Mapping[str, FileText] = field(default_factory=dict, repr=False)
@@ -459,9 +1036,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return target
     def _group_sort_key(self, group: _RecipeReplacementGroup) -> tuple[str, int, int, str]: return ((target := group.target).file_path, target.line, target.end_line, target.qualname)
     def context_for_recipe(self, recipe): return self.recipe_derivation_context(recipe)
-
 _RecipeReplacementGroup = declare_record('_RecipeReplacementGroup', [('target', 'AstTargetDigest'), ('replacements', 'tuple[PhysicalSourceEdit, ...]')])
-
 @dataclass(frozen=True)
 class NominalEditBatch:
     compiler: CodemodSourceSnapshot
@@ -478,12 +1053,10 @@ class NominalEditBatch:
         for cached_attr in ('windows', 'physical_edits', 'planned_rewrites'):
             if cached_attr in self.__dict__: detached.__dict__[cached_attr] = self.__dict__[cached_attr]
         return detached
-
 @dataclass(frozen=True)
 class SourceRewriteBatchContainer(SourceRewriteReferences):
     @abstractmethod
     def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]: raise NotImplementedError
-
 @dataclass(frozen=True)
 class RefactorRecipe(SourceRewriteBatchContainer):
     recipe_id: str
@@ -530,7 +1103,6 @@ class RefactorRecipe(SourceRewriteBatchContainer):
     def effective_authority_claims(self, context: CodemodSelectorContext | None) -> tuple[AuthorityClaim, ...]: return tuple(dict.fromkeys((*self.authority_claims, *(self.declared_authority_claims(context) if context is not None else ()))))
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None, guard_suite: ArchitectureGuardSuite | None=None) -> RefactorRecipeSimulation:
         return RefactorRecipeSimulation(recipe=(document_simulation := CodemodPlanDocument(recipes=(self,), guard_suite=self.active_guard_suite(guard_suite)).simulate(snapshot, backend=backend)).document.recipes[0], preflight_report=document_simulation.preflight_report, simulation=document_simulation.simulation, architecture_guard_report=document_simulation.architecture_guard_report)
-
 class CodemodPlanRoot(JsonReport):
     @classmethod
     def from_json_value(cls, value: JsonValue) -> CodemodPlanRoot:
@@ -543,7 +1115,6 @@ class CodemodPlanRoot(JsonReport):
     def as_sequence(self) -> CodemodPlanSequence: raise NotImplementedError
     @abstractmethod
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanDocumentSimulation | CodemodPlanSequenceSimulation: raise NotImplementedError
-
 @dataclass(frozen=True)
 class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     recipes: tuple[RefactorRecipe, ...] = ()
@@ -584,7 +1155,6 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     def text_file_changes(self, snapshot: CodemodSelectorContext) -> tuple[TextFileChange, ...]: return tuple((edit for recipe in self.recipes for edit in recipe.text_file_changes(snapshot.context_for_recipe(recipe))))
     @ScanCache.scope()
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanDocumentSimulation: return self.preflight(snapshot).simulate(backend=backend)
-
 @dataclass(frozen=True)
 class CodemodPlanDocumentPreflight:
     document: CodemodPlanDocument
@@ -665,11 +1235,9 @@ class CodemodPlanDocumentPreflight:
         if ChangedCallBindingProof.has_candidate_signature_changes(before_parsed_modules, after_parsed_modules) and (binding := ChangedCallBindingProof(self.rewrite_snapshot.product_flow_repository, after_snapshot_projection.snapshot.product_flow_repository, after_parsed_modules, before_parsed_modules).report()) is not None:
             reports.append(binding)
         return candidate if not reports else replace(candidate, preflight_report=CodemodPlanPreflightReport((*self.report.reports, *reports)))
-
 _ProjectedCodemodPayloadRecord = declare_record('_ProjectedCodemodPayloadRecord', _bases=(CodemodPayloadRecord,), namespace={'from_json_value': classmethod(lambda cls, value: cls.from_payload_fields(cls.payload_fields(value)))})
 _SynthesizedPlanDocumentWrapper = declare_record('_SynthesizedPlanDocumentWrapper', [('document', 'CodemodPlanDocument')], _bases=(_ProjectedCodemodPayloadRecord,))
 _SynthesizedClassPlanEnvelope = declare_record('_SynthesizedClassPlanEnvelope', [('finding_recipe_plan', '_SynthesizedPlanDocumentWrapper | None', codemod_payload_field(PayloadRecordValueCodec(_SynthesizedPlanDocumentWrapper), default=None)), ('document', 'CodemodPlanDocument | None', codemod_payload_field(PayloadRecordValueCodec(CodemodPlanDocument), default=None)), ('classes', 'tuple[_SynthesizedPlanDocumentWrapper, ...]', ())], _bases=(_ProjectedCodemodPayloadRecord,), namespace={'resolved_document': lambda self: self.finding_recipe_plan.document if self.finding_recipe_plan is not None else self.document if self.document is not None else CodemodPlanDocument.compose((entry.document for entry in self.classes)) if self.classes else None})
-
 @dataclass(frozen=True)
 class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
     documents: tuple[CodemodPlanDocument, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(CodemodPlanDocument), field_name='stages', default=())
@@ -770,9 +1338,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
                 if len((reason := ' '.join(str(error).split()))) > 220: reason = reason[:217] + '...'
                 dropped.append(DroppedCodemodRecipe(recipe_id=recipe.recipe_id, operation_count=len(recipe.operations), reason=reason or 'failed verification'))
         return self._materialize_sequence_simulation(stage_reports=tuple(kept_stages), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=False, transactional_summary=TransactionalApplySummary.from_outcome(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=tuple(dropped)))
-
 CodemodParseValidationReport = declare_record('CodemodParseValidationReport', [('backend', 'CodemodBackend'), ('validated_file_paths', 'tuple[str, ...]'), ('parse_valid', 'bool')], _bases=(DataclassJsonReport,))
-
 @dataclass(frozen=True)
 class CodemodSimulationReport(DataclassJsonReport):
     rewrites: tuple[SimulatedSourceRewrite, ...]
@@ -843,7 +1409,6 @@ class CodemodSimulationReport(DataclassJsonReport):
     def rewritten_source(self, file_path: str) -> str | None: return None if file_path in self.removed_file_paths else self.written_sources[file_path]
     @cached_property
     def rewritten_source_digest(self) -> str: return hashlib.blake2s('\x00'.join((f'{file_path}\x00{self.rewritten_source(file_path)}' for file_path in self.changed_file_paths)).encode('utf-8'), digest_size=16).hexdigest()
-
 @dataclass(frozen=True)
 class CodemodAfterSnapshotProjection:
     base_snapshot: CodemodSourceSnapshot
@@ -868,7 +1433,6 @@ class CodemodAfterSnapshotProjection:
         result = self.base_snapshot.with_virtual_sources(self.source_overlay_by_file_path).without_source_paths(self.deleted_file_paths).with_text_file_rewrites(self.text_file_rewrites)
         if 'source_state_id' in self.__dict__: result.__dict__['source_state_id'] = self.__dict__['source_state_id']
         return result
-
 @dataclass(frozen=True)
 class SourceRewriteSimulationResult(DataclassJsonReport):
     simulation: CodemodSimulationReport
@@ -883,9 +1447,7 @@ class SourceRewriteSimulationResult(DataclassJsonReport):
         if require_clean and (not self.is_clean): raise ValueError(f'{self.guard_subject} still violates {self.architecture_guard_report.violation_count} architecture guard(s)')
         return apply_codemod_simulation(self.simulation)
     def simulation_payload(self) -> JsonObject: return SourceRewriteSimulationResult.report_bindings().payload(self)
-
 RefactorRecipeSimulation = declare_record('RefactorRecipeSimulation', [('recipe', 'RefactorRecipe')], _bases=(SourceRewriteSimulationResult,), namespace={'guard_subject': property(lambda self: f'Recipe {self.recipe.recipe_id!r}')})
-
 @dataclass(frozen=True)
 class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
     document: CodemodPlanDocument
@@ -898,11 +1460,9 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
     def with_additional_clean_guard_report(self, additional_report: ArchitectureGuardReport) -> CodemodPlanDocumentSimulation:
         if not self.is_clean or not additional_report.is_clean: raise ValueError('guard report composition requires clean evidence')
         return replace(self, document=(guarded_document := replace(self.document, guard_suite=self.document.guard_suite.merge(ArchitectureGuardSuite(additional_report.rules)))), architecture_guard_report=guarded_document.combined_guard_suite.clean_report())
-
 CodemodDocumentSimulationCarrier = declare_record('CodemodDocumentSimulationCarrier', [('document_simulation', 'CodemodPlanDocumentSimulation')])
 CodemodPlanSequenceStageReport = declare_record('CodemodPlanSequenceStageReport', [('document_simulation', 'CodemodPlanDocumentSimulation', field(metadata=json_report_field_metadata(flattened=True))), ('before_source_index', 'SourceIndex'), ('after_source_index', 'SourceIndex')], _bases=(CodemodDocumentSimulationCarrier, DataclassJsonReport), namespace={'without_retained_snapshot': lambda self, *, anchor_snapshot: replace(self, document_simulation=self.document_simulation.without_retained_snapshot(anchor_snapshot=anchor_snapshot))})
 DroppedCodemodRecipe = declare_record('DroppedCodemodRecipe', [('recipe_id', 'str'), ('operation_count', 'int'), ('reason', 'str')], _bases=(DataclassJsonReport,))
-
 @dataclass(frozen=True)
 class TransactionalApplySummary(DataclassJsonReport):
     kept_ops: int
@@ -918,7 +1478,6 @@ class TransactionalApplySummary(DataclassJsonReport):
         lines.extend((f'  - dropped `{item.recipe_id}` ({item.operation_count} op(s)): {item.reason}' for item in self.dropped[:max_items]))
         if len(self.dropped) > max_items: lines.append(f'  - ... and {len(self.dropped) - max_items} more dropped recipe(s)')
         return lines
-
 @dataclass(frozen=True)
 class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
     sequence: CodemodPlanSequence
@@ -948,9 +1507,7 @@ class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
         kept_document = CodemodPlanDocument.compose(simulated_docs) if simulated_docs else CodemodPlanDocument()
         kept_plan = replace(plan, document=kept_document)
         return (kept_plan, self.stage_reports[0].document_simulation) if len(self.stage_reports) == 1 else (kept_plan, CodemodPlanDocumentSimulation(document=kept_document, edit_batch=NominalEditBatch(self.final_snapshot, ()), preflight_report=self.preflight_report, simulation=self.simulation, architecture_guard_report=self.architecture_guard_report, after_snapshot_projection=CodemodAfterSnapshotProjection(base_snapshot=self.final_snapshot, source_overlay_by_file_path={})))
-
 CodemodPlanSequenceContinuationReport = declare_record('CodemodPlanSequenceContinuationReport', [('sequence', 'CodemodPlanSequence'), ('source_index', 'SourceIndex', field(metadata=json_report_field_metadata(included=False))), ('findings', 'tuple[RefactorFinding, ...]'), ('plan', 'FindingRecipePlan', json_report_field(field_name='finding_recipe_plan'))], _bases=(DataclassJsonReport,), namespace={'finding_count': json_report_property()(lambda self: len(self.findings)), 'continuation_stage_count': json_report_property()(lambda self: 1 if self.plan.document.has_recipes else 0), 'has_continuation_stage': json_report_property()(lambda self: bool(self.continuation_stage_count)), 'continuation_sequence': json_report_property()(lambda self: CodemodPlanSequence() if not self.has_continuation_stage else CodemodPlanSequence.from_document(self.plan.document)), 'extended_sequence': json_report_property()(lambda self: self.sequence if not self.has_continuation_stage else replace(self.sequence, documents=(*self.sequence.documents, self.plan.document)))})
-
 class FindingRecipeCandidatePairDisposition(StrEnum):
     COMPATIBLE = 'compatible'
     CONFLICTING = 'conflicting'
@@ -959,9 +1516,7 @@ class FindingRecipeCandidatePairDisposition(StrEnum):
     def compatible(self) -> bool: return self is type(self).COMPATIBLE
     @property
     def unproved(self) -> bool: return self is type(self).UNPROVED
-
 FindingRecipeCandidatePairAssessment = declare_record('FindingRecipeCandidatePairAssessment', [('left_index', 'int', field(metadata=json_report_field_metadata(field_name='left_candidate_index'))), ('right_index', 'int', field(metadata=json_report_field_metadata(field_name='right_candidate_index'))), ('disposition', 'FindingRecipeCandidatePairDisposition'), ('reason', 'str')], _bases=(DataclassJsonReport,), namespace={'edge': property(lambda self: (self.left_index, self.right_index))})
-
 class FindingRecipeSetDisposition(StrEnum):
     EMPTY_BATCH = 'empty_batch'
     CLEAN = 'clean'
@@ -975,7 +1530,6 @@ class FindingRecipeSetDisposition(StrEnum):
     def clean(self) -> bool: return self is type(self).CLEAN
     @property
     def unproved(self) -> bool: return self is type(self).UNPROVED
-
 @dataclass(frozen=True)
 class FindingRecipeSetAssessment(DataclassJsonReport):
     candidate_indices: tuple[int, ...]
@@ -991,7 +1545,6 @@ class FindingRecipeSetAssessment(DataclassJsonReport):
     def require_matches_document_simulation(self, document_simulation: CodemodPlanDocumentSimulation) -> None:
         if self != type(self).from_clean_document_simulation(self.candidate_indices, document_simulation): raise ValueError('recipe-set assessment does not describe its simulation')
     proved = AliasProperty[bool]('disposition.proved')
-
 @dataclass(frozen=True)
 class FindingRecipeSetSimulation:
     assessment: FindingRecipeSetAssessment
@@ -1005,17 +1558,12 @@ class FindingRecipeSetSimulation:
     def required_document_simulation(self) -> CodemodPlanDocumentSimulation:
         if self.document_simulation is None: raise RuntimeError('recipe-set result has no proved document simulation')
         return self.document_simulation
-
 def _finding_estimated_loc(finding: RefactorFinding) -> int: return 0 if (delta := finding.metrics.impact_delta) is None else max(0, int(delta.upper_bound_removable_loc or delta.lower_bound_removable_loc or 0))
-
 _REFUSAL_BACKTICK_RE = re.compile('`[^`]+`')
 _REFUSAL_SINGLE_QUOTE_RE = re.compile("'[^']+'")
 _REFUSAL_PATH_LINE_RE = re.compile('\\b[\\w./-]+\\.py:\\d+\\b')
 _REFUSAL_LINE_REF_RE = re.compile(':\\d+\\b')
-
-
 RefusalReasonBucket = declare_record('RefusalReasonBucket', [('reason_pattern', 'str'), ('count', 'int'), ('lost_loc', 'int'), ('detectors', 'tuple[str, ...]'), ('sample_reason', 'str')], _bases=(DataclassJsonReport,))
-
 @dataclass(frozen=True)
 class FindingRecipeFrontierBudget(DataclassJsonReport):
     max_candidate_batches: int = 256
@@ -1025,13 +1573,11 @@ class FindingRecipeFrontierBudget(DataclassJsonReport):
         if self.max_candidate_batches < 1: raise ValueError('trajectory branch budget must be at least 1')
         if self.max_synthesis_seconds is not None and self.max_synthesis_seconds <= 0: raise ValueError('synthesis wall-clock budget must be positive')
         if self.max_simulation_seconds is not None and self.max_simulation_seconds <= 0: raise ValueError('simulation wall-clock budget must be positive')
-
 FindingRecipeTrajectoryObstacleKind = StrEnum('FindingRecipeTrajectoryObstacleKind', {'CANDIDATE_SIMULATION': 'candidate_simulation', 'PAIR_COMPOSITION': 'pair_composition', 'BATCH_SIMULATION': 'batch_simulation', 'ENUMERATION_BUDGET': 'enumeration_budget'}, module=__name__)
 FindingRecipeTrajectoryObstacle = declare_record('FindingRecipeTrajectoryObstacle', [('kind', 'FindingRecipeTrajectoryObstacleKind'), ('finding_ids', 'tuple[str, ...]'), ('reason', 'str')], _bases=(DataclassJsonReport,))
 FindingRecipeProofObstacle = declare_record('FindingRecipeProofObstacle', [('executable_declaration_type', 'type[object]', field(metadata=json_report_field_metadata(included=False))), ('reason', 'str'), ('needs', 'tuple[NeededInput, ...]', json_report_field(default=(), included=False))], _bases=(DataclassJsonReport,), namespace={'executable_declaration_name': json_report_property(field_name='executable_declaration')(lambda self: self.executable_declaration_type.__name__)})
 FindingRecipeSynthesisRecord = declare_record('FindingRecipeSynthesisRecord', [('finding', 'RefactorFinding', json_report_field(included=False)), ('evaluation', 'FindingRecipeEvaluation', json_report_field(included=False)), ('action_keys', 'tuple[FindingRecipeActionKey, ...]', ())], _bases=(DataclassJsonReport,), namespace={'proposal_preflight': json_report_property()(lambda self: self.evaluation.proposal_preflight), 'proposal': json_report_property()(lambda self: self.evaluation.proposal), 'status': json_report_property()(lambda self: self.evaluation.status), 'needs': json_report_property()(lambda self: self.evaluation.needs), 'finding_id': json_report_property()(lambda self: self.finding.stable_id), 'detector_id': json_report_property()(lambda self: self.finding.detector_id), 'title': json_report_property()(lambda self: self.finding.title), 'summary': json_report_property()(lambda self: self.finding.summary), 'capability_gap': json_report_property()(lambda self: self.finding.capability_gap), 'reason': json_report_property()(lambda self: self.evaluation.rejection_reason or self.status.default_reason), 'need_prompt': property(lambda self: None if self.status.candidate or self.status.covered else FindingNeedPrompt.of(self.finding, self.needs, self.reason)), 'next_step': json_report_property()(lambda self: '' if (prompt := self.need_prompt) is None else prompt.next_step), 'evidence_selector': property(lambda self: FindingEvidenceTargetSelector(finding_ids=(self.finding_id,))), 'recipe_id': json_report_property()(lambda self: self.evaluation.recipe_id), 'recipe': json_report_property(field_name='recipe')(lambda self: self.evaluation.recipe), 'candidate_recipes': AliasProperty[tuple[RefactorRecipe, ...]]('evaluation.candidate_recipes'), 'proof_obstacles': json_report_property()(lambda self: self.evaluation.proof_obstacles), 'evaluation_declaration_name': json_report_property(field_name='evaluation_declaration')(lambda self: self.evaluation.evaluation_declaration_name), 'conflict_evidence': json_report_property()(lambda self: self.evaluation.conflict_evidence), 'planning_horizon': json_report_property()(lambda self: self.evaluation.planning_horizon), 'refactor_concept': json_report_property()(lambda self: '' if (concept_type := self.evaluation.refactor_concept_type) is None else concept_type.concept_key())})
 FindingRecipePlanCandidate = declare_record('FindingRecipePlanCandidate', [('record', 'FindingRecipeSynthesisRecord')], namespace={'finding_id': AliasProperty[str]('record.finding_id'), 'stable_identity_key': property(lambda self: (tuple(sorted(((action_key.file_path, action_key.subject_name) for action_key in self.record.action_keys))), self.finding_id, self.record.recipe_id))})
-
 @dataclass(frozen=True)
 class FindingRecipeTrajectoryBranch(CodemodDocumentSimulationCarrier, DataclassJsonReport):
     document_simulation: CodemodPlanDocumentSimulation = field(metadata=json_report_field_metadata(included=False))
@@ -1042,13 +1588,11 @@ class FindingRecipeTrajectoryBranch(CodemodDocumentSimulationCarrier, DataclassJ
     def candidate_indices(self) -> tuple[int, ...]: return self.assessment.candidate_indices
     @json_report_property()
     def document(self) -> CodemodPlanDocument: return self.document_simulation.document
-
 FindingRecipeTrajectoryFrontier = declare_record('FindingRecipeTrajectoryFrontier', [('budget', 'FindingRecipeFrontierBudget'), ('branches', 'tuple[FindingRecipeTrajectoryBranch, ...]', ()), ('obstacles', 'tuple[FindingRecipeTrajectoryObstacle, ...]', ())], _bases=(DataclassJsonReport,), namespace={'complete': json_report_property()(lambda self: not self.obstacles), 'branch_count': json_report_property()(lambda self: len(self.branches))})
 FindingRecipeCandidateBatchEnumeration = declare_record('FindingRecipeCandidateBatchEnumeration', [('candidate_index_batches', 'tuple[tuple[int, ...], ...]'), ('truncated', 'bool')], namespace={'from_batches': classmethod(lambda cls, batches, *, truncated: cls(candidate_index_batches=tuple(batches), truncated=truncated))})
 CurrentSnapshotRecipeConflictEvidence = declare_record('CurrentSnapshotRecipeConflictEvidence', [('component_candidate_indices', 'tuple[int, ...]'), ('component_finding_ids', 'tuple[str, ...]'), ('candidate_assessments', 'tuple[FindingRecipeSetAssessment, ...]'), ('pair_assessments', 'tuple[FindingRecipeCandidatePairAssessment, ...]')], _bases=(DataclassJsonReport,))
 ActionFrontierBucket = declare_record('ActionFrontierBucket', [('kind', 'NeededInput'), ('count', 'int'), ('sample_finding_ids', 'tuple[str, ...]', ())], _bases=(DataclassJsonReport,), namespace={'bucket': json_report_property()(lambda self: self.kind.bucket), 'supplied_by': json_report_property()(lambda self: self.kind.supplied_by), 'action': json_report_property()(lambda self: self.kind.action)})
 ActionFrontierCluster = declare_record('ActionFrontierCluster', [('bucket', 'str'), ('detector_id', 'str'), ('direct_count', 'int'), ('covered_count', 'int'), ('total_count', 'int'), ('share_of_total_pct', 'float'), ('sample_finding_ids', 'tuple[str, ...]', ()), ('sample_reason', 'str', '')], _bases=(DataclassJsonReport,))
-
 @dataclass(frozen=True)
 class FindingRecipeSynthesisReport(DataclassJsonReport):
     payload_key: ClassVar[str] = 'synthesis_report'
@@ -1088,9 +1632,7 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
     def status_counts(self) -> dict[FindingRecipeSynthesisStatus, int]:
         statuses = Counter((record.status for record in self.records))
         return {status: statuses[status] for status in FindingRecipeSynthesisStatus if statuses[status]}
-
 FindingRecipeSynthesisBoundary = declare_record('FindingRecipeSynthesisBoundary', [('report', 'FindingRecipeSynthesisReport', json_report_field(field_name=FindingRecipeSynthesisReport.payload_key, default_factory=FindingRecipeSynthesisReport))], _bases=(DataclassJsonReport,), kw_only=True)
-
 @dataclass(frozen=True, kw_only=True)
 class FindingRecipeEvaluation(ABC):
     status: ClassVar[FindingRecipeSynthesisStatus]
@@ -1119,12 +1661,10 @@ class FindingRecipeEvaluation(ABC):
     def required_evaluation_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no declaration owner')
     @property
     def required_executable_declaration_type(self) -> type[object]: raise TypeError('Finding recipe evaluation has no executable declaration')
-
 MissingRecipeEvaluatorEvaluation = declare_record('MissingRecipeEvaluatorEvaluation', _bases=(FindingRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_EVALUATOR, 'rejection_reason': AliasProperty[str]('status.default_reason')})
 DeclaredRecipeEvaluation = declare_record('DeclaredRecipeEvaluation', [('evaluation_declaration_type', 'type[object]')], _bases=(FindingRecipeEvaluation,), kw_only=True, namespace={'evaluation_declaration_name': AliasProperty[str]('evaluation_declaration_type.__name__'), 'required_evaluation_declaration_type': AliasProperty[type[object]]('evaluation_declaration_type'), 'refactor_concept_type': property(lambda self: None if not issubclass(self.evaluation_declaration_type, RefactorConcept) else RefactorConcept.leaf_concept_for_declaration(self.evaluation_declaration_type))})
 ReasonedRecipeRejectionMixin = declare_record('ReasonedRecipeRejectionMixin', [('reason', 'str')], kw_only=True, namespace={'rejection_reason': AliasProperty[str]('reason')})
 RejectedRecipeEvaluation = declare_record('RejectedRecipeEvaluation', [('needs', 'tuple[NeededInput, ...]', field()), ('obstacles', 'tuple[FindingRecipeProofObstacle, ...]', ())], _bases=(ReasonedRecipeRejectionMixin, DeclaredRecipeEvaluation), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK, 'proof_obstacles': AliasProperty[tuple[FindingRecipeProofObstacle, ...]]('obstacles')})
-
 @dataclass(frozen=True, kw_only=True)
 class CoveredRecipeEvaluation(DeclaredRecipeEvaluation):
     status = FindingRecipeSynthesisStatus.COVERED_BY_CANDIDATE
@@ -1133,7 +1673,6 @@ class CoveredRecipeEvaluation(DeclaredRecipeEvaluation):
     def reconciled_against_plan(self, records_by_id: Mapping[str, FindingRecipeSynthesisRecord]) -> FindingRecipeEvaluation:
         if not self.covering_finding_id: return self
         return self if (carrier := records_by_id.get(self.covering_finding_id)) is None or carrier.status.candidate or any((need.covers_sibling_pick for need in carrier.needs)) else RejectedRecipeEvaluation(reason=f'blocked with owner pick on {self.covering_finding_id}: {carrier.reason}', evaluation_declaration_type=self.evaluation_declaration_type, needs=carrier.needs)
-
 @dataclass(frozen=True, kw_only=True)
 class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
     status = FindingRecipeSynthesisStatus.REJECTED_BY_SAFETY_CHECK
@@ -1147,9 +1686,7 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
     def rejection_reason(self) -> str: return next((report.message for report in self.preflight.reports if report.status.is_failed))
     @property
     def needs(self) -> tuple[NeededInput, ...]: return NeededInput.distinct((need for report in self.preflight.reports if report.status.is_failed for need in report.needs))
-
 RecipeEditConflictPreflightDetail = declare_record('RecipeEditConflictPreflightDetail', [('recipe_id', 'str'), ('conflict_reason', 'str')], _bases=(DataclassJsonReport,))
-
 @dataclass(frozen=True, kw_only=True)
 class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     status = FindingRecipeSynthesisStatus.EXECUTABLE_CANDIDATE
@@ -1188,9 +1725,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         except (CodemodLexicalScopeError, SyntaxError) as error:
             return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe failed post-edit lexical-scope proof: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
         return self if has_effective_rewrites else IneffectiveRecipeEvaluation(executable_recipe=self.executable_recipe, evaluation_declaration_type=self.evaluation_declaration_type)
-
 CurrentSnapshotBatchCandidateEvaluation = declare_record('CurrentSnapshotBatchCandidateEvaluation', _bases=(ExecutableRecipeEvaluation,), kw_only=True, namespace={'planning_horizon': ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.CURRENT_SNAPSHOT)})
-
 @dataclass(frozen=True, kw_only=True)
 class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
     @property
@@ -1200,13 +1735,11 @@ class NonPlanningExecutableRecipeEvaluation(ExecutableRecipeEvaluation):
     def gated_by_action_keys(self, action_keys: tuple[FindingRecipeActionKey, ...]) -> FindingRecipeEvaluation: return self
     def gated_by_authority_claim(self, context: CodemodSelectorContext | None, finding: RefactorFinding) -> FindingRecipeEvaluation: return self
     def terminal_evaluation(self, context: CodemodSelectorContext | None) -> FindingRecipeEvaluation: return self
-
 MissingActionKeysRecipeEvaluation = declare_record('MissingActionKeysRecipeEvaluation', _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_ACTION_KEYS})
 ConflictingTrajectoryBranchEvaluation = declare_record('ConflictingTrajectoryBranchEvaluation', [('evidence', 'CurrentSnapshotRecipeConflictEvidence')], _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.CONFLICTING_TRAJECTORY_BRANCHES, 'planning_horizon': ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.UNPROVED), 'conflict_evidence': AliasProperty[CurrentSnapshotRecipeConflictEvidence]('evidence')})
 UnprovedRecipePlanEvaluation = declare_record('UnprovedRecipePlanEvaluation', _bases=(ReasonedRecipeRejectionMixin, NonPlanningExecutableRecipeEvaluation), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.UNPROVED_RECIPE_PLAN, 'planning_horizon': ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.UNPROVED)})
 IneffectiveRecipeEvaluation = declare_record('IneffectiveRecipeEvaluation', _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_EFFECTIVE_REWRITES})
 def authority_report_for_recipe(recipe: RefactorRecipe, context: CodemodSelectorContext | None) -> CodemodOperationPreflightReport | None: return recipe.authority_claim_preflight_report(context)
-
 @dataclass(frozen=True)
 class FindingRecipeSynthesisAttempt:
     finding: RefactorFinding
@@ -1228,7 +1761,6 @@ class FindingRecipeSynthesisAttempt:
             action_keys = ()
             evaluation = RejectedRecipeEvaluation(evaluation_declaration_type=type(evaluator) if evaluator is not None else type(self), reason=f'INTERNAL SYNTHESIS ERROR ({type(error).__name__} at {location}): {error}', needs=(NeededInput.OPERATION,))
         return FindingRecipeSynthesisRecord(finding=self.finding, action_keys=action_keys, evaluation=evaluation)
-
 @dataclass(frozen=True)
 class FindingRecipePlan(FindingRecipeSynthesisBoundary):
     document: CodemodPlanDocument
@@ -1292,9 +1824,7 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
         payload['trajectory_frontier'] = frontier_payload
         payload['serialization_errors'] = [json_report_object(err) for err in errors]
         return payload
-
 CodemodPlanSerializationError = declare_record('CodemodPlanSerializationError', [('recipe_id', 'str'), ('step_index', 'int | None'), ('operation_type', 'str'), ('error', 'str')], _bases=(DataclassJsonReport,), namespace={'format_summary': lambda self: f'{self.operation_type}[{self.step_index}]: {self.error}' if self.step_index is not None else f'{self.operation_type}: {self.error}'})
-
 def _diagnose_recipe_serialization_errors(recipe: RefactorRecipe) -> tuple[CodemodPlanSerializationError, ...]:
     try:
         json_report_object(recipe)
@@ -1306,9 +1836,7 @@ def _diagnose_recipe_serialization_errors(recipe: RefactorRecipe) -> tuple[Codem
             except (ValueError, TypeError) as op_exc: raw_failures.append((step_index, type(operation).__name__, str(op_exc)))
         if not raw_failures: raw_failures.append((None, type(recipe).__name__, str(recipe_exc)))
         return tuple((CodemodPlanSerializationError(recipe_id=recipe.recipe_id, step_index=step_idx, operation_type=op_type, error=err_text) for step_idx, op_type, err_text in raw_failures))
-
 FindingRecipePlanPreflight = declare_record('FindingRecipePlanPreflight', [('plan', 'FindingRecipePlan', json_report_field(flattened=True)), ('preflight_report', 'CodemodPlanPreflightReport', json_report_field(flattened=True))], _bases=(DataclassJsonReport,), namespace={'nested_preflight_report': json_report_property(field_name='preflight_report')(lambda self: self.preflight_report), 'applied': json_report_property()(lambda self: False)})
-
 @dataclass(frozen=True)
 class FindingRecipePlanSimulation(CodemodDocumentSimulationCarrier, SourceRewriteSimulationResult):
     document_simulation: CodemodPlanDocumentSimulation = json_report_field(included=False)
@@ -1320,7 +1848,6 @@ class FindingRecipePlanSimulation(CodemodDocumentSimulationCarrier, SourceRewrit
     def from_sequence_simulation(cls, plan: FindingRecipePlan, sequence_simulation: CodemodPlanSequenceSimulation) -> FindingRecipePlanSimulation:
         projected_plan, document_simulation = sequence_simulation.project_finding_plan_document(plan)
         return cls.from_document_simulation(plan=projected_plan, document_simulation=document_simulation)
-
 class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     prefers_parallel_synthesis: ClassVar[bool] = False
     @classmethod
@@ -1352,7 +1879,6 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return ()
     def action_keys_for_evaluation(self, finding: RefactorFinding, evaluation: FindingRecipeEvaluation) -> tuple[FindingRecipeActionKey, ...]: return self.action_keys_for_finding(finding)
     def matches_concept(self, finding, concept_type, selector_context): return issubclass(self.evaluation_declaration_for_finding(finding, selector_context), concept_type)
-
 class DelegatedRecipeDeclaration(FindingRecipeEvaluator):
     def evaluation_declaration_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> type[object]: return self.evaluate_recipe_for_finding(finding, context).required_evaluation_declaration_type
     @classmethod
@@ -1362,7 +1888,6 @@ class DelegatedRecipeDeclaration(FindingRecipeEvaluator):
             if not any((issubclass(cand, concept_type) for cand in possible)): return False
             if all((issubclass(cand, concept_type) for cand in possible)): return True
         return super().matches_concept(finding, concept_type, selector_context)
-
 @dataclass(frozen=True)
 class FindingRecipePlanBuilder:
     findings: tuple[RefactorFinding, ...]
@@ -1444,7 +1969,6 @@ class FindingRecipePlanBuilder:
         return physical_edits
     def scoped_findings(self) -> tuple[RefactorFinding, ...]: return tuple((finding for finding in self.findings if self.includes_finding(finding)))
     def includes_finding(self, finding: RefactorFinding) -> bool: return not self.detector_ids or finding.detector_id in self.detector_ids
-
 @dataclass(frozen=True)
 class CurrentSnapshotRecipeBatchResult:
     candidates: tuple[FindingRecipePlanCandidate, ...]
@@ -1456,7 +1980,6 @@ class CurrentSnapshotRecipeBatchResult:
     def records(self) -> tuple[FindingRecipeSynthesisRecord, ...]: return tuple((replace(candidate.record, evaluation=evaluation) for candidate, evaluation in zip(self.candidates, self.evaluations, strict=True)))
     @property
     def candidate_recipes(self) -> tuple[RefactorRecipe, ...]: return tuple((evaluation.required_recipe for candidate, evaluation in sorted(zip(self.candidates, self.evaluations, strict=True), key=lambda row: row[0].stable_identity_key) if evaluation.candidate_recipes))
-
 @dataclass(frozen=True)
 class CurrentSnapshotRecipeBatchEvaluation:
     candidates: tuple[FindingRecipePlanCandidate, ...]
@@ -1765,11 +2288,9 @@ class CurrentSnapshotRecipeBatchEvaluation:
     def current_snapshot_batch_candidate_evaluation(self, index: int) -> CurrentSnapshotBatchCandidateEvaluation: return CurrentSnapshotBatchCandidateEvaluation(executable_recipe=(evaluation := self.candidates[index].record.evaluation).required_recipe, evaluation_declaration_type=evaluation.required_executable_declaration_type)
     def conflict_evidence(self, component: tuple[int, ...], assessments: tuple[FindingRecipeCandidatePairAssessment, ...]) -> CurrentSnapshotRecipeConflictEvidence:
         return CurrentSnapshotRecipeConflictEvidence(component_candidate_indices=component, component_finding_ids=tuple((self.candidates[index].finding_id for index in component)), candidate_assessments=tuple((self.candidate_simulations[index].assessment for index in component)), pair_assessments=assessments)
-
 @ScanCache.scope()
 def codemod_plan_from_findings(findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None, selector_context: CodemodSelectorContext | None=None) -> FindingRecipePlan:
     return FindingRecipePlanBuilder(findings=tuple(findings), detector_ids=frozenset(detector_ids), frontier_budget=frontier_budget if frontier_budget is not None else FindingRecipeFrontierBudget()).plan(selector_context=selector_context)
-
 def format_codemod_unified_diff(simulation: CodemodSimulationReport, source_by_path: Mapping[str, str], *, fromfile_prefix: str='a/', tofile_prefix: str='b/') -> str:
     diff_lines: list[str] = []
     original_by_path = {**source_by_path, **simulation.text_file_sources_before}
@@ -1778,9 +2299,7 @@ def format_codemod_unified_diff(simulation: CodemodSimulationReport, source_by_p
         rewritten_source = simulation.rewritten_source(file_path)
         diff_lines.extend(difflib.unified_diff(original_source.splitlines(keepends=True), (rewritten_source or '').splitlines(keepends=True), fromfile=DiffPathPrefixAuthority(fromfile_prefix).path(file_path), tofile='/dev/null' if rewritten_source is None else DiffPathPrefixAuthority(tofile_prefix).path(file_path)))
     return ''.join(diff_lines)
-
 def apply_codemod_simulation(simulation: CodemodSimulationReport, *, encoding: str='utf-8') -> tuple[str, ...]: return CodemodSimulationWriter(simulation, encoding=encoding).apply()
-
 @dataclass(frozen=True)
 class CommittedCodemodSource:
     target_path: Path
@@ -1792,7 +2311,6 @@ class CommittedCodemodSource:
         os.replace(self.backup_path, self.target_path)
     def unlink_backup(self):
         if self.backup_path is not None: self.backup_path.unlink(missing_ok=True)
-
 @dataclass(frozen=True)
 class CodemodSimulationWriter:
     simulation: CodemodSimulationReport
@@ -1868,9 +2386,7 @@ class CodemodSimulationWriter:
         backup_path = Path(backup_path_value)
         backup_path.unlink()
         return backup_path
-
 DiffPathPrefixAuthority = declare_record('DiffPathPrefixAuthority', [('prefix', 'str')], namespace={'path': lambda self, file_path: file_path if not self.prefix else f"{self.prefix}{file_path.removeprefix('/')}"})
-
 def _resolved_rewrite_span(lines: list[str], resolved_rewrite: ResolvedSourceRewrite) -> tuple[int, int]:
     target = resolved_rewrite.target
     start_index = target.line - 1
@@ -1880,7 +2396,6 @@ def _resolved_rewrite_span(lines: list[str], resolved_rewrite: ResolvedSourceRew
         end_index = 0
     if start_index < 0 or end_index > len(lines): raise ValueError(f'Target {target.target_id!r} span is outside source')
     return (start_index, end_index)
-
 @dataclass(frozen=True)
 class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
     backend: CodemodBackend
@@ -1928,9 +2443,7 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
         replacement_lines = rewrite.replacement_source.splitlines(keepends=True)
         lines[start_index:end_index] = replacement_lines
         return SimulatedSourceRewrite(target_id=target.target_id, file_path=target.file_path, qualname=target.qualname, line=target.line, end_line=target.end_line, original_source=original_source, replacement_source=''.join(replacement_lines), rationale=rewrite.rationale, contributors=rewrite.contributors)
-
 def simulate_planned_rewrites(source_index: SourceIndex, rewrites: Iterable[PlannedSourceRewrite], source_by_path: Mapping[str, str], *, backend: CodemodBackend | None=None, known_hashes: Mapping[str, str] | None=None) -> CodemodSimulationReport:
     return SourceRewriteSimulationAuthority(source_index=source_index, sources_by_file_path=source_by_path, backend=backend or CodemodBackend.AST_SPAN, known_hashes=known_hashes).simulate(rewrites)
-
 def validate_planned_rewrites(source_index: SourceIndex, rewrites: Iterable[PlannedSourceRewrite], source_by_path: Mapping[str, str], *, backend: CodemodBackend | None=None) -> dict[str, str]:
     return SourceRewriteSimulationAuthority(source_index=source_index, sources_by_file_path=source_by_path, backend=backend or CodemodBackend.AST_SPAN).validate_rewrites(rewrites)

@@ -401,68 +401,60 @@ class CompactHiddenImportPlan:
         return context
     @classmethod
     def from_projections(cls, projections: Sequence[HiddenImportModuleFacts], config: object=None) -> CompactHiddenImportPlan:
-        base: _CompactHiddenImportBaseline | None = None
-        if ScanCache.active() is not None: base = _base_hidden_import_plan_slot()[0]
-        known = frozenset((projection.module_name for projection in projections))
-        forbidden_edges = _forbidden_edges_for_paths((projection.file_path for projection in projections))
-        top_level_by_module = {projection.module_name: projection.top_level_imported_modules for projection in projections}
-        if base is not None and known == base.known and (len(projections) == len(base.by_path)) and (forbidden_edges == base.forbidden_edges) and all((p.file_path in base.by_path for p in projections)):
+        def _iter_bits(mask: int):
+            while mask:
+                lsb = mask & -mask
+                yield lsb.bit_length() - 1
+                mask ^= lsb
+        def _targets_mask(targets: Iterable[str]) -> int:
+            mask = 0
+            for target in targets: mask |= 1 << mod_to_idx[target]
+            return mask
+        base: _CompactHiddenImportBaseline | None = _base_hidden_import_plan_slot()[0] if ScanCache.active() is not None else None
+        known = frozenset((p.module_name for p in projections))
+        forbidden_edges = _forbidden_edges_for_paths((p.file_path for p in projections))
+        top_level_by_module = {p.module_name: p.top_level_imported_modules for p in projections}
+        if base is not None and known == base.known and len(projections) == len(base.by_path) and forbidden_edges == base.forbidden_edges and all((p.file_path in base.by_path for p in projections)):
             changed = [p for p in projections if (old_p := base.by_path.get(p.file_path)) is None or (old_p is not p and old_p != p)]
             if not changed: return base.plan
-            sorted_mods = base.sorted_mods
-            mod_to_idx = base.mod_to_idx
-            paths_by_module = base.paths_by_module
+            sorted_mods, mod_to_idx, paths_by_module = (base.sorted_mods, base.mod_to_idx, base.paths_by_module)
             adj_mask = list(base.initial_adj_mask)
             exports_by_module: dict[str, RuntimeBindings] = dict(base.exports_by_module)
             unscanned_by_module: dict[str, tuple[str, ...]] = dict(base.unscanned_by_module)
             dirty_edge_idxs: set[int] = set()
-            dirty_bitmask = 0
-            any_structural_change = False
+            dirty_bitmask, any_structural_change = (0, False)
             for p in changed:
-                old_p = base.by_path[p.file_path]
-                mod = p.module_name
+                old_p, mod = (base.by_path[p.file_path], p.module_name)
                 mod_idx = mod_to_idx[mod]
                 if (new_edges := frozenset(known_import_targets(p.top_level_import_targets, known))) != base.initial_edges.get(mod):
-                    mask = 0
-                    for target in new_edges: mask |= 1 << mod_to_idx[target]
-                    adj_mask[mod_idx] = mask
+                    adj_mask[mod_idx] = _targets_mask(new_edges)
                     dirty_edge_idxs.add(mod_idx)
                     dirty_bitmask |= 1 << mod_idx
                     any_structural_change = True
-                if (new_unscanned := tuple(sorted((imported for imported in p.top_level_imported_modules if imported not in known)))) != base.unscanned_by_module.get(mod, ()):
+                if (new_unscanned := tuple(sorted((imp for imp in p.top_level_imported_modules if imp not in known)))) != base.unscanned_by_module.get(mod, ()):
                     unscanned_by_module[mod] = new_unscanned
                     any_structural_change = True
-                new_scope = p.runtime_bindings()
-                old_scope = base.exports_by_module[mod]
+                new_scope, old_scope = (p.runtime_bindings(), base.exports_by_module[mod])
                 exports_by_module[mod] = new_scope
-                if not any_structural_change:
-                    if p.structural_plan_key() != old_p.structural_plan_key() or p.hidden and new_scope != old_scope or (ref_members := base.referenced_export_members.get(mod)) and any((new_scope.binds(member) != old_scope.binds(member) for member in ref_members)): any_structural_change = True
+                if not any_structural_change and (p.structural_plan_key() != old_p.structural_plan_key() or (p.hidden and new_scope != old_scope) or ((ref_members := base.referenced_export_members.get(mod)) and any((new_scope.binds(member) != old_scope.binds(member) for member in ref_members)))):
+                    any_structural_change = True
             if not any_structural_change: return base.plan
-            if not dirty_edge_idxs:
-                reach_mask: list[int | None] = list(base.initial_reach_mask)
-            else: reach_mask = [m if m is not None and idx not in dirty_edge_idxs and (not m & dirty_bitmask) else None for idx, m in enumerate(base.initial_reach_mask)]
+            reach_mask: list[int | None] = list(base.initial_reach_mask) if not dirty_edge_idxs else [m if m is not None and idx not in dirty_edge_idxs and not (m & dirty_bitmask) else None for idx, m in enumerate(base.initial_reach_mask)]
             populated_reach = [idx for idx, m in enumerate(reach_mask) if m is not None]
-            record_initial = False
-            initial_edges: dict[str, frozenset[str]] = {}
-            initial_adj_mask: tuple[int, ...] = ()
-            initial_reach_mask: list[int | None] = []
+            record_initial, initial_edges, initial_adj_mask, initial_reach_mask = (False, {}, (), [])
         else:
             sorted_mods = tuple(sorted(known))
             mod_to_idx = {mod: idx for idx, mod in enumerate(sorted_mods)}
             n_mods = len(sorted_mods)
-            paths_by_module = {projection.module_name: projection.file_path for projection in projections}
-            initial_edges = {projection.module_name: frozenset(known_import_targets(projection.top_level_import_targets, known)) for projection in projections}
+            paths_by_module = {p.module_name: p.file_path for p in projections}
+            initial_edges = {p.module_name: frozenset(known_import_targets(p.top_level_import_targets, known)) for p in projections}
             adj_mask = [0] * n_mods
-            for mod, targets in initial_edges.items():
-                mask = 0
-                for target in targets: mask |= 1 << mod_to_idx[target]
-                adj_mask[mod_to_idx[mod]] = mask
+            for mod, targets in initial_edges.items(): adj_mask[mod_to_idx[mod]] = _targets_mask(targets)
             initial_adj_mask = tuple(adj_mask)
-            exports_by_module = {projection.module_name: projection.runtime_bindings() for projection in projections}
-            unscanned_by_module = {projection.module_name: tuple(sorted((imported for imported in projection.top_level_imported_modules if imported not in known))) for projection in projections}
-            reach_mask = [None] * n_mods
-            populated_reach = []
-            record_initial = ScanCache.active() is not None and base is None and (len(projections) >= 20)
+            exports_by_module = {p.module_name: p.runtime_bindings() for p in projections}
+            unscanned_by_module = {p.module_name: tuple(sorted((imp for imp in p.top_level_imported_modules if imp not in known))) for p in projections}
+            reach_mask, populated_reach = ([None] * n_mods, [])
+            record_initial = ScanCache.active() is not None and base is None and len(projections) >= 20
             initial_reach_mask = [None] * n_mods if record_initial else []
         unscanned_mask_by_top: dict[str, int] = {}
         for mod, unscanned in unscanned_by_module.items():
@@ -474,45 +466,25 @@ class CompactHiddenImportPlan:
         mutated_mask = 0
         def reachable_mask(start_idx: int) -> int:
             if (cached := reach_mask[start_idx]) is not None: return cached
-            visited = 0
-            reached = 0
-            stack = [start_idx]
+            visited, reached, stack = (0, 0, [start_idx])
             while stack:
                 if visited & (cur_bit := (1 << (cur := stack.pop()))): continue
                 visited |= cur_bit
-                if cur != start_idx and (cur_cached := reach_mask[cur]) is not None:
-                    reached |= cur_cached
-                    continue
+                if cur != start_idx and (cur_cached := reach_mask[cur]) is not None: reached |= cur_cached; continue
                 nbrs = adj_mask[cur]
                 reached |= nbrs
-                rem = nbrs & ~visited
-                while rem:
-                    lsb = rem & -rem
-                    stack.append(lsb.bit_length() - 1)
-                    rem ^= lsb
+                stack.extend(_iter_bits(nbrs & ~visited))
             reach_mask[start_idx] = reached
             populated_reach.append(start_idx)
-            if record_initial and (not mutated_mask or (not mutated_mask & 1 << start_idx and (not reached & mutated_mask))): initial_reach_mask[start_idx] = reached
+            if record_initial and (not mutated_mask or (not (mutated_mask & 1 << start_idx) and not (reached & mutated_mask))): initial_reach_mask[start_idx] = reached
             return reached
         def reachable_from(start_module: str) -> frozenset[str]:
-            if (m_idx := mod_to_idx.get(start_module)) is None: return frozenset()
-            mask = reachable_mask(m_idx)
-            names: list[str] = []
-            rem = mask
-            while rem:
-                lsb = rem & -rem
-                names.append(sorted_mods[lsb.bit_length() - 1])
-                rem ^= lsb
-            return frozenset(names)
+            return frozenset((sorted_mods[idx] for idx in _iter_bits(reachable_mask(m_idx)))) if (m_idx := mod_to_idx.get(start_module)) is not None else frozenset()
         def reaches_module(src_module: str, dst_module: str) -> bool:
-            src_idx = mod_to_idx.get(src_module)
-            dst_idx = mod_to_idx.get(dst_module)
-            return False if src_idx is None or dst_idx is None else bool(reachable_mask(src_idx) & 1 << dst_idx)
+            return False if (src_idx := mod_to_idx.get(src_module)) is None or (dst_idx := mod_to_idx.get(dst_module)) is None else bool(reachable_mask(src_idx) & 1 << dst_idx)
         applicable_forbidden_candidates = _applicable_forbidden_edge_candidates(known, forbidden_edges)
         def reaching_back(importing_module: str, importing_bit: int, imported_module: str) -> str | None:
-            if importing_module == imported_module: return None
-            triggered = known_import_targets((imported_module,), known) - {importing_module}
-            return next((target for target in sorted(triggered) if reachable_mask(mod_to_idx[target]) & importing_bit), None)
+            return None if importing_module == imported_module else next((target for target in sorted(known_import_targets((imported_module,), known) - {importing_module}) if reachable_mask(mod_to_idx[target]) & importing_bit), None)
         def exports_has(module_name: str, member: str) -> bool: return True if (scope := exports_by_module.get(module_name)) is None or f'{module_name}.{member}' in known else scope.binds(member)
         module_summaries: list[CompactHiddenImportModuleSummary] = []
         hub_readers: dict[str, set[str]] = defaultdict(set)
@@ -520,9 +492,7 @@ class CompactHiddenImportPlan:
         hub_reaching: dict[str, set[str]] = defaultdict(set)
         referenced_exports: dict[str, set[str]] = defaultdict(set)
         for projection in sorted(projections, key=lambda item: item.file_path):
-            if not projection.hidden: continue
-            active = [(hidden, targets) for hidden in projection.hidden if (targets := (known_import_targets(hidden.candidate_targets, known) - {projection.module_name}))]
-            if not active: continue
+            if not projection.hidden or not (active := [(hidden, targets) for hidden in projection.hidden if (targets := (known_import_targets(hidden.candidate_targets, known) - {projection.module_name}))]): continue
             mod = projection.module_name
             mod_idx = mod_to_idx[mod]
             mod_bit = 1 << mod_idx
@@ -534,52 +504,32 @@ class CompactHiddenImportPlan:
             for hidden, targets in active:
                 if record_initial:
                     for binding in hidden.bindings: binding.record_known_export(known, referenced_exports)
-                if any(((pair := binding.module_member_pair()) is not None and (not exports_has(*pair)) for binding in hidden.bindings)):
-                    unpromotable_count += 1
-                    continue
-                if hidden.static_unpromotable:
-                    unpromotable_count += 1
-                    continue
+                if hidden.static_unpromotable or any(((pair := binding.module_member_pair()) is not None and not exports_has(*pair) for binding in hidden.bindings)):
+                    unpromotable_count += 1; continue
                 try: already_bound = bool(hidden.bindings) and all((scope.already_bound(binding) for binding in hidden.bindings))
-                except NeedsInput:
-                    unpromotable_count += 1
-                    continue
-                if already_bound:
-                    accepted_lines.append(hidden.lineno)
-                    continue
-                reaching = next((back for target in sorted(targets) if (back := reaching_back(mod, mod_bit, target)) is not None), None)
-                if reaching is not None:
+                except NeedsInput: unpromotable_count += 1; continue
+                if already_bound: accepted_lines.append(hidden.lineno); continue
+                if (reaching := next((back for target in sorted(targets) if (back := reaching_back(mod, mod_bit, target)) is not None), None)) is not None:
                     cycle_reaching.append(reaching)
-                    hub = hidden.bindings[0].module if hidden.is_import_from and hidden.bindings else None
-                    hub_name = hub or reaching
+                    hub_name = (hidden.bindings[0].module if hidden.is_import_from and hidden.bindings else None) or reaching
                     hub_readers[hub_name].add(mod)
                     hub_reader_lines.setdefault((hub_name, mod), hidden.lineno)
                     hub_reaching[hub_name].add(reaching)
-                    for entry in known_import_targets((hub_name,), known) - {mod}:
-                        if reachable_mask(mod_to_idx[entry]) & mod_bit: hub_reaching[hub_name].add(entry)
+                    hub_reaching[hub_name].update((entry for entry in known_import_targets((hub_name,), known) - {mod} if reachable_mask(mod_to_idx[entry]) & mod_bit))
                     continue
                 if top_unscanned_mask:
                     loaded_mask = 0
                     for target in targets:
                         t_idx = mod_to_idx[target]
                         loaded_mask |= 1 << t_idx | reachable_mask(t_idx)
-                    loaded_mask &= ~mod_bit
-                    if loaded_mask & top_unscanned_mask and unscanned_same_package_bridge(mod, targets, known, reachable_from, unscanned_by_module) is not None:
-                        unpromotable_count += 1
-                        continue
+                    if (loaded_mask & ~mod_bit) & top_unscanned_mask and unscanned_same_package_bridge(mod, targets, known, reachable_from, unscanned_by_module) is not None:
+                        unpromotable_count += 1; continue
                 if applicable_forbidden_candidates and _forbidden_edge_violation(mod, targets, hidden.bindings, known, reachable_from, reaches_module, top_level_by_module, applicable_forbidden_candidates) is not None:
-                    unpromotable_count += 1
-                    continue
+                    unpromotable_count += 1; continue
                 accepted_lines.append(hidden.lineno)
-                target_mask = 0
-                for target in targets: target_mask |= 1 << mod_to_idx[target]
-                if (new_bits := (target_mask & ~adj_mask[mod_idx])):
+                if (new_bits := (_targets_mask(targets) & ~adj_mask[mod_idx])):
                     added_mask = new_bits
-                    rem = new_bits
-                    while rem:
-                        lsb = rem & -rem
-                        added_mask |= reachable_mask(lsb.bit_length() - 1)
-                        rem ^= lsb
+                    for idx in _iter_bits(new_bits): added_mask |= reachable_mask(idx)
                     adj_mask[mod_idx] |= new_bits
                     mutated_mask |= mod_bit
                     for k in populated_reach:
@@ -589,27 +539,15 @@ class CompactHiddenImportPlan:
                 module_summaries.append(CompactHiddenImportModuleSummary(file_path=projection.file_path, module_name=mod, first_accepted_line=accepted_lines[0], accepted_count=len(accepted_lines), cycle_reaching=tuple(cycle_reaching), unpromotable_count=unpromotable_count))
         hub_cut_edges: dict[str, tuple[CycleCutEdge, ...]] = {}
         if hub_readers:
-            adj_by_mod: dict[str, frozenset[str]] = {}
-            for idx, mod_name in enumerate(sorted_mods):
-                rem = adj_mask[idx]
-                targets_for_mod: list[str] = []
-                while rem:
-                    lsb = rem & -rem
-                    targets_for_mod.append(sorted_mods[lsb.bit_length() - 1])
-                    rem ^= lsb
-                adj_by_mod[mod_name] = frozenset(targets_for_mod)
+            adj_by_mod = {mod_name: frozenset((sorted_mods[i] for i in _iter_bits(adj_mask[idx]))) for idx, mod_name in enumerate(sorted_mods)}
             edge_imports_mut: dict[tuple[str, str], list[TopLevelImportEdge]] = defaultdict(list)
-            type_aliases_by_mod: dict[str, frozenset[str]] = {}
-            marker_classes_by_mod: dict[str, frozenset[str]] = {}
-            for projection in projections:
-                mod_name = projection.module_name
-                if projection.type_aliases: type_aliases_by_mod[mod_name] = frozenset(projection.type_aliases)
-                if projection.marker_classes: marker_classes_by_mod[mod_name] = frozenset(projection.marker_classes)
-                for edge in projection.top_level_import_edges:
-                    if edge.target in known and edge.target != mod_name: edge_imports_mut[mod_name, edge.target].append(edge)
+            type_aliases_by_mod = {p.module_name: frozenset(p.type_aliases) for p in projections if p.type_aliases}
+            marker_classes_by_mod = {p.module_name: frozenset(p.marker_classes) for p in projections if p.marker_classes}
+            for p in projections:
+                for edge in p.top_level_import_edges:
+                    if edge.target in known and edge.target != p.module_name: edge_imports_mut[p.module_name, edge.target].append(edge)
             edge_imports = {pair: tuple(items) for pair, items in edge_imports_mut.items()}
-            for hub, readers in hub_readers.items():
-                hub_cut_edges[hub] = rank_backpath_cut_edges(source_modules=hub_reaching.get(hub, {hub}), target_modules=readers, adj=adj_by_mod, edge_imports=edge_imports, type_aliases_by_module=type_aliases_by_mod, marker_classes_by_module=marker_classes_by_mod, limit=3)
+            hub_cut_edges = {hub: rank_backpath_cut_edges(source_modules=hub_reaching.get(hub, {hub}), target_modules=readers, adj=adj_by_mod, edge_imports=edge_imports, type_aliases_by_module=type_aliases_by_mod, marker_classes_by_module=marker_classes_by_mod, limit=3) for hub, readers in hub_readers.items()}
         built = cls(module_summaries=tuple(module_summaries), hub_readers={hub: tuple(sorted(readers)) for hub, readers in hub_readers.items()}, paths_by_module=paths_by_module, hub_reader_lines=hub_reader_lines, hub_cut_edges=hub_cut_edges)
         if record_initial and (slot := _base_hidden_import_plan_slot())[0] is None:
             slot[0] = _CompactHiddenImportBaseline(by_path={p.file_path: p for p in projections}, known=known, sorted_mods=sorted_mods, mod_to_idx=mod_to_idx, paths_by_module=paths_by_module, initial_edges=initial_edges, initial_adj_mask=initial_adj_mask, exports_by_module=exports_by_module, unscanned_by_module=unscanned_by_module, initial_reach_mask=tuple(initial_reach_mask), referenced_export_members={mod: frozenset(members) for mod, members in referenced_exports.items()}, forbidden_edges=forbidden_edges, plan=built)

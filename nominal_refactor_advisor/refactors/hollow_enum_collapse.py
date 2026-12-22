@@ -9,7 +9,7 @@ from enum import Enum
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -407,7 +407,7 @@ class HorizontalSubclassExplosionFindingRecipeSynthesizer(PrimaryEvidenceActionK
         base_target = SourceRewriteTarget.for_symbol(primary.file_path, primary.symbol)
         enum_op = CollapseHollowHierarchyToEnumOperation(target=base_target)
         try:
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{enum_op.operation_key()}', reason=f'Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).').with_proved_operation(enum_op, context))
+            return self.prove_operation_for_finding(finding, context, enum_op, f'Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).')
         except (NeedsInput, ValueError): pass
         param_op = CollapseHollowSubclassesOperation(target=base_target)
         return self.prove_operation_for_finding(finding, context, param_op, f'Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).', recipe_id=f'{finding.stable_id}-{param_op.operation_key()}')

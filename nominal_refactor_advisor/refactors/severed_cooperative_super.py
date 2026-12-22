@@ -96,20 +96,7 @@ def _is_super_call_to(node: ast.AST, method_name: str) -> bool:
         case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr_name)) if attr_name == method_name: return True
     return False
 
-def _is_direct_mixin_call(node: ast.AST, mixin_names: frozenset[str], method_name: str) -> bool:
-    match node:
-        case ast.Call(func=ast.Attribute(value=ast.Name(id=owner_name), attr=attr_name)) if owner_name in mixin_names and attr_name == method_name: return True
-    return False
-
 def _receiver_name(func: FunctionNode) -> str: return '' if not (all_pos := (*func.args.posonlyargs, *func.args.args)) else all_pos[0].arg
-
-def _called_own_helpers(func: FunctionNode) -> frozenset[str]:
-    if not (receiver := _receiver_name(func)): return frozenset()
-    called: set[str] = set()
-    for node in _body_non_nested_nodes(func):
-        match node:
-            case ast.Attribute(value=ast.Name(id=recv), attr=helper_name, ctx=ast.Load()) if recv == receiver and helper_name != func.name: called.add(helper_name)
-    return frozenset(called)
 
 def _has_void_only_returns(func: FunctionNode) -> bool:
     for node in _body_non_nested_nodes(func):

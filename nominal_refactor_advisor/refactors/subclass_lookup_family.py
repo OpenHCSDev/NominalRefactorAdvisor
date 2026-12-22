@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
@@ -225,5 +225,5 @@ class SubclassLookupFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixi
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
         proof = SubclassLookupToDeclaredFamilyProof.proved(snapshot, target, lookup_method_name, key_attr)
         operation = SubclassLookupToDeclaredFamilyOperation(target=target, lookup_method_name=lookup_method_name, key_attr=key_attr)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, operation, proof.rationale())
 __all__ = ('SubclassLookupFamilyFindingRecipeSynthesizer', 'SubclassLookupToDeclaredFamilyOperation', 'SubclassLookupToDeclaredFamilyProof')

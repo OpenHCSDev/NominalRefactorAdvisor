@@ -11,7 +11,7 @@ from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, Compac
 from nominal_refactor_advisor.class_references import ClassReferenceRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
@@ -671,10 +671,7 @@ class SiblingOverrideBlockDetector(FindingRecipeSynthesizer, NominalBoundaryConc
             occ_specs.append(SiblingBlockOccurrenceSpec(file_path=next(iter(resolved)), class_qualname=sib_qual, method_name=sib_method, first_stmt_line=loc.line))
         ancestor_target = SourceRewriteTarget.for_symbol(next(iter(anc_resolved)), ancestor_qualname)
         operation = ExtractSiblingOverrideBlockOperation(target=ancestor_target, occurrences=tuple(occ_specs))
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Extract repeated chained block in sibling overrides of `{ancestor_qualname}.{method_name}` into one shared helper.').with_authority_claim(ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, ancestor_target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
-        except ValueError as error: return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(finding, snapshot, operation, f'Extract repeated chained block in sibling overrides of `{ancestor_qualname}.{method_name}` into one shared helper.', authority_claim=ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, ancestor_target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY))
 UnderHoistedCapabilityCandidate = declare_record('UnderHoistedCapabilityCandidate', [('base_symbol', 'str'), ('base_name', 'str'), ('capability_symbol', 'str'), ('capability_name', 'str'), ('capability_file_path', 'str'), ('capability_line', 'int'), ('inheriting_names', 'tuple[str, ...]'), ('hand_wired_leaves', 'tuple[tuple[str, str, int], ...]')], namespace={'summary': lambda self: f"Under `{self.base_name}`, sibling(s) `{', '.join(self.inheriting_names[:5])}` inherit `{self.capability_name}` while peer(s) `{', '.join((name for name, _, _ in self.hand_wired_leaves[:5]))}` wire/reference `{self.capability_name}` by hand instead of inheriting it. Template: `class {self.hand_wired_leaves[0][0]}({self.capability_name}, {self.base_name}): ...` (or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring.", 'evidence': property(lambda self: tuple((SourceLocation(fp, ln, f'{name} (hand-wires {self.capability_name})') for name, fp, ln in self.hand_wired_leaves[:5])) + (SourceLocation(self.capability_file_path, self.capability_line, self.capability_name),)), 'metrics': lambda self: HierarchyCandidateMetrics(duplicate_group_count=1, class_count=len(self.inheriting_names) + len(self.hand_wired_leaves))})
 def _body_referenced_classes_by_owner(projections: Sequence[CompactModuleClassProjection], index: CompactClassFamilyIndex, *, allowed_owners: frozenset[str] | None=None) -> dict[str, set[str]]:
     classes = index.classes_by_symbol

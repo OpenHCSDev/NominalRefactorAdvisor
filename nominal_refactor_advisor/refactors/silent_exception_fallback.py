@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
@@ -141,8 +141,8 @@ class SilentExceptionFallbackFindingRecipeSynthesizer(FindingEvidenceActionKeysM
         if 'bare except' in names or bool(set(names) & _BROAD_EXCEPTION_NAMES):
             narrow_proof = NarrowImportExceptionProof.proved(snapshot, target, handler_line)
             narrow_op = NarrowImportExceptionOperation(target=target, handler_line=handler_line)
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{narrow_op.operation_key()}', reason=narrow_proof.rationale()).with_proved_operation(narrow_op, snapshot))
+            return self.prove_operation_for_finding(finding, snapshot, narrow_op, narrow_proof.rationale())
         unwrap_proof = UnwrapProvedAttributeTryProof.proved(snapshot, target, handler_line)
         unwrap_op = UnwrapProvedAttributeTryOperation(target=target, handler_line=handler_line)
-        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{unwrap_op.operation_key()}', reason=unwrap_proof.rationale()).with_proved_operation(unwrap_op, snapshot))
+        return self.prove_operation_for_finding(finding, snapshot, unwrap_op, unwrap_proof.rationale())
 __all__ = ('NarrowImportExceptionOperation', 'NarrowImportExceptionProof', 'SilentExceptionFallbackFindingRecipeSynthesizer', 'UnwrapProvedAttributeTryOperation', 'UnwrapProvedAttributeTryProof', 'caught_exception_names')

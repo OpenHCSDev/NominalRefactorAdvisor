@@ -1646,305 +1646,116 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         if not group_a or not group_b: return None
         if len(group_a) < len(group_b): group_a, group_b = (group_b, group_a)
         return (group_a, group_b, changed_syms_by_mod, added_refs_by_mod)
-    def _run_speculative_child_body(
-        self,
-        changed: list[tuple[str, str, str]],
-        shared: dict[str, str],
-        req_r: int,
-        res_w: int,
-    ) -> tuple[bool, object]:
+    def _run_speculative_child_body(self, changed: list[tuple[str, str, str]], shared: dict[str, str], req_r: int, res_w: int) -> tuple[bool, object]:
+        def _new_deps(group: Sequence[tuple[str, str, str]], pre: Mapping[str, frozenset[str]]) -> set[str]:
+            return {d for mod, _p, _t in group if (st := self._manager.graph.get(mod)) is not None for d in set(st.dependencies) - pre[mod]}
+        def _read_exact(fd: int, n: int) -> bytes | None:
+            buf = bytearray()
+            while len(buf) < n and (chunk := os.read(fd, min(1 << 20, n - len(buf)))): buf += chunk
+            return bytes(buf) if len(buf) == n else None
+        def _next_shared(f_changed: Sequence[tuple[str, str, str]], f_removed: Sequence[tuple[str, str]]) -> dict[str, str]:
+            out = dict(shared)
+            for _m, rp in f_removed: out.pop(rp, None)
+            for _m, cp, ct in f_changed: out[cp] = ct
+            return out
+        def _finish(touched: set[str]) -> tuple[bool, object]: return (True, (touched, *self._extract_split_file_answers(touched)))
         split = self._partition_independent_delta(changed)
-        split_b_result: tuple[
-            set[str],
-            set[str],
-            frozenset[str],
-            dict[str, dict[ReceiverSpan, InferredReceiverType]],
-            dict[str, frozenset[tuple[int, int, int, int]]],
-        ] | None = None
+        split_b_result: tuple[set[str], set[str], frozenset[str], dict[str, dict[ReceiverSpan, InferredReceiverType]], dict[str, frozenset[tuple[int, int, int, int]]]] | None = None
         group_b: list[tuple[str, str, str]] = []
-        changed_syms_by_mod: dict[str, frozenset[str]] = {}
-        added_refs_by_mod: dict[str, frozenset[str]] = {}
-        pre_deps_by_mod: dict[str, frozenset[str]] = {}
         if split is not None:
             group_a, group_b, changed_syms_by_mod, added_refs_by_mod = split
-            for mod, _p, _t in changed:
-                st = self._manager.graph.get(mod)
-                pre_deps_by_mod[mod] = (
-                    frozenset(st.dependencies) if st is not None else frozenset()
-                )
+            pre_deps_by_mod = {mod: frozenset(st.dependencies) if (st := self._manager.graph.get(mod)) is not None else frozenset() for mod, _p, _t in changed}
             sub_r, sub_w = os.pipe()
-            try:
-                fcntl.fcntl(sub_w, 1031, 1 << 20)  # F_SETPIPE_SZ
+            try: fcntl.fcntl(sub_w, 1031, 1 << 20)
             except OSError: pass
-            sub_pid = os.fork()
-            if sub_pid == 0:
-                os.close(sub_r)
-                os.close(req_r)
-                os.close(res_w)
-                gc.disable()
+            if (sub_pid := os.fork()) == 0:
+                os.close(sub_r); os.close(req_r); os.close(res_w); gc.disable()
                 try:
                     try:
                         touched_b = self._apply_delta_and_touched(group_b, [], shared)
-                        if touched_b is None: sub_payload = pickle.dumps((False, traceback.format_exc()))
-                        else:
-                            new_deps_b: set[str] = set()
-                            for mod, _p, _t in group_b:
-                                st = self._manager.graph.get(mod)
-                                if st is not None:
-                                    new_deps_b.update(
-                                        set(st.dependencies) - pre_deps_by_mod[mod]
-                                    )
-                            fmt_b, coords_b = self._extract_split_file_answers(
-                                touched_b
-                            )
-                            sub_payload = pickle.dumps(
-                                (True, (touched_b, new_deps_b, fmt_b, coords_b))
-                            )
-                    except BaseException:  # noqa: BLE001
-                        sub_payload = pickle.dumps((False, None))
+                        sub_payload = pickle.dumps((False, traceback.format_exc())) if touched_b is None else pickle.dumps((True, (touched_b, _new_deps(group_b, pre_deps_by_mod), *self._extract_split_file_answers(touched_b))))
+                    except BaseException: sub_payload = pickle.dumps((False, None))  # noqa: BLE001
                     with os.fdopen(sub_w, "wb") as out: out.write(sub_payload)
                 finally: os._exit(0)
             os.close(sub_w)
             touched_a = self._apply_delta_and_touched(group_a, [], shared)
             sub_chunks: list[bytes] = []
-            while chunk := os.read(sub_r, 1 << 20):
-                sub_chunks.append(chunk)
-            os.close(sub_r)
-            os.waitpid(sub_pid, 0)
+            while chunk := os.read(sub_r, 1 << 20): sub_chunks.append(chunk)
+            os.close(sub_r); os.waitpid(sub_pid, 0)
             sub_raw = b"".join(sub_chunks)
             if sub_raw and touched_a is not None:
                 sub_ok, sub_val = pickle.loads(sub_raw)
                 if sub_ok and sub_val is not None:
                     touched_b, new_deps_b, fmt_b, coords_b = sub_val
-                    new_deps_a: set[str] = set()
-                    for mod, _p, _t in group_a:
-                        st = self._manager.graph.get(mod)
-                        if st is not None:
-                            new_deps_a.update(
-                                set(st.dependencies) - pre_deps_by_mod[mod]
-                            )
-                    all_b_syms = frozenset().union(
-                        *(changed_syms_by_mod[mod] for mod, _p, _t in group_b)
-                    )
-                    all_a_syms = frozenset().union(
-                        *(changed_syms_by_mod[mod] for mod, _p, _t in group_a)
-                    )
-                    def _edits_cross_reference(
-                        edited_group: list[tuple[str, str, str]],
-                        other_touched: set[str],
-                        other_syms: frozenset[str],
-                    ) -> bool:
-                        if not other_syms: return False
-                        for mod, _p, _t in edited_group:
-                            added = added_refs_by_mod.get(mod, frozenset())
-                            if not added or added.isdisjoint(other_syms): continue
-                            if not pre_deps_by_mod.get(mod, frozenset()).isdisjoint(
-                                other_touched
-                            ):
-                                return True
-                        return False
-                    if (
-                        touched_a.isdisjoint(touched_b)
-                        and new_deps_a.isdisjoint(touched_b)
-                        and new_deps_b.isdisjoint(touched_a)
-                        and not _edits_cross_reference(group_a, touched_b, all_b_syms)
-                        and not _edits_cross_reference(group_b, touched_a, all_a_syms)
-                    ):
+                    new_deps_a = _new_deps(group_a, pre_deps_by_mod)
+                    all_b_syms = frozenset().union(*(changed_syms_by_mod[mod] for mod, _p, _t in group_b))
+                    all_a_syms = frozenset().union(*(changed_syms_by_mod[mod] for mod, _p, _t in group_a))
+                    def _cross(eg: list[tuple[str, str, str]], ot: set[str], osyms: frozenset[str]) -> bool:
+                        return bool(osyms) and any((added := added_refs_by_mod.get(mod, frozenset())) and not added.isdisjoint(osyms) and not pre_deps_by_mod.get(mod, frozenset()).isdisjoint(ot) for mod, _p, _t in eg)
+                    if touched_a.isdisjoint(touched_b) and new_deps_a.isdisjoint(touched_b) and new_deps_b.isdisjoint(touched_a) and not _cross(group_a, touched_b, all_b_syms) and not _cross(group_b, touched_a, all_a_syms):
                         stage0_touched: set[str] | None = touched_a
-                        split_b_result = (
-                            touched_b,
-                            new_deps_b,
-                            all_b_syms,
-                            fmt_b,
-                            coords_b,
-                        )
+                        split_b_result = (touched_b, new_deps_b, all_b_syms, fmt_b, coords_b)
                     else:
-                        # Sound fallback: apply group_b sequentially on top of group_a.
                         more = self._apply_delta_and_touched(group_b, [], shared)
-                        stage0_touched = (
-                            None if more is None else (touched_a | more)
-                        )
+                        stage0_touched = None if more is None else (touched_a | more)
                 else:
                     more = self._apply_delta_and_touched(group_b, [], shared)
                     stage0_touched = None if more is None else (touched_a | more)
             else: stage0_touched = None
         else: stage0_touched = self._apply_delta_and_touched(changed, [], shared)
-        hdr = bytearray()
-        while len(hdr) < 4:
-            chunk = os.read(req_r, 4 - len(hdr))
-            if not chunk: break
-            hdr += chunk
-        if len(hdr) < 4:
-            os.close(req_r)
-            return (False, None)
-        (req_len,) = struct.unpack("!I", hdr)
-        req_buf = bytearray()
-        while len(req_buf) < req_len:
-            chunk = os.read(req_r, min(1 << 20, req_len - len(req_buf)))
-            if not chunk: break
-            req_buf += chunk
+        hdr = _read_exact(req_r, 4)
+        req_buf = _read_exact(req_r, struct.unpack("!I", hdr)[0]) if hdr is not None else None
         os.close(req_r)
-        if len(req_buf) < req_len: return (False, None)
-        followup_changed, followup_removed = pickle.loads(bytes(req_buf))
-        if stage0_touched is None: return (False, None)
+        if req_buf is None or stage0_touched is None: return (False, None)
+        followup_changed, followup_removed = pickle.loads(req_buf)
         if split_b_result is not None:
             touched_b, new_deps_b, all_b_syms, fmt_b, coords_b = split_b_result
             if not followup_changed and not followup_removed:
                 fmt_a, coords_a = self._extract_split_file_answers(stage0_touched)
-                return (
-                    True,
-                    (
-                        stage0_touched | touched_b,
-                        {**fmt_b, **fmt_a},
-                        {**coords_b, **coords_a},
-                    ),
-                )
-            if (
-                not followup_removed
-                and {m for m, _p, _t in followup_changed}.isdisjoint(touched_b)
-            ):
-                followup_pre_deps = {
-                    mod: (
-                        frozenset(st.dependencies)
-                        if (st := self._manager.graph.get(mod)) is not None
-                        else frozenset()
-                    )
-                    for mod, _p, _t in followup_changed
-                }
-                followup_added = {
-                    mod: self._changed_top_level_symbols(
-                        self._text_by_module.get(mod, ""), new_text
-                    )[1]
-                    for mod, _p, new_text in followup_changed
-                }
-                followup_shared = dict(shared)
-                for _mod, ch_path, ch_text in followup_changed: followup_shared[ch_path] = ch_text
-                stage1_touched = self._apply_delta_and_touched(
-                    followup_changed, [], followup_shared
-                )
-                if stage1_touched is not None:
-                    followup_new_deps: set[str] = set()
-                    followup_cross = False
-                    for mod, _p, _t in followup_changed:
-                        st = self._manager.graph.get(mod)
-                        pre = followup_pre_deps[mod]
-                        if st is not None: followup_new_deps.update(set(st.dependencies) - pre)
-                        added = followup_added[mod]
-                        if (
-                            added
-                            and not added.isdisjoint(all_b_syms)
-                            and not pre.isdisjoint(touched_b)
-                        ):
-                            followup_cross = True
-                    if (
-                        stage1_touched.isdisjoint(touched_b)
-                        and followup_new_deps.isdisjoint(touched_b)
-                        and new_deps_b.isdisjoint(stage1_touched)
-                        and not followup_cross
-                    ):
-                        all_a = stage0_touched | stage1_touched
-                        fmt_a, coords_a = self._extract_split_file_answers(all_a)
-                        return (
-                            True,
-                            (
-                                all_a | touched_b,
-                                {**fmt_b, **fmt_a},
-                                {**coords_b, **coords_a},
-                            ),
-                        )
-            # Follow-up interacted with group_b: finish sequentially from group_a + group_b + followup.
-            followup_shared = dict(shared)
-            for _mod, rem_path in followup_removed: followup_shared.pop(rem_path, None)
-            for _mod, ch_path, ch_text in followup_changed: followup_shared[ch_path] = ch_text
-            merged_by_mod = {mod: (mod, path, text) for mod, path, text in group_b}
-            for mod, ch_path, ch_text in followup_changed: merged_by_mod[mod] = (mod, ch_path, ch_text)
+                return (True, (stage0_touched | touched_b, {**fmt_b, **fmt_a}, {**coords_b, **coords_a}))
+            if not followup_removed and {m for m, _p, _t in followup_changed}.isdisjoint(touched_b):
+                followup_pre_deps = {mod: frozenset(st.dependencies) if (st := self._manager.graph.get(mod)) is not None else frozenset() for mod, _p, _t in followup_changed}
+                followup_added = {mod: self._changed_top_level_symbols(self._text_by_module.get(mod, ""), new_text)[1] for mod, _p, new_text in followup_changed}
+                if (stage1_touched := self._apply_delta_and_touched(followup_changed, [], _next_shared(followup_changed, ()))) is not None:
+                    followup_new_deps = _new_deps(followup_changed, followup_pre_deps)
+                    followup_cross = any((added := followup_added[mod]) and not added.isdisjoint(all_b_syms) and not followup_pre_deps[mod].isdisjoint(touched_b) for mod, _p, _t in followup_changed)
+                    if stage1_touched.isdisjoint(touched_b) and followup_new_deps.isdisjoint(touched_b) and new_deps_b.isdisjoint(stage1_touched) and not followup_cross:
+                        fmt_a, coords_a = self._extract_split_file_answers((all_a := stage0_touched | stage1_touched))
+                        return (True, (all_a | touched_b, {**fmt_b, **fmt_a}, {**coords_b, **coords_a}))
+            merged_by_mod = {mod: (mod, path, text) for mod, path, text in (*group_b, *followup_changed)}
             for mod, _rem_path in followup_removed: merged_by_mod.pop(mod, None)
-            stage1_touched = self._apply_delta_and_touched(
-                list(merged_by_mod.values()), followup_removed, followup_shared
-            )
-            if stage1_touched is None: return (False, None)
-            all_touched = stage0_touched | stage1_touched
-            formatted_by_file, typed_coords_by_file = (
-                self._extract_split_file_answers(all_touched)
-            )
-            return (True, (all_touched, formatted_by_file, typed_coords_by_file))
-        if followup_changed or followup_removed:
-            followup_shared = dict(shared)
-            for _mod, rem_path in followup_removed: followup_shared.pop(rem_path, None)
-            for _mod, ch_path, ch_text in followup_changed: followup_shared[ch_path] = ch_text
-            stage1_touched = self._apply_delta_and_touched(
-                followup_changed, followup_removed, followup_shared
-            )
-        else: stage1_touched = set()
-        if stage1_touched is None: return (False, None)
-        all_touched = stage0_touched | stage1_touched
-        formatted_by_file, typed_coords_by_file = self._extract_split_file_answers(
-            all_touched
-        )
-        return (True, (all_touched, formatted_by_file, typed_coords_by_file))
+            if (stage1_touched := self._apply_delta_and_touched(list(merged_by_mod.values()), followup_removed, _next_shared(followup_changed, followup_removed))) is None: return (False, None)
+            return _finish(stage0_touched | stage1_touched)
+        stage1_touched = self._apply_delta_and_touched(followup_changed, followup_removed, _next_shared(followup_changed, followup_removed)) if (followup_changed or followup_removed) else set()
+        return (False, None) if stage1_touched is None else _finish(stage0_touched | stage1_touched)
     def start_speculative_sync(self, sources: SourceTexts) -> None:
-        if (
-            not sys.platform.startswith("linux")
-            or self._deferred_split_delta
-            or self._pending_presync is not None
-        ):
-            return
+        if not sys.platform.startswith("linux") or self._deferred_split_delta or self._pending_presync is not None: return
         unique, shared = TypeCheckerSession.unique_sources(sources, self._options)
-        next_by_module = {
-            source.module: (path, source.text or "") for path, source in unique
-        }
-        changed = [
-            (module_name, path, text)
-            for module_name, (path, text) in next_by_module.items()
-            if self._path_by_module.get(module_name) != path
-            or self._text_by_module.get(module_name) != text
-        ]
-        removed = [
-            (module_name, path)
-            for module_name, path in self._path_by_module.items()
-            if module_name not in next_by_module
-        ]
-        if not (not removed and len(changed) >= 3 and all((self._path_by_module.get(name) == path for name, path, _text in changed)) and _fine_grained_update_fits(len(changed), self._path_by_module)): return
+        next_by_module = {source.module: (path, source.text or "") for path, source in unique}
+        changed = [(m, p, t) for m, (p, t) in next_by_module.items() if self._path_by_module.get(m) != p or self._text_by_module.get(m) != t]
+        removed = [(m, p) for m, p in self._path_by_module.items() if m not in next_by_module]
+        if not (not removed and len(changed) >= 3 and all(self._path_by_module.get(name) == path for name, path, _t in changed) and _fine_grained_update_fits(len(changed), self._path_by_module)): return
         gc_was_enabled = gc.isenabled()
         if gc_was_enabled: gc.disable()
         req_r, req_w = os.pipe()
         res_r, res_w = os.pipe()
         for pipe_fd in (req_w, res_w):
-            try:
-                fcntl.fcntl(pipe_fd, 1031, 1 << 20)  # F_SETPIPE_SZ
+            try: fcntl.fcntl(pipe_fd, 1031, 1 << 20)
             except OSError: pass
-        sys.stdout.flush()
-        sys.stderr.flush()
-        pid = os.fork()
-        if pid == 0:
-            os.close(req_w)
-            os.close(res_r)
-            gc.disable()
+        sys.stdout.flush(); sys.stderr.flush()
+        if (pid := os.fork()) == 0:
+            os.close(req_w); os.close(res_r); gc.disable()
             try: os.setpgrp()
             except OSError: pass
             try:
-                try:
-                    ok_val = self._run_speculative_child_body(
-                        changed, shared, req_r, res_w
-                    )
-                    payload = pickle.dumps(ok_val)
-                except BaseException:  # noqa: BLE001
-                    payload = pickle.dumps((False, traceback.format_exc()))
+                try: payload = pickle.dumps(self._run_speculative_child_body(changed, shared, req_r, res_w))
+                except BaseException: payload = pickle.dumps((False, traceback.format_exc()))  # noqa: BLE001
                 with os.fdopen(res_w, "wb") as out: out.write(payload)
-                sys.stdout.flush()
-                sys.stderr.flush()
+                sys.stdout.flush(); sys.stderr.flush()
             finally: os._exit(0)
-        os.close(req_r)
-        os.close(res_w)
+        os.close(req_r); os.close(res_w)
         if gc_was_enabled: gc.enable()
-        self._pending_presync = (
-            os.getpid(),
-            req_w,
-            res_r,
-            pid,
-            next_by_module,
-            None,
-        )
+        self._pending_presync = (os.getpid(), req_w, res_r, pid, next_by_module, None)
     def send_speculative_followup(self, sources: SourceTexts) -> None:
         if (pending := self._pending_presync) is None: return
         owner_pid, req_w, res_r, pid, stage0_by_mod, sent_final_by_mod = pending

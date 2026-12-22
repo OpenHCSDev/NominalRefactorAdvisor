@@ -598,41 +598,18 @@ class _Stage0Prewarm:
     pid: int
     _closed: bool = False
     @classmethod
-    def start(
-        cls,
-        modules: tuple[ParsedModule, ...],
-        config: DetectorConfig,
-        *,
-        close_fds: Iterable[int] = (),
-    ) -> _Stage0Prewarm | None:
+    def start(cls, modules: tuple[ParsedModule, ...], config: DetectorConfig, *, close_fds: Iterable[int]=()) -> _Stage0Prewarm | None:
         if not sys.platform.startswith("linux") or not modules: return None
         all_detectors = default_detector_types_for_analysis()
-        per_module_types = DetectorCacheGranularity.PER_MODULE.select_detector_types(
-            all_detectors
-        )
-        cross_module_types = tuple(
-            dt for dt in all_detectors if dt not in per_module_types
-        )
-        pooled_cross = tuple(
-            dt for dt in cross_module_types if not dt.prefers_in_process_execution()
-        )
-        pure_families: tuple[type[CollectedFamily], ...] = tuple(
-            dict.fromkeys(
-                family
-                for dt in pooled_cross
-                if issubclass(dt, CompactModuleProjectionDetectorMixin)
-                and dt.pure_compact_projection_function
-                for family in dt.compact_projection_families()
-            )
-        )
+        per_module_types = DetectorCacheGranularity.PER_MODULE.select_detector_types(all_detectors)
+        pooled_cross = tuple(dt for dt in all_detectors if dt not in per_module_types and not dt.prefers_in_process_execution())
+        pure_families: tuple[type[CollectedFamily], ...] = tuple(dict.fromkeys(family for dt in pooled_cross if issubclass(dt, CompactModuleProjectionDetectorMixin) and dt.pure_compact_projection_function for family in dt.compact_projection_families()))
         done_r, done_w = os.pipe()
         mem_fd = os.memfd_create("nra_stage0_prewarm")
         gc_was_enabled = gc.isenabled()
         if gc_was_enabled: gc.disable()
-        sys.stdout.flush()
-        sys.stderr.flush()
-        pid = os.fork()
-        if pid == 0:
+        sys.stdout.flush(); sys.stderr.flush()
+        if (pid := os.fork()) == 0:
             try: os.setpgrp()
             except OSError: pass
             os.close(done_r)
@@ -642,151 +619,52 @@ class _Stage0Prewarm:
             gc.disable()
             try:
                 try:
-                    def _prewarm_tasks(
-                        tasks: tuple[
-                            tuple[ParsedModule, tuple[type[CollectedFamily], ...], bool],
-                            ...,
-                        ],
-                    ) -> dict[
-                        str,
-                        tuple[
-                            str,
-                            dict[type[CollectedFamily], tuple[tuple[object, ...], str]],
-                            list[RefactorFinding],
-                        ],
-                    ]:
-                        local_entries: dict[
-                            str,
-                            tuple[
-                                str,
-                                dict[type[CollectedFamily], tuple[tuple[object, ...], str]],
-                                list[RefactorFinding],
-                            ],
-                        ] = {}
+                    def _merge_entries(dst: dict[str, tuple[str, dict[type[CollectedFamily], tuple[tuple[object, ...], str]], list[RefactorFinding]]], path: str, src_text: str, batches: dict[type[CollectedFamily], tuple[tuple[object, ...], str]], mod_findings: list[RefactorFinding]) -> None:
+                        if (existing := dst.get(path)) is None: dst[path] = (src_text, batches, mod_findings)
+                        else:
+                            existing[1].update(batches)
+                            if mod_findings: existing[2].extend(mod_findings)
+                    def _prewarm_tasks(tasks: tuple[tuple[ParsedModule, tuple[type[CollectedFamily], ...], bool], ...]) -> dict[str, tuple[str, dict[type[CollectedFamily], tuple[tuple[object, ...], str]], list[RefactorFinding]]]:
+                        local_entries: dict[str, tuple[str, dict[type[CollectedFamily], tuple[tuple[object, ...], str]], list[RefactorFinding]]] = {}
                         for module, fam_subset, run_local in tasks:
-                            batches: dict[
-                                type[CollectedFamily], tuple[tuple[object, ...], str]
-                            ] = {}
-                            for family in fam_subset:
-                                batch_obj = module.family_batch(family)
-                                batches[family] = (
-                                    batch_obj.items,
-                                    batch_obj.content_signature,
-                                )
-                            mod_findings = (
-                                analyze_detector_types(
-                                    ParsedModuleSet((module,)),
-                                    config,
-                                    detector_types=per_module_types,
-                                    analysis_workers=1,
-                                )
-                                if run_local and per_module_types
-                                else []
-                            )
-                            existing = local_entries.get(module.file_path)
-                            if existing is None:
-                                local_entries[module.file_path] = (
-                                    module.source,
-                                    batches,
-                                    mod_findings,
-                                )
-                            else:
-                                existing[1].update(batches)
-                                if mod_findings: existing[2].extend(mod_findings)
+                            batches = {family: ((b := module.family_batch(family)).items, b.content_signature) for family in fam_subset}
+                            mod_findings = analyze_detector_types(ParsedModuleSet((module,)), config, detector_types=per_module_types, analysis_workers=1) if run_local and per_module_types else []
+                            _merge_entries(local_entries, module.file_path, module.source, batches, mod_findings)
                         return local_entries
-                    # Split large files across family shards so a single huge
-                    # module (e.g. 160 KB) does not serialize prewarm on one core.
-                    work_items: list[
-                        tuple[
-                            int,
-                            ParsedModule,
-                            tuple[type[CollectedFamily], ...],
-                            bool,
-                        ]
-                    ] = []
+                    work_items: list[tuple[int, ParsedModule, tuple[type[CollectedFamily], ...], bool]] = []
                     has_large_module = False
                     for module in modules:
                         src_len = len(module.source)
                         if src_len >= 48_000 and len(pure_families) >= 6:
                             has_large_module = True
                             shard_count = 3 if src_len >= 80_000 else 2
-                            for shard_idx in range(shard_count):
-                                fam_shard = pure_families[shard_idx::shard_count]
-                                work_items.append(
-                                    (
-                                        max(1, src_len // shard_count),
-                                        module,
-                                        fam_shard,
-                                        shard_idx == shard_count - 1,
-                                    )
-                                )
+                            work_items.extend((max(1, src_len // shard_count), module, pure_families[i::shard_count], i == shard_count - 1) for i in range(shard_count))
                         else: work_items.append((src_len, module, pure_families, True))
-                    worker_count = (
-                        4
-                        if len(modules) >= 10 or has_large_module
-                        else (2 if len(modules) >= 4 else 1)
-                    )
+                    worker_count = 4 if len(modules) >= 10 or has_large_module else (2 if len(modules) >= 4 else 1)
                     if worker_count > 1 and len(work_items) > 1:
                         work_items.sort(key=lambda item: -item[0])
-                        bins: list[
-                            list[
-                                tuple[
-                                    ParsedModule,
-                                    tuple[type[CollectedFamily], ...],
-                                    bool,
-                                ]
-                            ]
-                        ] = [[] for _ in range(worker_count)]
+                        bins: list[list[tuple[ParsedModule, tuple[type[CollectedFamily], ...], bool]]] = [[] for _ in range(worker_count)]
                         loads = [0] * worker_count
                         for weight, module, fam_subset, run_local in work_items:
                             lightest = min(range(worker_count), key=loads.__getitem__)
                             bins[lightest].append((module, fam_subset, run_local))
                             loads[lightest] += weight
                         packed = [tuple(b) for b in bins if b]
-                        entries: dict[
-                            str,
-                            tuple[
-                                str,
-                                dict[type[CollectedFamily], tuple[tuple[object, ...], str]],
-                                list[RefactorFinding],
-                            ],
-                        ] = {}
-                        def _run_parent_bucket() -> None: entries.update(_prewarm_tasks(packed[0]))
-                        sub_results = fork_run_tasks(
-                            [lambda b=bucket: _prewarm_tasks(b) for bucket in packed[1:]],
-                            parent_task=_run_parent_bucket,
-                            close_fds=(done_w, mem_fd),
-                            flush_sqlite=False,
-                            initialize_scan_cache=False,
-                            worker_label="prewarm sub-worker",
-                        )
+                        entries: dict[str, tuple[str, dict[type[CollectedFamily], tuple[tuple[object, ...], str]], list[RefactorFinding]]] = {}
+                        sub_results = fork_run_tasks([lambda b=bucket: _prewarm_tasks(b) for bucket in packed[1:]], parent_task=lambda: entries.update(_prewarm_tasks(packed[0])), close_fds=(done_w, mem_fd), flush_sqlite=False, initialize_scan_cache=False, worker_label="prewarm sub-worker")
                         for sval in sub_results:
-                            for path, (src_text, sub_batches, sub_findings) in sval.items():
-                                existing = entries.get(path)
-                                if existing is None: entries[path] = (src_text, sub_batches, sub_findings)
-                                else:
-                                    existing[1].update(sub_batches)
-                                    if sub_findings: existing[2].extend(sub_findings)
-                    else:
-                        entries = _prewarm_tasks(
-                            tuple(
-                                (module, pure_families, True) for module in modules
-                            )
-                        )
+                            for path, (src_text, sub_batches, sub_findings) in sval.items(): _merge_entries(entries, path, src_text, sub_batches, sub_findings)
+                    else: entries = _prewarm_tasks(tuple((module, pure_families, True) for module in modules))
                     payload = pickle.dumps((True, entries))
                 except BaseException:  # noqa: BLE001
                     payload = pickle.dumps((False, traceback.format_exc()))
-                view = memoryview(payload)
-                offset = 0
-                while offset < len(view):
-                    written = os.pwrite(mem_fd, view[offset:], offset)
-                    offset += written
+                view, offset = memoryview(payload), 0
+                while offset < len(view): offset += os.pwrite(mem_fd, view[offset:], offset)
                 os.close(mem_fd)
                 try: os.write(done_w, b"1")
                 except OSError: pass
                 os.close(done_w)
-                sys.stdout.flush()
-                sys.stderr.flush()
+                sys.stdout.flush(); sys.stderr.flush()
             finally: os._exit(0)
         os.close(done_w)
         if gc_was_enabled: gc.enable()
@@ -1081,26 +959,21 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
     def proved_run(self, starting_scan: CodemodWorkflowScan) -> CodemodRefactorGoalReport:
         if not (trajectory_proof := self.prove_trajectory(starting_scan)).status.proved: return self.report((), starting_scan, trajectory_proof.status.stop_reason, trajectory_proof)
         return self.report((), terminal.state.scan, terminal.stop_reason, trajectory_proof) if not (terminal := trajectory_proof.proved_terminal).stages else self.achieved_report(terminal=terminal, trajectory_proof=trajectory_proof)
-    def prove_trajectory(
-        self,
-        starting_scan: CodemodWorkflowScan,
-    ) -> CodemodRefactorTrajectoryProof:
-        budget = replace(
-            self.trajectory_budget,
-            max_depth=self.migration_type.trajectory_depth(
-                len(self.target_findings(starting_scan)),
-                self.trajectory_budget.max_depth,
-            ),
-        )
+    @staticmethod
+    def _serialize_preplan(scan_obj: CodemodWorkflowScan, targets: tuple[RefactorFinding, ...], frontier_budget: FindingRecipeFrontierBudget | None) -> bytes:
+        try:
+            next_plan = scan_obj.source_snapshot.plan_from_findings(targets, frontier_budget=frontier_budget)
+            next_frontier = next_plan.trajectory_frontier
+            branch_summaries = tuple((bn, b.finding_ids, b.assessment, bool(b.document_simulation.simulation.changed_file_paths), b.document_simulation.after_snapshot_projection.source_state_id, b.document_simulation.document) for bn, b in enumerate(next_frontier.branches, start=1))
+            return pickle.dumps((True, (next_plan.document, next_plan.report, next_frontier.complete, next_frontier.obstacles, branch_summaries)))
+        except BaseException:  # noqa: BLE001
+            return pickle.dumps((False, traceback.format_exc()))
+    def prove_trajectory(self, starting_scan: CodemodWorkflowScan) -> CodemodRefactorTrajectoryProof:
+        budget = replace(self.trajectory_budget, max_depth=self.migration_type.trajectory_depth(len(self.target_findings(starting_scan)), self.trajectory_budget.max_depth))
         initial_state = CodemodRefactorTrajectoryState(scan=starting_scan)
-        pending: deque[_PendingTrajectoryEntry] = deque(
-            (_ReadyTrajectoryEntry(initial_state),)
-        )
+        pending: deque[_PendingTrajectoryEntry] = deque((_ReadyTrajectoryEntry(initial_state),))
         visited_source_state_ids = {initial_state.source_state_id}
-        terminals_by_source_state_id: dict[
-            str,
-            CodemodRefactorTrajectoryTerminal,
-        ] = {}
+        terminals_by_source_state_id: dict[str, CodemodRefactorTrajectoryTerminal] = {}
         guard_rejected_terminals: list[CodemodRefactorGuardRejectedTerminal] = []
         unjustified_debt_terminals: list[CodemodRefactorUnjustifiedDebtTerminal] = []
         dead_ends: list[CodemodRefactorTrajectoryDeadEnd] = []
@@ -1108,54 +981,32 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         budget_prefixes: list[CodemodRefactorBudgetPrefix] = []
         obstacles: list[CodemodRefactorTrajectoryObstacle] = []
         transition_count = 0
-        def settle_dead_end(
-            state: CodemodRefactorTrajectoryState,
-            class_plan_report: FindingRecipeClassPlanReport,
-        ) -> None:
+        def settle_dead_end(state: CodemodRefactorTrajectoryState, class_plan_report: FindingRecipeClassPlanReport) -> None:
             with self.progress.phase(f"depth {state.depth} settle") as details:
-                settled = self.partial_terminal_or_dead_end(
-                    starting_scan, state, class_plan_report
-                )
+                settled = self.partial_terminal_or_dead_end(starting_scan, state, class_plan_report)
                 details.append(type(settled).__name__)
-            if isinstance(settled, CodemodRefactorPartialTerminal): partial_terminals.append(settled)
-            else: dead_ends.append(settled)
+            (partial_terminals if isinstance(settled, CodemodRefactorPartialTerminal) else dead_ends).append(settled)  # type: ignore[arg-type]
         preplanned: dict[str, tuple[int, int]] = {}
         stage_prewarms: list[_Stage0Prewarm] = []
         stage_tokens: list[object] = []
         stage1_followup_sent = False
-        def _open_background_fds() -> tuple[int, ...]:
-            fds: list[int] = [fd for fd, _pid in preplanned.values()]
-            for queued_entry in pending: fds.extend(queued_entry.open_fds())
-            return tuple(fds)
-        def _serialize_preplan(scan_obj: CodemodWorkflowScan, targets: tuple[RefactorFinding, ...], frontier_budget: FindingRecipeFrontierBudget | None) -> bytes:
-            try:
-                next_plan = scan_obj.source_snapshot.plan_from_findings(targets, frontier_budget=frontier_budget)
-                next_frontier = next_plan.trajectory_frontier
-                branch_summaries = tuple(((bn, b.finding_ids, b.assessment, bool(b.document_simulation.simulation.changed_file_paths), b.document_simulation.after_snapshot_projection.source_state_id, b.document_simulation.document) for bn, b in enumerate(next_frontier.branches, start=1)))
-                return pickle.dumps((True, (next_plan.document, next_plan.report, next_frontier.complete, next_frontier.obstacles, branch_summaries)))
-            except BaseException:  # noqa: BLE001
-                return pickle.dumps((False, traceback.format_exc()))
+        def _open_background_fds() -> tuple[int, ...]: return tuple([*(fd for fd, _pid in preplanned.values()), *(fd for q in pending for fd in q.open_fds())])
         def _maybe_preplan_next_sibling(current_depth: int) -> None:
             if not sys.platform.startswith('linux') or not pending or current_depth >= budget.max_depth: return
-            next_state = pending[0].ready_state_for_preplan()
-            if next_state is None or next_state.depth != current_depth or next_state.source_state_id in preplanned or len(next_state.scan.modules) < 16: return
-            if not (next_targets := self.target_findings(next_state.scan)): return
+            if (next_state := pending[0].ready_state_for_preplan()) is None or next_state.depth != current_depth or next_state.source_state_id in preplanned or len(next_state.scan.modules) < 16 or not (next_targets := self.target_findings(next_state.scan)): return
             gc_was_enabled = gc.isenabled()
             if gc_was_enabled: gc.disable()
-            sys.stdout.flush()
-            sys.stderr.flush()
+            sys.stdout.flush(); sys.stderr.flush()
             bg_fds = _open_background_fds()
             reader, writer = os.pipe()
             _enlarge_pipe(writer)
-            pid = os.fork()
-            if pid == 0:
+            if (pid := os.fork()) == 0:
                 os.close(reader)
                 for p_fd in bg_fds: os.close(p_fd)
                 gc.disable()
                 try:
-                    with os.fdopen(writer, 'wb') as out: out.write(_serialize_preplan(next_state.scan, next_targets, budget.recipe_frontier))
-                    sys.stdout.flush()
-                    sys.stderr.flush()
+                    with os.fdopen(writer, 'wb') as out: out.write(self._serialize_preplan(next_state.scan, next_targets, budget.recipe_frontier))
+                    sys.stdout.flush(); sys.stderr.flush()
                 finally: os._exit(0)
             os.close(writer)
             if gc_was_enabled: gc.enable()
@@ -1296,78 +1147,23 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                 except ProcessLookupError: pass
                 os.waitpid(pid, 0)
         return CodemodRefactorTrajectoryProof(initial_source_state_id=initial_state.source_state_id, budget=budget, visited_state_count=len(visited_source_state_ids), transition_count=transition_count, terminals=tuple((terminals_by_source_state_id[sid] for sid in sorted(terminals_by_source_state_id))), guard_rejected_terminals=tuple(guard_rejected_terminals), unjustified_debt_terminals=tuple(unjustified_debt_terminals), dead_ends=tuple(dead_ends), obstacles=tuple(obstacles), partial_terminals=tuple(sorted(partial_terminals, key=lambda t: t.source_state_id)), budget_prefixes=tuple(budget_prefixes))
-    def _reprove_branches(
-        self,
-        active_scan: CodemodWorkflowScan,
-        parent_state: CodemodRefactorTrajectoryState,
-        class_plan_report: FindingRecipeClassPlanReport,
-        branches: list[tuple[int, CodemodPlanDocumentSimulation]],
-        target_findings: tuple[RefactorFinding, ...],
-        *,
-        depth: int,
-        total_branches: int,
-        preplan_frontier_budget: FindingRecipeFrontierBudget | None = None,
-        complete_branch_flags: Sequence[bool] = (),
-        close_fds: Sequence[int] = (),
-    ) -> list[_PendingTrajectoryEntry]:
+    def _reprove_branches(self, active_scan: CodemodWorkflowScan, parent_state: CodemodRefactorTrajectoryState, class_plan_report: FindingRecipeClassPlanReport, branches: list[tuple[int, CodemodPlanDocumentSimulation]], target_findings: tuple[RefactorFinding, ...], *, depth: int, total_branches: int, preplan_frontier_budget: FindingRecipeFrontierBudget | None=None, complete_branch_flags: Sequence[bool]=(), close_fds: Sequence[int]=()) -> list[_PendingTrajectoryEntry]:
         if not branches: return []
-        if (
-            len(branches) < 2
-            or not sys.platform.startswith("linux")
-            or len(active_scan.modules) < 16
-        ):
-            results: list[_PendingTrajectoryEntry] = []
-            for idx, (branch_number, simulation) in enumerate(branches):
-                all_targets_covered = (
-                    idx < len(complete_branch_flags) and complete_branch_flags[idx]
-                )
-                with self.progress.phase(
-                    f"depth {depth} reproof {branch_number}/{total_branches}"
-                ) as details:
-                    if all_targets_covered:
-                        projected = self.migration_type.stage_proof.reprove_complete_branch(
-                            self,
-                            lambda sim=simulation: ProvedWorkflowScan(
-                                proved=sim.required_after_snapshot,
-                                findings=(),
-                                coverage=DeferredStageProofCoverage(
-                                    (),
-                                    deferred_detector_ids=(),
-                                    deferred_file_paths=(),
-                                ),
-                            ),
-                            lambda sim=simulation: self.projected_target_scan(
-                                active_scan, sim, target_findings
-                            ),
-                        )
-                    else:
-                        projected = self.projected_target_scan(
-                            active_scan, simulation, target_findings
-                        )
-                    if not self.target_findings(projected): projected = self.certified(projected)
-                    details.append(f"{len(projected.findings)} findings")
-                stage = self.stage(
-                    active_scan,
-                    projected,
-                    class_plan_report=class_plan_report,
-                    simulation=simulation,
-                )
-                results.append(
-                    _ReadyTrajectoryEntry(
-                        CodemodRefactorTrajectoryState(
-                            scan=projected,
-                            stages=(*parent_state.stages, stage),
-                        )
-                    )
-                )
-            return results
+        def _run_ready(branch_number: int, simulation: CodemodPlanDocumentSimulation, all_targets_covered: bool) -> _ReadyTrajectoryEntry:
+            with self.progress.phase(f"depth {depth} reproof {branch_number}/{total_branches}") as details:
+                projected = self.migration_type.stage_proof.reprove_complete_branch(self, lambda sim=simulation: ProvedWorkflowScan(proved=sim.required_after_snapshot, findings=(), coverage=DeferredStageProofCoverage((), deferred_detector_ids=(), deferred_file_paths=())), lambda sim=simulation: self.projected_target_scan(active_scan, sim, target_findings)) if all_targets_covered else self.projected_target_scan(active_scan, simulation, target_findings)
+                if not self.target_findings(projected): projected = self.certified(projected)
+                details.append(f"{len(projected.findings)} findings")
+            stage = self.stage(active_scan, projected, class_plan_report=class_plan_report, simulation=simulation)
+            return _ReadyTrajectoryEntry(CodemodRefactorTrajectoryState(scan=projected, stages=(*parent_state.stages, stage)))
+        if len(branches) < 2 or not sys.platform.startswith("linux") or len(active_scan.modules) < 16:
+            return [_run_ready(bn, sim, idx < len(complete_branch_flags) and complete_branch_flags[idx]) for idx, (bn, sim) in enumerate(branches)]
         gc_was_enabled = gc.isenabled()
         if gc_was_enabled: gc.disable()
         deferred_entries: list[_DeferredBranchEntry] = []
         want_preplan = preplan_frontier_budget is not None
         try:
-            sys.stdout.flush()
-            sys.stderr.flush()
+            sys.stdout.flush(); sys.stderr.flush()
             for index in range(1, len(branches)):
                 _branch_number, simulation = branches[index]
                 reader, writer = os.pipe()
@@ -1377,139 +1173,34 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                 if want_preplan:
                     pre_r, pre_w = os.pipe()
                     _enlarge_pipe(pre_w)
-                pid = os.fork()
-                if pid == 0:
+                if (pid := os.fork()) == 0:
                     os.close(reader)
                     if pre_r is not None: os.close(pre_r)
-                    for open_fd in close_fds: os.close(open_fd)
-                    for prev_entry in deferred_entries:
-                        for prev_fd in prev_entry.open_fds(): os.close(prev_fd)
+                    for open_fd in (*close_fds, *(fd for prev in deferred_entries for fd in prev.open_fds())): os.close(open_fd)
                     gc.disable()
                     try:
                         projected_branch: CodemodWorkflowScan | None = None
                         try:
-                            projected_branch = self.projected_target_scan(
-                                active_scan, simulation, target_findings
-                            )
-                            changed_paths = frozenset(
-                                simulation.simulation.changed_file_paths
-                            )
-                            changed_projections = {
-                                module.file_path: (
-                                    (b := module.family_batch(CompactModuleClassProjectionFamily)).items,
-                                    b.content_signature,
-                                )
-                                for module in projected_branch.modules
-                                if module.file_path in changed_paths
-                                and module.has_family_batch(
-                                    CompactModuleClassProjectionFamily
-                                )
-                            }
-                            next_targets = (
-                                self.target_findings(projected_branch)
-                                if pre_w is not None
-                                else ()
-                            )
+                            projected_branch = self.projected_target_scan(active_scan, simulation, target_findings)
+                            changed_paths = frozenset(simulation.simulation.changed_file_paths)
+                            changed_projections = {m.file_path: ((b := m.family_batch(CompactModuleClassProjectionFamily)).items, b.content_signature) for m in projected_branch.modules if m.file_path in changed_paths and m.has_family_batch(CompactModuleClassProjectionFamily)}
+                            next_targets = self.target_findings(projected_branch) if pre_w is not None else ()
                             will_preplan = bool(next_targets) and pre_w is not None
-                            payload = pickle.dumps(
-                                (
-                                    True,
-                                    (
-                                        projected_branch.findings,
-                                        projected_branch.coverage,
-                                        changed_projections,
-                                        will_preplan,
-                                    ),
-                                )
-                            )
+                            payload = pickle.dumps((True, (projected_branch.findings, projected_branch.coverage, changed_projections, will_preplan)))
                         except BaseException:  # noqa: BLE001
-                            will_preplan = False
-                            next_targets = ()
+                            will_preplan, next_targets = False, ()
                             payload = pickle.dumps((False, traceback.format_exc()))
                         with os.fdopen(writer, "wb") as out: out.write(payload)
                         if pre_w is not None:
                             if will_preplan and projected_branch is not None:
-                                try:
-                                    next_plan = (
-                                        projected_branch.source_snapshot.plan_from_findings(
-                                            next_targets,
-                                            frontier_budget=preplan_frontier_budget,
-                                        )
-                                    )
-                                    next_frontier = next_plan.trajectory_frontier
-                                    branch_summaries = tuple(
-                                        (
-                                            branch_number,
-                                            branch.finding_ids,
-                                            branch.assessment,
-                                            bool(
-                                                branch.document_simulation.simulation.changed_file_paths
-                                            ),
-                                            branch.document_simulation.after_snapshot_projection.source_state_id,
-                                            branch.document_simulation.document,
-                                        )
-                                        for branch_number, branch in enumerate(
-                                            next_frontier.branches, start=1
-                                        )
-                                    )
-                                    pre_payload = pickle.dumps(
-                                        (
-                                            True,
-                                            (
-                                                next_plan.document,
-                                                next_plan.report,
-                                                next_frontier.complete,
-                                                next_frontier.obstacles,
-                                                branch_summaries,
-                                            ),
-                                        )
-                                    )
-                                except BaseException:  # noqa: BLE001
-                                    pre_payload = pickle.dumps(
-                                        (False, traceback.format_exc())
-                                    )
-                                with os.fdopen(pre_w, "wb") as out: out.write(pre_payload)
+                                with os.fdopen(pre_w, "wb") as out: out.write(self._serialize_preplan(projected_branch, next_targets, preplan_frontier_budget))
                             else: os.close(pre_w)
-                        sys.stdout.flush()
-                        sys.stderr.flush()
+                        sys.stdout.flush(); sys.stderr.flush()
                     finally: os._exit(0)
                 os.close(writer)
                 if pre_w is not None: os.close(pre_w)
-                deferred_entries.append(
-                    _DeferredBranchEntry(
-                        source_state_id_value=simulation.after_snapshot_projection.source_state_id,
-                        depth_value=depth + 1,
-                        parent_scan=active_scan,
-                        parent_stages=parent_state.stages,
-                        class_plan_report=class_plan_report,
-                        simulation=simulation,
-                        reproof_reader=reader,
-                        reproof_pid=pid,
-                        preplan_reader=pre_r,
-                    )
-                )
-            first_number, first_simulation = branches[0]
-            with self.progress.phase(
-                f"depth {depth} reproof {first_number}/{total_branches}"
-            ) as details:
-                first_projected = self.projected_target_scan(
-                    active_scan, first_simulation, target_findings
-                )
-                if not self.target_findings(first_projected): first_projected = self.certified(first_projected)
-                details.append(f"{len(first_projected.findings)} findings")
-            first_stage = self.stage(
-                active_scan,
-                first_projected,
-                class_plan_report=class_plan_report,
-                simulation=first_simulation,
-            )
-            first_entry = _ReadyTrajectoryEntry(
-                CodemodRefactorTrajectoryState(
-                    scan=first_projected,
-                    stages=(*parent_state.stages, first_stage),
-                )
-            )
-            return [first_entry, *deferred_entries]
+                deferred_entries.append(_DeferredBranchEntry(source_state_id_value=simulation.after_snapshot_projection.source_state_id, depth_value=depth + 1, parent_scan=active_scan, parent_stages=parent_state.stages, class_plan_report=class_plan_report, simulation=simulation, reproof_reader=reader, reproof_pid=pid, preplan_reader=pre_r))
+            return [_run_ready(branches[0][0], branches[0][1], False), *deferred_entries]
         except BaseException:
             for entry in deferred_entries: entry.cleanup()
             raise

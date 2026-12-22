@@ -10,10 +10,10 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import FindingMetrics, MappingMetrics, RefactorFinding
-from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.binding_rename import RenameTopLevelDeclarationAuthorityOperation
 from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassesOperation, CreateMixinOperation, source_rewrite_target
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
@@ -94,10 +94,7 @@ class PrefixedStandaloneCapabilityCandidate(PrefixedCapabilityClassCandidate):
     def metrics(self) -> FindingMetrics: return MappingMetrics.from_field_names(mapping_site_count=self.prefix_descendant_count + self.non_prefix_descendant_count, mapping_name=self.core_name, field_names=self.distinct_family_names)
     def synthesize_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer) -> FindingRecipeEvaluation:
         operation = RenameTopLevelDeclarationAuthorityOperation(target=source_rewrite_target(self.indexed), new_name=self.core_name, rationale=f'Rename consumer-prefixed capability class `{self.indexed.qualname}` to `{self.core_name}` across all repository consumers with zero compatibility alias.')
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'`{self.indexed.qualname}` has zero `{self.prefix}` dependencies and serves multiple hierarchies; renaming to `{self.core_name}` removes the flattened consumer prefix.').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
-        return synthesizer.executable_evaluation(recipe)
+        return synthesizer.prove_operation_for_finding(finding, context, operation, f'`{self.indexed.qualname}` has zero `{self.prefix}` dependencies and serves multiple hierarchies; renaming to `{self.core_name}` removes the flattened consumer prefix.')
 
 @dataclass(frozen=True)
 class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
@@ -117,10 +114,7 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
         existing_core = index.classes_by_symbol.get(f'{lead.module_name}.{self.core_name}')
         operation: RepositorySourceReprovedOperation
         operation = ComposeExistingClassesOperation(target=source_rewrite_target(lead), owners=(source_rewrite_target(existing_core),), composers=composers[1:], rationale=f'Compose existing `{self.core_name}` base across prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.') if existing_core is not None else CreateMixinOperation(target=source_rewrite_target(lead), member_names=self.shared_member_names, mixin_name=self.core_name, docstring=f'Shared `{self.core_name}` declarations.', composers=composers, rationale=f'Extract shared `{self.core_name}` base from prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.')
-        try:
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Factor shared `{self.core_name}` members from prefixed siblings into one unprefixed base (Paper 1 Theorem 4.8).').with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error: return synthesizer.stopped_evaluation(error)
-        return synthesizer.executable_evaluation(recipe)
+        return synthesizer.prove_operation_for_finding(finding, context, operation, f'Factor shared `{self.core_name}` members from prefixed siblings into one unprefixed base (Paper 1 Theorem 4.8).')
 _PrefixStructuralIndex = declare_record('_PrefixStructuralIndex', [('last_token_counts', 'Counter[str]'), ('compound_prefix_counts', 'Counter[str]'), ('prefix_family_witnesses', 'dict[str, set[str]]'), ('module_core_suffixes', 'dict[tuple[str, tuple[str, ...]], set[str]]'), ('repo_core_suffixes', 'dict[tuple[str, ...], set[str]]')])
 
 def _prefix_structural_maps(class_index: CompactClassFamilyIndex) -> _PrefixStructuralIndex:

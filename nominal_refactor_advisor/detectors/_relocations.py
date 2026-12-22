@@ -12,7 +12,7 @@ from typing import ClassVar, Generic, TypeVar
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_families.declarative import declare_member
 from nominal_refactor_advisor.class_index import NATIVE_METACLASS_BASES, CompactClassFamilyIndex, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry
@@ -258,7 +258,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
             resolved_consumers = tuple((PushForeignAbsenceBranchOperation(target=ct, test_line=cl, method_name=cn if cn is not None else _alloc(pick.hoisted_name or ''), docstring=cd if cn is not None else pick.hoisted_judgement) for ct, cl, cn, cd in consumer_entries))
             op = OwnStateBranchAnswerOperation(target=record_target, member_name=metrics.member_name, subtype_name=pick.name, subtype_docstring=pick.judgement, consumers=resolved_consumers)
             proof = OwnStateBranchAnswerProof.proved(snapshot, record_target, metrics.member_name, pick.name, pick.judgement, resolved_consumers)
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=proof.rationale()).with_proved_operation(op, snapshot))
+            return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
         except ValueError as error: return self.stopped_evaluation(error)
 
 class LambdaFoldDetector(FamilyMemberRelocationDetector):
@@ -342,7 +342,7 @@ class ZeroOneTupleDetector(JoinedRestatedFactDetector[_ZeroOneOverrideContext, R
             method_name = pick.hoisted_name or 'apply'
             proof = ZeroOneTupleProof.proved(snapshot, target, pick.name, pick.judgement, method_name, pick.hoisted_judgement)
             op = ZeroOneTupleToFamilyOperation(target=target, family_name=pick.name, family_docstring=pick.judgement, method_name=method_name, method_docstring=pick.hoisted_judgement)
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=proof.rationale()).with_proved_operation(op, snapshot))
+            return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
         except ValueError as error: return self.stopped_evaluation(error)
 
 class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], RestatingSite], FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
@@ -371,7 +371,7 @@ class ThreadedAbsenceDetector(JoinedRestatedFactDetector[frozenset[str], Restati
             method_name = pick.hoisted_name or primary.symbol.rsplit('.', 1)[-1]
             proof = ThreadedAbsenceProof.proved(snapshot, target, metrics.parameter_name, probe_line, pick.name, pick.judgement, method_name, pick.hoisted_judgement)
             op = ThreadedAbsenceToFamilyOperation(target=target, parameter_name=metrics.parameter_name, probe_line=probe_line, family_name=pick.name, family_docstring=pick.judgement, method_name=method_name, method_docstring=pick.hoisted_judgement)
-            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{op.operation_key()}', reason=proof.rationale()).with_proved_operation(op, snapshot))
+            return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
         except ValueError as error: return self.stopped_evaluation(error)
 
 class ChurchEncodedDispatchDetector(FamilyMemberRelocationDetector):
