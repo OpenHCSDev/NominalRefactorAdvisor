@@ -28,11 +28,6 @@ class PythonModulePathIdentity(StoredDataclassState, PythonImportNamespace, Sour
     @classmethod
     def from_retained_name(cls, path: Path, import_name: str) -> PythonModulePathIdentity: return cls(path=path, import_name=import_name)
     @classmethod
-    def from_compiler_path(cls, path: Path, import_name: str) -> PythonModulePathIdentity:
-        stub_identity = PythonStubPackageModulePathIdentity(path=path, import_name=import_name)
-        relative = stub_identity.declared_source_relative_path
-        return stub_identity if path.suffix == '.pyi' and stub_identity.resolved_path.parts[-len(relative.parts):] == relative.parts else cls(path=path, import_name=import_name)
-    @classmethod
     def from_path(cls, path: Path, analysis_root: Path) -> PythonModulePathIdentity: return cls.from_import_root(path, cls.import_root(path, analysis_root))
     @classmethod
     def from_import_root(cls, path: Path, import_root: Path) -> PythonModulePathIdentity: return cls(path=path, import_name=cls.import_name_of(Path(abspath(path)).relative_to(Path(abspath(import_root)))))
@@ -72,8 +67,6 @@ class PythonModulePathIdentity(StoredDataclassState, PythonImportNamespace, Sour
     def declared_resolved_path(self) -> Path:
         _ = self.declared_import_root
         return self.resolved_path
-    @property
-    def is_importable(self) -> bool: return python_module_name_is_importable(self.import_name)
 
 class PythonStubPackageModulePathIdentity(PythonModulePathIdentity):
     @property
@@ -107,16 +100,14 @@ def _declared_package_container_roots(project_root: Path) -> frozenset[Path]:
             match setuptools_cfg.get('packages'):
                 case {'find': {'where': [*where_entries]}}:
                     for entry in where_entries:
-                        match entry:
-                            case str() if entry: roots.add((project_root / entry).resolve())
+                        if isinstance(entry, str) and (entry): roots.add((project_root / entry).resolve())
             match setuptools_cfg.get('package-dir'):
                 case {**package_dir}:
                     for pkg_name, rel_dir in package_dir.items():
-                        match rel_dir:
-                            case str() if rel_dir:
-                                target = (project_root / rel_dir).resolve()
-                                if pkg_name == '': roots.add(target)
-                                elif target != project_root: roots.add(target.parent)
+                        if isinstance(rel_dir, str) and (rel_dir):
+                            target = (project_root / rel_dir).resolve()
+                            if pkg_name == '': roots.add(target)
+                            elif target != project_root: roots.add(target.parent)
     return frozenset(roots)
 
 def _namespace_package_import_root(analysis_root: Path) -> Path:

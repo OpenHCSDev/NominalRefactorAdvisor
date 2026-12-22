@@ -99,9 +99,6 @@ class _SlotLedger:
     writers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
     readers: dict[tuple[str, str], set[str]] = field(default_factory=lambda: defaultdict(set))
     locations: dict[str, str] = field(default_factory=dict)
-    def add_slot(self, owner: str, name: str, location: str) -> None:
-        self.slots[owner].add(name)
-        self.locations.setdefault(owner, location)
     def methods(self, table: Mapping[tuple[str, str], set[str]], owner: str, slots: Iterable[str]) -> set[str]: return {method for slot in slots for method in table.get((owner, slot), ())}
 
 class _SlotAccess(ABC, metaclass=AutoRegisterMeta):
@@ -531,9 +528,6 @@ def _load_file_ast_facts_batch(modules: Sequence[tuple[str, str]]) -> dict[str, 
     return result
 
 def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _CachedModuleDefaultContext, min_fields: int=2):
-    _import_name = import_name
-    _module_context = module_context
-    _min_fields = min_fields
     (_class_stack): list[str] = []
     (_class_node_stack): list[ast.ClassDef] = []
     (_active_fn): ast.FunctionDef | ast.AsyncFunctionDef | None = None
@@ -554,7 +548,7 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
         _self_param = all_params[0].arg if bool(_class_stack and all_params) and _is_instance_method(fn) else ''
         param_types: dict[str, tuple[str, ...]] = {param.arg: ann for param in all_params for ann_expr in declared_annotations(param) if (ann := extract_annotation_base(ann_expr))}
         _param_types = param_types
-        bindings = _LocalBindingCollector.collect_for_function(fn, module_context=_module_context, self_param=_self_param, self_field_iterable_elems=collect_class_body_field_facts(_class_node_stack[-1]).field_iterable_elems if _class_node_stack and _self_param else {})
+        bindings = _LocalBindingCollector.collect_for_function(fn, module_context=module_context, self_param=_self_param, self_field_iterable_elems=collect_class_body_field_facts(_class_node_stack[-1]).field_iterable_elems if _class_node_stack and _self_param else {})
         _local_bindings = bindings
         _local_shadowed = tuple(sorted(bindings.shadowed_names))
         visit_children(fn, _visit)
@@ -573,7 +567,7 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
             if field_name == kw_name: by_src[src_parts, is_sub].append((kw_name, kw))
         if not by_src: return
         (src_parts, is_sub), copied_pairs = max(by_src.items(), key=lambda item: len(item[1]))
-        if len(copied_pairs) < _min_fields: return
+        if len(copied_pairs) < min_fields: return
         copied_lines: set[int] = set()
         for _name, kw in copied_pairs: copied_lines.update(range(kw.lineno, _node_end_line(kw) + 1))
         copy_span_loc = max(len(copied_lines) - 1, 1)
@@ -584,7 +578,7 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
         copied_names = tuple(dict.fromkeys((name for name, _ in copied_pairs)))
         copied_set = frozenset(copied_names)
         override_names = tuple((name for name in named_kw_names if name not in copied_set))
-        facts.append((_active_fn_id, f'{_import_name}.{owner_cls}.{fn.name}' if owner_cls else f'{_import_name}.{fn.name}', node.lineno, copy_span_loc, callee_parts, src_parts, is_self_root, root_type_parts, copied_names, override_names, is_sub, has_pos_or_splat, _local_shadowed))
+        facts.append((_active_fn_id, f'{import_name}.{owner_cls}.{fn.name}' if owner_cls else f'{import_name}.{fn.name}', node.lineno, copy_span_loc, callee_parts, src_parts, is_self_root, root_type_parts, copied_names, override_names, is_sub, has_pos_or_splat, _local_shadowed))
     def _visit(_node):
         match _node:
             case ast.ClassDef() as node:
@@ -595,7 +589,7 @@ def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _Cac
                 _class_stack.pop()
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _scan_function(node)
             case ast.Call() as node:
-                if (fn := _active_fn) is not None and len(node.keywords) >= _min_fields: _record_call_if_converter(fn, node)
+                if (fn := _active_fn) is not None and len(node.keywords) >= min_fields: _record_call_if_converter(fn, node)
                 visit_children(node, _visit)
             case _: visit_children(_node, _visit)
     _visit(_root)

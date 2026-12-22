@@ -248,12 +248,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
         for mod_record in self.modules:
             hasher.update(self._cached_shard_digest('hcmem', mod_record.source_path, self._module_source_digest(mod_record.source_path), (mod_record.import_name, self.relpath(mod_record.source_path), tuple(((cls.fqn, cls.short_name, cls.line_span[1] - cls.line_span[0], cls.raw_bases, cls.resolved_bases, cls.dataclass_flags, cls.is_nominal_family, cls.is_abstract, tuple(((m[0], m[1], m[3], m[4], m[5]) for m in cls.members)), cls.dataclass_fields, cls.dataclass_init_enabled, cls.dataclass_init_vars, cls.dataclass_class_vars, cls.family_key_spec, tuple(((df[0], df[2]) for df in cls.default_factories)), cls.enum_member_values, cls.member_types, cls.subclass_hook_computes, cls.method_digests, tuple(((f[0], f[1], f[3]) for f in cls.instance_fields))) for cls in mod_record.classes)))))
         return hasher.hexdigest()
-    def structure_digest(self) -> str:
-        hasher = hashlib.blake2s(digest_size=16)
-        hasher.update(self.classes_digest().encode('ascii'))
-        hasher.update(b'|')
-        hasher.update(self.captured_identity().readers_digest.encode('ascii'))
-        return hasher.hexdigest()
     def state_shape_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
         fields_by_path = self.field_accesses_by_path
@@ -1081,22 +1075,6 @@ class RepositoryQueryIndex(_QueryIndexScope):
                     origin = f'{imported_mod}.{name}'
                     if (alias := f'{mod_prefix}{name}') != origin: reexports[origin].add(alias)
         return {origin: tuple(sorted(aliases)) for origin, aliases in reexports.items()}
-    def _reexport_fqns_for(self, symbol_fqn: str) -> tuple[str, ...]:
-        def _expand(seed: str) -> set[str]:
-            seen: set[str] = {seed}
-            queue: deque[str] = deque([seed])
-            reexports = self._reexport_aliases_by_target
-            while queue:
-                for alias in reexports.get(queue.popleft(), ()):
-                    if alias not in seen:
-                        seen.add(alias)
-                        queue.append(alias)
-            return seen
-        all_fqns = _expand(symbol_fqn)
-        if (sym := self.symbols_by_fqn.get(symbol_fqn)) is not None and '.' in sym.local_qualname:
-            outer_name, nested_tail = sym.local_qualname.split('.', 1)
-            all_fqns.update((f'{outer_alias}.{nested_tail}' for outer_alias in _expand(f'{sym.owner_module}.{outer_name}')))
-        return tuple(sorted(all_fqns))
     @cached_property
     def _reference_occurrences_by_target(self) -> Mapping[str, tuple[_ReferenceOccurrence, ...]]:
         grouped: dict[str, list[_ReferenceOccurrence]] = defaultdict(list)
@@ -1130,7 +1108,21 @@ class RepositoryQueryIndex(_QueryIndexScope):
         targets = self._reference_targets
         for position in range(bisect_left(targets, key + '.'), bisect_left(targets, key + '/')): yield from by_target[targets[position]]
     def references_to(self, symbol_fqn: str, *, short_name: str) -> tuple[_ResolvedReferenceSite, ...]:
-        target_fqns = self._reexport_fqns_for(symbol_fqn)
+        def _expand(seed: str) -> set[str]:
+            seen: set[str] = {seed}
+            queue: deque[str] = deque([seed])
+            reexports = self._reexport_aliases_by_target
+            while queue:
+                for alias in reexports.get(queue.popleft(), ()):
+                    if alias not in seen:
+                        seen.add(alias)
+                        queue.append(alias)
+            return seen
+        all_fqns = _expand(symbol_fqn)
+        if (sym := self.symbols_by_fqn.get(symbol_fqn)) is not None and '.' in sym.local_qualname:
+            outer_name, nested_tail = sym.local_qualname.split('.', 1)
+            all_fqns.update((f'{outer_alias}.{nested_tail}' for outer_alias in _expand(f'{sym.owner_module}.{outer_name}')))
+        target_fqns = tuple(sorted(all_fqns))
         positions: dict[_ResolvedReferenceSite, tuple[int, int]] = {}
         for lookup_order, key in enumerate((*target_fqns, short_name) if short_name else target_fqns):
             for source_order, path, (_target, line, scope, role, expr) in self._reference_occurrences_for(key):

@@ -8,7 +8,7 @@ from functools import cached_property
 from types import BuiltinFunctionType, GenericAlias
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, NativeTypeCapture, OpaqueCapturedObjectOperations, CompletedSourceOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.native_compilation import CPythonContainerConstruction, CPythonTypingConstruction, NativeCreationBackend
+from nominal_refactor_advisor.native_compilation import CPythonCreationBackend, NativeCreationBackend
 from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDeclarationFamily
 from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactFlowValue, CompactSubscription
 NATIVE_BUILTIN_DECLARATIONS = tuple((NativeDeclaration(declaration) for declaration in vars(builtins).values() if isinstance(declaration, (type, BuiltinFunctionType))))
@@ -54,7 +54,7 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
         raise ValueError('Subscription result hashing or metadata remains unproved')
 
 class BuiltinGenericAliasSubscription(NativeSubscriptionAuthority):
-    native_declarations = CPythonContainerConstruction.generic_alias_origins
+    native_declarations = CPythonCreationBackend.generic_alias_origins
     def require_invocation(self) -> None: NativeCreationBackend.current().require_generic_alias_construction(self.declaration)
     def result(self) -> CapturedReferenceResolution:
         self.require_closed()
@@ -64,7 +64,7 @@ class BuiltinGenericAliasSubscription(NativeSubscriptionAuthority):
         return self.declaration.declaration[self.inspected_argument.value]
 
 class ClassVariableSubscription(NativeSubscriptionAuthority):
-    native_declarations = (CPythonTypingConstruction.class_variable,)
+    native_declarations = (CPythonCreationBackend.class_variable,)
     def require_invocation(self) -> None:
         NativeCreationBackend.current().require_classvar_binding(self.inspected_argument)
         self.environment.kernel.effects.require_native_behavior(self)

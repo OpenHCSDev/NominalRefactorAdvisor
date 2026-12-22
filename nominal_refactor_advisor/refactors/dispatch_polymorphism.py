@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import ClassVar, Self, TypeAlias
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.ast_field_decoders import match_guards
-from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -22,11 +22,10 @@ from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGua
 from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
-from nominal_refactor_advisor.codemod_target_selectors import FindingEvidenceTargetSelector, SourceIndexTargetSelector, TargetSetExpressionSelector
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -953,19 +952,8 @@ class DispatchPolymorphismSource:
         header = (f'    {self.case_key_attribute} = {dispatch_case.literal_source}',)
         return '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.case_class_names[arm_leaf]}):', *header)) if dispatch_case != arm_leaf else '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.base_name}):', *header, *self.extraction.extra_case_lines(dispatch_case.arm, matches_signature=self.matches_signature, rewrite_statements=lambda statements: self.host.rewrite_case_statements(statements, self.host.strategy_name_source)), '', f'    {self.apply_signature}:', *self.extraction.case_statement_lines(self.host.rewrite_case_statements(dispatch_case.arm.statements, self.host.strategy_name_source))))
 
-class _FutureAnnotationsProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.found = False
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.module == '__future__':
-            for alias in node.names:
-                if alias.name == 'annotations': self.found = True
-
 def _module_defers_annotations(module_node: ast.Module) -> bool:
-    probe = _FutureAnnotationsProbe()
-    for stmt in module_node.body:
-        probe.visit(stmt)
-        if probe.found: return True
-    return False
+    return any(isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__' and any(alias.name == 'annotations' for alias in stmt.names) for stmt in module_node.body)
 
 @dataclass(frozen=True, kw_only=True)
 class DispatchToPolymorphismOperation(SourceReprovedOperation):
@@ -1014,24 +1002,6 @@ class LiteralDispatchFindingRecipeSynthesizer(FindingRecipeSynthesizer, AutoRegi
     non_convertible_needs: ClassVar[NeededInput] = NeededInput.OPERATION
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('literal dispatch synthesis requires a source selector context', (NeededInput.PROOF,)) if context is None else self.rejected_evaluation("synthesizing a new module-local AutoRegisterMeta dispatch family for a single dispatch site would immediately violate `single_site_family`; place the behavior on the value's owning class family or share the family across multiple sites", (NeededInput.OWNER_PICK,))
-    def dispatch_target(self, finding: RefactorFinding, context: CodemodSelectorContext) -> AstTargetDigest:
-        if len((action_keys := self.action_keys_for_finding(finding))) != 1: raise NeedsInput(f'the finding has {len(action_keys)} source action keys, not one', NeededInput.PROOF)
-        action_key, = action_keys
-        if len((targets := tuple((context.source_index.target_by_id[target_id] for target_id in TargetSetExpressionSelector(include=(FindingEvidenceTargetSelector.from_findings((finding,)),), require=(SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD), file_paths=(action_key.file_path,)),)).target_ids(context))))) > 1:
-            subject_parts = action_key.subject_name.split('.')
-            subject_leaf = subject_parts[-1]
-            subject_part_set = frozenset(subject_parts)
-            if len((exact := tuple((candidate for candidate in targets if candidate.qualname == action_key.subject_name or candidate.qualname.replace('.<locals>.', '.') == action_key.subject_name or (candidate.qualname.endswith(f'.{subject_leaf}') and frozenset(candidate.qualname.replace('.<locals>.', '.').split('.')) == subject_part_set))))) == 1:
-                targets = exact
-        if len(targets) != 1: raise NeedsInput(f'{len(targets)} function or method targets matched dispatch action {action_key.subject_name!r}, not one', NeededInput.PROOF)
-        target, = targets
-        module_node = context.module_nodes_by_file_path[target.file_path]
-        if (source := DispatchPolymorphismSource.from_host(DispatchPolymorphismHost.for_target(target, context.ast_target_nodes_by_id[target.target_id], module_node), existing_module_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(module_node.body))) is None:
-            raise NeedsInput(f'{target.qualname!r} is not a mechanically supported literal dispatch with terminal case bodies; extract the closed-axis authority with the replacement scaffold before simulating', self.non_convertible_needs)
-        _require_support_imports_preserve_dependency_boundary(context, target.file_path, source.support_import_sources)
-        return target
-    def recipe_from_target(self, finding: RefactorFinding, target: AstTargetDigest) -> RefactorRecipe:
-        return RefactorRecipe(recipe_id=f'{finding.stable_id}-dispatch-to-polymorphism', reason='Replace literal dispatch with AutoRegisterMeta strategy family.').with_operation(DispatchToPolymorphismOperation(target=SourceRewriteTarget(target_id=target.target_id), rationale=''))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         return () if (evidence := finding.primary_evidence) is None or not finding.metrics.plan_dispatch_axis else () if not finding.metrics.plan_literal_cases else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, evidence.subject_symbol),))
 LiteralDispatchLeadRecipeSynthesizer = declare_member('LiteralDispatchLeadRecipeSynthesizer', (LiteralDispatchFindingRecipeSynthesizer,), non_convertible_needs=NeededInput.SOURCE_CHANGE)

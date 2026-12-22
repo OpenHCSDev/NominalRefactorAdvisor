@@ -25,7 +25,6 @@ from typing import Any, Callable, ClassVar, Generic, Iterable, NamedTuple, Self,
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
 from nominal_refactor_advisor.resident_store import ResidentRepoStore, SingletonValue, sheddable_lru_cache
-from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.declared_root import DeclaredRoot
@@ -168,8 +167,6 @@ class CompactDataclassFacet(ABC):
     def refuse_inherited_fields(self, heir_qualname: str) -> None: raise NotImplementedError
     @abstractmethod
     def base_lineage_in(self, composer: _ProductLineageComposer, base_symbol: str, heir: CompactIndexedClass, pending_symbols: frozenset[str]) -> _CompactProductLineage: raise NotImplementedError
-    @abstractmethod
-    def product_resolution_in(self, composer: _ProductLineageComposer, class_symbol: str, indexed_class: CompactIndexedClass) -> CompactProductAuthorityResolution: raise NotImplementedError
     def has_positional_init_field(self) -> bool: return False
     def moves_keyword_only_field(self, field_names: Iterable[str]) -> bool: return False
     def reordered_own_fields(self, owner_fields: tuple[str, ...], inherited: frozenset[str]) -> tuple[list[str], list[str]] | None: return None
@@ -191,7 +188,6 @@ class CompactDataclassDeclaration(CompactDataclassFacet):
         return any((field.name in moved and (not field.binding.allows_positional) for field in self.fields))
     def refuse_inherited_fields(self, heir_qualname: str) -> None: raise ValueError(f'`{heir_qualname}` inherits dataclass fields')
     def base_lineage_in(self, composer: _ProductLineageComposer, base_symbol: str, heir: CompactIndexedClass, pending_symbols: frozenset[str]) -> _CompactProductLineage: return composer.compose(base_symbol, self, pending_symbols | frozenset((heir.symbol,)))
-    def product_resolution_in(self, composer: _ProductLineageComposer, class_symbol: str, indexed_class: CompactIndexedClass) -> CompactProductAuthorityResolution: return composer.resolve(class_symbol, indexed_class, self)
     def has_positional_init_field(self) -> bool: return any((field.role.contributes_semantic_field and field.binding.allows_positional for field in self.fields))
     def reordered_own_fields(self, owner_fields: tuple[str, ...], inherited: frozenset[str]) -> tuple[list[str], list[str]] | None:
         if not all((field.role.has_known_field_position for field in self.fields)): return None
@@ -210,7 +206,6 @@ class NoDataclassDeclaration(CompactDataclassFacet, SingletonValue):
     declared_by = ConstantProperty[str]('no dataclass decorator')
     def refuse_inherited_fields(self, heir_qualname: str) -> None: return None
     def base_lineage_in(self, composer: _ProductLineageComposer, base_symbol: str, heir: CompactIndexedClass, pending_symbols: frozenset[str]) -> _CompactProductLineage: return _CompactProductLineage((), (composer.failure(heir, CompactProductAuthorityViolation.NON_DATACLASS_BASE),))
-    def product_resolution_in(self, composer: _ProductLineageComposer, class_symbol: str, indexed_class: CompactIndexedClass) -> CompactProductAuthorityResolution: return AbsentCompactProductAuthority(class_symbol)
 
 @dataclass(frozen=True)
 class ForeignBase:
@@ -926,8 +921,6 @@ class RegistryLookupShape:
     def is_cls_registry_attribute(node: ast.AST | None) -> bool: return isinstance(node, ast.Attribute) and node.attr == '_registry' and isinstance(node.value, ast.Name) and (node.value.id == 'cls')
     @classmethod
     def key_expr_from_subscript(cls, node: ast.AST | None) -> str | None: return None if not (isinstance(node, ast.Subscript) and cls.is_cls_registry_attribute(node.value)) else ast.unparse(node.slice)
-    @classmethod
-    def references_registry(cls, method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((cls.is_cls_registry_attribute(node) for node in ast.walk(method)))
     @staticmethod
     def _raise_type_name_in(statements: Sequence[ast.stmt]) -> str | None: return next((_terminal_reference_name(statement.exc.func if isinstance(statement.exc, ast.Call) else statement.exc) for statement in statements if isinstance(statement, ast.Raise) and statement.exc is not None), None)
     @classmethod
@@ -1291,10 +1284,6 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             raise ValueError('Class value is inherited rather than directly declared')
         return None
     @cached_property
-    def product_authority_resolutions_by_symbol(self) -> dict[str, CompactProductAuthorityResolution]:
-        composer = _ProductLineageComposer(self.classes_by_symbol)
-        return {class_symbol: indexed_class.dataclass_declaration.product_resolution_in(composer, class_symbol, indexed_class) for class_symbol, indexed_class in self.classes_by_symbol.items()}
-    @cached_property
     def declared_product_authorities_by_symbol(self) -> dict[str, CompactProductAuthority]:
         composer = _ProductLineageComposer(self.classes_by_symbol)
         return {class_symbol: authority for class_symbol, indexed_class in self.classes_by_symbol.items() if isinstance((declaration := indexed_class.dataclass_declaration), CompactDataclassDeclaration) if not declaration.failures if not (direct_base_count := indexed_class.direct_base_count) > 1 if indexed_class.base_references_are_complete if indexed_class.product_base_bindings_are_exact if len(indexed_class.resolved_base_symbols) == direct_base_count if not (direct_base_count == 0 and len(declaration.fields) < 2) if (authority := composer.resolve(class_symbol, indexed_class, declaration).authority) is not None and len(authority.field_names) >= 2}
@@ -1392,19 +1381,6 @@ class ModuleNominalBindingAuthority:
         return _module_nominal_binding_snapshots(self, tuple((line for line in requested_lines if line is not None)), include_final=None in requested_lines, policy=policy)
     def qualified_name_at(self, reference: ast.AST, *, line: int | None, policy: ModuleNominalBindingSnapshotPolicy=ModuleNominalBindingSnapshotPolicy.EXACT) -> str | None:
         return None if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(reference)).attribute_chain) is None else None if (root_binding := self.snapshot_before(line, policy=policy).binding_for(parts[0])) is None else '.'.join((root_binding.qualified_name, *parts[1:]))
-    def nominal_annotation_name_at(self, annotation: ast.AST, *, line: int, class_bound_names: frozenset[str]=frozenset()) -> str | None:
-        return None if (reference := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_or_none(annotation)) is None or nominal_reference_root_name(reference) in class_bound_names else self.qualified_name_at(reference, line=line)
-    def class_annotation_name_at(self, annotation: ast.AST, *, line: int, class_bound_names: frozenset[str]=frozenset()) -> str | None:
-        return None if (envelope := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(annotation)) is None or not self._annotation_factory_is(envelope.value, ('builtins.type',), line=line, class_bound_names=class_bound_names) else self.nominal_annotation_name_at(envelope.slice, line=line, class_bound_names=class_bound_names)
-    def _annotation_factory_is(self, reference: ast.AST, factory_names: tuple[str, ...], *, line: int, class_bound_names: frozenset[str]) -> bool:
-        if (parts := ExpressionReference.decoded(reference).attribute_chain) is None or parts[0] in class_bound_names: return False
-        resolved = self.snapshot_before(line).reference_for(parts)
-        return any((resolved.has_bound_name(name) for name in factory_names))
-    def iterated_class_annotation_name_at(self, annotation: ast.AST, *, line: int, class_bound_names: frozenset[str]=frozenset()) -> str | None:
-        if (envelope := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(annotation)) is None or not self._annotation_factory_is(envelope.value, ('builtins.tuple', 'typing.Tuple'), line=line, class_bound_names=class_bound_names):
-            return None
-        if len((items := (envelope.slice.elts if isinstance(envelope.slice, ast.Tuple) else [envelope.slice]))) == 2 and isinstance(items[-1], ast.Constant) and (items[-1].value is Ellipsis): items = items[:1]
-        return next(iter(types)) if len((types := {self.class_annotation_name_at(item, line=line, class_bound_names=class_bound_names) for item in items})) == 1 else None
     @staticmethod
     def _direct_nominal_bindings(statement: ast.stmt, preceding_bindings: dict[str, CompactNominalBinding], namespace: PythonImportNamespace, declared_assignment_authority_names: frozenset[str]=frozenset()) -> dict[str, CompactNominalBinding]:
         if isinstance(statement, ast.Import | ast.ImportFrom):
@@ -1569,8 +1545,6 @@ class ClassBodyNormalForm:
     field_declaration: CompactFieldFact = NoFieldFact()
     reads_its_class: bool = False
     "It reads the class it sits in: a zero-argument `super()` or `__class__`\n    (the class cell), a private name the class's name mangles, or a free name\n    the class body binds. Equality ignores it; whether a copy in a subclass\n    restates the definition it would inherit does not."
-    @property
-    def is_resolved(self) -> bool: return not self.unresolved_names and (not self.deferred_names)
     @cached_property
     def digest(self) -> str: return hashlib.blake2s(repr((self.kind.value, self.name, self.syntax, tuple(((binding.qualified_name, binding.root_name) for binding in self.global_bindings)), self.class_scope_names)).encode('utf-8'), digest_size=16).hexdigest()
     @cached_property
@@ -2109,8 +2083,6 @@ class CompactModuleClassProjectionFamily(AstFreeCollectedFamily[CompactModuleCla
     @classmethod
     @ScanCache.scope()
     def collect_overlap_modules(cls, parsed_modules: Iterable[ParsedModule]) -> tuple[CompactModuleClassProjection, ...]: return repository_settled_projections(cls.collect_raw_overlap_modules(parsed_modules))
-    @classmethod
-    def header_core_projections(cls, parsed_modules: Iterable[ParsedModule]) -> tuple[CompactModuleClassProjection, ...]: return tuple((parsed_module.fact(ModuleClassHeaderCore).projection for parsed_module in parsed_modules))
     @classmethod
     def _collect_header_core(cls, parsed_module: ParsedModule) -> list[CompactModuleClassProjection]: return [CompactModuleClassProjection.declared_in(parsed_module, include_body_facets=False).header_core()]
     @classmethod
@@ -3008,15 +2980,11 @@ def _module(module_name: str, repo_root: Path | None) -> CompactModuleClassHeade
     projection, = found
     return projection
 
-def installed_class_declarations_module(module_name: str, repo_root: Path | None=None) -> CompactModuleClassHeader | None: return _module(module_name, repo_root if repo_root is not None else InstalledModule.current_repo_root())
-
 @sheddable_lru_cache(maxsize=2048)
 def _stub(module_name: str, repo_root: Path | None) -> CompactModuleClassHeader | None:
     if (found := InstalledModule.family_items(module_name, CompactModuleClassHeaderFamily, stub=True, repo_root=repo_root)) is None: return None
     projection, = found
     return projection
-
-def installed_class_declarations_stub(module_name: str, repo_root: Path | None=None) -> CompactModuleClassHeader | None: return _stub(module_name, repo_root if repo_root is not None else InstalledModule.current_repo_root())
 
 @sheddable_lru_cache(maxsize=2048)
 def _import_aliases_map(module_name: str, repo_root: Path | None) -> Mapping[str, str]: return dict(projection.import_aliases) if (projection := _module(module_name, repo_root)) is not None else {}
@@ -3213,17 +3181,6 @@ class RegisteringMetaclassAuthority(Generic[ClassDeclarationT]):
     def registers_remembered(self, declaration: ClassDeclaration) -> bool:
         if declaration.symbol not in self.registering: self.registering[declaration.symbol] = self.registers(declaration)
         return self.registering[declaration.symbol]
-    def some_ancestor(self, declaration: ClassDeclaration, holds: Callable[[ClassDeclaration], bool]) -> bool:
-        pending = [(base, declaration.module_name) for base in declaration.registry_facts.base_references]
-        seen: set[str] = set()
-        for _step in range(self.MAX_ANCESTORS):
-            if not pending: break
-            reference, module_name = pending.pop()
-            if (found := self.declaration_for(reference, module_name)) is None or found.symbol in seen: continue
-            seen.add(found.symbol)
-            if holds(found): return True
-            pending.extend(((base, found.module_name) for base in found.registry_facts.base_references))
-        return bool(pending)
     def declaration_for(self, reference: CompactNominalReference, module_name: str) -> ClassDeclaration | None:
         if (key := (reference, module_name)) in self._declaration_cache: return self._declaration_cache[key]
         if (symbol := CompactClassFamilyIndexBuilder._resolved_bound_symbol(reference, module_name, self.scanned, self.suffix_index)) is not None:

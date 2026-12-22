@@ -449,25 +449,21 @@ class External(Branch):
 def _signature(name: str, function: ast.FunctionDef, leading: list[str]) -> str: return f"def {name}({', '.join(['self', *leading, *(ast.unparse(argument) for argument in function.args.args[1:])])}){next((f' -> {ast.unparse(declared_annotation)}' for declared_annotation in declared_annotations(function)), '')}:"
 
 def _top_level_enum_import_visitor(_roots: Iterable[ast.AST], module: ParsedModule, enum_module_name: str, enum_name: str):
-    _module = module
-    _enum_module_name = enum_module_name
-    _enum_name = enum_name
     names: set[str] = set()
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.ImportFrom():
-                if _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level) != _enum_module_name: return
+                if module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level) != enum_module_name: return
                 projection = ImportBoundNameProjection(_node)
-                names.update((projection.alias_bound_name(alias) for alias in _node.names if alias.name == _enum_name))
+                names.update((projection.alias_bound_name(alias) for alias in _node.names if alias.name == enum_name))
             case _: visit_children(_node, _visit)
     for _root in _roots: _visit(_root)
     return names
 
 def _enum_member_attr_visitor_fn(node: ast.AST, enum_names: frozenset[str], members_by_name: dict[str, Member]) -> str:
     _member_name: str = ''
-    match node:
-        case ast.Attribute() as node:
-            if _is_any_name(node.value, enum_names) and node.attr in members_by_name: _member_name = node.attr
+    if isinstance(node, ast.Attribute):
+        if _is_any_name(node.value, enum_names) and node.attr in members_by_name: _member_name = node.attr
     return _member_name
 
 def _drop_call_argument(rewrite: Rewrite, module: ParsedModule, ordered_items: list[ast.AST], index: int) -> None:

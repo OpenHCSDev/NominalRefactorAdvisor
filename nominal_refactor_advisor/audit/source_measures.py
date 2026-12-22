@@ -127,8 +127,7 @@ class NoneSpelling(MroDispatch):
     def identity(self, node: ast.Compare) -> None:
         left = node.left
         for operator, right in zip(node.ops, node.comparators, strict=True):
-            match operator:
-                case ast.Is() | ast.IsNot(): self.found += self.absent(left) or self.absent(right)
+            if isinstance(operator, (ast.Is, ast.IsNot)): self.found += self.absent(left) or self.absent(right)
             left = right
     @handles(ast.BinOp)
     def union(self, node: ast.BinOp) -> None:
@@ -189,8 +188,7 @@ class NoneIdentity(NodeCount):
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
         spelling = NoneSpelling()
-        match node:
-            case ast.Compare(): spelling.identity(node)
+        if isinstance(node, ast.Compare): spelling.identity(node)
         return spelling.found
 
 class RawRecordShapes(PerFileMeasure):

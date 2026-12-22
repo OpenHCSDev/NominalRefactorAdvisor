@@ -33,8 +33,6 @@ class DeferredBatchSequence(Sequence[ItemT], ABC):
             try: self._materialized_batches[index] = self._load_batch(index)
             finally: self._pending_batches.remove(index)
         return self._materialized_batches[index]
-    @property
-    def materialized_item_count(self) -> int: return sum((len(batch) for batch in self._materialized_batches.values()))
     def __iter__(self) -> Iterator[ItemT]:
         for index in range(self.batch_count): yield from self._batch(index)
     def __len__(self) -> int: return sum((len(self._batch(index)) for index in range(self.batch_count)))

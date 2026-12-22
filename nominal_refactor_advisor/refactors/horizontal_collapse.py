@@ -776,16 +776,13 @@ class _TopLevelFunctionSpanFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
         return self._span
 
 def _direct_name_matcher(_roots: Iterable[ast.AST], target_name: str):
-    _target_name = target_name
     matched = False
     for _node in _roots:
-        match _node:
-            case ast.Name():
-                if _node.id == _target_name: matched = True
+        if isinstance(_node, ast.Name):
+            if _node.id == target_name: matched = True
     return matched
 
 def _top_level_symbol_presence_finder(_root, target_name: str):
-    _target_name = target_name
     found = False
     def _visit(_node):
         nonlocal found
@@ -793,41 +790,37 @@ def _top_level_symbol_presence_finder(_root, target_name: str):
             case ast.Module() as node:
                 for stmt in node.body: _visit(stmt)
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                if node.name == _target_name: found = True
+                if node.name == target_name: found = True
             case ast.ClassDef() as node:
-                if node.name == _target_name: found = True
+                if node.name == target_name: found = True
             case ast.Assign() as node:
-                if _direct_name_matcher(node.targets, _target_name): found = True
+                if _direct_name_matcher(node.targets, target_name): found = True
             case ast.AnnAssign() as node:
-                if _direct_name_matcher((node.target,), _target_name): found = True
+                if _direct_name_matcher((node.target,), target_name): found = True
             case ast.ImportFrom() as node:
                 for alias in node.names:
-                    if (alias.asname or alias.name) == _target_name: found = True
+                    if (alias.asname or alias.name) == target_name: found = True
             case ast.Import() as node:
                 for alias in node.names:
-                    if (alias.asname or alias.name) == _target_name: found = True
+                    if (alias.asname or alias.name) == target_name: found = True
             case _: visit_children(_node, _visit)
     _visit(_root)
     return found
 
 def _boundary_ref_retarget_visitor(_root, old_name: str, new_name: str, retired_line_spans: tuple[tuple[int, int], ...], source: str):
-    _source = source
-    _old_name = old_name
-    _new_name = new_name
-    _retired_line_spans = retired_line_spans
     (span_edits): list[_TextSpanEdit] = []
     unsafe_reason = ''
     rewrote_any = False
-    def _in_retired_span(lineno: int) -> bool: return any((lo <= lineno <= hi for lo, hi in _retired_line_spans))
+    def _in_retired_span(lineno: int) -> bool: return any((lo <= lineno <= hi for lo, hi in retired_line_spans))
     def _visit(_node):
         nonlocal rewrote_any, unsafe_reason
         match _node:
             case ast.Name() as node:
-                if node.id != _old_name or _in_retired_span(node.lineno): return
+                if node.id != old_name or _in_retired_span(node.lineno): return
                 if not is_load_context(node.ctx):
                     unsafe_reason = f'`{node.id}` is rebound at line {node.lineno} and cannot be safely retargeted.'
                     return
-                span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(node.id), _new_name))
+                span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(node.id), new_name))
                 rewrote_any = True
             case _: visit_children(_node, _visit)
     _visit(_root)
@@ -866,13 +859,12 @@ def _string_constant_probe(root: ast.AST) -> bool:
     return _result
 
 def _keep_field_insert_line_visitor(_roots, class_lineno: int):
-    _class_lineno = class_lineno
     (insert_after_line): int = class_lineno
     def _visit(_node):
         nonlocal insert_after_line
         match _node:
             case ast.Expr() as node:
-                if insert_after_line != _class_lineno: return
+                if insert_after_line != class_lineno: return
                 if _string_constant_probe(node.value): insert_after_line = node.end_lineno or node.lineno
             case ast.AnnAssign() as node: insert_after_line = node.end_lineno or node.lineno
             case _: visit_children(_node, _visit)
@@ -937,8 +929,6 @@ def _validate_parallel_duplicate(*, snapshot: CodemodSourceSnapshot, keep: Overl
     return _DuplicateClassSpec(cls_obj=dup, module_name=dup_parsed.module_name, params=dup_params, needs_positional_to_kw=tuple((p.name for p in keep_params if not p.kw_only))[:len(dup_pos)] != dup_pos, absorbed_fields=absorbed_fields, requires_boundary_containment=requires_boundary_containment)
 
 def _identity_discrimination_probe(_root, keep_name: str, dup_names: frozenset[str]):
-    _keep_name = keep_name
-    _dup_names = dup_names
     (_seen_stack): list[set[str]] = [set()]
     conflict_line = 0
     conflict_dup = ''
@@ -947,10 +937,10 @@ def _identity_discrimination_probe(_root, keep_name: str, dup_names: frozenset[s
         for child in ast.walk(expr):
             match child:
                 case ast.Name(id=ident):
-                    if ident == _keep_name or ident in _dup_names:
+                    if ident == keep_name or ident in dup_names:
                         _seen_stack[-1].add(ident)
-                        if _keep_name in _seen_stack[-1]:
-                            for d in _dup_names:
+                        if keep_name in _seen_stack[-1]:
+                            for d in dup_names:
                                 if d in _seen_stack[-1]:
                                     conflict_line = lineno
                                     conflict_dup = d
@@ -1023,10 +1013,9 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
                         self.unsafe_reason = f'positional call `{ident}(...)` at line {node.lineno} lacks end_col_offset.'
                         return
                     for arg in node.args:
-                        match arg:
-                            case ast.Starred():
-                                self.unsafe_reason = f'starred positional call `{ident}(*...)` at line {node.lineno} cannot be reordered to match canonical field order.'
-                                return
+                        if isinstance(arg, ast.Starred):
+                            self.unsafe_reason = f'starred positional call `{ident}(*...)` at line {node.lineno} cannot be reordered to match canonical field order.'
+                            return
                     pos_params = tuple((p.name for p in spec.params if not p.kw_only))
                     if len(node.args) > len(pos_params):
                         self.unsafe_reason = f'positional call `{ident}(...)` at line {node.lineno} passes {len(node.args)} arg(s) but only {len(pos_params)} positional param(s) known.'

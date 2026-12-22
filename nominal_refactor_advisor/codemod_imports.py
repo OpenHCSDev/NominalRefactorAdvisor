@@ -161,8 +161,7 @@ class _TopLevelImportSectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
 def _function_def_collector(_root: ast.AST):
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     for _node in iter_ast_preorder(_root):
-        match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef(): functions.append(_node)
+        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)): functions.append(_node)
     return functions
 
 def _direct_local_import_collector(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ImportStatement, int]]:

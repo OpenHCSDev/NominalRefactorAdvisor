@@ -17,7 +17,7 @@ from nominal_refactor_advisor.call_binding import CompactCallArgument, CompactCa
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.lexical_bindings import FunctionParameterSource
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
-from nominal_refactor_advisor.native_compilation import CPythonClassConstruction, NativeCreationBackend, NativePythonCompilation
+from nominal_refactor_advisor.native_compilation import CPythonCreationBackend, NativeCreationBackend, NativePythonCompilation
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
 from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration, NativeConstantContentsABC, NativeDeclaration, NativeDeclarationFamily, NativeParameterDefault, NativeDictionaryKey, OwnerIndependentMethodWrapper
 from nominal_refactor_advisor.native_subscription import NativeArgumentInspection
@@ -394,7 +394,7 @@ class NativeDescriptorArgumentABC(ABC):
     def require_descriptor_argument(self) -> None: raise NotImplementedError
 
 class NativeDescriptorResult(NativeDescriptorArgumentABC, OpaqueCapturedObjectOperations):
-    native_declarations = CPythonClassConstruction.descriptor_wrappers
+    native_declarations = CPythonCreationBackend.descriptor_wrappers
     violation = CapturedReferenceViolation.UNPROVED_ACCESS
     def result(self) -> CapturedReferenceResolution:
         self.require_closed()
@@ -413,7 +413,7 @@ class CachedPropertyDecoratorContract(CachedPropertyDescriptor, NativeDecoratorC
         if application.index != 0: raise ValueError('Cached descriptor wrapping requires the fresh source function')
         NativeCreationBackend.current().require_cached_property_wrapping(declaration)
 
-NativeDescriptorDecoratorContract = declare_member('NativeDescriptorDecoratorContract', (NativeDecoratorContract,), native_declarations=CPythonClassConstruction.descriptor_wrappers, require_application=classmethod(lambda cls, application, declaration: (NativeCreationBackend.current().require_descriptor_wrapping(declaration), None)[1]))
+NativeDescriptorDecoratorContract = declare_member('NativeDescriptorDecoratorContract', (NativeDecoratorContract,), native_declarations=CPythonCreationBackend.descriptor_wrappers, require_application=classmethod(lambda cls, application, declaration: (NativeCreationBackend.current().require_descriptor_wrapping(declaration), None)[1]))
 
 class OwnerIndependentDecoratorContract(NativeDecoratorContract):
     native_declarations = OwnerIndependentMethodWrapper.admitted_native_declarations()

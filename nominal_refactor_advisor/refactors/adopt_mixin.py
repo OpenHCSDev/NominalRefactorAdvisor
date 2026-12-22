@@ -10,7 +10,7 @@ import keyword as keyword_module
 from pathlib import Path
 from typing import TypeVar
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, visit_children
+from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_payload import StringArrayPayloadValueCodec, codemod_payload_field
@@ -66,13 +66,12 @@ def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
 
 def _class_field_specs_probe(class_node: ast.ClassDef) -> dict[str, _DeclaredFieldSpec]:
     (specs): dict[str, _DeclaredFieldSpec] = {}
-    def _visit(_node):
+    for _node in class_node.body:
         match _node:
             case ast.AnnAssign() as node:
                 if (name := ExpressionReference.decoded(node.target).identifier) is not None:
                     has_default, value_expr = next((_field_call_default_probe_fn(optional_value) for optional_value in optional_values(node)), (False, None))
                     specs[name] = _DeclaredFieldSpec(has_default=has_default, annotation=ast.unparse(node.annotation), value_expr=value_expr)
-    for stmt in class_node.body: _visit(stmt)
     return specs
 
 def _qualname_class_finder(_root, target_qualname: str):
@@ -232,87 +231,56 @@ def _self_parameter_name(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | 
         if _decorator_simple_name(decorator) in _NON_INSTANCE_METHOD_DECORATORS: return None
     return positional[0].arg if (positional := (*node.args.posonlyargs, *node.args.args)) else None
 
-class _StringLiteralProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.values: list[str] = []
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value.__class__ is str: self.values.append(str(node.value))
-    def _visit_sequence(self, node: ast.Tuple | ast.List | ast.Set) -> None:
-        for elt in node.elts: self.visit(elt)
-    visit_Tuple = _visit_sequence
-    visit_List = _visit_sequence
-    visit_Set = _visit_sequence
+def _string_literals(expr: ast.expr) -> list[str]:
+    if isinstance(expr, ast.Constant) and type(expr.value) is str: return [expr.value]
+    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)): return [s for elt in expr.elts for s in _string_literals(elt)]
+    return []
 
 def _single_string_literal(expr: ast.expr) -> str | None:
-    probe = _StringLiteralProbe()
-    probe.visit(expr)
-    return probe.values[0] if len(probe.values) == 1 else None
-
-def _context_role_probe_fn(_target: ast.AST):
-    is_load = False
-    is_store = False
-    match _target:
-        case ast.Load() as node:
-            del node
-            is_load = True
-        case ast.Store() as node:
-            del node
-            is_store = True
-    return (is_load, is_store)
+    vals = _string_literals(expr)
+    return vals[0] if len(vals) == 1 else None
 
 def _method_self_access_collector(_roots: Iterable[ast.AST], self_name: str):
-    _self_name = self_name
     reads: list[_SelfAttributeRead] = []
     writes: set[str] = set()
     guarded: set[str] = set()
-    def _skip_nested_scope(node: ast.AST) -> None: del node
     def _visit(_node: ast.AST) -> None:
         match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
             case ast.Call():
-                if len(_node.args) >= 2 and ExpressionReference.decoded(_node.args[0]).identifier == _self_name and ((attr := _single_string_literal(_node.args[1])) is not None):
+                if len(_node.args) >= 2 and ExpressionReference.decoded(_node.args[0]).identifier == self_name and ((attr := _single_string_literal(_node.args[1])) is not None):
                     if (callee := ExpressionReference.decoded(_node.func).qualified_name) == 'hasattr' and len(_node.args) == 2: guarded.add(attr)
                     elif callee in _SELF_SETATTR_CALLEES: writes.add(attr)
-                visit_children(_node, _visit)
-            case ast.Attribute():
-                if ExpressionReference.decoded(_node.value).identifier == _self_name:
-                    _role_is_load, _role_is_store = _context_role_probe_fn(_node.ctx)
-                    if _role_is_store: writes.add(_node.attr)
-                    elif _role_is_load and (not (_node.attr.startswith('__') and _node.attr.endswith('__'))): reads.append(_SelfAttributeRead(attr=_node.attr, lineno=_node.lineno))
-                visit_children(_node, _visit)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): _skip_nested_scope(_node)
-            case _: visit_children(_node, _visit)
+            case ast.Attribute() if ExpressionReference.decoded(_node.value).identifier == self_name:
+                if isinstance(_node.ctx, ast.Store): writes.add(_node.attr)
+                elif isinstance(_node.ctx, ast.Load) and not (_node.attr.startswith('__') and _node.attr.endswith('__')): reads.append(_SelfAttributeRead(attr=_node.attr, lineno=_node.lineno))
+        visit_children(_node, _visit)
     for _root_item in _roots: _visit(_root_item)
     return (guarded, reads, writes)
 
-class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
+class _ClassBodyAttributesCollector:
     def __init__(self, excluded_members: frozenset[str]=frozenset()) -> None:
         self._excluded = excluded_members
         self.provided: set[str] = set()
         self.has_dynamic_getattr = False
         self.has_abstractmethod = False
         self.methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    def _record_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name in self._excluded: return
-        self.provided.add(node.name)
-        self.methods[node.name] = node
-        if node.name in _DYNAMIC_GETATTR_MEMBERS: self.has_dynamic_getattr = True
-        if any((_decorator_simple_name(dec) == 'abstractmethod' for dec in node.decorator_list)): self.has_abstractmethod = True
-        if (self_name := _self_parameter_name(node)) is not None:
-            _collector_guarded, _collector_reads, _collector_writes = _method_self_access_collector(node.body, self_name)
-            self.provided.update(_collector_writes)
-    visit_FunctionDef = _record_method
-    visit_AsyncFunctionDef = _record_method
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name not in self._excluded: self.provided.add(node.name)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (name := ExpressionReference.decoded(node.target).identifier) is not None and name not in self._excluded: self.provided.add(name)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        names = tuple((ident for target in node.targets if (ident := ExpressionReference.decoded(target).identifier) is not None))
-        if self._excluded and any((name in self._excluded for name in names)): return
-        self.provided.update(names)
-        if '__slots__' in names:
-            slots = _StringLiteralProbe()
-            slots.visit(node.value)
-            self.provided.update(slots.values)
+    def visit(self, node: ast.stmt) -> None:
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() if node.name not in self._excluded:
+                self.provided.add(node.name)
+                self.methods[node.name] = node
+                if node.name in _DYNAMIC_GETATTR_MEMBERS: self.has_dynamic_getattr = True
+                if any((_decorator_simple_name(dec) == 'abstractmethod' for dec in node.decorator_list)): self.has_abstractmethod = True
+                if (self_name := _self_parameter_name(node)) is not None:
+                    self.provided.update(_method_self_access_collector(node.body, self_name)[2])
+            case ast.ClassDef() if node.name not in self._excluded: self.provided.add(node.name)
+            case ast.AnnAssign() if (name := ExpressionReference.decoded(node.target).identifier) is not None and name not in self._excluded: self.provided.add(name)
+            case ast.Assign():
+                names = tuple((ident for target in node.targets if (ident := ExpressionReference.decoded(target).identifier) is not None))
+                if not (self._excluded and any((name in self._excluded for name in names))):
+                    self.provided.update(names)
+                    if '__slots__' in names: self.provided.update(_string_literals(node.value))
 
 def _adopted_self_attribute_contract_class_node(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], symbol: str) -> ast.ClassDef | None:
     if symbol in _class_nodes: return _class_nodes[symbol]

@@ -1,11 +1,11 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset({'bool', 'bytearray', 'bytes', 'complex', 'dict', 'float', 'frozenset', 'int', 'list', 'memoryview', 'object', 'set', 'str', 'tuple', 'type'})
 _STDLIB_TYPE_NAMES: frozenset[str] = frozenset({'AbstractSet', 'Annotated', 'Any', 'AsyncGenerator', 'AsyncIterable', 'AsyncIterator', 'Awaitable', 'BinaryIO', 'Callable', 'ChainMap', 'ClassVar', 'Collection', 'Container', 'Coroutine', 'Counter', 'DefaultDict', 'Deque', 'Dict', 'Final', 'FrozenSet', 'Generator', 'Generic', 'Hashable', 'IO', 'Iterable', 'Iterator', 'List', 'Literal', 'LiteralString', 'Mapping', 'Match', 'MutableMapping', 'MutableSequence', 'MutableSet', 'Never', 'NoReturn', 'NoneType', 'Optional', 'OrderedDict', 'ParamSpec', 'Path', 'Pattern', 'Protocol', 'PurePath', 'Reversible', 'Self', 'Sequence', 'Set', 'Sized', 'TextIO', 'Tuple', 'Type', 'TypeGuard', 'TypeIs', 'TypeVar', 'TypeVarTuple', 'Union'})
 _TYPE_PARAM_CONSTRUCTORS: frozenset[str] = frozenset({'ParamSpec', 'TypeVar', 'TypeVarTuple'})
@@ -42,42 +42,33 @@ class CycleCutEdge(ImportEdgeRecord):
         return f'`{self.source}:{self.lineno} -> {self.target}` [{tag}: {preview}]'
     def to_json_dict(self) -> dict[str, object]:
         return {'source': self.source, 'target': self.target, 'line': self.lineno, 'members': list(self.members), 'is_alias_only': self.is_alias_only, 'is_marker_only': self.is_marker_only, 'is_lightweight_only': self.is_lightweight_only, 'is_direct_edge': self.is_direct_edge, 'cuts_all_paths': self.cuts_all_paths, 'is_bare_or_star': self.is_bare_or_star}
-_BitOrOpProbe = declare_member('_BitOrOpProbe', (ShallowAstNodeProbe,), visit_BitOr=lambda self, node: True)
-_EllipsisConstantProbe = declare_member('_EllipsisConstantProbe', (ShallowAstNodeProbe,), visit_Constant=lambda self, node: node.value is Ellipsis)
-_MarkerBodyStmtProbe = declare_member('_MarkerBodyStmtProbe', (ShallowAstNodeProbe,), visit_Pass=lambda self, node: True, visit_Expr=lambda self, node: bool(_ELLIPSIS_CONSTANT_PROBE.visit(node.value)))
-_BIT_OR_OP_PROBE = _BitOrOpProbe()
-_ELLIPSIS_CONSTANT_PROBE = _EllipsisConstantProbe()
-_MARKER_BODY_STMT_PROBE = _MarkerBodyStmtProbe()
-
 def _is_standalone_marker_class(node: ast.ClassDef) -> bool:
     if node.decorator_list or node.keywords: return False
     for base in node.bases:
         if not (chain := ExpressionReference.decoded(base).attribute_chain) or chain[-1] not in _MARKER_BASE_NAMES or (len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS): return False
-    return all((_MARKER_BODY_STMT_PROBE.visit(stmt) for stmt in (node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body)))
+    return all((isinstance(stmt, ast.Pass) or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis) for stmt in (node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body)))
 
 def _is_explicit_type_alias_annotation(annotation: ast.expr) -> bool: return False if not (chain := ExpressionReference.decoded(annotation).attribute_chain) else True if chain == ('TypeAlias',) else chain[-1] == 'TypeAlias' and chain[0] in _STDLIB_TYPE_MODULE_ROOTS
 
 def _is_type_param_callee(callee: ast.expr) -> bool: return False if not (chain := ExpressionReference.decoded(callee).attribute_chain) or chain[-1] not in _TYPE_PARAM_CONSTRUCTORS else len(chain) == 1 or chain[0] in _STDLIB_TYPE_MODULE_ROOTS
 
-class _TypeAliasExprProbe(ShallowAstNodeProbe):
-    def __init__(self, local_aliases: set[str], *, allow_none: bool) -> None:
-        self._local_aliases = local_aliases
-        self._allow_none = allow_none
-    def visit_Constant(self, node: ast.Constant) -> bool: return self._allow_none and node.value is None
-    def visit_Name(self, node: ast.Name) -> bool: return node.id in _BUILTIN_TYPE_NAMES or node.id in _STDLIB_TYPE_NAMES or node.id in self._local_aliases
-    def visit_Attribute(self, node: ast.Attribute) -> bool: return False if not (chain := ExpressionReference.decoded(node).attribute_chain) or chain[0] not in _STDLIB_TYPE_MODULE_ROOTS else chain[-1] in _STDLIB_TYPE_NAMES or chain[-1] in _BUILTIN_TYPE_NAMES
-    def visit_BinOp(self, node: ast.BinOp) -> bool: return False if not _BIT_OR_OP_PROBE.visit(node.op) else bool((union_probe := _TypeAliasExprProbe(self._local_aliases, allow_none=True)).visit(node.left)) and bool(union_probe.visit(node.right))
-    def visit_Subscript(self, node: ast.Subscript) -> bool: return bool(_TypeAliasExprProbe(self._local_aliases, allow_none=False).visit(node.value))
-    def visit_Call(self, node: ast.Call) -> bool: return False if self._allow_none else _is_type_param_callee(node.func)
+def _is_type_alias_expr(node: ast.AST, local_aliases: set[str], *, allow_none: bool) -> bool:
+    match node:
+        case ast.Constant(): return allow_none and node.value is None
+        case ast.Name(): return node.id in _BUILTIN_TYPE_NAMES or node.id in _STDLIB_TYPE_NAMES or node.id in local_aliases
+        case ast.Attribute(): return False if not (chain := ExpressionReference.decoded(node).attribute_chain) or chain[0] not in _STDLIB_TYPE_MODULE_ROOTS else chain[-1] in _STDLIB_TYPE_NAMES or chain[-1] in _BUILTIN_TYPE_NAMES
+        case ast.BinOp(op=ast.BitOr()): return _is_type_alias_expr(node.left, local_aliases, allow_none=True) and _is_type_alias_expr(node.right, local_aliases, allow_none=True)
+        case ast.Subscript(): return _is_type_alias_expr(node.value, local_aliases, allow_none=False)
+        case ast.Call(): return False if allow_none else _is_type_param_callee(node.func)
+    return False
 
 def _top_level_import_edge_collector(_roots, resolve_import_from: Callable[[str | None, int], str | None]):
-    _resolve_import_from = resolve_import_from
     (edges): list[TopLevelImportEdge] = []
     def _visit(_node):
         match _node:
             case ast.Import() as node: edges.extend((TopLevelImportEdge(target=alias.name, lineno=node.lineno, members=(), is_import_from=False) for alias in node.names))
             case ast.ImportFrom() as node:
-                if (resolved := _resolve_import_from(node.module, node.level)) is None: return
+                if (resolved := resolve_import_from(node.module, node.level)) is None: return
                 edges.append(TopLevelImportEdge(target=resolved, lineno=node.lineno, members=tuple((alias.name for alias in node.names)), is_import_from=True))
     for _item in _roots: _visit(_item)
     return edges
@@ -94,7 +85,7 @@ def collect_module_lightweight_declarations(module: ast.Module) -> ModuleLightwe
                 if (name := ExpressionReference.decoded(_node.target).identifier) and _is_explicit_type_alias_annotation(_node.annotation): type_aliases.add(name)
             case ast.Assign():
                 if len(_node.targets) != 1 or not (name := ExpressionReference.decoded(_node.targets[0]).identifier): continue
-                if _TypeAliasExprProbe(type_aliases, allow_none=False).visit(_node.value): type_aliases.add(name)
+                if _is_type_alias_expr(_node.value, type_aliases, allow_none=False): type_aliases.add(name)
             case ast.ClassDef():
                 if _is_standalone_marker_class(_node): marker_classes.add(_node.name)
     _collector_marker_classes, _collector_type_aliases = (marker_classes, type_aliases)

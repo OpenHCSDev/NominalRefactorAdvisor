@@ -84,21 +84,7 @@ class BuiltinCallName(StrEnum):
     @classmethod
     def collection_factory_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.TUPLE, cls.LIST, cls.SET, cls.FROZENSET))
     @classmethod
-    def mutable_collection_factory_names(cls) -> frozenset[BuiltinCallName]: return cls.schema_accessor_copy_call_names() - frozenset((cls.TUPLE,))
-    @classmethod
-    def return_collection_kind_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.TUPLE, cls.LIST, cls.DICT))
-    @classmethod
-    def non_helper_call_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.ALL, cls.ANY, cls.BOOL, cls.DICT, cls.FROZENSET, cls.INT, cls.LEN, cls.LIST, cls.MAX, cls.MIN, cls.SET, cls.SORTED, cls.STR, cls.SUM, cls.TUPLE))
-    @classmethod
-    def integer_result_call_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.LEN, cls.MAX, cls.MIN, cls.SUM))
-    @classmethod
-    def structural_alias_leaf_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.BOOL, cls.BYTES, cls.DICT, cls.FLOAT, cls.FROZENSET, cls.INT, cls.LIST, cls.SET, cls.STR, cls.TUPLE))
-    @classmethod
     def schema_accessor_copy_call_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.DICT, cls.LIST, cls.SET, cls.TUPLE))
-    @classmethod
-    def formula_builtin_callee_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.ABS, cls.ALL, cls.ANY, cls.MAX, cls.MIN, cls.SUM))
-    @classmethod
-    def normalized_template_stable_builtin_names(cls) -> frozenset[BuiltinCallName]: return frozenset((cls.DICT, cls.ENUMERATE, cls.FLOAT, cls.INT, cls.LEN, cls.LIST, cls.MAX, cls.MIN, cls.OPEN, cls.PRINT, cls.RANGE, cls.SET, cls.SORTED, cls.STR, cls.SUM, cls.TUPLE))
 
 @dataclass(frozen=True)
 class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
@@ -127,8 +113,7 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     queried_type_subject = ConstantProperty[ast.expr | None](None)
     @classmethod
     def type_query_subject(cls, node: ast.AST | None) -> ast.expr | None:
-        match node:
-            case ast.Call(): return cls.decoded(node).queried_type_subject
+        if isinstance(node, ast.Call): return cls.decoded(node).queried_type_subject
         return None
     created_class_bases = ConstantProperty(())
     def setattr_receiver_for_constant_name(self, expected_name: str) -> ast.expr | None: return None

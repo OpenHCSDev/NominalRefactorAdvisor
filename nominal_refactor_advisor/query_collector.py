@@ -12,7 +12,7 @@ from nominal_refactor_advisor.ast_field_decoders import declared_annotations, im
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ComprehensionVisitor, ExpressionReference, ForLoopVisitor, FunctionDefVisitorMixin, ShallowAstNodeProbe
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
-from nominal_refactor_advisor.query_ast_probes import _ARGPARSE_DECL_CALL_NAMES, argparse_dest, _PASSTHROUGH_ITER_FUNCS, _AttrAccessProbe, _bare_name_id, _BitOrOpProbe, _CallFuncUnwrapProbe, _collect_bound_targets, _compact_expr_label, _constant_str_values, _CtxModeProbe, _DocstringConstantIdProbe, _dotted_name, _DottedOwnerProbe, _is_enumerate_call, _is_items_call, _leading_positional_args, _is_property_decorator, _LambdaNodeProbe, _ConstructionAssignProbe, _answered_from, _FirstUseIndex, _name_or_attr_tail, _statement_blocks, _SequenceEltsProbe
+from nominal_refactor_advisor.query_ast_probes import _ARGPARSE_DECL_CALL_NAMES, argparse_dest, _PASSTHROUGH_ITER_FUNCS, _bare_name_id, _collect_bound_targets, _compact_expr_label, _constant_str_values, _dotted_name, _is_enumerate_call, _is_items_call, _leading_positional_args, _is_property_decorator, _answered_from, _FirstUseIndex, _name_or_attr_tail, _statement_blocks
 from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, _CLI_RUNNER_TOKENS, _CONTAINER_ELEMENT_WRAPPERS, _FAMILY_ITER_METHOD_NAMES, _MAPPING_VALUE_MARK, _MAPPING_VALUE_VIEWS, _MAPPING_VALUE_WRAPPERS, _MAX_ROSTER_LITERAL_ITEMS, _MEMBER_ROSTER_ATTR_NAMES, _NON_CLASS_TYPE_NAMES, _SIGNATURE_KEEPING_DECORATORS, SELF_TYPE_SENTINEL, _TYPE_WRAPPER_NAMES, ArgvBuilderTuple, CallArgTuple, CallShapeTuple, ClassCallTuple, ConstructionTuple, CallSiteTuple, ReceiverConstructionTuple, SuperCallTuple, FamilyRosterTuple, FieldAccessTuple, SignatureTuple, MemberBindingTuple, MemberTypeTuple, ParamSignatureTuple, ReferenceSiteTuple, _is_receiver_param_name, _looks_like_class_identifier, extract_cli_flags, iterated_type, mapping_value_type, extract_cli_scripts, has_cli_runner_token
 from nominal_refactor_advisor.semantic_match import is_ast
 
@@ -44,35 +44,33 @@ _SuperCalleeTypeResolver = declare_member('_SuperCalleeTypeResolver', (_CurrentC
 _TypeCalleeTypeResolver = declare_member('_TypeCalleeTypeResolver', (_SpecialCalleeTypeResolver,), callee_name='type', resolve=classmethod(lambda cls, collector, call_node: collector._infer_expr_type(call_node.args[0]) if len(call_node.args) == 1 else ''))
 
 def _iter_elem_type_probe(_node: ast.AST, collector: _ReferenceAndFieldCollector):
-    _collector = collector
     result = ''
     def _infer_sequence_elts(elts: Sequence[ast.expr]) -> None:
         nonlocal result
         if not elts: return
-        inferred = [t for elt in elts if (t := _collector._infer_expr_type(elt))]
+        inferred = [t for elt in elts if (t := collector._infer_expr_type(elt))]
         if inferred and len(set(inferred)) == 1: result = inferred[0]
     def _infer_comp_elt(generators: Sequence[ast.comprehension], elt: ast.expr) -> None:
         nonlocal result
         pushed = 0
         for gen in generators:
-            _collector._push_type_frame()
+            collector._push_type_frame()
             pushed += 1
-            _collector._bind_loop_target(gen.target, gen.iter)
-        result = _collector._infer_expr_type(elt)
-        for _ in range(pushed): _collector._pop_type_frame()
+            collector._bind_loop_target(gen.target, gen.iter)
+        result = collector._infer_expr_type(elt)
+        for _ in range(pushed): collector._pop_type_frame()
     match _node:
-        case ast.Name(): result = _collector._lookup_var_elem_type(_node.id)
+        case ast.Name(): result = collector._lookup_var_elem_type(_node.id)
         case ast.Attribute():
-            if (owner_type := _collector._infer_expr_type(_node.value)): result = _collector._lookup_local_class_member_elem(owner_type, _node.attr)
+            if (owner_type := collector._infer_expr_type(_node.value)): result = collector._lookup_local_class_member_elem(owner_type, _node.attr)
         case ast.Call():
-            if (callee_name := _bare_name_id(_node.func)) in _PASSTHROUGH_ITER_FUNCS and _node.args: return _collector._infer_iter_elem_type(_node.args[0])
-            if callee_name in _collector._local_return_types: return _collector._local_return_types[callee_name][1]
-            attr_probe = _AttrAccessProbe()
-            attr_probe.visit(_node.func)
-            for owner, attr in attr_probe.matches:
-                if (owner_type := _collector._infer_expr_type(owner)) and (elem := _collector._lookup_local_class_member_call_elem(owner_type, attr)): return elem
-                if attr in _FAMILY_ITER_METHOD_NAMES: result = _collector._family_element_type(owner_type, _node)
-                elif attr in _MAPPING_VALUE_VIEWS: result = mapping_value_type(_collector._raw_elem_type(owner))
+            if (callee_name := _bare_name_id(_node.func)) in _PASSTHROUGH_ITER_FUNCS and _node.args: return collector._infer_iter_elem_type(_node.args[0])
+            if callee_name in collector._local_return_types: return collector._local_return_types[callee_name][1]
+            if isinstance(_node.func, ast.Attribute):
+                owner, attr = (_node.func.value, _node.func.attr)
+                if (owner_type := collector._infer_expr_type(owner)) and (elem := collector._lookup_local_class_member_call_elem(owner_type, attr)): return elem
+                if attr in _FAMILY_ITER_METHOD_NAMES: result = collector._family_element_type(owner_type, _node)
+                elif attr in _MAPPING_VALUE_VIEWS: result = mapping_value_type(collector._raw_elem_type(owner))
         case ast.Tuple(): _infer_sequence_elts(_node.elts)
         case ast.List(): _infer_sequence_elts(_node.elts)
         case ast.Set(): _infer_sequence_elts(_node.elts)
@@ -128,22 +126,21 @@ def _isinstance_narrow_probe_fn(_target: ast.AST, collector: _ReferenceAndFieldC
     return (var_name, narrow_type)
 
 def _precollect_module_probe(_roots, collector: _ReferenceAndFieldCollector):
-    _collector = collector
     def _record_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for ann in declared_annotations(node):
-            val_t = _collector._type_from_annotation(ann)
-            elem_t = _collector._elem_type_from_annotation(ann)
+            val_t = collector._type_from_annotation(ann)
+            elem_t = collector._elem_type_from_annotation(ann)
             if val_t or elem_t:
-                _collector._local_return_types[node.name] = (val_t, elem_t)
-                _collector.module_func_types[node.name] = (val_t, elem_t)
+                collector._local_return_types[node.name] = (val_t, elem_t)
+                collector.module_func_types[node.name] = (val_t, elem_t)
     def _visit(_node):
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _record_fn(node)
             case ast.AnnAssign() as node:
                 if not (ident := _bare_name_id(node.target)): return
-                val_t = _collector._type_from_annotation(node.annotation)
-                elem_t = _collector._elem_type_from_annotation(node.annotation)
-                if val_t or elem_t: _collector.module_func_types[ident] = (val_t, elem_t)
+                val_t = collector._type_from_annotation(node.annotation)
+                elem_t = collector._elem_type_from_annotation(node.annotation)
+                if val_t or elem_t: collector.module_func_types[ident] = (val_t, elem_t)
     for _item in _roots: _visit(_item)
 
 class _ClassBodyPrecollectProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
@@ -199,10 +196,8 @@ class _SetRosterBuiltinCallHandler(_SpecialBuiltinCallHandler):
     @classmethod
     def handle(cls, collector: _ReferenceAndFieldCollector, call_node: ast.Call) -> bool:
         if len(call_node.args) != 1: return False
-        seq = _SequenceEltsProbe()
-        seq.visit(call_node.args[0])
-        if not seq.is_sequence: return False
-        collector._record_roster(call_node, lineno=call_node.lineno, container_kind=cls.call_name, key_nodes=seq.elts)
+        if not isinstance((arg0 := call_node.args[0]), (ast.Tuple, ast.List, ast.Set)): return False
+        collector._record_roster(call_node, lineno=call_node.lineno, container_kind=cls.call_name, key_nodes=tuple(arg0.elts))
         collector._covered_roster_ids.add(id(call_node.args[0]))
         return True
 _FrozenSetCallHandler = declare_member('_FrozenSetCallHandler', (_SetRosterBuiltinCallHandler,), call_name='frozenset')
@@ -262,12 +257,9 @@ def _type_test_arg_probe(_root, collector: _ReferenceAndFieldCollector, line: in
                     if (resolved := collector._resolve_head(head)):
                         collector._add_ref(f'{resolved}.{rest}' if sep else resolved, line=line, role='type_test', expr=dotted)
                         collector._mark_covered_dotted(node)
-            case ast.BinOp() as node:
-                op_probe = _BitOrOpProbe()
-                op_probe.visit(node.op)
-                if op_probe.is_bitor:
-                    _visit(node.left)
-                    _visit(node.right)
+            case ast.BinOp(op=ast.BitOr()) as node:
+                _visit(node.left)
+                _visit(node.right)
     _visit(_root)
 
 def _bind_target_var_or_self_field(collector: _ReferenceAndFieldCollector, target: ast.expr, inferred_type: str, elem_type: str='', expr_chain: str='') -> None:
@@ -275,12 +267,11 @@ def _bind_target_var_or_self_field(collector: _ReferenceAndFieldCollector, targe
         collector._bind_var_type(ident, inferred_type, elem_type, expr_chain)
         return
     if not any((inferred_type, elem_type, expr_chain)): return
-    attr_probe = _AttrAccessProbe()
-    attr_probe.visit(target)
-    value_key = f'@T:{inferred_type}' if inferred_type else expr_chain
-    for owner, attr in attr_probe.matches:
+    if isinstance(target, ast.Attribute):
+        owner, attr = (target.value, target.attr)
+        value_key = f'@T:{inferred_type}' if inferred_type else expr_chain
         if _bare_name_id(owner) == 'self':
-            if not (cur_cls := collector._current_class_fqn()): continue
+            if not (cur_cls := collector._current_class_fqn()): return
             if inferred_type or elem_type:
                 member_map = collector._class_member_types.setdefault(cur_cls, {})
                 existing = member_map.get(attr, ('', ''))
@@ -353,7 +344,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         self.constructions.extend((use.resolve(self._first_uses) for use in self._construction_uses))
         self._construction_uses.clear()
     def _mark_leading_docstring(self, body: Sequence[ast.stmt]) -> None:
-        if body: _DocstringConstantIdProbe(self._docstring_const_ids).visit(body[0])
+        if body and isinstance(body[0], ast.Expr) and _constant_str_values(body[0].value): self._docstring_const_ids.add(id(body[0].value))
     def precollect_module(self, tree: ast.Module) -> None:
         self._mark_leading_docstring(tree.body)
         _precollect_module_probe(tree.body, self)
@@ -420,22 +411,15 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                 _result = ''
                 return SELF_TYPE_SENTINEL if (dotted := _dotted_name(node)).rsplit('.', 1)[-1] == SELF_TYPE_SENTINEL else collector._resolve_type_symbol(dotted)
             case ast.BinOp():
-                _result = ''
-                op_probe = _BitOrOpProbe()
-                op_probe.visit(node.op)
-                return _result if not op_probe.is_bitor else collector._raw_union_type((node.left, node.right))
+                return collector._raw_union_type((node.left, node.right)) if isinstance(node.op, ast.BitOr) else ''
             case ast.Subscript():
                 _result = ''
                 if (base_tail := _dotted_name(node.value).rsplit('.', 1)[-1]) in _TYPE_WRAPPER_NAMES:
                     if base_tail == 'Annotated':
-                        seq = _SequenceEltsProbe()
-                        seq.visit(node.slice)
-                        if seq.elts: return collector._raw_type_from_annotation(seq.elts[0])
+                        if isinstance(node.slice, (ast.Tuple, ast.List, ast.Set)) and node.slice.elts: return collector._raw_type_from_annotation(node.slice.elts[0])
                     return collector._raw_type_from_annotation(node.slice)
                 if base_tail == 'Union':
-                    seq = _SequenceEltsProbe()
-                    seq.visit(node.slice)
-                    return collector._raw_union_type(seq.elts)
+                    return collector._raw_union_type(tuple(node.slice.elts) if isinstance(node.slice, (ast.Tuple, ast.List, ast.Set)) else ())
                 return _result if base_tail in _CONTAINER_ELEMENT_WRAPPERS else collector._raw_type_from_annotation(node.value)
             case _: return ''
     def _type_from_annotation(self, ann: ast.expr) -> str: return self._bind_self_type(self._raw_type_from_annotation(ann), self._current_class_fqn())
@@ -447,22 +431,16 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                 for raw in _constant_str_values(node): _result = collector._elem_type_from_string_annotation(raw)
                 return _result
             case ast.BinOp():
-                _result = ''
-                op_probe = _BitOrOpProbe()
-                op_probe.visit(node.op)
-                if op_probe.is_bitor: _result = collector._elem_type_from_annotation(node.left) or collector._elem_type_from_annotation(node.right)
-                return _result
+                return (collector._elem_type_from_annotation(node.left) or collector._elem_type_from_annotation(node.right)) if isinstance(node.op, ast.BitOr) else ''
             case ast.Subscript():
                 _result = ''
                 if (base_tail := _dotted_name(node.value).rsplit('.', 1)[-1]) in _TYPE_WRAPPER_NAMES: return collector._elem_type_from_annotation(node.slice)
                 if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
-                    seq = _SequenceEltsProbe()
-                    seq.visit(node.slice)
-                    return _result if len(seq.elts) > 1 and ast.unparse(seq.elts[1]) != '...' else collector._type_from_annotation(seq.elts[0] if seq.elts else node.slice)
+                    elts = tuple(node.slice.elts) if isinstance(node.slice, (ast.Tuple, ast.List, ast.Set)) else ()
+                    return _result if len(elts) > 1 and ast.unparse(elts[1]) != '...' else collector._type_from_annotation(elts[0] if elts else node.slice)
                 if base_tail in _MAPPING_VALUE_WRAPPERS:
-                    seq = _SequenceEltsProbe()
-                    seq.visit(node.slice)
-                    if (value_type := (collector._type_from_annotation(seq.elts[1]) if len(seq.elts) == 2 else '')): _result = f'{_MAPPING_VALUE_MARK}{value_type}'
+                    elts = tuple(node.slice.elts) if isinstance(node.slice, (ast.Tuple, ast.List, ast.Set)) else ()
+                    if (value_type := (collector._type_from_annotation(elts[1]) if len(elts) == 2 else '')): _result = f'{_MAPPING_VALUE_MARK}{value_type}'
                 return _result
             case _: return ''
     def _push_type_frame(self, var_types: dict[str, str] | None=None, elem_types: dict[str, str] | None=None, var_chains: dict[str, str] | None=None) -> None:
@@ -555,19 +533,16 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                 if callee_name:
                     if (resolved := collector._resolve_head(callee_name)): _result = f'@F:{resolved}'
                     return _result
-                attr_probe = _AttrAccessProbe()
-                attr_probe.visit(node.func)
-                for owner, attr in attr_probe.matches:
-                    if (owner_type := collector._infer_expr_type(owner)): return f'@E:{collector._family_element_type(owner_type, node)}' if attr in _FAMILY_ITER_METHOD_NAMES else f'@T:{owner_type}|.{attr}()'
+                if isinstance(node.func, ast.Attribute):
+                    owner, attr = (node.func.value, node.func.attr)
+                    if (owner_type := collector._infer_expr_type(owner)):
+                        return f'@E:{collector._family_element_type(owner_type, node)}' if attr in _FAMILY_ITER_METHOD_NAMES else f'@T:{owner_type}|.{attr}()'
                     if (owner_chain := collector._infer_expr_chain(owner)): return f'{owner_chain}|values' if attr in _MAPPING_VALUE_VIEWS else f'{owner_chain}|.{attr}()'
                     if (dotted := _dotted_name(node.func)):
                         head, sep, rest = dotted.partition('.')
                         if (resolved := collector._resolve_head(head)): _result = f"@F:{(f'{resolved}.{rest}' if sep else resolved)}"
                     return _result
-                unwrap = _CallFuncUnwrapProbe()
-                unwrap.visit(node.func)
-                if unwrap.funcs: _result = collector._infer_expr_chain(node.func)
-                return _result
+                return collector._infer_expr_chain(node.func) if isinstance(node.func, ast.Call) else ''
             case ast.Subscript():
                 _result = f'{owner_chain}|[]' if (owner_chain := collector._infer_expr_chain(node.value)) else ''
                 return _result
@@ -578,11 +553,9 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         if (elem_type := self._infer_iter_elem_type(iter_expr)): return (elem_type, '')
         return ('', '') if not (chain := self._infer_expr_chain(iter_expr)) else (chain[3:], '') if chain.startswith('@E:') else ('', f'{chain}|*')
     def _hint_lambda_arg(self, maybe_lambda: ast.expr, iter_expr: ast.expr) -> None:
-        probe = _LambdaNodeProbe()
-        probe.visit(maybe_lambda)
-        if not probe.lambdas: return
+        if not isinstance(maybe_lambda, ast.Lambda): return
         elem_type, elem_chain = self._infer_iter_elem_type_or_chain(iter_expr)
-        if elem_type or elem_chain: self._lambda_arg_hints[id(probe.lambdas[0])] = (elem_type, elem_chain)
+        if elem_type or elem_chain: self._lambda_arg_hints[id(maybe_lambda)] = (elem_type, elem_chain)
     def _hint_key_lambda(self, iter_expr: ast.expr, keywords: Sequence[ast.keyword]) -> None:
         for kw in keywords:
             if kw.arg == 'key': self._hint_lambda_arg(kw.value, iter_expr)
@@ -615,10 +588,8 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         if (ident := _bare_name_id(target)):
             self._bind_var_type(ident, elem_type, '', elem_chain)
             return
-        if _is_enumerate_call(iter_expr) or _is_items_call(iter_expr):
-            seq = _SequenceEltsProbe()
-            seq.visit(target)
-            if len(seq.elts) == 2 and (val_ident := _bare_name_id(seq.elts[1])): self._bind_var_type(val_ident, elem_type, '', elem_chain)
+        if (_is_enumerate_call(iter_expr) or _is_items_call(iter_expr)) and isinstance(target, (ast.Tuple, ast.List, ast.Set)) and len(target.elts) == 2 and (val_ident := _bare_name_id(target.elts[1])):
+            self._bind_var_type(val_ident, elem_type, '', elem_chain)
     def _visit_comprehension(self, generators: Sequence[ast.comprehension], value_nodes: Sequence[ast.expr]) -> None:
         pushed = 0
         for gen in generators:
@@ -901,8 +872,8 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         for stmt in node.body: self.visit(stmt)
         for block in _statement_blocks(node.body):
             for position, _stmt in enumerate(block):
-                if (assigned := _ConstructionAssignProbe.of(_stmt)) is None: continue
-                target, call = assigned
+                if not (isinstance(_stmt, ast.Assign) and len(_stmt.targets) == 1 and isinstance(_stmt.value, ast.Call)): continue
+                target, call = (_stmt.targets[0], _stmt.value)
                 if not (constructed := self._infer_expr_type(call)) or constructed.rsplit('.', 1)[-1] != _name_or_attr_tail(call.func): continue
                 self._first_uses.include_target(target)
                 self._construction_uses.append(_ConstructionUse(constructed, self._scope(), block, position, target))
@@ -971,24 +942,16 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         if is_argparse_decl: self._argparse_decl_depth -= 1
     def _record_type_test(self, arg: ast.expr, line: int) -> None: _type_test_arg_probe(arg, self, line)
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        ctx_probe = _CtxModeProbe()
-        ctx_probe.visit(node.ctx)
         owner_hint = _compact_expr_label(node.value)
         receiver_type, receiver_chain = self._receiver_type_and_chain(node.value)
-        self._add_field(node.attr, line=node.lineno, mode=(WriteAccess if ctx_probe.is_write else ReadAccess).label, owner_hint=owner_hint, receiver_type=receiver_type, receiver_chain=receiver_chain)
+        self._add_field(node.attr, line=node.lineno, mode=(WriteAccess if isinstance(node.ctx, (ast.Store, ast.Del)) else ReadAccess).label, owner_hint=owner_hint, receiver_type=receiver_type, receiver_chain=receiver_chain)
         if id(node) not in self._covered_ref_node_ids:
-            owner_probe = _DottedOwnerProbe()
-            owner_probe.visit(node.value)
-            if owner_probe.is_dotted_owner and (dotted_owner := _dotted_name(node.value)):
+            if isinstance(node.value, (ast.Name, ast.Attribute)) and (dotted_owner := _dotted_name(node.value)):
                 head, sep, rest = dotted_owner.partition('.')
                 if (resolved := self._resolve_head(head)) and (not _is_receiver_param_name(head)):
                     self._add_ref(f'{resolved}.{rest}.{node.attr}' if sep else f'{resolved}.{node.attr}', line=node.lineno, role='reference', expr=f'{dotted_owner}.{node.attr}')
                     self._mark_covered_dotted(node)
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
-        if id(node) in self._covered_ref_node_ids: return
-        ctx_probe = _CtxModeProbe()
-        ctx_probe.visit(node.ctx)
-        if ctx_probe.is_load:
-            if _is_receiver_param_name(node.id): return
-            if (resolved := self._resolve_head(node.id)): self._add_ref(resolved, line=node.lineno, role='reference', expr=node.id)
+        if id(node) in self._covered_ref_node_ids or not isinstance(node.ctx, ast.Load) or _is_receiver_param_name(node.id): return
+        if (resolved := self._resolve_head(node.id)): self._add_ref(resolved, line=node.lineno, role='reference', expr=node.id)

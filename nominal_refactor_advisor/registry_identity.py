@@ -79,7 +79,6 @@ class AutoRegisterClassAuthority:
     def declares_key_extractor(self) -> bool: return any((name == KEY_EXTRACTOR_ATTRIBUTE_NAME for name, _value in self.assignment_pairs))
     @property
     def declares_registry(self) -> bool: return any((name == REGISTRY_ATTRIBUTE_NAME for name, _ in self.assignment_pairs))
-    def declares_method(self, method_name: str) -> bool: return any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == method_name for statement in self.node.body))
     def assignment_value(self, assignment_name: str) -> ast.AST | None: return values[0] if len((values := tuple((value for name, value in self.assignment_pairs if name == assignment_name)))) == 1 else None
     @staticmethod
     def registry_key_value(value: ast.AST) -> str | None: return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else DEFAULT_REGISTRY_KEY_ATTRIBUTE if isinstance(value, ast.Name) and value.id == 'DEFAULT_REGISTRY_KEY_ATTRIBUTE' else None

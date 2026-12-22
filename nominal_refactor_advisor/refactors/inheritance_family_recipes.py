@@ -24,13 +24,12 @@ from typing import ClassVar
 _INERT_BASES: frozenset[str] = frozenset({'builtins.object', 'object', 'abc.ABC', 'ABC', 'typing.Generic', 'Generic', 'typing.Protocol', 'Protocol'})
 
 def _direct_method_finder(class_node: ast.ClassDef, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-    _method_name = method_name
     (matched): ast.FunctionDef | ast.AsyncFunctionDef | None = None
     def _visit(_node):
         nonlocal matched
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                if node.name == _method_name: matched = node
+                if node.name == method_name: matched = node
     for stmt in class_node.body:
         _visit(stmt)
         if matched is not None: return matched

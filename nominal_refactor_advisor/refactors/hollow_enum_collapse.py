@@ -29,7 +29,6 @@ _ENUM_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Fla
 _EXCEPTION_BASE_NAMES: frozenset[str] = frozenset({'Exception', 'BaseException'})
 _NON_DECLARED_FAMILY_REGISTERING_BASES: frozenset[str] = _REGISTERING_FAMILY_BASE_NAMES - {DeclaredFamily.__name__}
 _DISALLOWED_BASE_DECORATORS: frozenset[str] = frozenset({'classmethod'})
-_DISALLOWED_AST_BASE_DECORATORS: frozenset[str] = frozenset({'abstractmethod', 'classmethod'})
 _REGISTRY_CLASS_KEYWORDS: frozenset[str] = frozenset({'registry_key', 'registry_config', 'declared_name'})
 _STANDARD_METACLASS_NAMES: frozenset[str] = frozenset({'ABCMeta', 'type'})
 _REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset({'__registry_config__', '__registry_key__', '__registry_family__', '__registry__'})
@@ -48,10 +47,6 @@ class _LiteralValueProbe(ast.NodeVisitor):
         self._ellipsis = False
         self.visit(node)
         return self._ellipsis
-    def attr_owner_name(self, node: ast.AST) -> str:
-        self._attr_owner = ''
-        self.visit(node)
-        return self._attr_owner
     def decorator_leaf_name(self, node: ast.AST) -> str:
         self._dec_leaf = ''
         self.visit(node)

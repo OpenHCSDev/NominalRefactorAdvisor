@@ -56,9 +56,6 @@ class NeedsInput(ValueError):
     @classmethod
     def fail_if(cls, condition: object, message: str, *needs: NeededInput) -> None:
         if condition: raise cls(message, *needs)
-    @classmethod
-    def require_true(cls, condition: object, message: str, *needs: NeededInput) -> None:
-        if not condition: raise cls(message, *needs)
     @staticmethod
     def needs_of(error: BaseException) -> tuple[NeededInput, ...]:
         found: list[NeededInput] = []

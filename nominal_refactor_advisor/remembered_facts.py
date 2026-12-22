@@ -3,7 +3,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections.abc import Iterable, Mapping
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import ExpressionReference, FunctionDefVisitorMixin
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
@@ -101,7 +101,7 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._in_diagnostic_call -= 1
         else: self._read(node)
     def visit_Name(self, node: ast.Name) -> None:
-        if self._scope_diag_reads and LoadContextProbe.is_load_context(node.ctx):
+        if self._scope_diag_reads and isinstance(node.ctx, ast.Load):
             if self._in_diagnostic_call: self._scope_diag_reads[-1].add(node.id)
             else: self._scope_other_reads[-1].add(node.id)
         self.generic_visit(node)

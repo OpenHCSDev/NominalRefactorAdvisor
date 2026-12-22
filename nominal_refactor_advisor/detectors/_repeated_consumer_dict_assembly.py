@@ -44,8 +44,6 @@ def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None: re
 def _starred_value_visitor_probe(node: ast.AST) -> ast.expr | None: return None if (node := as_ast(node, ast.Starred)) is None else node.value
 
 def _raw_method_call_extractor(expr: ast.AST, imported: frozenset[str], self_param: str) -> tuple[ast.expr, str] | None:
-    _imported = imported
-    _self_param = self_param
     (_extraction): tuple[ast.expr, str] | None = None
     def _visit_sequence_elts(elements: list[ast.expr]) -> None:
         for element in elements:
@@ -60,7 +58,7 @@ def _raw_method_call_extractor(expr: ast.AST, imported: frozenset[str], self_par
                     receiver, method_name = matched
                     if not method_name.startswith('_') and method_name not in _GENERIC_EXTRACTION_METHODS:
                         _chain_is_simple, _chain_root_name, _chain_attr_steps = _receiver_chain_visitor_fn(receiver)
-                        if _chain_is_simple and _chain_root_name not in _imported and (not (_self_param and _chain_root_name == _self_param and (not _chain_attr_steps))):
+                        if _chain_is_simple and _chain_root_name not in imported and (not (self_param and _chain_root_name == self_param and (not _chain_attr_steps))):
                             _extraction = (receiver, method_name)
                             return
                 if len(node.args) == 1 and (not node.keywords) and ((name_id(node.func) or '') in _COLLECTION_WRAPPERS): _visit(node.args[0])
@@ -108,24 +106,18 @@ class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
         self.generic_visit(node)
 
 def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolver_factory: Callable[[], ProbeOwnerResolver], imported: frozenset[str], symbol: str, enclosing_class_symbol: str, self_param: str):
-    _parsed_module = parsed_module
-    _resolver_factory = resolver_factory
-    _imported = imported
-    _symbol = symbol
-    _enclosing_class_symbol = enclosing_class_symbol
-    _self_param = self_param
     (_self_attr_rhs): dict[str, ast.expr] = {}
     (_extracted_vars): dict[str, tuple[ast.expr, str]] = {}
     (sites): list[ConsumerDictAssemblySite] = []
     def _record_binding(target: ast.expr, value: ast.expr) -> None:
-        key, self_attr = _binding_target_key_visitor_fn(target, _self_param)
+        key, self_attr = _binding_target_key_visitor_fn(target, self_param)
         if not key: return
         if self_attr and self_attr not in _self_attr_rhs: _self_attr_rhs[self_attr] = value
-        if (extracted := _raw_method_call_extractor(value, _imported, _self_param)) is not None: _extracted_vars[key] = extracted
+        if (extracted := _raw_method_call_extractor(value, imported, self_param)) is not None: _extracted_vars[key] = extracted
     def _owners_for(receiver: ast.expr) -> tuple[ProbeOwner, ...]:
-        resolver = _resolver_factory()
+        resolver = resolver_factory()
         owners: list[ProbeOwner] = [resolver.owner(receiver)]
-        _key, self_attr = _binding_target_key_visitor_fn(receiver, _self_param)
+        _key, self_attr = _binding_target_key_visitor_fn(receiver, self_param)
         if self_attr and self_attr in _self_attr_rhs: owners.append(resolver.owner(_self_attr_rhs[self_attr]))
         return tuple(owners)
     def _visit(_node):
@@ -141,8 +133,8 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
                     _visit(value)
             case ast.Call() as node:
                 if len(node.args) == 1 and (not node.keywords) and ((matched := _attr_callee_visitor_probe(node.func)) is not None) and (matched[1] in _MUTATING_COLLECTION_METHODS):
-                    key, _self_attr = _binding_target_key_visitor_fn(matched[0], _self_param)
-                    if key and (extracted := _raw_method_call_extractor(node.args[0], _imported, _self_param)) is not None: _extracted_vars[key] = extracted
+                    key, _self_attr = _binding_target_key_visitor_fn(matched[0], self_param)
+                    if key and (extracted := _raw_method_call_extractor(node.args[0], imported, self_param)) is not None: _extracted_vars[key] = extracted
                 visit_children(node, _visit)
             case ast.Dict() as node:
                 if len(node.keys) >= _MIN_SCHEMA_KEYS:
@@ -159,19 +151,18 @@ def _function_dict_assembly_visitor(_roots, parsed_module: ParsedModule, resolve
                     if valid_schema and len(set(key_strings)) >= _MIN_SCHEMA_KEYS:
                         schema_keys = tuple(sorted(key_strings))
                         for key_str, value_node in zip(key_strings, node.values):
-                            if (extracted := _raw_method_call_extractor(value_node, _imported, _self_param)) is None:
-                                ref_key, _self_attr = _binding_target_key_visitor_fn(value_node, _self_param)
+                            if (extracted := _raw_method_call_extractor(value_node, imported, self_param)) is None:
+                                ref_key, _self_attr = _binding_target_key_visitor_fn(value_node, self_param)
                                 if ref_key in _extracted_vars: extracted = _extracted_vars[ref_key]
                             if extracted is not None:
                                 receiver, method_name = extracted
-                                sites.append(ConsumerDictAssemblySite(file_path=_parsed_module.file_path, lineno=node.lineno, symbol=_symbol, group=method_name, detail=schema_keys, enclosing_class_symbol=_enclosing_class_symbol, owners=_owners_for(receiver), target_key=key_str))
+                                sites.append(ConsumerDictAssemblySite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=symbol, group=method_name, detail=schema_keys, enclosing_class_symbol=enclosing_class_symbol, owners=_owners_for(receiver), target_key=key_str))
                 visit_children(node, _visit)
             case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
     return sites
 
 def _module_function_collector(_root, parsed_module: ParsedModule):
-    _parsed_module = parsed_module
     (_resolver): ProbeOwnerResolver | None = None
     (_imported): frozenset[str] | None = None
     (_class_stack): list[str] = []
@@ -179,11 +170,11 @@ def _module_function_collector(_root, parsed_module: ParsedModule):
     (sites): list[ConsumerDictAssemblySite] = []
     def _get_resolver() -> ProbeOwnerResolver:
         nonlocal _resolver
-        if _resolver is None: _resolver = ProbeOwnerResolver.of(_parsed_module)
+        if _resolver is None: _resolver = ProbeOwnerResolver.of(parsed_module)
         return _resolver
     def _get_imported() -> frozenset[str]:
         nonlocal _imported
-        if _imported is None: _imported = frozenset(imported_module_names(_parsed_module))
+        if _imported is None: _imported = frozenset(imported_module_names(parsed_module))
         return _imported
     def _scan_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         _fn_stack.append(node.name)
@@ -192,10 +183,10 @@ def _module_function_collector(_root, parsed_module: ParsedModule):
             dict_probe.visit(statement)
             if dict_probe.found: break
         if dict_probe.found:
-            symbol = f"{_parsed_module.module_name}.{'.'.join([*_class_stack, *_fn_stack])}"
-            enclosing_class = f"{_parsed_module.module_name}.{'.'.join(_class_stack)}" if _class_stack else ''
+            symbol = f"{parsed_module.module_name}.{'.'.join([*_class_stack, *_fn_stack])}"
+            enclosing_class = f"{parsed_module.module_name}.{'.'.join(_class_stack)}" if _class_stack else ''
             params = (*node.args.posonlyargs, *node.args.args)
-            _body_visitor_sites = _function_dict_assembly_visitor(node.body, parsed_module=_parsed_module, resolver_factory=_get_resolver, imported=_get_imported(), symbol=symbol, enclosing_class_symbol=enclosing_class, self_param=params[0].arg if _class_stack and params else '')
+            _body_visitor_sites = _function_dict_assembly_visitor(node.body, parsed_module=parsed_module, resolver_factory=_get_resolver, imported=_get_imported(), symbol=symbol, enclosing_class_symbol=enclosing_class, self_param=params[0].arg if _class_stack and params else '')
             sites.extend(_body_visitor_sites)
         for statement in node.body: _visit(statement)
         _fn_stack.pop()

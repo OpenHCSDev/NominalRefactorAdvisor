@@ -40,8 +40,8 @@ from nominal_refactor_advisor.semantic_match import as_ast, constant_str, is_ast
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass, source_rewrite_target
-from nominal_refactor_advisor.refactors.collapse_mixin import _ScopedRefCollectorBase, _SingleValueAstProbe, _TopLevelBindingsCollector, _append_import_lines_edit, _base_simple_name, _class_line_bounds, _module_has_future_annotations, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _string_import_refusal_reason
-from nominal_refactor_advisor.refactors.expression_pattern import _AtomExprProbe
+from nominal_refactor_advisor.refactors.collapse_mixin import _ScopedRefCollectorBase, _TopLevelBindingsCollector, _append_import_lines_edit, _base_simple_name, _class_line_bounds, _module_has_future_annotations, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _string_import_refusal_reason
+from nominal_refactor_advisor.refactors.expression_pattern import _ATOM_EXPR_TYPES
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -57,28 +57,15 @@ def _is_test_path(file_path: str) -> bool: return True if (path := Path(file_pat
 
 def _is_dunder(name: str) -> bool: return name.startswith('__') and name.endswith('__')
 
-class _DecoratorLeafProbe(_SingleValueAstProbe[str]):
-    def __init__(self) -> None: self.value = ''
-    def visit_Name(self, node: ast.Name) -> None: self.value = node.id
-    def visit_Attribute(self, node: ast.Attribute) -> None: self.value = node.attr
-    def visit_Call(self, node: ast.Call) -> None: self.visit(node.func)
-
-def _decorator_leaf_name(decorator: ast.expr) -> str: return _DecoratorLeafProbe.of(decorator)
+def _decorator_leaf_name(decorator: ast.expr) -> str:
+    while isinstance(decorator, ast.Call): decorator = decorator.func
+    return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else ''
 
 def _is_abstract_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((_decorator_leaf_name(dec) == 'abstractmethod' for dec in node.decorator_list))
 
 def _stub_statement_probe(stmt: ast.stmt) -> bool:
-    is_stub = False
-    def _generic_visit(node: ast.AST) -> None: return
-    def _visit(_node):
-        nonlocal is_stub
-        match _node:
-            case ast.Pass(): is_stub = True
-            case ast.Expr() as node: _visit(node.value)
-            case ast.Constant() as node: is_stub = node.value is Ellipsis or _StringLiteralProbe.is_string(node)
-            case _: _generic_visit(_node)
-    _visit(stmt)
-    return is_stub
+    if isinstance(stmt, ast.Pass): return True
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and (stmt.value.value is Ellipsis or type(stmt.value.value) is str)
 
 def _is_protocol_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool: return any((base.rsplit('.', 1)[-1] == _PROTOCOL_BASE_NAME for base in cls.declared_base_names))
 
@@ -240,14 +227,11 @@ def _minimal_inheritance_roots(class_index: CompactClassFamilyIndex, symbols: It
     return tuple([sym for sym in sorted(sym_set) if not any((anc in sym_set for anc in class_index.ancestor_symbols(sym)))])
 
 def _import_edge_collector(_root, module_name: str, known_modules: frozenset[str], *, ignored_module: str='', ignored_names: frozenset[str]=frozenset()):
-    _module_name = module_name
     _known = known_modules
-    _ignored_module = ignored_module
-    _ignored_names = ignored_names
     (edges): set[str] = set()
     def _resolve_relative(node: ast.ImportFrom) -> str:
         if node.level == 0: return node.module or ''
-        parts = _module_name.split('.')
+        parts = module_name.split('.')
         prefix = parts[:-node.level] if node.level <= len(parts) else []
         return '.'.join([*prefix, node.module]) if node.module else '.'.join(prefix)
     def _match_known(candidate: str) -> str:
@@ -257,7 +241,7 @@ def _import_edge_collector(_root, module_name: str, known_modules: frozenset[str
             if (suffix := candidate[dot + 1:]) in _known: return suffix
             dot = candidate.find('.', dot + 1)
         return ''
-    def _is_ignored_import_from(base_mod: str, node: ast.ImportFrom) -> bool: return False if not _ignored_module or not _ignored_names or (not _import_matches_module(base_mod, _ignored_module)) else all((alias.name in _ignored_names for alias in node.names))
+    def _is_ignored_import_from(base_mod: str, node: ast.ImportFrom) -> bool: return False if not ignored_module or not ignored_names or (not _import_matches_module(base_mod, ignored_module)) else all((alias.name in ignored_names for alias in node.names))
     def _visit(_node):
         match _node:
             case ast.If() as node:
@@ -325,27 +309,13 @@ def _string_sequence_probe(_node: ast.AST):
         nonlocal value
         names: list[str] = []
         for elt in elts:
-            if not (text := _StringLiteralProbe.of(elt)): return
-            names.append(text)
+            if not (isinstance(elt, ast.Constant) and type(elt.value) is str and elt.value): return
+            names.append(elt.value)
         value = tuple(names)
     match _node:
         case ast.List(): _collect(_node.elts)
         case ast.Tuple(): _collect(_node.elts)
     return value
-
-class _StringLiteralProbe(_SingleValueAstProbe[str]):
-    def __init__(self) -> None:
-        self.value = ''
-        self.is_str = False
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if type(node.value) is str:
-            self.value = node.value
-            self.is_str = True
-    @classmethod
-    def is_string(cls, node: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_str
 
 class _AllExportFinder(ShallowAstNodeProbe):
     def __init__(self) -> None:
@@ -397,23 +367,7 @@ def _reindent_unwrapped_expr(expr_text: str, *, call_col: int, expr_col: int) ->
         adjusted.append(line[min(shift, len(line) - len(line.lstrip(' '))):])
     return ''.join(adjusted)
 
-class _AtomicUnwrapExprProbe(_AtomExprProbe):
-    visit_List = _AtomExprProbe._mark
-    visit_Tuple = _AtomExprProbe._mark
-    visit_Set = _AtomExprProbe._mark
-    visit_Dict = _AtomExprProbe._mark
-    visit_ListComp = _AtomExprProbe._mark
-    visit_SetComp = _AtomExprProbe._mark
-    visit_DictComp = _AtomExprProbe._mark
-    visit_GeneratorExp = _AtomExprProbe._mark
-    visit_JoinedStr = _AtomExprProbe._mark
-    @classmethod
-    def is_atomic(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_atom
-
-def self_attr_name(node: ast.AST) -> str: return _self_attr_name(node) or ''
+_ATOMIC_UNWRAP_EXPR_TYPES = (*_ATOM_EXPR_TYPES, ast.List, ast.Tuple, ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.JoinedStr)
 
 def subscript_typevar_items(base: ast.expr, typevar_names: frozenset[str]) -> tuple[str, ...]:
     if not typevar_names or (sub := as_ast(base, ast.Subscript)) is None: return ()
@@ -598,7 +552,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
             expr_src = chunk.decode('utf-8')
             if inner_collector.uses_owner_name: self.uses_owner_name = True
         unwrapped = _reindent_unwrapped_expr(expr_src, call_col=node.col_offset, expr_col=expr.col_offset)
-        if not _AtomicUnwrapExprProbe.is_atomic(expr): unwrapped = f'({unwrapped})'
+        if not isinstance(expr, _ATOMIC_UNWRAP_EXPR_TYPES): unwrapped = f'({unwrapped})'
         self.range_replacements.append((node.lineno, node.col_offset, call_end_ln, call_end_col, unwrapped))
         return True
     def _visit_cast_call(self, node: ast.Call) -> None:
@@ -636,7 +590,7 @@ class _ProtocolRefCollector(_ScopedRefCollectorBase):
         super().visit_Name(node)
         if len(self.span_replacements) > len(self.span_replacements): self.uses_owner_name = True
     def visit_Constant(self, node: ast.Constant) -> None:
-        if self._annotation_depth <= 0 or not (text := _StringLiteralProbe.of(node)) or (not self._word_re.search(text)): return
+        if self._annotation_depth <= 0 or type(node.value) is not str or not node.value or (not self._word_re.search(node.value)): return
         if not (False if node.end_lineno is None or node.end_col_offset is None else node.end_lineno == node.lineno):
             self.unsafe_ref = True
             self.unsafe_reason = f'multiline string annotation referencing `{self._target}` at line {node.lineno} cannot be span-rewritten.'
@@ -701,45 +655,17 @@ def _string_annotation_span_replacements(source: str, string_spans: Sequence[tup
         out.extend(((lineno, col + len(segment[:match.start()].encode('utf-8')), col + len(segment[:match.end()].encode('utf-8')), new_name) for match in word_re.finditer(segment)))
     return out
 
-class _TopLevelClassCollector(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.classes: list[ast.ClassDef] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.classes.append(node)
-    @classmethod
-    def in_module(cls, tree: ast.Module) -> tuple[ast.ClassDef, ...]:
-        collector = cls()
-        for stmt in tree.body: collector.visit(stmt)
-        return tuple(collector.classes)
-
-class _ThinModuleStatementProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.allowed = False
-    def visit_Import(self, node: ast.Import) -> None: self.allowed = True
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.allowed = True
-    def visit_Expr(self, node: ast.Expr) -> None: self.allowed = bool(_StringLiteralProbe.of(node.value))
-    def visit_Assign(self, node: ast.Assign) -> None: self.allowed = len(node.targets) == 1 and name_id(node.targets[0]) == '__all__'
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self.allowed = name_id(node.target) == '__all__'
-    def visit_If(self, node: ast.If) -> None: self.allowed = name_id(node.test) == 'TYPE_CHECKING' and (not node.orelse)
-    @classmethod
-    def is_boilerplate(cls, stmt: ast.stmt) -> bool:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.allowed
-
-class _ExternalImportRetentionProbe(ShallowAstNodeProbe):
-    def __init__(self, bindings: _TopLevelBindingsCollector, module_name: str, deleted_names: frozenset[str]) -> None:
-        self._bindings = bindings
-        self._module_name = module_name
-        self._deleted_names = deleted_names
-        self.retains = False
-    def visit_Import(self, node: ast.Import) -> None:
-        if any((_import_matches_module(a.name, self._module_name) for a in node.names)): self.retains = True
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if not _import_matches_module(self._bindings._resolve_import_from_module(node), self._module_name): return
-        if any((a.name not in self._deleted_names for a in node.names)): self.retains = True
+def _is_thin_module_boilerplate(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, (ast.Import, ast.ImportFrom)): return True
+    if isinstance(stmt, ast.Expr): return isinstance(stmt.value, ast.Constant) and type(stmt.value.value) is str and bool(stmt.value.value)
+    if isinstance(stmt, ast.Assign): return len(stmt.targets) == 1 and name_id(stmt.targets[0]) == '__all__'
+    if isinstance(stmt, ast.AnnAssign): return name_id(stmt.target) == '__all__'
+    return isinstance(stmt, ast.If) and name_id(stmt.test) == 'TYPE_CHECKING' and (not stmt.orelse)
 
 def _cascading_dead_helper_protocols(snapshot: CodemodSourceSnapshot, contract: OverlapClass) -> tuple[ast.ClassDef, ...]:
     if (contract_mod := as_ast({m.file_path: m for m in snapshot.parsed_modules}[contract.file_path].module, ast.Module)) is None: return ()
     index = snapshot.overlap_class_index
-    candidate_nodes: list[tuple[str, ast.ClassDef]] = [(cls_node.name, cls_node) for cls_node in _TopLevelClassCollector.in_module(contract_mod) if id(cls_node) != id(contract.node) if (sym := index.symbol_for(file_path=contract.file_path, qualname=cls_node.name)) is not None if (facts := index.classes_by_symbol.get(sym)) is not None if not index.descendant_symbols(sym) if not (not _is_protocol_class(facts, index) and (not _is_pure_abstract_contract_abc((helper_oc := OverlapClass.for_symbol(snapshot, sym)), _ContractBodyInspector.inspect(cls_node), index) or _registered_family_refusal_reason(snapshot, helper_oc) or _open_extension_ancestor_refusal_reason(snapshot, helper_oc)))]
+    candidate_nodes: list[tuple[str, ast.ClassDef]] = [(cls_node.name, cls_node) for cls_node in contract_mod.body if isinstance(cls_node, ast.ClassDef) and id(cls_node) != id(contract.node) if (sym := index.symbol_for(file_path=contract.file_path, qualname=cls_node.name)) is not None if (facts := index.classes_by_symbol.get(sym)) is not None if not index.descendant_symbols(sym) if not (not _is_protocol_class(facts, index) and (not _is_pure_abstract_contract_abc((helper_oc := OverlapClass.for_symbol(snapshot, sym)), _ContractBodyInspector.inspect(cls_node), index) or _registered_family_refusal_reason(snapshot, helper_oc) or _open_extension_ancestor_refusal_reason(snapshot, helper_oc)))]
     if not candidate_nodes: return ()
     all_finder = _AllExportFinder.in_module(contract_mod)
     deleted_ids: set[int] = {id(contract.node), *all_finder.excluded_ids()}
@@ -771,15 +697,14 @@ def _is_module_emptied_by_deletions(snapshot: CodemodSourceSnapshot, file_path: 
     if (tree_mod := as_ast({m.file_path: m for m in snapshot.parsed_modules}[file_path].module, ast.Module)) is None: return False
     deleted_ids = frozenset((id(n) for n in deleted_class_nodes))
     for stmt in tree_mod.body:
-        if id(stmt) not in deleted_ids and (not _ThinModuleStatementProbe.is_boilerplate(stmt)): return False
+        if id(stmt) not in deleted_ids and (not _is_thin_module_boilerplate(stmt)): return False
     for other in snapshot.parsed_modules:
         if other.file_path == file_path or module_name not in other.source: continue
         bindings = _TopLevelBindingsCollector(other.module_name)
         bindings.collect_module(other.module)
-        probe = _ExternalImportRetentionProbe(bindings, module_name, deleted_names)
         for imp in bindings.import_nodes:
-            probe.visit(imp)
-            if probe.retains: return False
+            if isinstance(imp, ast.Import) and any((_import_matches_module(a.name, module_name) for a in imp.names)): return False
+            if isinstance(imp, ast.ImportFrom) and _import_matches_module(bindings._resolve_import_from_module(imp), module_name) and any((a.name not in deleted_names for a in imp.names)): return False
     return True
 
 def _import_matches_module(imported_module: str, target_module: str) -> bool: return True if imported_module == target_module else imported_module.endswith(f'.{target_module}')

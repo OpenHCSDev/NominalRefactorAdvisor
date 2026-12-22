@@ -232,7 +232,6 @@ def import_runtime_setup_change(node: ast.AST) -> str | None:
                 if isinstance(target, ast.Subscript) and _is_os_environ(target.value): return 'os.environ'
     return None
 
-def changes_import_path(node: ast.AST) -> bool: return import_runtime_setup_change(node) == 'sys.path'
 
 @dataclass(frozen=True)
 class _ModuleTopLevelSetupChanges(ParsedModuleFact):

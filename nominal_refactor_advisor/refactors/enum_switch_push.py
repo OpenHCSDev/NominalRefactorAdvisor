@@ -400,23 +400,18 @@ def _build_switch_spec(*, mode: _SwitchMode, subject_expr: str, arms: tuple[_Enu
     return _EnumSwitchSpec(mode=mode, subject_expr=subject_expr, arms=arms, default_expr=default_expr, default_raise=default_raise, start_line=start_line, end_line=end_line, indent=indent, assign_target=assign_target, dict_name=dict_name, dict_value_ann=dict_value_ann, return_ann=ret_ann, is_whole_fn_body=is_whole_fn_body, enclosing_fn_name=finder.enclosing_fn_name(), fn_local_names=frozenset(finder.fn_local_names), fn_param_anns=dict(finder.fn_param_anns))
 
 def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str, exhaustive: bool, decl_line: int, decl_end_line: int):
-    _table_name = table_name
-    _method_name = method_name
-    _exhaustive = exhaustive
-    _decl_line = decl_line
-    _decl_end_line = decl_end_line
     replacements: list[_TextSpanEdit] = []
     unrewritten_refs: list[int] = []
     _handled_name_ids: set[int] = set()
     def _record_lookup(node: ast.expr, subject_expr: str) -> None:
         end_col = node.end_col_offset
-        if node.end_lineno == node.lineno and end_col is not None: replacements.append(_TextSpanEdit(lineno=node.lineno, col_offset=node.col_offset, end_col_offset=end_col, replacement=f'{subject_expr}.{_method_name}'))
+        if node.end_lineno == node.lineno and end_col is not None: replacements.append(_TextSpanEdit(lineno=node.lineno, col_offset=node.col_offset, end_col_offset=end_col, replacement=f'{subject_expr}.{method_name}'))
     def _visit_children(_cur: ast.AST) -> None:
         for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.Subscript():
-                if name_id(_node.value) == _table_name and _is_load_ctx(_node.ctx):
+                if name_id(_node.value) == table_name and _is_load_ctx(_node.ctx):
                     _handled_name_ids.add(id(_node.value))
                     subj = _unparse_trimmed(_node.slice)
                     _visit(_node.slice)
@@ -424,7 +419,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
                     return
                 _visit_children(_node)
             case ast.Call():
-                if not _exhaustive:
+                if not exhaustive:
                     _visit_children(_node)
                     return
                 if len(_node.args) != 1 or _node.keywords:
@@ -433,7 +428,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
                 if (attr_node := (_node.func if isinstance(_node.func, ast.Attribute) else None)) is None or attr_node.attr != 'get':
                     _visit_children(_node)
                     return
-                if name_id(attr_node.value) != _table_name:
+                if name_id(attr_node.value) != table_name:
                     _visit_children(_node)
                     return
                 _handled_name_ids.add(id(attr_node.value))
@@ -441,7 +436,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
                 _visit(_node.args[0])
                 _record_lookup(_node, subj)
             case ast.Name():
-                if _node.id != _table_name or id(_node) in _handled_name_ids or _decl_line <= _node.lineno <= _decl_end_line: return
+                if _node.id != table_name or id(_node) in _handled_name_ids or decl_line <= _node.lineno <= decl_end_line: return
                 unrewritten_refs.append(_node.lineno)
             case _: _visit_children(_node)
     _visit(_root)
@@ -776,7 +771,6 @@ def _find_enum_target_for_finding(snapshot: CodemodSourceSnapshot, finding: Refa
 
 def _function_switch_line_collector(_root, enum_local_name: str, valid_members: frozenset[str]):
     _enum_name = enum_local_name
-    _valid_members = valid_members
     (lines): list[int] = []
     (_seen): set[int] = set()
     def _add(line: int) -> None:
@@ -786,19 +780,19 @@ def _function_switch_line_collector(_root, enum_local_name: str, valid_members: 
     def _visit(_node):
         match _node:
             case ast.If() as node:
-                if _parse_enum_test_clause(node.test, _enum_name, _valid_members) is not None:
+                if _parse_enum_test_clause(node.test, _enum_name, valid_members) is not None:
                     _add(node.lineno)
                     return
                 visit_children(node, _visit)
             case ast.Match() as node:
                 for case in node.cases:
-                    if _extract_match_pattern(case.pattern, _enum_name, _valid_members) is not None:
+                    if _extract_match_pattern(case.pattern, _enum_name, valid_members) is not None:
                         _add(node.lineno)
                         return
                 visit_children(node, _visit)
             case ast.Return() as node:
                 if (ret_val := node.value) is None: return
-                if _inspect_expr_shape(ret_val, _enum_name, _valid_members).matches_inline_switch_expr(): _add(node.lineno)
+                if _inspect_expr_shape(ret_val, _enum_name, valid_members).matches_inline_switch_expr(): _add(node.lineno)
             case _: visit_children(_node, _visit)
     _visit(_root)
     return lines

@@ -174,8 +174,7 @@ def _collect_class_methods_by_symbol(modules: Sequence[ParsedModule], class_inde
                             class_nodes[sym] = stmt
                             cls_methods: dict[str, FunctionNode] = {}
                             for item in body:
-                                match item:
-                                    case ast.FunctionDef() | ast.AsyncFunctionDef(): cls_methods[item.name] = item
+                                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)): cls_methods[item.name] = item
                             methods_by_symbol[sym] = cls_methods
                         _walk(body, (*prefix, cls_name))
         _walk(module.module.body, ())

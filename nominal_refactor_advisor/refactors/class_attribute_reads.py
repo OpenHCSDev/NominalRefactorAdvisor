@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, EXIT_STATEMENT_NODES, SCOPE_DECLARATION_NODES, CallKeywords, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import visit_children, EXIT_STATEMENT_NODES, SCOPE_DECLARATION_NODES, CallKeywords, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -72,7 +72,7 @@ def _key_extractor_read_visitor(_root):
         nonlocal found
         match _node:
             case ast.Attribute() as node:
-                if node.attr == _KEY_EXTRACTOR_ATTRIBUTE and LoadContextProbe.is_load_context(node.ctx):
+                if node.attr == _KEY_EXTRACTOR_ATTRIBUTE and isinstance(node.ctx, ast.Load):
                     found = True
                     return
                 visit_children(node, _visit)

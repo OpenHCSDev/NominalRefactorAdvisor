@@ -52,8 +52,6 @@ class _TextOutputFormat(_McpOutputFormat):
     format_name = 'text'
     @classmethod
     def render(cls, result: QueryResult) -> str: return result.text
-    @classmethod
-    def render_batch(cls, items: Sequence[tuple[str, tuple[str, ...], QueryResult]]) -> str: return '\n\n'.join([f"=== [{idx}] {verb} {(' '.join(targets) if targets else '.')} ===\n{res.text}" for idx, (verb, targets, res) in enumerate(items, start=1)])
 _JsonOutputFormat = declare_member('_JsonOutputFormat', (_McpOutputFormat,), format_name='json', codemod_cli_flags=classmethod(lambda cls: ('--json',)), render=classmethod(lambda cls, result: json.dumps(result.json_payload, indent=2, sort_keys=True)), render_batch=classmethod(lambda cls, items: json.dumps({'results': [{'verb': verb, 'targets': list(targets), 'exit_code': res.exit_code, 'result': res.json_payload} for verb, targets, res in items]}, indent=2, sort_keys=True)))
 
 @dataclass(frozen=True)
@@ -134,7 +132,6 @@ def _query_item_properties(verb_names: Sequence[str], format_names: Sequence[str
     props['format'] = {'type': 'string', 'enum': list(format_names), 'default': _TextOutputFormat.format_name, 'description': 'Render output as compact text or JSON.'}
     return props
 _ALLOWED_QUERY_ITEM_KEYS: frozenset[str] = frozenset(_query_item_properties((), ())) | {'target'}
-_ALLOWED_QUERY_BATCH_KEYS: frozenset[str] = frozenset({'root', 'include_tests', 'with_roots', 'format', 'queries'})
 
 class _McpToolHandler(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_McpToolHandler]]]
@@ -181,28 +178,6 @@ class NraMcpServer:
             result, warm_hit, module_count = self._run_one_query(tool_args)
         except ValueError as exc: return {'content': [{'type': 'text', 'text': f'nra_query error: {exc}'}], 'isError': True}
         return {'content': [{'type': 'text', 'text': tool_args.output_format.render(result)}], 'isError': result.exit_code != 0, '_meta': {'warm_index_hit': warm_hit, 'elapsed_ms': round((time.perf_counter() - t0) * 1000.0, 2), 'module_count': module_count, 'exit_code': result.exit_code}}
-    def execute_nra_query_batch(self, raw_args: Mapping[str, object]) -> dict[str, object]:
-        t0 = time.perf_counter()
-        try:
-            if (unknown_top := sorted(set(raw_args) - _ALLOWED_QUERY_BATCH_KEYS)):
-                raise ValueError(f"Unknown nra_query_batch parameter(s): {', '.join(unknown_top)}. Accepted keys: {', '.join(sorted(_ALLOWED_QUERY_BATCH_KEYS))}")
-            default_root = _optional_str(raw_args, 'root', '.').strip() or '.'
-            default_include_tests = _optional_bool(raw_args, 'include_tests', False)
-            default_with_roots = _optional_str_tuple(raw_args, 'with_roots')
-            batch_format_raw = _optional_str(raw_args, 'format', '')
-            output_format = _McpOutputFormat.decode(batch_format_raw)
-            if not (query_entries := _JsonValueAdapter.decode(raw_args.get('queries')).as_mapping_tuple('queries')): raise ValueError("Parameter 'queries' must contain at least one query object")
-            items: list[tuple[str, tuple[str, ...], QueryResult]] = []
-            warm_hits = 0
-            for entry in query_entries:
-                tool_args = _decode_query_args(entry, default_root=default_root, default_include_tests=default_include_tests, default_format=batch_format_raw, default_with_roots=default_with_roots)
-                result, warm_hit, _mod_count = self._run_one_query(tool_args)
-                if warm_hit: warm_hits += 1
-                items.append((tool_args.verb, tool_args.targets, result))
-        except ValueError as exc: return {'content': [{'type': 'text', 'text': f'nra_query_batch error: {exc}'}], 'isError': True}
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        max_exit = max((res.exit_code for _v, _t, res in items), default=0)
-        return {'content': [{'type': 'text', 'text': output_format.render_batch(items)}], 'isError': max_exit != 0, '_meta': {'query_count': len(items), 'warm_index_hits': warm_hits, 'elapsed_ms': round(elapsed_ms, 2), 'exit_code': max_exit}}
     def execute_nra_codemod(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
         try:

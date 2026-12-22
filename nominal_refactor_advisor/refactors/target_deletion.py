@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, LoadContextProbe
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
@@ -121,19 +121,17 @@ def _dunder_all_export_collector(root: ast.AST, symbol_name: str):
     return _result
 
 def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_name: str):
-    _target_module = target_module
     _target_tail = target_module.rsplit('.', maxsplit=1)[-1]
-    _symbol_name = symbol_name
     _module_aliases: set[str] = set()
     lines: list[int] = []
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.ImportFrom():
-                if (mod := (_node.module or '')) == _target_module or mod.endswith(f'.{_target_tail}') or (_node.level > 0 and (not mod or mod == _target_tail)):
-                    lines.extend((_node.lineno for alias in _node.names if alias.name == _symbol_name or alias.name == '*'))
-            case ast.Import(): _module_aliases.update((alias.asname or alias.name.split('.', maxsplit=1)[0] for alias in _node.names if alias.name == _target_module))
+                if (mod := (_node.module or '')) == target_module or mod.endswith(f'.{_target_tail}') or (_node.level > 0 and (not mod or mod == _target_tail)):
+                    lines.extend((_node.lineno for alias in _node.names if alias.name == symbol_name or alias.name == '*'))
+            case ast.Import(): _module_aliases.update((alias.asname or alias.name.split('.', maxsplit=1)[0] for alias in _node.names if alias.name == target_module))
             case ast.Attribute():
-                if _node.attr == _symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}: lines.append(_node.lineno)
+                if _node.attr == symbol_name and _expr_tail_name(_node.value) in _module_aliases | {_target_tail}: lines.append(_node.lineno)
                 visit_children(_node, _visit)
             case _: visit_children(_node, _visit)
     _visit(_root)
@@ -203,19 +201,17 @@ def _module_binding_purity_visitor(_root, qualname: str):
     _visit(_root)
 
 def _top_level_binding_collector(_roots: Iterable[ast.AST], target_file: str, qualname: str):
-    _target_file = target_file
-    _qualname = qualname
     matches: list[tuple[ast.stmt, ast.expr | None]] = []
     for _node in _roots:
         match _node:
             case ast.Assign():
-                if not any((_qualname in re.findall('\\b[A-Za-z_]\\w*\\b', ast.unparse(target)) for target in _node.targets)): continue
-                NeedsInput.fail_if(len(_node.targets) != 1 or ast.unparse(_node.targets[0]) != _qualname, f'`{_qualname}` is bound in a multi-target assignment at {_target_file}:{_node.lineno}; split or edit it directly', NeededInput.PROOF)
+                if not any((qualname in re.findall('\\b[A-Za-z_]\\w*\\b', ast.unparse(target)) for target in _node.targets)): continue
+                NeedsInput.fail_if(len(_node.targets) != 1 or ast.unparse(_node.targets[0]) != qualname, f'`{qualname}` is bound in a multi-target assignment at {target_file}:{_node.lineno}; split or edit it directly', NeededInput.PROOF)
                 matches.append((_node, _node.value))
             case ast.AnnAssign():
-                if ast.unparse(_node.target) == _qualname: matches.append((_node, _node.value))
+                if ast.unparse(_node.target) == qualname: matches.append((_node, _node.value))
             case ast.TypeAlias():
-                if _node.name.id == _qualname: matches.append((_node, _node.value))
+                if _node.name.id == qualname: matches.append((_node, _node.value))
     return matches
 
 def _find_module_binding_statement(module_body: Sequence[ast.stmt], target_file: str, qualname: str) -> tuple[ast.stmt, ast.expr | None] | None:
@@ -280,7 +276,7 @@ class _PrivateHelperReferenceProbe(ast.NodeVisitor):
         self._target_names = target_names
         self.referenced: set[str] = set()
     def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._target_names and LoadContextProbe.is_load_context(node.ctx): self.referenced.add(node.id)
+        if node.id in self._target_names and isinstance(node.ctx, ast.Load): self.referenced.add(node.id)
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in self._target_names: self.referenced.add(node.attr)
         self.generic_visit(node)

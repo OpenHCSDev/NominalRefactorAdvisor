@@ -119,29 +119,27 @@ def _accessed_dotted_prefixes_on(statements: Iterable[ast.stmt], root_name: str)
     return frozenset(prefixes)
 
 def _external_source_export_usage_probe(_root: ast.AST, source_file: SourceFileDigest, source_module_name: str, parsed: ParsedModule):
-    _source_file = source_file
-    _source_module_name = source_module_name
     _source_namespace_imported = any((True for node in parsed.fact(ModuleImportStatements).imports for _chain in _SourceModuleObjectReads._chains_of(node, source_file.module_path_identity, tuple(source_module_name.split('.')))))
     blocker: str = ''
     def _visit(_node: ast.AST) -> None:
         nonlocal blocker
         match _node:
             case ast.ImportFrom():
-                if blocker or _source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level) != _source_module_name: return
+                if blocker or source_file.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level) != source_module_name: return
                 if '*' in (imported_names := {alias.name for alias in _node.names}):
-                    blocker = f'`{_source_file.module_name}` uses `from {_source_module_name} import *`'
+                    blocker = f'`{source_file.module_name}` uses `from {source_module_name} import *`'
                     return
-                if '__all__' in imported_names: blocker = f'`{_source_file.module_name}` imports `{_source_module_name}.__all__`'
+                if '__all__' in imported_names: blocker = f'`{source_file.module_name}` imports `{source_module_name}.__all__`'
             case ast.Attribute():
                 if blocker or not _source_namespace_imported: return
                 if _node.attr == '__all__':
-                    blocker = f'`{_source_file.module_name}` reads `.__all__` while importing `{_source_module_name}`'
+                    blocker = f'`{source_file.module_name}` reads `.__all__` while importing `{source_module_name}`'
                     return
                 visit_children(_node, _visit)
             case ast.Constant():
                 if blocker or not _source_namespace_imported: return
                 if _node.value == '__all__':
-                    blocker = f"`{_source_file.module_name}` references `'__all__'` while importing `{_source_module_name}`"
+                    blocker = f"`{source_file.module_name}` references `'__all__'` while importing `{source_module_name}`"
                     return
             case _: visit_children(_node, _visit)
     _visit(_root)
@@ -518,7 +516,6 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
     def _derived_move_plan(self, context: CodemodSelectorContext) -> SourceTopLevelSymbolClosureMovePlan:
         NeedsInput.fail_if((source_path := self.required_source_path(context, self.operation_key())) == (destination_path := SourcePathResolutionAuthority.from_source_index(self.destination_path, context.source_index).required_path()), 'Module symbol move destination must differ from source', NeededInput.OPERATION)
         return SourceTopLevelSymbolClosureMovePlan.from_request(SourceTopLevelSymbolClosureMoveRequest(selection=self.move_selection(context, source_path), destination_path=destination_path, maximum_moved_symbol_count=self.moved_symbol_count_limit(), rationale=self.rationale), context=context, operation=self)
-    def move_symbol_qualnames(self, context: CodemodSelectorContext, source_path: str) -> tuple[str, ...]: return self.move_selection(context, source_path).symbol_qualnames
     @abstractmethod
     def move_selection(self, context: CodemodSelectorContext, source_path: str) -> SourceTopLevelSymbolMoveSelection: raise NotImplementedError
     @abstractmethod
@@ -1275,8 +1272,6 @@ def _moved_scope_binding_collector(root: ast.FunctionDef | ast.AsyncFunctionDef 
     return _MovedScopeBindings(non_import_names=frozenset(_non_import_names), local_import_identities={name: tuple(identities) for name, identities in _local_import_identities.items()})
 
 def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, lines: list[str]):
-    _pruner = pruner
-    _lines = lines
     (_scope_stack): list[_MovedScopeBindings] = []
     _try_depth = 0
     (_suite_sizes): dict[int, int] = {}
@@ -1292,12 +1287,12 @@ def _redundant_local_import_visitor(_root, pruner: _RedundantMovedLocalImports, 
     def _is_standalone_statement_span(node: ast.Import | ast.ImportFrom) -> bool:
         start_idx = node.lineno - 1
         end_idx = node.end_lineno or node.lineno
-        if start_idx < 0 or end_idx > len(_lines) or _lines[start_idx][:node.col_offset].strip(): return False
-        return not ((end_col := node.end_col_offset) is not None and _lines[end_idx - 1][end_col:].split('#', 1)[0].strip())
-    def _alias_is_redundant(bound_name: str, identity: ModuleImportBindingIdentity) -> bool: return _pruner.is_bound_at_destination_top_level(bound_name, identity) and all((scope.allows_module_binding(bound_name, identity) for scope in _scope_stack))
+        if start_idx < 0 or end_idx > len(lines) or lines[start_idx][:node.col_offset].strip(): return False
+        return not ((end_col := node.end_col_offset) is not None and lines[end_idx - 1][end_col:].split('#', 1)[0].strip())
+    def _alias_is_redundant(bound_name: str, identity: ModuleImportBindingIdentity) -> bool: return pruner.is_bound_at_destination_top_level(bound_name, identity) and all((scope.allows_module_binding(bound_name, identity) for scope in _scope_stack))
     def _should_drop_following_blank_line(start_idx: int, end_idx: int) -> bool:
-        if start_idx <= 0 or end_idx >= len(_lines) or _lines[end_idx].strip(): return False
-        return (previous := _lines[start_idx - 1]).rstrip().endswith(':') or not previous.strip()
+        if start_idx <= 0 or end_idx >= len(lines) or lines[end_idx].strip(): return False
+        return (previous := lines[start_idx - 1]).rstrip().endswith(':') or not previous.strip()
     def _record_import_prune(node: ast.Import | ast.ImportFrom, kept_line: str) -> None:
         start_idx = node.lineno - 1
         end_idx = node.end_lineno or node.lineno

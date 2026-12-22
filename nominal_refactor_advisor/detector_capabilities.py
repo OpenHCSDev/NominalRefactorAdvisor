@@ -10,7 +10,6 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluator
 from nominal_refactor_advisor.detectors._base import IssueDetector, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_cached_property, json_report_field, json_report_property
 from nominal_refactor_advisor.models import NominalDeclarationIdentity, RequiredRelationIdentity
-from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
@@ -67,8 +66,6 @@ class DetectorRefactorCapability(DataclassJsonReport):
     def required_relation(self) -> RequiredRelationIdentity: return self.detector_type.required_relation_declaration_type().required_relation_identity()
     @json_report_property()
     def required_relation_source(self) -> SourceLocation: return self.detector_type.required_relation_source()
-    @json_report_property()
-    def required_relation_pattern(self) -> PatternId: return self.detector_type.required_relation_pattern_id()
     @json_report_cached_property()
     def contributions(self) -> tuple[DetectorContributionEvidence, ...]: return tuple((evidence for role in DetectorContributionRole for evidence in (role.evidence_for(self.detector_type),) if evidence is not None))
     def contribution_for(self, role: DetectorContributionRole) -> DetectorContributionEvidence | None: return next((contribution for contribution in self.contributions if contribution.role is role), None)

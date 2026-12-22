@@ -52,15 +52,13 @@ def _is_docstring_stmt(_stmt: ast.stmt) -> bool: return False
 @_is_docstring_stmt.register(ast.Expr)
 def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
     expr = stmt.value
-    match expr:
-        case ast.Constant(): return _is_str_literal_value(expr.value)
+    if isinstance(expr, ast.Constant): return _is_str_literal_value(expr.value)
     return False
 
 def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
-    match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            if (body := list(stmt.body)) and _is_docstring_stmt(body[0]): body = body[1:]
-            return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((is_ast(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef)) for _stmt in body for node in ast.walk(_stmt)))
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if (body := list(stmt.body)) and _is_docstring_stmt(body[0]): body = body[1:]
+        return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((is_ast(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef)) for _stmt in body for node in ast.walk(_stmt)))
     return False
 
 def _called_simple_name(call: ast.Call) -> str: return func.id if isinstance((func := call.func), ast.Name) else func.attr if isinstance(func, ast.Attribute) else ''

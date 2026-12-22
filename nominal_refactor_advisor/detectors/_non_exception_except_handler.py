@@ -30,12 +30,10 @@ def _base_leaf_probe(expr: ast.expr) -> str:
     def _generic_visit(node: ast.AST) -> None:
         nonlocal leaf
         leaf = ExpressionReference.decoded(node).terminal_name or ''
-    def _visit(_node):
-        nonlocal leaf
-        match _node:
-            case ast.Subscript() as node: leaf = ExpressionReference.decoded(node.value).terminal_name or ''
-            case _: _generic_visit(_node)
-    _visit(expr)
+    _node = expr
+    match _node:
+        case ast.Subscript() as node: leaf = ExpressionReference.decoded(node.value).terminal_name or ''
+        case _: _generic_visit(_node)
     return leaf
 
 def _caught_names_probe(node: ast.AST) -> list[str]:

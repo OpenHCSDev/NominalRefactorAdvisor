@@ -32,8 +32,7 @@ class WholeModule(NodeCount, ABC):
     node_types = (ast.Module,)
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
-        match node:
-            case ast.Module(): return cls.module_occurrences(node)
+        if isinstance(node, ast.Module): return cls.module_occurrences(node)
         return 0
     @classmethod
     @abstractmethod

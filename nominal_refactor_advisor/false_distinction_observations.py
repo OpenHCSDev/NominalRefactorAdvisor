@@ -73,13 +73,11 @@ class Scope:
     def ladder_heads(self) -> Iterator[ast.If]:
         continuations = {id(node.orelse[0]) for node in self.nodes if isinstance(node, ast.If) and IfLadderArms.continues(node)}
         for node in self.nodes:
-            match node:
-                case ast.If() if id(node) not in continuations: yield node
+            if isinstance(node, ast.If) and (id(node) not in continuations): yield node
     def blocks(self) -> Iterator[StatementList]:
         yield self.body
         for node in self.nodes:
-            match node:
-                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): continue
             for _name, value in ast.iter_fields(node):
                 if isinstance(value, list) and value and isinstance(value[0], ast.stmt): yield value
     @classmethod

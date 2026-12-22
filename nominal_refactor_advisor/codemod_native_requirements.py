@@ -9,7 +9,6 @@ from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, ResolvableCodemodPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
-from nominal_refactor_advisor.codemod_source_correspondence import SourceReadCorrespondence
 from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -38,8 +37,6 @@ class DeclaredNativeUseInvariants(ResolvableCodemodPayloadRecord['tuple[NativeUs
     def __post_init__(self) -> None:
         if len(set(self.requirements)) != len(self.requirements): raise ValueError('Native-use acceptance must not duplicate a requirement')
         if bool(self.requirements) != bool(self.rationale.strip()): raise ValueError('Accepted native-use invariants require an explicit rationale')
-    @classmethod
-    def from_requirements(cls, requirements: tuple[NativeUseRequirement, ...], *, rationale: str) -> DeclaredNativeUseInvariants: return cls(tuple((requirement.receipt for requirement in requirements)), rationale)
     def require_current(self, requirements: tuple[NativeUseRequirement, ...]) -> None:
         if len(set((actual := tuple((requirement.receipt for requirement in requirements))))) != len(actual): raise ValueError('Current native-use requirements are ambiguous')
         if not set(self.requirements).issubset(actual): raise ValueError('Native-use acceptance is stale, foreign or no longer required')
@@ -71,12 +68,6 @@ class NativeUseRequirement:
     environment: NativeReferenceEnvironment
     source_state: SourceProductFlowRepository | None = field(default=None, kw_only=True)
     module = AliasProperty[ParsedModule]('environment.source.module')
-    @staticmethod
-    def after_edits(requirements: tuple[NativeUseRequirement, ...], correspondence: SourceReadCorrespondence, environment: NativeReferenceEnvironment, *, source_state: SourceProductFlowRepository | None=None) -> tuple[NativeUseRequirement, ...]:
-        if source_state is None and any((use.source_state is not None for use in requirements)): raise ValueError('Native-use transport requires its projected source-state authority')
-        if environment.source is not correspondence.after or any((use.environment.source is not correspondence.before for use in requirements)):
-            raise ValueError('Native-use transport requires its actual source environments')
-        return tuple((replace(use, node=node, environment=environment, source_state=source_state) for use, node in zip(requirements, correspondence.corresponding_reads((use.node for use in requirements)), strict=True)))
     def __post_init__(self) -> None:
         if self.node not in self.environment.source.reference_reads_by_node: raise ValueError('A native-use requirement needs a canonical original read')
         if self.source_state is not None and (not any((module is self.environment.source.module for module in self.source_state.modules))): raise ValueError('Native-use source state belongs to different parsed owners')

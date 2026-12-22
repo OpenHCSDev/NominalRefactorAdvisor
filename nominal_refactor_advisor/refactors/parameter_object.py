@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference, LoadContextProbe
+from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import io
@@ -22,13 +22,12 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads
-from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe, all_parameter_names, as_function_node, declaring_class, geometry_for, overriding_declarations, parameter_body_names
+from nominal_refactor_advisor.refactors.parameter_rename import all_parameter_names, as_function_node, declaring_class, geometry_for, overriding_declarations, parameter_body_names
 from nominal_refactor_advisor.semantic_match import is_ast
 
 def _starred_expr_probe(_root):
     _s_found = False
-    match _root:
-        case ast.Starred() as node: _s_found = True
+    if isinstance(_root, ast.Starred): _s_found = True
     return _s_found
 
 def _scope_directive_visitor(_roots):
@@ -63,7 +62,7 @@ class _SymbolReferenceVisitor(ast.NodeVisitor):
             return
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
-        if not LoadContextProbe.is_load_context(node.ctx): return
+        if not isinstance(node.ctx, ast.Load): return
         if self.authority.qualified_name_at(node, line=node.lineno) == self.target_symbol: self.name_refs.append(node)
 
 @dataclass(frozen=True)
@@ -283,7 +282,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                 for _param_2 in _promoted:
                     if _param_2.name in __scope_visitor_names: raise NeedsInput(f'{decl_path}:{decl_fn.lineno} declares `global`/`nonlocal` for promoted parameter {_param_2.name!r}', NeededInput.SOURCE_CHANGE)
                     for _name_node in parameter_body_names(decl_fn, _param_2.name):
-                        if not LoadContextProbe.is_load_context(_name_node.ctx): raise NeedsInput(f'{decl_path}:{_name_node.lineno} reassigns promoted parameter {_param_2.name!r}', NeededInput.SOURCE_CHANGE)
+                        if not isinstance(_name_node.ctx, ast.Load): raise NeedsInput(f'{decl_path}:{_name_node.lineno} reassigns promoted parameter {_param_2.name!r}', NeededInput.SOURCE_CHANGE)
                 family_param_maps.append((decl_path, decl_fn, decl_full[0], decl_non_recv))
             answered_calls = answered.answering_calls()
             _replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
@@ -438,7 +437,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
         for param in promoted:
             if param.name in _scope_visitor_names: raise NeedsInput(f'{target.file_path}:{fn_node.lineno} declares `global`/`nonlocal` for promoted parameter {param.name!r}', NeededInput.SOURCE_CHANGE)
             for name_node in parameter_body_names(fn_node, param.name):
-                if not LoadContextProbe.is_load_context(name_node.ctx):
+                if not isinstance(name_node.ctx, ast.Load):
                     raise NeedsInput(f'{target.file_path}:{name_node.lineno} mutates or deletes promoted parameter {param.name!r}; bind a local variable first', NeededInput.SOURCE_CHANGE)
         call_wrap: _CallWrapStrategy
         call_wrap = _MethodCallWrap(method_name) if consumer_expression is None else _DotConsumerWrap(consumer_expression) if consumer_expression.startswith('.') else _FunctionConsumerWrap(consumer_expression)
@@ -461,9 +460,9 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                 ref_start, _ = geometry.required_node_offsets(ref_node)
                 if parsed.file_path == target.file_path and fn_start_offset <= ref_start < fn_end_offset:
                     raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} recursively references `{fn_node.name}` inside its own body', NeededInput.SOURCE_CHANGE)
-                if not (matched_calls := (DirectCallProbe.matched_calls(parent, ref_node) if (parent := parsed.syntax_index.parent_by_node.get(ref_node)) is not None else [])):
+                if not isinstance((parent := parsed.syntax_index.parent_by_node.get(ref_node)), ast.Call) or parent.func is not ref_node:
                     raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} references `{fn_node.name}` outside a direct call; migrate this reference before replacing `{fn_node.name}` with `{class_name}`', NeededInput.SOURCE_CHANGE)
-                call = matched_calls[0]
+                call = parent
                 bound = _bind_call_arguments(call, geometry, parsed.file_path, target.qualname, all_params)
                 if is_attr:
                     if (owner_proj := ExpressionReference.decoded(ref_node).attribute_projection) is None:

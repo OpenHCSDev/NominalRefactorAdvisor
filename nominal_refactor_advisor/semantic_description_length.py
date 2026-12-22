@@ -52,9 +52,6 @@ class CompressionCertificate(SemanticDescription):
     @classmethod
     def from_wiring_compression(cls, *, before_wiring_objects: int, after_wiring_objects: int, grammar_objects: int, semantic_axes: Iterable[object]=()) -> CompressionCertificate:
         return cls(before_cost=SemanticCostVector(wiring_objects=before_wiring_objects), after_cost=SemanticCostVector(grammar_objects=grammar_objects, wiring_objects=after_wiring_objects), semantic_axes=sorted_tuple(frozenset((structural_key(axis) for axis in semantic_axes)), key=repr))
-    @classmethod
-    def from_orbit_partition(cls, partition: OrbitPartition[object, object], *, replacement_shape: ObjectFamilyShape, semantic_axes: Iterable[object]=(), residual_object_count: int | None=None, independent_source_count: int=1, max_collision_fiber_size: int=1) -> CompressionCertificate:
-        return cls.from_object_family(manual_object_count=partition.object_count, replacement_shape=replacement_shape, semantic_axes=semantic_axes, residual_object_count=partition.orbit_count if residual_object_count is None else residual_object_count, independent_source_count=independent_source_count, max_collision_fiber_size=max_collision_fiber_size)
     @property
     def description_cost(self) -> SemanticCostVector: return self.after_cost + self.margin_cost
     before_description_length = AliasProperty[int]('before_cost.description_length')
@@ -66,8 +63,6 @@ class CompressionCertificate(SemanticDescription):
     def certified_description_length_savings(self) -> int: return self.description_length_savings - self.margin_description_length
     @property
     def pays_rent(self) -> bool: return self.certified_description_length_savings > 0
-    @property
-    def rent_proof_summary(self) -> str: return f"{('pays_rent' if self.pays_rent else 'does_not_pay_rent')}: before={self.before_description_length}, after={self.after_description_length}, margin={self.margin_description_length}, certified_savings={self.certified_description_length_savings}"
 ClassFamilyCompressionProfile = declare_record('ClassFamilyCompressionProfile', [('class_count', 'int'), ('shared_method_count', 'int'), ('shared_statement_count', 'int'), ('hook_count', 'int', 0), ('classvar_count', 'int', 0), ('provenance_object_count', 'int', 1)], _bases=(SemanticDescription,), namespace={'from_repeated_method_family': classmethod(lambda cls, *, class_count, shared_statement_count, hook_count=0, classvar_count=0: cls(class_count=class_count, shared_method_count=1, shared_statement_count=shared_statement_count, hook_count=hook_count, classvar_count=classvar_count)), 'manual_object_count': property(lambda self: self.class_count * self.shared_method_count * self.shared_statement_count), 'residual_object_count': property(lambda self: self.class_count * (self.hook_count + self.classvar_count)), 'semantic_axes': property(lambda self: tuple((f'hook:{index}' for index in range(self.hook_count))) + tuple((f'classvar:{index}' for index in range(self.classvar_count)))), 'compression_certificate': property(lambda self: CompressionCertificate.from_object_family(manual_object_count=self.manual_object_count, replacement_shape=ObjectFamilyShape(shared_objects=('abc_base', 'template_method'), per_axis_objects=('leaf_declaration',)), semantic_axes=self.semantic_axes, residual_object_count=self.residual_object_count, provenance_object_count=self.provenance_object_count)), 'description_cost': AliasProperty[SemanticCostVector]('compression_certificate.description_cost')})
 
 @dataclass(frozen=True)

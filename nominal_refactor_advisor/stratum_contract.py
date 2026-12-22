@@ -83,12 +83,6 @@ class StratumGraph:
                     best_name = decl.name
         return best_name
     def allows(self, upper: str, lower: str) -> bool: return lower in self.allowed_closure.get(upper, frozenset())
-    def is_external_forbidden(self, stratum_name: str, external_root: str) -> bool: return False if (decl := self.by_name.get(stratum_name)) is None else external_root.split('.', 1)[0] in decl.forbid_external
-    def forbidden_externals_for_module(self, module_name: str) -> frozenset[str]:
-        roots: set[str] = set()
-        if (stratum := self.stratum_for_module(module_name)) is not None: roots.update(self.by_name[stratum].forbid_external)
-        roots.update((edge.target_prefix.split('.', 1)[0] for edge in self.forbidden_imports if edge.applies_to(module_name)))
-        return frozenset(roots)
     def violation_reason(self, source_module: str, target_module: str) -> str | None:
         if (source_stratum := self.stratum_for_module(source_module)) is not None:
             if (target_stratum := self.stratum_for_module(target_module)) is not None and (not self.allows(source_stratum, target_stratum)): return f'{source_stratum} -> {target_stratum}'

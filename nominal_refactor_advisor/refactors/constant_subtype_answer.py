@@ -223,9 +223,8 @@ class ConstantAnswerFamily:
         for symbol in self.family_symbols:
             indexed = classes[symbol]
             for statement in ResolvedClassTarget.from_rewrite_target(snapshot, source_rewrite_target(indexed)).node.body:
-                match statement:
-                    case ast.FunctionDef() | ast.AsyncFunctionDef():
-                        if statement.name != self.member_name: declarations.setdefault(statement.name, []).append(f'  {symbol}.{statement.name}: {_function_signature(statement)} ({indexed.file_path}:{statement.lineno})')
+                if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if statement.name != self.member_name: declarations.setdefault(statement.name, []).append(f'  {symbol}.{statement.name}: {_function_signature(statement)} ({indexed.file_path}:{statement.lineno})')
         return '' if not (rows := tuple((row for name, owners in sorted(declarations.items()) if len(owners) > 1 for row in owners))) else '\nExisting family override declarations (source evidence, not equivalence proofs):\n' + '\n'.join(rows)
 
 def _method_header_text(function: FunctionNode, source_geometry: SourceTextGeometry) -> str:
@@ -376,13 +375,11 @@ def _receiver_attr_name_probe(node: ast.AST) -> str | None:
     return _name
 
 def _receiver_attr_access_collector(_roots: Iterable[ast.AST], receiver: str):
-    _receiver = receiver
     attrs: list[str] = []
     for _root in _roots:
         for _node in iter_ast_preorder(_root):
-            match _node:
-                case ast.Attribute():
-                    if _receiver_attr_name_probe(_node.value) == _receiver and (not (_node.attr.startswith('__') and _node.attr.endswith('__'))): attrs.append(_node.attr)
+            if isinstance(_node, ast.Attribute):
+                if _receiver_attr_name_probe(_node.value) == receiver and (not (_node.attr.startswith('__') and _node.attr.endswith('__'))): attrs.append(_node.attr)
     return attrs
 
 def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedClass], target_symbol: str, receiver: str, statements: tuple[ast.stmt, ...]) -> None:
@@ -628,8 +625,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
         if (base_indexed := (classes := (snapshot := context.execution_snapshot()).overlap_class_index.classes_by_symbol).get(metrics.declaring_family)) is None:
             return self.rejected_evaluation(f'declaring family `{metrics.declaring_family}` left the source', (NeededInput.PROOF,))
         base_target = source_rewrite_target(base_indexed)
-        try: family = ConstantAnswerFamily.resolve(snapshot, base_target, metrics.member_name)
-        except ValueError as error: return self.stopped_evaluation(error)
+        family = ConstantAnswerFamily.resolve(snapshot, base_target, metrics.member_name)
         pick = finding.metrics.picked_base
         family_bound_names: frozenset[str] = frozenset((name for sym in family.family_symbols for indexed in (classes[sym],) for name in ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).bound_names))
         resolved_consumers: list[tuple[object, SourceRewriteTarget, ast.FunctionDef | ast.AsyncFunctionDef, object, bool]] = []
@@ -639,8 +635,7 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
                 skipped_test_consumers += 1
                 continue
             consumer_target = SourceRewriteTarget(file_path=consumer.file_path, qualname=consumer.symbol)
-            try: _path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, consumer_target)
-            except ValueError as error: return self.stopped_evaluation(error)
+            _path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, consumer_target)
             if (raw_site := find_answer_dispatch_site(function, consumer.line, metrics.member_name, InstanceDispatchKind())) is None:
                 return self.stopped_evaluation(NeedsInput(f'branch on `{metrics.member_name}` at {consumer.file_path}:{consumer.line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE))
             is_dunder = function.name.startswith('__') and function.name.endswith('__')
@@ -673,16 +668,13 @@ class ConstantSubtypeAnswerFindingRecipeSynthesizer(FindingEvidenceActionKeysMix
                 docstring = pick.judgement
             else:
                 probe_name = '__nra_probe_answer_method'
-                try: ConstantAnswerPushProof.proved(snapshot, consumer_target, consumer.line, base_target, metrics.member_name, probe_name, None, family=family)
-                except ValueError as error: return self.stopped_evaluation(error)
+                ConstantAnswerPushProof.proved(snapshot, consumer_target, consumer.line, base_target, metrics.member_name, probe_name, None, family=family)
                 return self.stopped_evaluation(NeedsInput(f"multiple embedded branches ({embedded_count}) on `{metrics.member_name}` can push onto `{base_indexed.qualname}` ({', '.join((f'{site.symbol}:{site.line}' for site in embedded_consumers))}); supply `owner` `{metrics.consumer_symbol}` with `consumer_methods` entries (`line`, `name`, `judgement`) in `--codemod-owner-picks`" + existing_dispatches, NeededInput.OWNER_PICK)) if embedded_count > 1 else self.stopped_evaluation(NeedsInput(f'embedded branch on `{metrics.member_name}` in `{consumer.symbol}` can push onto `{base_indexed.qualname}`; supply `owner` `{metrics.consumer_symbol}` with a method name and one-line judgement in `--codemod-owner-picks`' + existing_dispatches, NeededInput.OWNER_PICK))
             consumers.append(PushForeignAbsenceBranchOperation(target=consumer_target, test_line=consumer.line, method_name=method_name, docstring=docstring))
         if len(set((chosen_names := [entry.method_name for entry in consumers]))) != len(chosen_names):
             return self.stopped_evaluation(NeedsInput(f'pushed method names for `{metrics.member_name}` on `{base_indexed.qualname}` must be distinct (got {chosen_names})', NeededInput.OWNER_PICK))
         operation = PushConstantSubtypeAnswerOperation(target=base_target, member_name=metrics.member_name, consumers=tuple(consumers), delete_if_unread=True)
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-push-constant-subtype-answer', reason=f'Pushes branch consumer(s) of `{base_indexed.qualname}.{metrics.member_name}` onto polymorphic methods on the family.' + existing_dispatches).with_operation(operation)
-        try:
-            if not recipe.simulate(snapshot).is_clean: return self.stopped_evaluation(NeedsInput(f'pushing `{metrics.member_name}` consumers produced conflicting edits', NeededInput.SOURCE_CHANGE))
-        except ValueError as error: return self.stopped_evaluation(error)
+        if not recipe.simulate(snapshot).is_clean: return self.stopped_evaluation(NeedsInput(f'pushing `{metrics.member_name}` consumers produced conflicting edits', NeededInput.SOURCE_CHANGE))
         return self.executable_evaluation(recipe)
 __all__ = ('AnswerBranchSite', 'ConstantAnswerFamily', 'ConstantAnswerPushProof', 'ConstantSubtypeAnswerFindingRecipeSynthesizer', 'DeleteConstantSubtypeAnswerOperation', 'OrElseGuardedStatementDispatchSite', 'ParsedAnswerTest', 'PushConstantSubtypeAnswerOperation', 'find_answer_dispatch_site')

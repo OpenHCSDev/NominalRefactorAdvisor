@@ -91,11 +91,6 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
             val = _mro_has_behavior(sym, mros, classes)
             behavior_bearing[sym] = val
         return val
-    def _has_methods(sym: str) -> bool:
-        if (val := method_bearing.get(sym)) is None:
-            val = _mro_has_methods(sym, mros, classes)
-            method_bearing[sym] = val
-        return val
     raw_hits: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for base_sym in sorted(relevant_bases) if relevant_bases is not None else sorted(descendants.keys()):
         desc = descendants[base_sym]

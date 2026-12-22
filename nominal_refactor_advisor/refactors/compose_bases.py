@@ -1080,8 +1080,7 @@ def _unwrap_mro_tail_slice(attr_node: ast.Attribute, parents: dict[ast.AST, ast.
 def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     current: ast.AST | None = node
     while current is not None:
-        match current:
-            case ast.FunctionDef() | ast.AsyncFunctionDef(): return current
+        if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)): return current
         current = parents.get(current)
     return None
 

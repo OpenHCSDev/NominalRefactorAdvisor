@@ -67,8 +67,7 @@ class HiddenImportCycleDetector(PrimaryEvidenceActionKeysMixin, SourceContextFin
             return self.rejected_evaluation(f'`{evidence.symbol}` keeps no cycle a hidden import closes', (NeededInput.SOURCE_CHANGE,))
         if isinstance((plan := next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])), HubStays):
             picked = finding.metrics.picked_base if isinstance(finding.metrics, DeclaredBasePickMetrics) else None
-            try: candidate = ContractBaseCandidate.for_needs(snapshot, cuts.imports, plan.hub, plan.needs, contract_name=None if picked is None else picked.name)
-            except NeedsInput as error: return self.stopped_evaluation(error)
+            candidate = ContractBaseCandidate.for_needs(snapshot, cuts.imports, plan.hub, plan.needs, contract_name=None if picked is None else picked.name)
             if candidate is not None and (not candidate.accessed_members):
                 return self.stopped_evaluation(NeedsInput(f"{', '.join((f'`{r}`' for r in candidate.reader_modules))} read{('s' if len(candidate.reader_modules) == 1 else '')} `{candidate.owner_module}.{candidate.class_name}` only by name: move it below its readers or delete the dependency; a contract with no members would only rename the cycle", NeededInput.SOURCE_CHANGE))
             if candidate is not None:

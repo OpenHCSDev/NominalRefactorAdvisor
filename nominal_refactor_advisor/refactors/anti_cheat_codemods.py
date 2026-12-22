@@ -13,7 +13,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass, source_rewrite_target
 from nominal_refactor_advisor.refactors.collapse_mixin import reindent_source_lines
-from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AtomicUnwrapExprProbe, _StringLiteralProbe, _apply_range_replacements_edits, _import_from_remaining_line, _import_matches_module, _line_byte_starts, _mro_member_sets_for_class
+from nominal_refactor_advisor.refactors.collapse_protocol import _ATOMIC_UNWRAP_EXPR_TYPES, _AllExportFinder, _apply_range_replacements_edits, _import_from_remaining_line, _import_matches_module, _line_byte_starts, _mro_member_sets_for_class
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, visit_children
 from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, name_id
@@ -225,7 +225,7 @@ class _ExprShapeProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None: self._ann_name = node.attr
     def visit_Subscript(self, node: ast.Subscript) -> None: self.visit(node.value)
     def visit_Constant(self, node: ast.Constant) -> None:
-        if _StringLiteralProbe.is_string(node) and (leaf := str(node.value).strip().split('[', 1)[0].strip().rsplit('.', 1)[-1]).isidentifier(): self._ann_name = leaf
+        if type(node.value) is str and (leaf := node.value.strip().split('[', 1)[0].strip().rsplit('.', 1)[-1]).isidentifier(): self._ann_name = leaf
     def generic_visit(self, node: ast.AST) -> None: return
 
 class _DottedChainProbe(ast.NodeVisitor):
@@ -448,7 +448,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         return ('', '') if self._is_shadowed((prefix := chain[:-1])[0]) else (attr_name, prefix[0]) if len(prefix) == 1 and prefix[0] in self._module_aliases else (attr_name, '.'.join(prefix)) if prefix in self._dotted_chains else ('', '')
     def visit_Constant(self, node: ast.Constant) -> None:
         if self.refusal: return
-        if _StringLiteralProbe.is_string(node) and node.value in self._check_strings: self.refusal = f'free function `{node.value}` is exported or referenced as a string literal at `{self._file_path}:{node.lineno}`.'
+        if type(node.value) is str and node.value in self._check_strings: self.refusal = f'free function `{node.value}` is exported or referenced as a string literal at `{self._file_path}:{node.lineno}`.'
     def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
         if self.refusal or not self._rename_param: return
         if self._rename_param in node.names:
@@ -530,7 +530,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         inner_ranges = self._active_range_stack.pop()
         arg0_end_byte = self._starts[arg0_end_ln - 1] + arg0_end_col
         recv_src = _apply_ranges_to_byte_span(self._full_bytes, self._starts, self._starts[arg0.lineno - 1] + arg0.col_offset, arg0_end_byte, inner_ranges)
-        if not (needs_parens := (not _AtomicUnwrapExprProbe.is_atomic(arg0))) and recv_src.isdecimal(): needs_parens = True
+        if not (needs_parens := (not isinstance(arg0, _ATOMIC_UNWRAP_EXPR_TYPES))) and recv_src.isdecimal(): needs_parens = True
         if needs_parens: recv_src = f'({recv_src})'
         rest_src = ''
         if len(node.args) > 1 or node.keywords:
@@ -542,7 +542,8 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             rest_src = _apply_ranges_to_byte_span(self._full_bytes, self._starts, _skip_inline_spaces_after_comma(self._full_bytes, comma_idx + 1, call_end_byte - 1), call_end_byte - 1, inner_ranges)
         if mod_alias: self.rewritten_module_aliases.add(mod_alias)
         self._active_range_stack[-1].append((node.lineno, node.col_offset, call_end_ln, call_end_col, f'{recv_src}.{method_name}({rest_src})'))
-    def _visit_func_signature_in_enclosing_scope(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _visit_nested_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if self.refusal or id(node) in self._excluded_func_ids: return
         for dec in node.decorator_list: self.visit(dec)
         for default in node.args.defaults: self.visit(default)
         for kw_default in node.args.kw_defaults:
@@ -550,9 +551,6 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *variadic_parameters(node.args)):
             for ann in declared_annotations(arg): self.visit(ann)
         for ret_ann in declared_annotations(node): self.visit(ret_ann)
-    def _visit_nested_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if self.refusal or id(node) in self._excluded_func_ids: return
-        self._visit_func_signature_in_enclosing_scope(node)
         if self.refusal: return
         local_scope = _all_parameter_names(node.args)
         local_scope.update(self._scope_bindings.bindings_of(node.body))

@@ -2,7 +2,6 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Callable, Iterable, Mapping
-from nominal_refactor_advisor.ast_projection import LoadContextProbe
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -52,7 +51,7 @@ def _loaded_name_collector_fn(_target: ast.AST) -> set[str]:
     names: set[str] = set()
     match _target:
         case ast.Name() as node:
-            if LoadContextProbe.is_load_context(node.ctx): names.add(node.id)
+            if isinstance(node.ctx, ast.Load): names.add(node.id)
         case ast.Constant() as node:
             try: tokens = _IDENT_RE.findall(node.value)
             except TypeError: return names

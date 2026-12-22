@@ -18,7 +18,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relation_factorization import RelationFactorizationCertificate
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 _EvaluationT = TypeVar('_EvaluationT')
-from nominal_refactor_advisor.source_location import SourceLocation, stable_source_location_id
+from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CERTIFIED, HIGH_CONFIDENCE, MEDIUM_CONFIDENCE, STRONG_HEURISTIC, CapabilityTag, CertificationLevel, ConfidenceLevel, ObservationTag
 NominalDeclarationIdentity = declare_record('NominalDeclarationIdentity', [('module_name', 'str'), ('qualname', 'str')], _bases=(SemanticRecord,), order=True, namespace={'from_declaration': classmethod(lambda cls, declaration_type: cls(module_name=declaration_type.__module__, qualname=declaration_type.__qualname__))})
 RequiredRelationIdentity = declare_member('RequiredRelationIdentity', (NominalDeclarationIdentity,))
@@ -556,8 +556,6 @@ class RefactorFinding(FindingSemantics):
     def primary_evidence(self) -> SourceLocation | None: return self.evidence[0] if self.evidence else None
     @json_report_cached_property()
     def stable_id(self) -> str: return hashlib.blake2s('|'.join((self.detector_id, str(self.pattern_id.value), *self.metrics.finding_identity(self.summary, self.evidence), *((f'occurrence={self.occurrence}',) if self.occurrence else ()))).encode('utf-8'), digest_size=5).hexdigest()
-    @json_report_property()
-    def evidence_ids(self) -> tuple[str, ...]: return tuple((stable_source_location_id(item) for item in self.evidence))
     def with_normalized_paths(self, normalize: Callable[[str], str]) -> RefactorFinding:
         return replace(self, evidence=tuple((replace(item, file_path=normalize(item.file_path)) for item in self.evidence)), projection_evidence=None if self.projection_evidence is None else replace(self.projection_evidence, file_path=normalize(self.projection_evidence.file_path)), authority_evidence=None if self.authority_evidence is None else replace(self.authority_evidence, file_path=normalize(self.authority_evidence.file_path)))
 

@@ -20,7 +20,7 @@ from nominal_refactor_advisor.refactors.answered_method import FamilySuperReads,
 from nominal_refactor_advisor.refactors.member_move import SignatureText
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keyword_argument
-from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe, as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
+from nominal_refactor_advisor.refactors.parameter_rename import as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
 _BUILTIN_NAMES: frozenset[str] = frozenset(builtins.__dict__)
 type ResolvedCall = tuple[str, ast.Call]
 'A call a proof resolves to the extended function, with the file it is in.'
@@ -64,7 +64,7 @@ class ExtendedFunction:
             self.unseen.extend((f'{parsed.file_path}:{call.lineno} reaches {self.name!r} by a string' for call in index.calls if dynamic_access(call, self.name)))
             for node in (*index.names(self.name), *index.attributes_by_attr.get(self.name, ())):
                 if authority.qualified_name_at(node, line=node.lineno) == self.symbol:
-                    if (direct := (DirectCallProbe.matched_calls(parent, node) if (parent := index.parents.get(node)) is not None else [])): found.append((parsed.file_path, direct[0]))
+                    if isinstance((parent := index.parents.get(node)), ast.Call) and parent.func is node: found.append((parsed.file_path, parent))
                     else: self.unseen.append(f'{parsed.file_path}:{node.lineno} uses `{self.name}` other than by calling it')
         return tuple(found)
 

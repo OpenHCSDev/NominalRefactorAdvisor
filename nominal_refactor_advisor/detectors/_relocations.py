@@ -9,7 +9,7 @@ from operator import attrgetter
 from pathlib import Path
 import re
 from typing import ClassVar, Generic, TypeVar
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import NATIVE_METACLASS_BASES, CompactClassFamilyIndex, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.detectors._sibling_family_duplication import external_base_qualified_names
 from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, external_method_declares_plural_return, installed_external_ancestry
@@ -99,12 +99,6 @@ class MemberFamilies:
     def all_church_in_family(self, sites: Sequence[RestatingSite]) -> bool:
         member = sites[0].group
         return False if self.non_church_computed_in_family(self.family(sites[0].detail[0], member), member) else all(((shape := self.shapes.get(site.detail[0])) is not None and member in shape.church_methods for site in sites))
-    @cached_property
-    def computed_by_family(self) -> dict[tuple[str, str], list[str]]:
-        computed: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for symbol, shape in self.shapes.items():
-            for member in shape.computed: computed[self.family(symbol, member), member].append(symbol)
-        return dict(computed)
 
 @dataclass
 class RelocationIndex:
@@ -152,24 +146,6 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
     if HiddenImportModuleFamily in projections_by_family:
         for hidden_mod in HiddenImportModuleFamily.modules_in(projections_by_family): imported[hidden_mod.module_name] = hidden_mod.top_level_imported_modules
     return RelocationIndex(MemberFamilies((class_index := CompactClassFamilyIndex.from_projection_groups(projections_by_family)), {shape.symbol: shape for module in ClassShapeFamily.modules_in(projections_by_family) for shape in module.classes}), dict(reads), dict(calls), DeclaredReceiverTyping.from_projections(CompactModuleClassProjectionFamily.modules_in(projections_by_family), class_index), imported)
-
-@ScanCache.cached
-def _class_symbols_by_member_name(modules: ParsedModuleSet) -> dict[str, tuple[str, ...]]:
-    class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-    by_member: dict[str, list[str]] = defaultdict(list)
-    for symbol, indexed_cls in class_index.classes_by_symbol.items():
-        for member in indexed_cls.member_binding_names: by_member[member].append(symbol)
-    return {member: tuple(symbols) for member, symbols in by_member.items()}
-
-@ScanCache.cached
-def _top_level_imported_modules_by_name(modules: ParsedModuleSet) -> dict[str, tuple[str, ...]]:
-    with suspend_cyclic_gc():
-        CollectedFamilyCacheContext.preload_family_batches(modules.modules, HiddenImportModuleFamily)
-        result: dict[str, tuple[str, ...]] = {}
-        for parsed_module in modules.modules:
-            items = parsed_module.family_batch(HiddenImportModuleFamily).items
-            result[parsed_module.module_name] = items[0].top_level_imported_modules if items else ()
-        return result
 
 class RelocationDetector(JoinedRestatedFactDetector[RelocationIndex, RestatingSite]):
     compact_shared_group_context_builder = staticmethod(_relocation_index)

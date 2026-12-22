@@ -14,7 +14,6 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.subclass_lookup_family import _class_header_offsets, _format_class_header, _has_exact_two_positional_args, _is_docstring_stmt, _statement_delete_offsets
-_WIRE_RECORD_NAME = 'WireRecord'
 _COERCED_WIRE_RECORD_NAME = 'CoercedWireRecord'
 _EXACT_FLOAT_WIRE_RECORD_NAME = 'ExactFloatWireRecord'
 _WIRE_VALUE_NAME = 'WireValue'

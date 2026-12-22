@@ -46,8 +46,6 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
     evidence_symbols: tuple[str, ...]
     evidence_locations: tuple[SourceLocation, ...] = json_report_field(included=False, default=())
     @classmethod
-    def from_ssot_finding(cls, finding: RefactorFinding) -> SemanticRefactorBoundaryEvidence: return cls.from_ssot_finding_group((finding,), certificate_authority=DescentCertificateFindingAuthority(build_finding_backed_semantic_descent_graph((finding,))))
-    @classmethod
     def from_ssot_finding_group(cls, findings: tuple[RefactorFinding, ...], *, certificate_authority: DescentCertificateFindingAuthority) -> SemanticRefactorBoundaryEvidence:
         certificate_selection = certificate_authority.resolved_selection_for_findings(findings)
         authority_candidates = certificate_selection.authority_names
@@ -65,8 +63,6 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
     def primary_detector_id(self) -> str:
         if (detector_id := SemanticMirrorWithoutDescentDetector.effective_detector_id()) is None: raise TypeError('SemanticMirrorWithoutDescentDetector has no detector id')
         return detector_id
-    @json_report_property(field_name='title')
-    def primary_title(self) -> str: return SemanticMirrorWithoutDescentDetector.finding_spec.title
     @json_report_property()
     def summary(self) -> str: return f"`{self.group_key.authority_label}` has {self.finding_coverage.finding_count} raw mirror signal(s) from {', '.join(self.detector_ids)}; missing derivation path: {self.group_key.descent_path}."
     @json_report_property(field_name='relation_context')

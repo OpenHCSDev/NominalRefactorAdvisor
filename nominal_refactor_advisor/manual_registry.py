@@ -15,7 +15,7 @@ from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProje
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, NamespaceContentsABC
+from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.registry_identity import DEFAULT_REGISTRY_KEY_ATTRIBUTE, REGISTRY_ATTRIBUTE_NAME, AutoRegisterClassAuthority, KeyedMetaclassFamily
 from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference, LiteralExpressionEffects, MappingKeyResolverABC
@@ -80,10 +80,6 @@ class SourceClassKeyEntry:
         value.require_closed()
         if not value.proves_same_object(expected): raise ValueError('Registry value is not proved to be the selected class creation')
     def captured_class(self, environment: NativeReferenceEnvironment) -> CapturedReferenceResolution: return environment.capture(self.value_node)
-    @property
-    def key_value(self) -> Hashable:
-        try: return LiteralExpressionEffects(self.key_node).hashable_value
-        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as error: raise ValueError(f'Registry key equivalence remains unproved for {self.key_source!r}') from error
     class_name = AliasProperty[str]('class_node.name')
     @property
     def key_source(self) -> str: return ast.unparse(self.key_node)
@@ -112,12 +108,6 @@ class RegistryEntries(ABC):
     def require_original_entry_values(self, environment: NativeReferenceEnvironment) -> None:
         if environment.source.module.module is not self.module: raise ValueError('Registry entries require their original source module')
         for entry in self.entries: entry.require_original_value(environment)
-    def require_class_mapping(self, contents: NamespaceContentsABC, environment: NativeReferenceEnvironment) -> None:
-        contents.require_closed()
-        if contents.kernel is not environment.kernel or environment.source.module.module is not self.module: raise ValueError('Class mapping requires its original source execution')
-        if len(frozenset((keys := self.mapping_key_values))) != len(keys): raise ValueError('Class mapping requires unique declared keys')
-        if contents.names != frozenset(keys): raise ValueError('Complete keys do not match the selected class entries')
-        for key, entry in zip(keys, self.entries, strict=True): entry.require_class_value(contents.require_member(key), environment)
     def require_destination_key_compatibility(self, authority: AutoRegisterClassAuthority) -> None: authority.require_requested_key_compatibility(tuple(zip(self.class_names, self.mapping_key_values, strict=True)))
     def require_ordered_unique_entries(self) -> None:
         if len(frozenset(self.class_names)) != len(self.class_names): raise ValueError('Each registered declaration must have exactly one key')

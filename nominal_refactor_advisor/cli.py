@@ -26,7 +26,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.git_changes import changed_python_paths
 from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, build_refactor_search, fast_local_codemod_detector_ids
 from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet, SourceModule, flush_family_sqlite_stores, parse_python_modules, release_process_heap_pages, suspend_cyclic_gc, ParsedModule, PythonModuleInputs, PythonModulePathAuthority, PythonSourcePathPolicy, parse_python_module_roots, python_source_paths_for_roots
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, SourceModule, flush_family_sqlite_stores, parse_python_modules, release_process_heap_pages, suspend_cyclic_gc, ParsedModule, PythonModuleInputs, PythonSourcePathPolicy, parse_python_module_roots, python_source_paths_for_roots
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
@@ -124,7 +124,6 @@ class CodemodSourceContext(IndexedSourceAuthority):
         if preloaded_by_path: snapshot._parsed_modules_by_file_path.update(preloaded_by_path)
         for module in module_tuple: snapshot._parsed_modules_by_file_path.setdefault(module.file_path, module)
         return snapshot
-    def parsed_modules_for_findings(self, findings: tuple[RefactorFinding, ...], *, collected_family_cache_dir: Path | None=None) -> tuple[ParsedModule, ...]: return self._parsed_modules_for_paths(self.source_paths_for_findings(findings), collected_family_cache_dir=collected_family_cache_dir)
     def _parsed_modules_for_paths(self, file_paths: Sequence[str], *, collected_family_cache_dir: Path | None=None) -> tuple[ParsedModule, ...]:
         return source_module_batch_parser_parsed_modules(tuple((SourceModule.from_path_identity(self.source_index.module_path_authority.identity_for_path(Path(file_path)), self.sources_by_file_path[file_path], family_cache_dir=collected_family_cache_dir) for file_path in file_paths)))
     def source_paths_for_findings(self, findings: Iterable[RefactorFinding]) -> tuple[str, ...]:
@@ -910,17 +909,7 @@ class CodemodComposeSequenceCliCommand(CodemodPlanProducingCliCommand, CliEarlyE
         return 0
 ParseCacheDirAuthority = declare_record('ParseCacheDirAuthority', [('root', 'Path'), ('requested_parse_cache_dir', 'Path | None')], _bases=(ParseCachePolicy,), namespace={'parse_cache_dir': lambda self: None if not self.use_parse_cache else self.requested_parse_cache_dir if self.requested_parse_cache_dir is not None else default_parse_cache_dir()})
 
-def architecture_guard_source_evaluator_report_for_sources(modules: ParsedModuleSet, rules: tuple[ArchitectureGuardRule, ...], source_by_path: dict[str, str]) -> ArchitectureGuardReport | None:
-    return None if not rules else evaluate_architecture_guards(build_source_index(architecture_guard_source_evaluator_modules_with_sources(modules, source_by_path), ()), source_by_path, rules)
-
 def architecture_guard_source_evaluator_report_for_snapshot(rules: tuple[ArchitectureGuardRule, ...], snapshot: CodemodSourceSnapshot) -> ArchitectureGuardReport | None: return None if not rules else evaluate_architecture_guards(snapshot.source_index, snapshot.sources_by_file_path, rules)
-
-def architecture_guard_source_evaluator_modules_with_sources(modules: ParsedModuleSet, source_by_path: dict[str, str]) -> tuple[ParsedModule, ...]:
-    module_path_authority = PythonModulePathAuthority.from_parsed_modules(modules)
-    updated_modules = [module_path_authority.source_module(parsed_module.path, source_by_path.get(parsed_module.file_path, parsed_module.source)).parse() for parsed_module in modules]
-    known_file_paths = {parsed_module.file_path for parsed_module in modules}
-    updated_modules.extend((module_path_authority.source_module(Path(file_path), source).parse() for file_path, source in sorted(source_by_path.items()) if not file_path in known_file_paths))
-    return tuple(updated_modules)
 
 class CodemodSourceSnapshotRequired(ABC):
     parser: argparse.ArgumentParser
@@ -967,10 +956,14 @@ class PreflightCodemodExecutionStrategy(CodemodExecutionStrategy):
         presenter.present_preflight(report)
         return 0 if report.is_clean else 1
 
-class SimulateCodemodExecutionStrategy(CodemodExecutionStrategy):
-    unified_diff_requested = True
-    requires_json_report = True
-    allows_projected_findings = True
+class ApplyCodemodExecutionStrategy(CodemodExecutionStrategy):
+    applies_changes = True
+    unified_diff_requested = False
+    requires_json_report = False
+    allows_projected_findings = False
+    @classmethod
+    def require_valid(cls, parser: argparse.ArgumentParser, *, projection_requested: bool) -> None:
+        if projection_requested: parser.error('--codemod-project-findings requires --codemod-simulate')
     @classmethod
     def accepted_by(cls, command_type: type[CliCommand]) -> bool: return super().accepted_by(command_type) or command_type.accepts_apply_execution_mode()
     @classmethod
@@ -983,17 +976,6 @@ class SimulateCodemodExecutionStrategy(CodemodExecutionStrategy):
         if (applied := (cls.applies_changes and simulation.is_clean and (not nothing_kept))): simulation.apply()
         presenter.present_simulation(simulation, applied=applied)
         return 0 if simulation.is_clean and (not nothing_kept) else 1
-    @classmethod
-    def require_valid(cls, parser: argparse.ArgumentParser, *, projection_requested: bool) -> None: pass
-
-class ApplyCodemodExecutionStrategy(SimulateCodemodExecutionStrategy):
-    applies_changes = True
-    unified_diff_requested = False
-    requires_json_report = False
-    allows_projected_findings = False
-    @classmethod
-    def require_valid(cls, parser: argparse.ArgumentParser, *, projection_requested: bool) -> None:
-        if projection_requested: parser.error('--codemod-project-findings requires --codemod-simulate')
 
 @dataclass(frozen=True)
 class CodemodCliExecution(CodemodSourceSnapshotRequired, CodemodPlanExecutionPresenter):
@@ -1042,7 +1024,7 @@ class CodemodCliExecution(CodemodSourceSnapshotRequired, CodemodPlanExecutionPre
 class CodemodExecutionMode(Enum):
     NONE = NoCodemodExecutionStrategy
     PREFLIGHT = PreflightCodemodExecutionStrategy
-    SIMULATE = SimulateCodemodExecutionStrategy
+    SIMULATE = ApplyCodemodExecutionStrategy
     APPLY = ApplyCodemodExecutionStrategy
     def exact_recipe_execution(self, sequence: CodemodPlanSequence, *, projects_findings: bool) -> bool: return self.requested and (not projects_findings) and sequence.has_recipes and (not sequence.has_architecture_guards)
     strategy = AliasProperty('value')
@@ -1659,13 +1641,6 @@ if __name__ == '__main__': raise SystemExit(process_main())
 
 def codemod_source_context_cache_load(storage_root: Path | None, identity: AnalysisCacheIdentity | None) -> CodemodSourceContextCacheLookup:
     return CodemodSourceContextCacheLookup(Disabled) if identity is None or (storage := codemod_source_context_cache_storage(storage_root)) is None else CodemodSourceContextCacheLookup(Miss) if (entry := storage.load_typed_payload(codemod_source_context_cache_context_path(storage, identity), CodemodSourceContextCacheEntry)) is None else CodemodSourceContextCacheLookup(Miss) if (context := entry.context_for(identity)) is None else CodemodSourceContextCacheLookup(Hit, context)
-
-def codemod_source_context_cache_store(storage_root: Path | None, identity: AnalysisCacheIdentity | None, context: CodemodSourceContext) -> None:
-    if identity is None: return
-    if not context.covers_identity(identity): raise ValueError('Refusing to cache an empty codemod source context for a non-empty scan identity')
-    if (storage := codemod_source_context_cache_storage(storage_root)) is None: return
-    try: storage.store_typed_payload_atomic(codemod_source_context_cache_context_path(storage, identity), CodemodSourceContextCacheEntry.current(identity, context))
-    except OSError: return
 
 def codemod_source_context_cache_storage(storage_root: Path | None) -> AnalysisCacheStorage | None: return None if storage_root is None else AnalysisCacheStorage(storage_root)
 

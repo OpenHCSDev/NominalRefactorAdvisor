@@ -23,18 +23,15 @@ def _text_annotation_probe(annotation: ast.expr) -> bool | None:
         match node:
             case ast.Constant(value=None): return True
         return False
-    def _visit(_node):
-        nonlocal optional
-        match _node:
-            case ast.Name() as node:
-                if node.id == 'str': optional = False
-            case ast.BinOp() as node:
-                match node.op:
-                    case ast.BitOr():
-                        if _is_str_name(node.left) and _is_none_const(node.right) or (_is_none_const(node.left) and _is_str_name(node.right)): optional = True
-            case ast.Subscript() as node:
-                if ExpressionReference.decoded(node.value).qualified_name in {'Optional', 'typing.Optional'} and _is_str_name(node.slice): optional = True
-    _visit(annotation)
+    _node = annotation
+    match _node:
+        case ast.Name() as node:
+            if node.id == 'str': optional = False
+        case ast.BinOp() as node:
+            if isinstance(node.op, ast.BitOr):
+                if _is_str_name(node.left) and _is_none_const(node.right) or (_is_none_const(node.left) and _is_str_name(node.right)): optional = True
+        case ast.Subscript() as node:
+            if ExpressionReference.decoded(node.value).qualified_name in {'Optional', 'typing.Optional'} and _is_str_name(node.slice): optional = True
     return optional
 
 CarriedMember = declare_record('CarriedMember', [('expression', 'ast.expr'), ('symbol', 'str')], namespace={'source': property(lambda self: ast.unparse(self.expression))})

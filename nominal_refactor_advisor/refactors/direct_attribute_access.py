@@ -159,18 +159,12 @@ def name_is_shadowed_in_scope(module_node: ast.Module, enclosing_func: ast.Funct
 _ResolvedAttributeCall = declare_record('_ResolvedAttributeCall', [('call_node', 'ast.Call'), ('builtin_name', 'str'), ('receiver_node', 'ast.expr'), ('attr_name', 'str')], _bases=(ABC,), namespace={'require_instance_dict': ConstantProperty[bool](False), 'shadow_checked_builtin': ConstantProperty[str | None](None), 'non_direct_builtin_names': lambda self: (), 'validate_direct_access': abstractmethod(lambda self, receiver_source: None), 'default_arg': abstractmethod(lambda self: None)})
 
 @dataclass(frozen=True)
-class _BuiltinAttributeCall(_ResolvedAttributeCall):
-    shadow_checked_builtin = AliasProperty[str | None]('builtin_name')
-    def non_direct_builtin_names(self) -> tuple[str, ...]: return (self.builtin_name,)
-    def validate_direct_access(self, receiver_source: str) -> None: raise NeedsInput(f'`{self.builtin_name}` on `{receiver_source}` is not direct attribute access', NeededInput.SOURCE_CHANGE)
-    def default_arg(self) -> ast.expr | None: return None
-
-@dataclass(frozen=True)
-class _GetattrAttributeCall(_BuiltinAttributeCall):
+class _GetattrAttributeCall(_ResolvedAttributeCall):
     def non_direct_builtin_names(self) -> tuple[str, ...]: return ()
     def validate_direct_access(self, receiver_source: str) -> None:
         if len(self.call_node.args) not in (2, 3): raise NeedsInput(f'`getattr` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
     def default_arg(self) -> ast.expr | None: return self.call_node.args[2] if len(self.call_node.args) == 3 else None
+    shadow_checked_builtin = AliasProperty[str | None]('builtin_name')
 
 @dataclass(frozen=True)
 class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
@@ -186,7 +180,7 @@ def _match_attribute_call(node: ast.Call, receiver_source: str) -> _ResolvedAttr
     if node.keywords: return None
     match node:
         case ast.Call(func=ast.Name(id=builtin_name), args=[receiver_node, ast.Constant(value=str() as attr_name), *_]) if builtin_name in _ATTRIBUTE_BUILTINS and ast.unparse(receiver_node) == receiver_source:
-            return (_GetattrAttributeCall if builtin_name == _GETATTR_BUILTIN else _BuiltinAttributeCall)(call_node=node, builtin_name=builtin_name, receiver_node=receiver_node, attr_name=attr_name)
+            return (_GetattrAttributeCall if builtin_name == _GETATTR_BUILTIN else _GetattrAttributeCall)(call_node=node, builtin_name=builtin_name, receiver_node=receiver_node, attr_name=attr_name)
         case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id=vars_id), args=[receiver_node], keywords=[]), attr='get'), args=[ast.Constant(value=str() as attr_name), *_]) if vars_id == _VARS_BUILTIN and len(node.args) in (1, 2) and (ast.unparse(receiver_node) == receiver_source):
             return _NamespaceGetAttributeCall(call_node=node, builtin_name='vars().get', receiver_node=receiver_node, attr_name=attr_name, uses_vars_builtin=True)
         case ast.Call(func=ast.Attribute(value=ast.Attribute(value=receiver_node, attr=dict_attr), attr='get'), args=[ast.Constant(value=str() as attr_name), *_]) if dict_attr == _DICT_SLOT and len(node.args) in (1, 2) and (ast.unparse(receiver_node) == receiver_source):

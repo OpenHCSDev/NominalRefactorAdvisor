@@ -24,16 +24,14 @@ def _loaded_names(node: ast.AST) -> set[str]:
     names: set[str] = set()
     for child in ast.walk(node):
         _node, out = (child, names)
-        match _node:
-            case ast.Name():
-                if _is_load_ctx(_node.ctx): out.add(_node.id)
+        if isinstance(_node, ast.Name):
+            if _is_load_ctx(_node.ctx): out.add(_node.id)
     return names
 
 def _target_names(node: ast.AST) -> set[str]:
     names: set[str] = set()
     for child in ast.walk(node):
-        match child:
-            case ast.Name(): names.add(child.id)
+        if isinstance(child, ast.Name): names.add(child.id)
     return names
 
 def _is_trivial_literal_receiver(node: ast.expr) -> bool:
@@ -43,8 +41,7 @@ def _is_trivial_literal_receiver(node: ast.expr) -> bool:
     return False
 
 def _attr_owner_text(expr: ast.expr) -> str | None:
-    match expr:
-        case ast.Attribute(): return ast.unparse(expr)
+    if isinstance(expr, ast.Attribute): return ast.unparse(expr)
     return None
 
 def _record_attr_owner(expr: ast.expr, owners: list[str], seen: set[str]) -> None:
@@ -64,8 +61,7 @@ def _record_map_owner_node(node: ast.AST, owners: list[str], seen: set[str]) -> 
             if is_ast(node.ops[0], (ast.In, ast.NotIn)): _record_attr_owner(node.comparators[0], owners, seen)
 
 def _named_attr_receiver(expr: ast.expr, attr: str) -> ast.expr | None:
-    match expr:
-        case ast.Attribute(): return expr.value if expr.attr == attr else None
+    if isinstance(expr, ast.Attribute): return expr.value if expr.attr == attr else None
     return None
 
 def _extract_index_hit(node: ast.Call, active_loop_vars: frozenset[str]) -> _IndexHit | None:

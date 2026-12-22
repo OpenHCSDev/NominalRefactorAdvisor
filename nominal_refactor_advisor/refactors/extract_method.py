@@ -30,9 +30,8 @@ def _decorator_leaf_name(node: ast.AST) -> str:
 def _collect_local_annotations(source: str, stmts: Sequence[ast.stmt]) -> dict[str, str]:
     annotations: dict[str, str] = {}
     for stmt in stmts:
-        match stmt:
-            case ast.AnnAssign():
-                if (target_name := _plain_name_id(stmt.target)) and (rendered := _source_segment_single_line(source, stmt.annotation)): annotations[target_name] = rendered
+        if isinstance(stmt, ast.AnnAssign):
+            if (target_name := _plain_name_id(stmt.target)) and (rendered := _source_segment_single_line(source, stmt.annotation)): annotations[target_name] = rendered
     return annotations
 
 def _function_locator(_root, owner_qualname: str, method_name: str):
@@ -50,8 +49,7 @@ def _function_locator(_root, owner_qualname: str, method_name: str):
                     case ast.ClassDef(): _s_sibling_names.add(stmt.name)
             return
         for stmt in body:
-            match stmt:
-                case ast.ClassDef(): _visit(stmt)
+            if isinstance(stmt, ast.ClassDef): _visit(stmt)
     def _visit(_node):
         match _node:
             case ast.Module() as node: _h__visit_scope_body(node.body)
@@ -71,13 +69,11 @@ def _collect_target_names(node: ast.AST, out: set[str]) -> None:
 def _collect_target_names_name(node: ast.Name, out: set[str]) -> None: out.add(node.id)
 
 def _plain_name_id(node: ast.AST) -> str:
-    match node:
-        case ast.Name(): return node.id
+    if isinstance(node, ast.Name): return node.id
     return ''
 
 def _is_async_fn(_node: ast.AST) -> bool:
-    match _node:
-        case ast.AsyncFunctionDef(): return True
+    if isinstance(_node, ast.AsyncFunctionDef): return True
     return False
 
 class _ScopeBindingCollector:

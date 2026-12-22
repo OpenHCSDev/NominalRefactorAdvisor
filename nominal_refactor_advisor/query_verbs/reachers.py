@@ -56,12 +56,6 @@ class _OpenProbe:
     def callees(self, src_path: str, site: CallSiteTuple) -> frozenset[str]:
         leaf, _dotted, line, _scope, _loop, expr = site
         return frozenset((edge.callee for edge in self.callers.edges_by_site.get((src_path, line), ()) if edge.callee.rsplit('.', 1)[-1] == leaf or edge.expr == expr))
-    def names_a_value(self, callee: str) -> bool:
-        owner, _dot, member = callee.rpartition('.')
-        return owner in self.index.classes_by_fqn and callee not in self.known_scopes and any((row[0] == member and row[1] != 'property' for row in self.index.classes_by_fqn[owner].members))
-    def declares_bare_name(self, scope: str, leaf: str) -> bool:
-        parts = scope.split('.')
-        return leaf in self._BUILTINS or any((f"{'.'.join(parts[:end])}.{leaf}" in self.known_scopes for end in range(len(parts), 0, -1)))
 _TargetView = declare_record('_TargetView', [('reacher_leaves', 'frozenset[str]'), ('escapes', 'tuple[str, ...]')])
 
 class _OpenEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):

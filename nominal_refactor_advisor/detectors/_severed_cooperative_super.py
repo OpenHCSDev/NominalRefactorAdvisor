@@ -161,9 +161,7 @@ class SeveredCooperativeSuperDetector(SourceContextFindingRecipeSynthesizer, Nom
         sub_path = next(iter(sub_resolved))
         mixin_target = SourceRewriteTarget.for_symbol(next(iter(mixin_resolved)), mixin_qualname)
         operation = RestoreCooperativeSuperOperation(target=mixin_target, site=SeveredCooperativeSuperSpec(file_path=sub_path, line=sub_loc.line, subclass_qualname=subclass_qualname, method_name=method_name, mixin_qualname=mixin_qualname))
-        try:
-            resolved_mixin = ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.').with_authority_claim(ast_target_authority_claim_from_target(resolved_mixin, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
-        except ValueError as error: return self.stopped_evaluation(error)
+        resolved_mixin = ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target)
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.').with_authority_claim(ast_target_authority_claim_from_target(resolved_mixin, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
         return self.executable_evaluation(recipe)
 __all__ = ('CompactMethodSuperModule', 'CompactMethodSuperSite', 'SeveredCooperativeSuperDetector', 'SeveredCooperativeSuperProjectionFamily')

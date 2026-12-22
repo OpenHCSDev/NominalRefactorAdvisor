@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, iter_ast_preorder
 import ast
 import re
 from collections.abc import Iterator, Iterable
@@ -32,19 +32,7 @@ def _encode_metavars(source: str) -> tuple[str, tuple[str, ...]]:
 
 def _decode_metavar_token(identifier: str) -> str | None: return inner if identifier.startswith(_METAVAR_PREFIX) and identifier.endswith(_METAVAR_SUFFIX) and (inner := identifier[len(_METAVAR_PREFIX):-len(_METAVAR_SUFFIX)]) else None
 
-class _AtomExprProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.is_atom = False
-    def _mark(self, node: ast.AST) -> None: self.is_atom = True
-    visit_Name = _mark
-    visit_Attribute = _mark
-    visit_Subscript = _mark
-    visit_Call = _mark
-    visit_Constant = _mark
-
-def _is_atom_expr(node: ast.expr) -> bool:
-    probe = _AtomExprProbe()
-    probe.visit(node)
-    return probe.is_atom
+_ATOM_EXPR_TYPES = (ast.Name, ast.Attribute, ast.Subscript, ast.Call, ast.Constant)
 
 def _replacement_template_visitor(_root):
     (receiver_vars): set[str] = set()
@@ -122,7 +110,7 @@ class _CompiledExpressionPattern:
             bound_node = bindings[var]
             start, end = geometry.required_node_offsets(bound_node)
             snippet = geometry.source[start:end]
-            return f'({snippet})' if var in self.receiver_metavars and (not _is_atom_expr(bound_node)) else snippet
+            return f'({snippet})' if var in self.receiver_metavars and (not isinstance(bound_node, _ATOM_EXPR_TYPES)) else snippet
         return _METAVAR_RE.sub(_substitute, template)
 
 def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
@@ -203,7 +191,7 @@ def _dead_deletes_removals(parsed: ParsedModule, geometry: SourceTextGeometry, m
     for statement, name in _dead_deletes_deletes_of_read_names(parsed, read_names):
         scope = _dead_deletes_index(parsed).scope_of(statement)
         after = (statement.end_lineno or statement.lineno, statement.end_col_offset or 0)
-        if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))) or any((_position(node) < reads[0] or LoadContextProbe.is_load_context(node.ctx) for node in [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)])):
+        if not (reads := sorted((_position(matched) for matched, _bindings in matches if _dead_deletes_reading_scope(parsed, matched) is scope and _position(matched) >= after))) or any((_position(node) < reads[0] or isinstance(node.ctx, ast.Load) for node in [node for node in _dead_deletes_index(parsed).names(name) if _position(node) > after and (id(node) not in replaced or id(node) in kept) and (_dead_deletes_index(parsed).binder_of(node, name) is scope)])):
             continue
         if (removal := _dead_deletes_removal(geometry, statement, blocks)) is not None: found.append(removal)
     return found

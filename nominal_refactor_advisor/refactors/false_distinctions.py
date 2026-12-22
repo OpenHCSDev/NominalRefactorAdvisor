@@ -140,10 +140,8 @@ class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, Source
         evidence = finding.evidence[0]
         if len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(evidence.file_path,), qualnames=(evidence.symbol,)).target_ids(context))) != 1:
             return self.rejected_evaluation(f'`{evidence.symbol}` is not one class', (NeededInput.PROOF,))
-        try:
-            operation = self.operation_for(SourceRewriteTarget(target_id=target_ids[0]), context)
-            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=self.recipe_reason).with_proved_operation(operation, context)
-        except ValueError as error: return self.stopped_evaluation(error)
+        operation = self.operation_for(SourceRewriteTarget(target_id=target_ids[0]), context)
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=self.recipe_reason).with_proved_operation(operation, context)
         return self.executable_evaluation(recipe)
 
 @dataclass(frozen=True)

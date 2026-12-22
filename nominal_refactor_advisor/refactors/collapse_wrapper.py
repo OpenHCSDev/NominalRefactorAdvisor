@@ -973,8 +973,6 @@ def _init_stmt_inline_rewriter(_root: ast.AST, *, init_self_name: str, owner_pas
     _visit(_root)
     return reps
 
-def _is_safe_inline_init_param(pexpr: ast.expr, use_count: int) -> bool: return True if use_count <= 1 else True if is_ast(pexpr, ast.Name) or is_ast(pexpr, ast.Constant) else _owner_passthrough_target(pexpr) is not None
-
 def _find_init_lifecycle_methods(cls_node: ast.ClassDef, wrapper_qualname: str) -> tuple[ast.FunctionDef | None, ast.FunctionDef | None]:
     init_fn: ast.FunctionDef | None = None
     post_init_fn: ast.FunctionDef | None = None
@@ -1056,7 +1054,7 @@ def _build_owner_delegate_plan(snapshot: CodemodSourceSnapshot, wrapper: Overlap
             if idx_s not in skipped_init_stmts: counter.visit(i_stmt)
         param_subst: dict[str, str] = {}
         for pname, (pexpr, ptext, _pann) in bound_params.items():
-            if _is_safe_inline_init_param(pexpr, counter.counts.get(pname, 0)): param_subst[pname] = ptext
+            if True if counter.counts.get(pname, 0) <= 1 else True if is_ast(pexpr, ast.Name) or is_ast(pexpr, ast.Constant) else _owner_passthrough_target(pexpr) is not None: param_subst[pname] = ptext
             else:
                 NeedsInput.fail_if((tmp_var := f"_{attr_name.lstrip('_')}_{pname}") in caller_locals, f'temp binding `{tmp_var}` collides with local in `{caller_fn.name}`.', NeededInput.PROOF)
                 init_replacement_lines.append(f'{stmt_indent}{tmp_var} = {ptext}\n')

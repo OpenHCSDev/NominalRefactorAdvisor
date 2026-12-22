@@ -35,7 +35,7 @@ from nominal_refactor_advisor.source_native_mro import SourceNativeClassMro
 from graphlib import CycleError, TopologicalSorter
 from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
 from nominal_refactor_advisor.class_mro import DeclarationMroType
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, visit_children
+from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -62,12 +62,6 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
             if (target := cls.optional_class_target(context.source_index, nodes_by_target_id, source_path=source_path, class_name=class_name)) is None: return None
             targets.append(target)
         return cls(source_index=context.source_index, sources_by_file_path=context.sources_by_file_path, class_family_index=context.class_family_index, module_node_cache=context.module_nodes_by_file_path, ast_target_node_cache=nodes_by_target_id, targets=tuple(targets))
-    @classmethod
-    def unresolved_class_target_reason(cls, context: CodemodSelectorContext, *, source_path: str | None, class_names: tuple[str, ...]) -> str:
-        nodes_by_target_id = context.ast_target_nodes_by_id
-        for class_name in class_names:
-            if (reason := cls.optional_class_target_rejection_reason(context.source_index, nodes_by_target_id, source_path=source_path, class_name=class_name)) is not None: return reason
-        return 'class targets are unresolved'
     @staticmethod
     def class_target(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> ResolvedClassTarget:
         if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1: raise ValueError(f'Expected one class target for {class_name!r}')
@@ -78,9 +72,6 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1: return None
         target = matches[0]
         return None if not isinstance((node := nodes_by_target_id[target.target_id]), ast.ClassDef) else ResolvedClassTarget.from_digest(target=target, node=node)
-    @staticmethod
-    def optional_class_target_rejection_reason(source_index: SourceIndex, nodes_by_target_id: Mapping[str, AstTargetNode], *, source_path: str | None, class_name: str) -> str | None:
-        return f'Expected one class target for {class_name!r}' if len((matches := ClassMemberPromotionTargets.matching_class_targets(source_index, source_path=source_path, class_name=class_name))) != 1 else f'Target {target.qualname!r} is not a class definition' if not isinstance(nodes_by_target_id[(target := matches[0]).target_id], ast.ClassDef) else None
     @staticmethod
     def matching_class_targets(source_index: SourceIndex, *, source_path: str | None, class_name: str) -> tuple[AstTargetDigest, ...]:
         resolved_source_path = None if source_path is None else SourcePathResolutionAuthority.from_source_index(source_path, source_index).optional_path()
@@ -99,12 +90,6 @@ class ClassMemberPromotionTargets(CodemodSourceSnapshot):
         indexed_classes = tuple((self.required_class_family_index.class_for(symbol) for symbol in self.required_class_symbols))
         if any((indexed_class is None for indexed_class in indexed_classes)): raise ValueError('Method promotion requires indexed class-family targets')
         return tuple((indexed_class for indexed_class in indexed_classes if indexed_class is not None))
-    @cached_property
-    def shared_resolved_ancestor_symbols(self) -> frozenset[str]: return frozenset() if not (ancestor_sets := tuple((set(self.required_class_family_index.ancestor_symbols(symbol)) for symbol in self.required_class_symbols))) else frozenset(set.intersection(*ancestor_sets))
-    @cached_property
-    def shared_declared_nominal_base_names(self) -> frozenset[str]:
-        base_name_sets = tuple(({base_name for base_name in indexed_class.declared_base_names if ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)} for indexed_class in self.indexed_classes))
-        return frozenset() if not base_name_sets else frozenset(set.intersection(*base_name_sets))
     def exact_method_declaration_failure(self, method_names: tuple[str, ...]) -> str | None:
         if any(('.' in target.qualname for target in self.targets)): return 'Method promotion requires top-level class targets'
         for class_target in self.targets:
@@ -433,7 +418,7 @@ def _promoted_member_free_name_collector(_root: ast.AST):
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.Name():
-                if LoadContextProbe.is_load_context(_node.ctx): loaded.add(_node.id)
+                if isinstance(_node.ctx, ast.Load): loaded.add(_node.id)
                 else: bound.add(_node.id)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 bound.add(_node.name)

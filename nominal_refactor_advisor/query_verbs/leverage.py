@@ -281,7 +281,14 @@ def _earlier_dataclass_base_blocks_inline(index: RepositoryQueryIndex, cls_rec: 
             if (anc := index.classes_by_fqn.get(anc_fqn)) is not None and anc.dataclass_flags and anc.dataclass_flags[0] and anc.dataclass_fields: return True
     return False
 
+def _is_class_statement_record(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
+    try: lines = index.module_source_path(cls_rec.owner_module).read_text(encoding='utf-8').splitlines()
+    except OSError: return False
+    if not (1 <= cls_rec.start_line <= len(lines)): return False
+    return lines[cls_rec.start_line - 1].lstrip().startswith(('class ', '@'))
+
 def _single_consumer_preflight_incompatible(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, sole_child: QueryClassRecord, *, super_methods_by_class: dict[str, set[str]], imports_by_module: dict[str, frozenset[str]], importers_by_fqn: dict[str, set[str]], reach_cache: dict[str, frozenset[str]]) -> bool:
+    if not _is_class_statement_record(index, cls_rec) or not _is_class_statement_record(index, sole_child): return True
     mixin_members = cls_rec.members
     child_members = sole_child.members
     if any((member[0] == '__init__' and member[5] for member in mixin_members)) and any((member[0] == '__init__' and member[5] for member in child_members)): return True
@@ -482,23 +489,19 @@ def classify_match_pattern(pattern: ast.pattern, enum_names: frozenset[str]) -> 
 def sole_elif(orelse: Sequence[ast.stmt], enum_names: frozenset[str]) -> ast.If | None: return as_ast(orelse[0], ast.If) if len(orelse) == 1 else None
 
 def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names: frozenset[str], scope_spans: tuple[tuple[int, int, str], ...]):
-    _rel_path = rel_path
-    _root_str = root_str
-    _enum_names = enum_names
-    _scope_spans = scope_spans
     (_consumed_if_ids): set[int] = set()
     (rows): list[DispatchSwitchRow] = []
     def _scope_for_line(lineno: int) -> str:
         best_scope = '<module>'
         best_width = 10 ** 9
-        for start_ln, end_ln, scope_name in _scope_spans:
+        for start_ln, end_ln, scope_name in scope_spans:
             if start_ln <= lineno <= end_ln and (width := (end_ln - start_ln)) <= best_width:
                 best_width = width
                 best_scope = scope_name
         return best_scope
     def _record_switch(*, pattern_id: str, start_line: int, end_line: int, subject: str, arm_count: int) -> None:
         scope = _scope_for_line(start_line)
-        rows.append(DispatchSwitchRow(pattern_id=pattern_id, location=f'{_rel_path}:{start_line}', enclosing_scope=scope, subject=subject, arm_count=arm_count, span_lines=max(end_line - start_line + 1, 1), next_command=f'nra codemod push-type-switch --root {_root_str} {_rel_path} {scope} {start_line}' if pattern_id == 'IMPL-3' and scope and (scope != '<module>') and ('<locals>' not in scope) else f'nra query symbol {scope} --root {_root_str} --source'))
+        rows.append(DispatchSwitchRow(pattern_id=pattern_id, location=f'{rel_path}:{start_line}', enclosing_scope=scope, subject=subject, arm_count=arm_count, span_lines=max(end_line - start_line + 1, 1), next_command=f'nra codemod push-type-switch --root {root_str} {rel_path} {scope} {start_line}' if pattern_id == 'IMPL-3' and scope and (scope != '<module>') and ('<locals>' not in scope) else f'nra query symbol {scope} --root {root_str} --source'))
     def _visit(_node):
         match _node:
             case ast.If() as node:
@@ -508,8 +511,8 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
                     end_line = node.end_lineno or node.lineno
                     while cur is not None:
                         if cur.end_lineno and cur.end_lineno > end_line: end_line = cur.end_lineno
-                        if (classified := classify_if_test(cur.test, _enum_names)) is not None: counts[classified] = counts.get(classified, 0) + 1
-                        if (nxt := sole_elif(cur.orelse, _enum_names)) is not None: _consumed_if_ids.add(id(nxt))
+                        if (classified := classify_if_test(cur.test, enum_names)) is not None: counts[classified] = counts.get(classified, 0) + 1
+                        if (nxt := sole_elif(cur.orelse, enum_names)) is not None: _consumed_if_ids.add(id(nxt))
                         cur = nxt
                     if counts:
                         best_key, best_arms = max(counts.items(), key=lambda kv: kv[1])
@@ -520,7 +523,7 @@ def _dispatch_switch_scanner(_root, *, rel_path: str, root_str: str, enum_names:
             case ast.Match() as node:
                 counts: dict[str, int] = {}
                 for case_node in node.cases:
-                    if (pid := classify_match_pattern(case_node.pattern, _enum_names)): counts[pid] = counts.get(pid, 0) + 1
+                    if (pid := classify_match_pattern(case_node.pattern, enum_names)): counts[pid] = counts.get(pid, 0) + 1
                 if counts:
                     best_pid, best_arms = max(counts.items(), key=lambda kv: kv[1])
                     if best_arms >= 3: _record_switch(pattern_id=best_pid, start_line=node.lineno, end_line=node.end_lineno or node.lineno, subject=ast.unparse(node.subject), arm_count=best_arms)
@@ -997,12 +1000,10 @@ def _find_namespace_class_collapses(index: RepositoryQueryIndex, subtrees: Seque
     rows.sort(key=lambda row: (row.estimated_net_loc, -row.method_count, row.cls_fqn))
     return rows
 
-def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[HollowSubclassCollapseRow]:
-    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
-    non_call_ref_fqns: set[str] = {sym_fqn for _path, refs in index.references_by_path.items() for sym_fqn, _line, _scope, kind, _ctx in refs if kind != 'call'}
-    constructed_fqns: set[str] = {constructed_fqn for mod in index.modules for constructed_fqn, *_rest in mod.constructions}
-    direct_called_names: set[str] = set()
+def _collect_subclasses_and_df_receivers(index: RepositoryQueryIndex, *, include_direct_calls: bool=False) -> tuple[set[str], set[str], set[str]]:
     subclasses_dunder_receivers: set[str] = set()
+    df_api_receivers: set[str] = set()
+    direct_called_names: set[str] = set()
     for calls in index.call_sites_by_path.values():
         for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
             if callee_leaf == '__subclasses__' or dotted.endswith('.__subclasses__'):
@@ -1010,7 +1011,32 @@ def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Seque
                 if scope:
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[0])
                     subclasses_dunder_receivers.add(scope.rsplit('.', 1)[-1])
-            elif callee_leaf: direct_called_names.add(callee_leaf)
+            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted: df_api_receivers.add(dotted.split('.', 1)[0])
+            elif include_direct_calls and callee_leaf: direct_called_names.add(callee_leaf)
+    return (subclasses_dunder_receivers, df_api_receivers, direct_called_names)
+
+def _inspect_enum_collapse_base_mro(index: RepositoryQueryIndex, base_mro: Sequence[str], subclasses_dunder_receivers: set[str], *, check_anc_subclasses: bool) -> tuple[bool, bool]:
+    uses_df = False
+    for anc_fqn in base_mro:
+        if (anc_leaf := anc_fqn.rsplit('.', 1)[-1]) == DeclaredFamily.__name__:
+            uses_df = True
+            continue
+        if anc_leaf in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
+        if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is not None:
+            anc_is_df = not check_anc_subclasses and (anc_rec.short_name == DeclaredFamily.__name__ or any((rb.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for rb in anc_rec.raw_bases)))
+            if anc_is_df: uses_df = True
+            elif any((m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc_rec.members)): return (uses_df, True)
+            if check_anc_subclasses and (anc_rec.short_name in subclasses_dunder_receivers or anc_rec.fqn in subclasses_dunder_receivers): return (uses_df, True)
+            for raw_base in anc_rec.raw_bases:
+                if (rleaf := raw_base.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: uses_df = True
+                elif rleaf in _HOLLOW_ENUM_EXCLUDED_BASES: return (uses_df, True)
+    return (uses_df, False)
+
+def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[HollowSubclassCollapseRow]:
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+    non_call_ref_fqns: set[str] = {sym_fqn for _path, refs in index.references_by_path.items() for sym_fqn, _line, _scope, kind, _ctx in refs if kind != 'call'}
+    constructed_fqns: set[str] = {constructed_fqn for mod in index.modules for constructed_fqn, *_rest in mod.constructions}
+    subclasses_dunder_receivers, _df_receivers, direct_called_names = _collect_subclasses_and_df_receivers(index, include_direct_calls=True)
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[HollowSubclassCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
@@ -1029,14 +1055,8 @@ def _find_hollow_subclass_collapses(index: RepositoryQueryIndex, subtrees: Seque
             if (cls_node := by_line.get(sub_rec.start_line)) is None or not is_hollow_subclass_ast_compatible(cls_node, src_text): continue
             by_signature.setdefault(sig, []).append(sub_rec)
         if not any((len(subs) >= 2 for subs in by_signature.values())): continue
-        uses_subclasses = False
-        for anc_fqn in base_mro:
-            if (anc := index.classes_by_fqn.get(anc_fqn)) is None: continue
-            _anc_src, anc_nodes = _load_class_nodes_by_line(index.module_source_path(anc.owner_module), ast_cache)
-            if (anc_cls_node := anc_nodes.get(anc.start_line)) is not None and _node_accesses_subclasses_dunder(anc_cls_node):
-                uses_subclasses = True
-                break
-        if uses_subclasses: continue
+        if any(((anc := index.classes_by_fqn.get(anc_fqn)) is not None and (anc_cls_node := _load_class_nodes_by_line(index.module_source_path(anc.owner_module), ast_cache)[1].get(anc.start_line)) is not None and _node_accesses_subclasses_dunder(anc_cls_node) for anc_fqn in base_mro)):
+            continue
         for _sig, hollow_subs in by_signature.items():
             if len(hollow_subs) < 2: continue
             hollow_subs.sort(key=lambda r: r.fqn)
@@ -1053,130 +1073,50 @@ _DECLARED_FAMILY_BLOCKING_CALLS: frozenset[str] = frozenset({'member_named', 'me
 
 def _find_hollow_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex]) -> list[HollowEnumCollapseRow]:
     sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
-    subclasses_dunder_receivers: set[str] = set()
-    df_api_receivers: set[str] = set()
-    for calls in index.call_sites_by_path.values():
-        for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
-            if callee_leaf == '__subclasses__' or dotted.endswith('.__subclasses__'):
-                if dotted and '.' in dotted: subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
-                if scope:
-                    subclasses_dunder_receivers.add(scope.rsplit('.', 1)[0])
-                    subclasses_dunder_receivers.add(scope.rsplit('.', 1)[-1])
-            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted: df_api_receivers.add(dotted.split('.', 1)[0])
+    subclasses_dunder_receivers, df_api_receivers, _ = _collect_subclasses_and_df_receivers(index)
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[HollowEnumCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
         if base_rec.is_dataclass_class: continue
         base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
         if subtrees and (not matches_subtrees(base_rel, subtrees)): continue
-        base_mro = index.c3_mro(base_rec.fqn)
-        uses_df = False
-        blocked_anc = False
-        for anc_fqn in base_mro:
-            if (anc_leaf := anc_fqn.rsplit('.', 1)[-1]) == DeclaredFamily.__name__:
-                uses_df = True
-                continue
-            if anc_leaf in _HOLLOW_ENUM_EXCLUDED_BASES:
-                blocked_anc = True
-                break
-            if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is not None:
-                if any((m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc_rec.members)):
-                    blocked_anc = True
-                    break
-                if anc_rec.short_name in subclasses_dunder_receivers or anc_rec.fqn in subclasses_dunder_receivers:
-                    blocked_anc = True
-                    break
-                for raw_base in anc_rec.raw_bases:
-                    if (rleaf := raw_base.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: uses_df = True
-                    elif rleaf in _HOLLOW_ENUM_EXCLUDED_BASES:
-                        blocked_anc = True
-                        break
-                if blocked_anc: break
+        uses_df, blocked_anc = _inspect_enum_collapse_base_mro(index, index.c3_mro(base_rec.fqn), subclasses_dunder_receivers, check_anc_subclasses=True)
         if blocked_anc or (base_rec.is_nominal_family and (not uses_df)) or (uses_df and base_rec.short_name in df_api_receivers) or (base_rec.short_name in subclasses_dunder_receivers) or (base_rec.fqn in subclasses_dunder_receivers) or (len((direct_subs := sorted(index.direct_subclasses.get(base_rec.fqn, ()), key=lambda r: r.fqn))) < 2):
             continue
-        leaf_recs: list[QueryClassRecord] = []
-        all_leaves_ok = True
-        for sub_rec in direct_subs:
-            sub_fqn = sub_rec.fqn
-            if sub_rec.is_dataclass_class:
-                all_leaves_ok = False
-                break
-            if index.direct_subclasses.get(sub_fqn):
-                all_leaves_ok = False
-                break
-            if sub_fqn in sibling_used_fqns or sub_rec.short_name in sibling_used_names:
-                all_leaves_ok = False
-                break
-            if uses_df and sub_rec.short_name in df_api_receivers:
-                all_leaves_ok = False
-                break
-            leaf_recs.append(sub_rec)
-        if not all_leaves_ok or len(leaf_recs) < 2: continue
+        if any((sub_rec.is_dataclass_class or index.direct_subclasses.get(sub_rec.fqn) or sub_rec.fqn in sibling_used_fqns or sub_rec.short_name in sibling_used_names or (uses_df and sub_rec.short_name in df_api_receivers) for sub_rec in direct_subs)):
+            continue
         base_abs = str(index.module_source_path(base_rec.owner_module))
         base_src, base_nodes = _load_class_nodes_by_line(Path(base_abs), ast_cache)
         if (base_node := base_nodes.get(base_rec.start_line)) is None: continue
         leaf_pairs: list[tuple[ast.ClassDef, str]] = []
-        for sub_rec in leaf_recs:
+        for sub_rec in direct_subs:
             sub_src, sub_nodes = _load_class_nodes_by_line(Path(str(index.module_source_path(sub_rec.owner_module))), ast_cache)
             if (sub_node := sub_nodes.get(sub_rec.start_line)) is None:
-                all_leaves_ok = False
+                leaf_pairs = []
                 break
             leaf_pairs.append((sub_node, sub_src))
-        if not all_leaves_ok or not is_stateless_hollow_enum_candidate_ast(base_node, base_src, leaf_pairs): continue
-        target_specs = tuple((f'{index.module_source_path(sub.owner_module)}:{sub.local_qualname}' for sub in leaf_recs))
-        est_deleted_loc = sum((max(sub.stop_line - sub.start_line + 1, 2) for sub in leaf_recs))
-        rows.append(HollowEnumCollapseRow(location=f'{base_rel}:{base_rec.start_line}', estimated_net_loc=-max(est_deleted_loc + len(leaf_recs) - 4, 2), net_classes=-len(leaf_recs), cls_fqn=base_rec.fqn, local_qualname=base_rec.local_qualname, file_path=base_abs, command=f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base_rec.local_qualname}', target_specs=target_specs, subclass_count=len(leaf_recs)))
+        if len(leaf_pairs) != len(direct_subs) or not is_stateless_hollow_enum_candidate_ast(base_node, base_src, leaf_pairs): continue
+        target_specs = tuple((f'{index.module_source_path(sub.owner_module)}:{sub.local_qualname}' for sub in direct_subs))
+        est_deleted_loc = sum((max(sub.stop_line - sub.start_line + 1, 2) for sub in direct_subs))
+        rows.append(HollowEnumCollapseRow(location=f'{base_rel}:{base_rec.start_line}', estimated_net_loc=-max(est_deleted_loc + len(direct_subs) - 4, 2), net_classes=-len(direct_subs), cls_fqn=base_rec.fqn, local_qualname=base_rec.local_qualname, file_path=base_abs, command=f'nra codemod collapse-hollow-to-enum --root {index.root} {base_rel} {base_rec.local_qualname}', target_specs=target_specs, subclass_count=len(direct_subs)))
     rows.sort(key=lambda row: (row.net_classes, row.estimated_net_loc, row.cls_fqn))
     return rows
 
 def _find_stateful_leaf_enum_collapses(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, excluded_base_fqns: frozenset[str]=frozenset()) -> list[StatefulLeafEnumCollapseRow]:
-    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
-    subclasses_dunder_receivers: set[str] = set()
-    df_api_receivers: set[str] = set()
-    for calls in index.call_sites_by_path.values():
-        for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
-            if callee_leaf == '__subclasses__' or dotted.endswith('.__subclasses__'):
-                if dotted and '.' in dotted: subclasses_dunder_receivers.add(dotted.split('.', 1)[0])
-                if scope:
-                    subclasses_dunder_receivers.add(scope.rsplit('.', 1)[0])
-                    subclasses_dunder_receivers.add(scope.rsplit('.', 1)[-1])
-            elif callee_leaf in _DECLARED_FAMILY_BLOCKING_CALLS and '.' in dotted: df_api_receivers.add(dotted.split('.', 1)[0])
+    sibling_used_fqns, _sibling_used_names = _collect_sibling_referenced_symbols(siblings)
+    subclasses_dunder_receivers, df_api_receivers, _ = _collect_subclasses_and_df_receivers(index)
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[StatefulLeafEnumCollapseRow] = []
     for base_rec in index.classes_by_fqn.values():
         if base_rec.fqn in excluded_base_fqns: continue
         base_rel = index.relpath(index.module_source_path(base_rec.owner_module))
         if subtrees and (not matches_subtrees(base_rel, subtrees)): continue
-        base_mro = index.c3_mro(base_rec.fqn)
-        uses_df = False
-        blocked_anc = False
-        for anc_fqn in base_mro:
-            if (anc_leaf := anc_fqn.rsplit('.', 1)[-1]) == DeclaredFamily.__name__:
-                uses_df = True
-                continue
-            if anc_leaf in _HOLLOW_ENUM_EXCLUDED_BASES:
-                blocked_anc = True
-                break
-            if (anc_rec := index.classes_by_fqn.get(anc_fqn)) is not None:
-                if anc_rec.short_name == DeclaredFamily.__name__ or any((rb.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for rb in anc_rec.raw_bases)): uses_df = True
-                elif any((m[0] in ('__init_subclass__', *_REGISTRATION_AUTHORITY_MEMBERS) and m[5] for m in anc_rec.members)):
-                    blocked_anc = True
-                    break
-                for raw_base in anc_rec.raw_bases:
-                    if (rleaf := raw_base.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: uses_df = True
-                    elif rleaf in _HOLLOW_ENUM_EXCLUDED_BASES:
-                        blocked_anc = True
-                        break
-                if blocked_anc: break
+        uses_df, blocked_anc = _inspect_enum_collapse_base_mro(index, index.c3_mro(base_rec.fqn), subclasses_dunder_receivers, check_anc_subclasses=False)
         if blocked_anc or base_rec.fqn in subclasses_dunder_receivers or base_rec.short_name in subclasses_dunder_receivers or (len((direct_subs := sorted(index.direct_subclasses.get(base_rec.fqn, ()), key=lambda r: r.fqn))) < 2):
             continue
-        candidate_recs: list[QueryClassRecord] = []
-        has_df_api_leaf = False
-        for sub_rec in direct_subs:
-            if index.direct_subclasses.get(sub_rec.fqn) or sub_rec.fqn in sibling_used_fqns: continue
-            if uses_df and sub_rec.short_name in df_api_receivers: has_df_api_leaf = True
-            candidate_recs.append(sub_rec)
+        candidate_recs = [sub_rec for sub_rec in direct_subs if not index.direct_subclasses.get(sub_rec.fqn) and sub_rec.fqn not in sibling_used_fqns]
         if len(candidate_recs) < 2: continue
+        has_df_api_leaf = uses_df and any((sub_rec.short_name in df_api_receivers for sub_rec in candidate_recs))
         base_abs = str(index.module_source_path(base_rec.owner_module))
         base_src, base_nodes = _load_class_nodes_by_line(Path(base_abs), ast_cache)
         if (base_node := base_nodes.get(base_rec.start_line)) is None: continue
@@ -1187,7 +1127,7 @@ def _find_stateful_leaf_enum_collapses(index: RepositoryQueryIndex, subtrees: Se
             if (sub_node := sub_nodes.get(sub_rec.start_line)) is None: continue
             loaded_recs.append(sub_rec)
             leaf_pairs.append((sub_node, sub_src))
-        qualifying_indices, has_trivial_methods = partition_stateful_thin_leaf_candidates_ast(base_node, base_src, leaf_pairs)
+        qualifying_indices, _has_trivial_methods = partition_stateful_thin_leaf_candidates_ast(base_node, base_src, leaf_pairs)
         if len(qualifying_indices) < 2: continue
         leaf_recs = [loaded_recs[i] for i in qualifying_indices]
         is_full_family = len(leaf_recs) == len(direct_subs)

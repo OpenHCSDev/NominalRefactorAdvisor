@@ -3,7 +3,6 @@ import ast
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import cast
 from nominal_refactor_advisor.codemod_runtime import CodemodDocumentSimulationCarrier
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceRetainedSpanIndex, SourceTargetEditor, SourceTextGeometry, SourceTextSpan
@@ -29,22 +28,6 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
         return tuple(corresponding)
     @cached_property
     def after_calls_by_span(self) -> dict[SourceTextSpan, SourceFlowOperation]: return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.after.call_operations_by_span.values(), lambda operation: SourceTextSpan(*self.after_geometry.required_node_offsets(operation.node)))
-    @cached_property
-    def after_reads_by_span(self) -> dict[SourceTextSpan, ast.AST]: return UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(self.after.reference_reads_by_node, lambda node: SourceTextSpan(*self.after_geometry.required_node_offsets(node)))
-    def corresponding_reads(self, nodes: Iterable[ast.expr]) -> tuple[ast.expr, ...]:
-        nodes = tuple(nodes)
-        for node in nodes:
-            if node not in self.before.reference_reads_by_node: raise ValueError('Read correspondence requires an original canonical read')
-            read = self.before.reference_reads_by_node[node]
-            self.before.source_operation(read.context, read.use)
-        spans = self.retained_span_index.project((SourceTextSpan(*self.before_geometry.required_node_offsets(node)) for node in nodes))
-        corresponding = []
-        for original, span in zip(nodes, spans, strict=True):
-            if (node := self.after_reads_by_span.get(span)) is None or type(node) is not type(original): raise ValueError('Retained text has no unique corresponding read')
-            read = self.after.reference_reads_by_node[node]
-            self.after.source_operation(read.context, read.use)
-            corresponding.append(cast(ast.expr, node))
-        return tuple(corresponding)
     @cached_property
     def retained_span_index(self) -> SourceRetainedSpanIndex:
         batch = self.document_simulation.edit_batch

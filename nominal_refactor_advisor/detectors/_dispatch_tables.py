@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Sequence
@@ -49,16 +49,13 @@ def _kind_key_label_probe(node: ast.AST) -> str | None:
         case _: return None
 
 def _handler_value_probe(expr: ast.expr, local_function_names: frozenset[str]) -> bool:
-    _local_function_names = local_function_names
     is_handler = False
-    def _is_callable_identifier(name: str) -> bool: return True if name in _local_function_names else bool((stripped := name.lstrip('_'))) and stripped[0].islower() and (not name.isupper())
-    def _visit(_node):
-        nonlocal is_handler
-        match _node:
-            case ast.Lambda(): is_handler = True
-            case ast.Name() as node: is_handler = _is_callable_identifier(node.id)
-            case ast.Attribute() as node: is_handler = _is_callable_identifier(node.attr)
-    _visit(expr)
+    def _is_callable_identifier(name: str) -> bool: return True if name in local_function_names else bool((stripped := name.lstrip('_'))) and stripped[0].islower() and (not name.isupper())
+    _node = expr
+    match _node:
+        case ast.Lambda(): is_handler = True
+        case ast.Name() as node: is_handler = _is_callable_identifier(node.id)
+        case ast.Attribute() as node: is_handler = _is_callable_identifier(node.attr)
     return is_handler
 
 def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
@@ -76,14 +73,13 @@ def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
         case _: return None
 
 def _table_lookup_probe(expr: ast.expr, table_names: frozenset[str]) -> str | None:
-    _table_names = table_names
     matched_table: str | None = None
     def _match_receiver(receiver: ast.expr) -> None:
         nonlocal matched_table
-        if (term := ExpressionReference.decoded(receiver).terminal_name) is not None and term in _table_names: matched_table = term
+        if (term := ExpressionReference.decoded(receiver).terminal_name) is not None and term in table_names: matched_table = term
     match expr:
         case ast.Call():
-            if (chain := ExpressionReference.decoded(expr.func).attribute_chain) and len(chain) >= 2 and (chain[-1] == 'get') and (chain[-2] in _table_names): matched_table = chain[-2]
+            if (chain := ExpressionReference.decoded(expr.func).attribute_chain) and len(chain) >= 2 and (chain[-1] == 'get') and (chain[-2] in table_names): matched_table = chain[-2]
         case ast.Subscript(): _match_receiver(expr.value)
     return matched_table
 
@@ -182,17 +178,9 @@ class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
 # Pattern 116: DeadExceptFamilyLookupDetector
 # ---------------------------------------------------------------------------
 
-class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.names: list[str] = []
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        for elt in node.elts: self.visit(elt)
-    def generic_visit(self, node: ast.AST) -> None:
-        if (term := ExpressionReference.decoded(node).terminal_name): self.names.append(term)
-    @classmethod
-    def names_of(cls, expr: ast.expr) -> tuple[str, ...]:
-        probe = cls()
-        probe.visit(expr)
-        return tuple(probe.names)
+def _caught_exception_names(expr: ast.expr) -> tuple[str, ...]:
+    if isinstance(expr, ast.Tuple): return tuple((name for elt in expr.elts for name in _caught_exception_names(elt)))
+    return (term,) if (term := ExpressionReference.decoded(expr).terminal_name) else ()
 
 def _try_body_family_lookup_scanner(_roots):
     (member_named_calls): list[str] = []
@@ -220,7 +208,7 @@ def _dead_key_error_handlers(try_node: ast.Try) -> tuple[tuple[int, str], ...]:
     key_error_lines: list[int] = []
     for handler in try_node.handlers:
         if not (exc_exprs := exception_types(handler)): return ()
-        caught_here: set[str] = {_item for exc_expr in exc_exprs for _item in _CaughtExceptionNamesProbe.names_of(exc_expr)}
+        caught_here: set[str] = {_item for exc_expr in exc_exprs for _item in _caught_exception_names(exc_expr)}
         all_caught.update(caught_here)
         if 'KeyError' in caught_here: key_error_lines.append(handler.lineno)
     if not key_error_lines or all_caught & _SAFE_CATCH_NAMES: return ()

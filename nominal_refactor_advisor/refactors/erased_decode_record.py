@@ -102,22 +102,19 @@ class _PurePrefixExpressionVisitor(ast.NodeVisitor):
     def visit_YieldFrom(self, node: ast.YieldFrom) -> None: self.is_pure = False
 
 def _coercion_call_collector(expr: ast.AST, var_name: str, field_names: frozenset[str], decoder_types: Mapping[str, str]) -> tuple[_CoercedFieldPlan, ...]:
-    _var_name = var_name
-    _field_names = field_names
-    _decoder_types = decoder_types
     (plans): list[_CoercedFieldPlan] = []
     def _match_coercion(call_node: ast.Call, decoder_name: str, arg: ast.expr) -> _CoercedFieldPlan | None:
         match arg:
-            case ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()), attr=field_name) if name == _var_name and field_name in _field_names:
-                return _CoercedFieldPlan(field_name=field_name, type_source=_decoder_types[decoder_name], decoder_name=decoder_name, call_node=call_node, attr_node=arg)
-            case ast.BoolOp(op=ast.Or(), values=[ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()), attr=field_name) as attr_node, ast.Constant() as default_const]) if name == _var_name and field_name in _field_names and (decoder_name in _BUILTIN_SINGLE_ARG_DECODERS):
-                return _CoercedFieldPlan(field_name=field_name, type_source=_decoder_types[decoder_name], decoder_name=decoder_name, call_node=call_node, attr_node=attr_node, or_default_source=ast.unparse(default_const))
+            case ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()), attr=field_name) if name == var_name and field_name in field_names:
+                return _CoercedFieldPlan(field_name=field_name, type_source=decoder_types[decoder_name], decoder_name=decoder_name, call_node=call_node, attr_node=arg)
+            case ast.BoolOp(op=ast.Or(), values=[ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()), attr=field_name) as attr_node, ast.Constant() as default_const]) if name == var_name and field_name in field_names and (decoder_name in _BUILTIN_SINGLE_ARG_DECODERS):
+                return _CoercedFieldPlan(field_name=field_name, type_source=decoder_types[decoder_name], decoder_name=decoder_name, call_node=call_node, attr_node=attr_node, or_default_source=ast.unparse(default_const))
         return None
     def _visit(_node):
         match _node:
             case ast.Call() as node:
                 match node:
-                    case ast.Call(func=ast.Name(id=decoder_name), args=[arg], keywords=[]) if decoder_name in _decoder_types:
+                    case ast.Call(func=ast.Name(id=decoder_name), args=[arg], keywords=[]) if decoder_name in decoder_types:
                         if (plan := _match_coercion(node, decoder_name, arg)) is not None:
                             plans.append(plan)
                             return
@@ -146,10 +143,9 @@ def _locate_sole_construction(parsed: ParsedModule, class_name: str) -> tuple[as
     NeedsInput.fail_if(len((assign_stmt := ancestors[-1]).targets) != 1 or not isinstance(assign_stmt.targets[0], ast.Name), f'`{class_name}` construction must bind one simple local name', NeededInput.PROOF)
     enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     for ancestor in reversed(ancestors[:-1]):
-        match ancestor:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                enclosing_fn = ancestor
-                break
+        if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            enclosing_fn = ancestor
+            break
     NeedsInput.fail_if(enclosing_fn is None, f'`{class_name}` is not constructed inside a function body', NeededInput.PROOF)
     for block in _statement_blocks_of(ancestors[-2]):
         for idx, stmt in enumerate(block):

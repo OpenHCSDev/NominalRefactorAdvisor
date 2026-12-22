@@ -142,9 +142,6 @@ class NominalSourceEdit(ABC):
         return replace(self, rationale=_joined_rationales((peer.rationale for peer in peers)), contributors=self.merged_contributors(peers), origins=self.merged_origins(peers))
     def with_origin(self, origin: SourceEditOrigin) -> NominalSourceEdit: return replace(self, origins=SourceEditOrigin.merge(self.origins, (origin,)))
     def coalesced_with_peers(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return tuple((window.physical_edit for window in self.resolved_peer_windows(peers, context)))
-    def resolved_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]: return tuple((window.physical_edit for window in self.resolved_windows(context)))
-    @classmethod
-    def coalesced_by_declaration(cls, edits: Iterable[NominalSourceEdit], context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return tuple((coalesced for group in cls.declaration_groups(edits, lambda edit: edit) for coalesced in group[0].coalesced_with_peers(group, context)))
     @staticmethod
     def merged_origins(edits: Iterable[NominalSourceEdit]) -> tuple[SourceEditOrigin, ...]: return SourceEditOrigin.merge(*(edit.origins for edit in edits))
     @staticmethod
@@ -601,7 +598,6 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
     def line_anchor_offset(self, line: int) -> int:
         if not 1 <= line <= len(self.line_offsets) + 1: raise ValueError('Line anchor is outside source geometry')
         return self.end_offset if line == len(self.line_offsets) + 1 else self.line_offsets[line - 1]
-    def project_unchanged_spans(self, spans: Iterable[SourceTextSpan], replacements: Iterable[SourceTextSpanReplacement]) -> tuple[SourceTextSpan, ...]: return self.exact_span_index(replacements).project(spans)
     def enclosing_header_lines_for_insertion(self, insertion_line: int, inserted_lines: tuple[str, ...], *, module_node: ast.Module | None=None) -> tuple[int, ...]:
         if (min_indent := _insertion_indentation(inserted_lines)) <= 0: return ()
         if (parsed := module_node) is None:
@@ -820,7 +816,6 @@ class SourceLineSpan:
             line_number = index + 1
         return line_number
     def overlaps(self, other: SourceLineSpan) -> bool: return self.start_line <= other.end_line and other.start_line <= self.end_line
-    def overlaps_any(self, spans: Iterable[SourceLineSpan]) -> bool: return any((self.overlaps(span) for span in spans))
     def source_from(self, source: str) -> str: return ''.join(source.splitlines(keepends=True)[self.start_line - 1:self.end_line])
     def line_replacement(self, *, file_path: str, replacement_lines: tuple[str, ...], rationale: str='') -> PhysicalSourceEdit:
         return SourceInsertion(file_path=file_path, insertion_line=self.start_line, inserted_lines=replacement_lines, rationale=rationale) if self.start_line > self.end_line else SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=self.start_line, end_line=self.end_line, replacement_lines=replacement_lines, rationale=rationale)
@@ -893,13 +888,10 @@ class CodemodSourceRevision(CodemodPayloadRecord):
 class CodemodSourceRevisionError(ValueError): pass
 
 def _enclosing_block_collector(_root: ast.AST, lines: Sequence[str], insertion_line: int, min_indent: int):
-    _lines = lines
-    _insertion_line = insertion_line
-    _min_indent = min_indent
     headers: set[int] = set()
     def _record_block(node: ast.stmt) -> None:
-        if node.lineno >= _insertion_line: return
-        if node.col_offset < _min_indent and (_insertion_line <= (end_lineno := (node.end_lineno or node.lineno)) + 1 or _gap_preserves_block(_lines, end_lineno, _insertion_line, node.col_offset)):
+        if node.lineno >= insertion_line: return
+        if node.col_offset < min_indent and (insertion_line <= (end_lineno := (node.end_lineno or node.lineno)) + 1 or _gap_preserves_block(lines, end_lineno, insertion_line, node.col_offset)):
             headers.add(node.lineno)
         visit_children(node, _visit)
     def _visit(_node: ast.AST) -> None:

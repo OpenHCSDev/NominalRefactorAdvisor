@@ -20,8 +20,7 @@ def _call_target_name(node: ast.AST) -> str | None:
     return None
 
 def _tuple_elements(node: ast.AST) -> tuple[ast.expr, ...] | None:
-    match node:
-        case ast.Tuple(): return tuple(node.elts)
+    if isinstance(node, ast.Tuple): return tuple(node.elts)
     return None
 
 def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
@@ -35,14 +34,11 @@ def _collect_function_returns(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -
     found: list[ast.Return] = []
     for child in _walk_same_scope(fn_node):
         node, out = (child, found)
-        match node:
-            case ast.Return(): out.append(node)
+        if isinstance(node, ast.Return): out.append(node)
     return tuple(sorted(found, key=lambda ret: ret.lineno))
 
 def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
-    match node:
-        case ast.Subscript():
-            return None if (base_name := _call_target_name(node.value)) is None or base_name.casefold() != tuple.__name__ else (ast.unparse(node.slice),) if (elts := _tuple_elements(node.slice)) is None else tuple((ast.unparse(elt) for elt in elts))
+    if isinstance(node, ast.Subscript): return None if (base_name := _call_target_name(node.value)) is None or base_name.casefold() != tuple.__name__ else (ast.unparse(node.slice),) if (elts := _tuple_elements(node.slice)) is None else tuple((ast.unparse(elt) for elt in elts))
     return None
 
 def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]], enclosing_cls: ast.ClassDef | None) -> None:
@@ -64,19 +60,17 @@ def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> i
     return end
 
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
-    match node:
-        case ast.Call(): return node if _call_target_name(node.func) == target_fn_name else None
+    if isinstance(node, ast.Call): return node if _call_target_name(node.func) == target_fn_name else None
     return None
 
 def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
-    match stmt:
-        case ast.Assign():
-            if len(stmt.targets) != 1 or (call := _as_matching_call(stmt.value, target_fn_name)) is None or (elts := _tuple_elements(stmt.targets[0])) is None: return None
-            names: list[str] = []
-            for elt in elts:
-                if (ident := name_id(elt)) is None: return None
-                names.append(ident)
-            return (stmt, tuple(names), call)
+    if isinstance(stmt, ast.Assign):
+        if len(stmt.targets) != 1 or (call := _as_matching_call(stmt.value, target_fn_name)) is None or (elts := _tuple_elements(stmt.targets[0])) is None: return None
+        names: list[str] = []
+        for elt in elts:
+            if (ident := name_id(elt)) is None: return None
+            names.append(ident)
+        return (stmt, tuple(names), call)
     return None
 
 def _collect_caller_unpacks(scope_node: ast.AST, target_fn_name: str) -> list[tuple[ast.Assign, tuple[str, ...], ast.Call]]:

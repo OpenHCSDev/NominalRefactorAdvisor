@@ -39,8 +39,7 @@ def _is_docstring_stmt(_stmt: ast.stmt) -> bool: return False
 @_is_docstring_stmt.register
 def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
     expr = stmt.value
-    match expr:
-        case ast.Constant(): return _is_str_value(expr.value)
+    if isinstance(expr, ast.Constant): return _is_str_value(expr.value)
     return False
 
 @singledispatch
@@ -50,8 +49,7 @@ def _is_str_value(_value: object) -> bool: return False
 def _is_str_value_str(_value: str) -> bool: return True
 
 def _is_not_implemented_raise(stmt: ast.stmt) -> bool:
-    match stmt:
-        case ast.Raise(): return False if stmt.exc is None else _leaf_name(stmt.exc) == 'NotImplementedError'
+    if isinstance(stmt, ast.Raise): return False if stmt.exc is None else _leaf_name(stmt.exc) == 'NotImplementedError'
     return False
 
 def _collect_class_defs(node: ast.AST, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:
@@ -65,8 +63,7 @@ def _collect_class_defs(node: ast.AST, prefix: tuple[str, ...], out: list[tuple[
     return None
 
 def _append_method(stmt: ast.stmt, out: list[_FunctionNode]) -> None:
-    match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append(stmt)
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)): out.append(stmt)
     return None
 
 def _class_methods(cls_node: ast.ClassDef) -> list[_FunctionNode]:
@@ -110,8 +107,7 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
 # ---------------------------------------------------------------------------
 
 def _is_init_false_call(expr: ast.expr) -> bool:
-    match expr:
-        case ast.Call(): return False if not _is_dc_field_call(expr) else any((kw.arg == 'init' and _is_false_constant(kw.value) for kw in expr.keywords))
+    if isinstance(expr, ast.Call): return False if not _is_dc_field_call(expr) else any((kw.arg == 'init' and _is_false_constant(kw.value) for kw in expr.keywords))
     return False
 
 _DC_FIELD_FN = dataclasses.field.__name__
@@ -120,30 +116,26 @@ _DC_NON_FIELD_TYPES: frozenset[str] = frozenset((str(typing.ClassVar).rsplit('.'
 def _is_dc_field_call(expr: ast.Call) -> bool: return _leaf_name(expr.func) == _DC_FIELD_FN
 
 def _is_false_constant(expr: ast.expr) -> bool:
-    match expr:
-        case ast.Constant(): return expr.value is False
+    if isinstance(expr, ast.Constant): return expr.value is False
     return False
 
 def _field_has_default(expr: ast.expr) -> bool:
-    match expr:
-        case ast.Call(): return True if not _is_dc_field_call(expr) else any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
+    if isinstance(expr, ast.Call): return True if not _is_dc_field_call(expr) else any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
     return True
 
 def _is_classvar_or_initvar(ann: ast.expr) -> bool:
-    match ann:
-        case ast.Subscript(): return _leaf_name(ann.value) in _DC_NON_FIELD_TYPES
+    if isinstance(ann, ast.Subscript): return _leaf_name(ann.value) in _DC_NON_FIELD_TYPES
     return _leaf_name(ann) in _DC_NON_FIELD_TYPES
 
 def _record_dataclass_field(stmt: ast.stmt, required: list[str], defaulted: list[str]) -> None:
-    match stmt:
-        case ast.AnnAssign():
-            if not (name := _leaf_name(stmt.target)) or _is_classvar_or_initvar(stmt.annotation): return
-            if not (values := optional_values(stmt)):
-                required.append(name)
-                return
-            if _is_init_false_call((val := values[0])): return
-            if _field_has_default(val): defaulted.append(name)
-            else: required.append(name)
+    if isinstance(stmt, ast.AnnAssign):
+        if not (name := _leaf_name(stmt.target)) or _is_classvar_or_initvar(stmt.annotation): return
+        if not (values := optional_values(stmt)):
+            required.append(name)
+            return
+        if _is_init_false_call((val := values[0])): return
+        if _field_has_default(val): defaulted.append(name)
+        else: required.append(name)
     return None
 
 def _collect_same_type_calls(node: ast.AST, cls_name: str, out: list[ast.Call]) -> None:
@@ -264,8 +256,7 @@ def _collect_bound_sources_in_expr(expr: ast.AST, bindings: dict[str, tuple[str,
             for recv, attr in order_aliases[name]: out[recv].add(attr)
 
 def _is_order_compare(node: ast.AST) -> bool:
-    match node:
-        case ast.Compare(): return any((type(op).__name__ in {'Gt', 'GtE', 'Lt', 'LtE'} for op in node.ops))
+    if isinstance(node, ast.Compare): return any((type(op).__name__ in {'Gt', 'GtE', 'Lt', 'LtE'} for op in node.ops))
     return False
 
 def _contains_order_compare(expr: ast.AST, order_aliases: dict[str, tuple[tuple[str, str], ...]]) -> bool:
@@ -274,14 +265,13 @@ def _contains_order_compare(expr: ast.AST, order_aliases: dict[str, tuple[tuple[
     return False
 
 def _record_order_alias(stmt: ast.AST, bindings: dict[str, tuple[str, str]], order_aliases: dict[str, tuple[tuple[str, str], ...]]) -> None:
-    match stmt:
-        case ast.Assign():
-            if not _contains_order_compare(stmt.value, order_aliases): return
-            by_recv: dict[str, set[str]] = defaultdict(set)
-            _collect_bound_sources_in_expr(stmt.value, bindings, order_aliases, by_recv)
-            if not (pairs := tuple(((recv, attr) for recv, attrs in sorted(by_recv.items()) for attr in sorted(attrs)))): return
-            for target in stmt.targets:
-                if (name := _leaf_name(target)): order_aliases[name] = pairs
+    if isinstance(stmt, ast.Assign):
+        if not _contains_order_compare(stmt.value, order_aliases): return
+        by_recv: dict[str, set[str]] = defaultdict(set)
+        _collect_bound_sources_in_expr(stmt.value, bindings, order_aliases, by_recv)
+        if not (pairs := tuple(((recv, attr) for recv, attrs in sorted(by_recv.items()) for attr in sorted(attrs)))): return
+        for target in stmt.targets:
+            if (name := _leaf_name(target)): order_aliases[name] = pairs
     return None
 
 def _collect_compound_predicates(node: ast.AST, bindings: dict[str, tuple[str, str]], order_aliases: dict[str, tuple[tuple[str, str], ...]], out: list[tuple[int, str, tuple[str, ...]]]) -> None:

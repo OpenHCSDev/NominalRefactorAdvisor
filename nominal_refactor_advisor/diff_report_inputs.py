@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import distributions
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_messages import code_identity
-from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
+from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.submission_inputs import _DiscoveredDiffScope, SubmittedDiffSelectionFields, SubmittedGitRef
 DistributionReceipt = declare_record('DistributionReceipt', [('name', 'str'), ('version', 'str'), ('location', 'str')], _bases=(DataclassJsonReport,))
 ReportEnvironment = declare_record('ReportEnvironment', [('executable', 'str'), ('prefix', 'str'), ('python_version', 'str'), ('implementation', 'str'), ('search_path', 'tuple[str, ...]'), ('distributions', 'tuple[DistributionReceipt, ...]'), ('nra_code_identity', 'str'), ('nra_package_directory', 'str')], _bases=(DataclassJsonReport,), namespace={'capture': classmethod(lambda cls: cls(executable=sys.executable, prefix=sys.prefix, python_version=sys.version, implementation=sys.implementation.name, search_path=tuple(sys.path), distributions=tuple(sorted((DistributionReceipt(item.name, item.version, str(item.locate_file(''))) for item in distributions()), key=lambda item: (item.name, item.version, item.location))), nra_code_identity=code_identity(), nra_package_directory=str(ChildSearchPath.package_directory())))})
@@ -18,13 +18,5 @@ AnalysisTargetFields = declare_record('AnalysisTargetFields', [('analysis_roots'
 class DiffReportContext(SubmittedDiffSelectionFields, _DiscoveredDiffScope, AnalysisTargetFields):
     environment: ReportEnvironment
     submitted_git_ref: SubmittedGitRef
-    @json_report_property()
-    def selected_untracked_paths(self) -> tuple[str, ...]:
-        selected = frozenset(self.head_files)
-        return tuple((path for path in self.untracked_paths if path in selected))
-    @json_report_property()
-    def excluded_untracked_paths(self) -> tuple[str, ...]:
-        selected = frozenset(self.selected_untracked_paths)
-        return tuple((path for path in self.untracked_paths if path not in selected))
 
 DiffInputReceipt = declare_record('DiffInputReceipt', [('head', 'DiffSourceInput | None'), ('base', 'DiffSourceInput | None'), ('project_declarations_identity', 'str | None'), ('capture_provenance', 'DiffCaptureProvenance', field(default_factory=DiffCaptureProvenance, init=False))], _bases=(DiffReportContext, DataclassJsonReport))

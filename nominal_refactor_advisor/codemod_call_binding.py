@@ -3,7 +3,6 @@ from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefV
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
-from .native_call import NativeCallAuthority, NativeDeclaration
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -72,15 +71,14 @@ def _import_targets_visitor_fn(_target: ast.AST, current_module: str) -> set[str
     return targets
 
 def _mentioned_names_visitor(_root, target_names: frozenset[str]):
-    _target_names = target_names
     found = False
     def _visit(_node):
         nonlocal found
         match _node:
             case ast.Name() as node:
-                if node.id in _target_names: found = True
+                if node.id in target_names: found = True
             case ast.Attribute() as node:
-                if node.attr in _target_names: found = True
+                if node.attr in target_names: found = True
                 if not found: visit_children(node, _visit)
             case _: visit_children(_node, _visit)
     _visit(_root)
@@ -270,8 +268,6 @@ def _raw_callable_header(lines: tuple[str, ...], node: ast.FunctionDef | ast.Asy
     return ''.join(lines[start_line - 1:node.end_lineno or node.lineno])
 
 def _callable_header_visitor(_root, module_name: str, lines: tuple[str, ...]):
-    _module_name = module_name
-    _lines = lines
     (_scope_names): list[str] = []
     (_class_depth_flags): list[bool] = []
     (_class_qualnames): list[str] = []
@@ -280,8 +276,8 @@ def _callable_header_visitor(_root, module_name: str, lines: tuple[str, ...]):
         for statement in statements: _visit(statement)
     def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         qualname = '.'.join((*_scope_names, node.name))
-        entry = _CallableHeaderEntry(owner_class_qualname=_class_qualnames[-1] if _class_depth_flags and _class_depth_flags[-1] else None, raw_header=_raw_callable_header(_lines, node), node=node)
-        headers.setdefault(f'{_module_name}.{qualname}', []).append(entry)
+        entry = _CallableHeaderEntry(owner_class_qualname=_class_qualnames[-1] if _class_depth_flags and _class_depth_flags[-1] else None, raw_header=_raw_callable_header(lines, node), node=node)
+        headers.setdefault(f'{module_name}.{qualname}', []).append(entry)
         _scope_names.append(node.name)
         _class_depth_flags.append(False)
         _visit_statements(node.body)
@@ -385,8 +381,6 @@ class ChangedCallBindingProof:
         return frozenset(changed)
     @classmethod
     def has_candidate_signature_changes(cls, before_modules: tuple[ParsedModule, ...], after_modules: tuple[ParsedModule, ...]) -> bool: return bool(cls.changed_header_symbols(before_modules, after_modules))
-    @cached_property
-    def unchanged_source_modules(self) -> frozenset[tuple[str, str]]: return self.unchanged_source_module_identities(self.before_modules, self.modules)
     @cached_property
     def candidate_symbols(self) -> frozenset[str]: return self.changed_header_symbols(self.before_modules, self.modules)
     @cached_property
@@ -591,37 +585,3 @@ class ChangedCallBindingProof:
             return CodemodOperationPreflightReport(operation=type((detail := ComposedCallBindings(self.changed_symbols, str(error)))).__name__, status=CodemodPreflightStatus.FAILED, message=detail.sentence, detail=detail, needs=(NeededInput.PROOF,))
         return None
 
-def _pure_literal_container_visitor(_root):
-    pure = True
-    def _generic_visit(node: ast.AST) -> None:
-        nonlocal pure
-        pure = False
-    def _visit(_node):
-        nonlocal pure
-        match _node:
-            case ast.Constant(): return
-            case ast.Tuple() as node:
-                for elt in node.elts: _visit(elt)
-            case ast.List() as node:
-                for elt in node.elts: _visit(elt)
-            case ast.Set() as node:
-                for elt in node.elts: _visit(elt)
-            case ast.Dict() as node:
-                for key in node.keys:
-                    if key is None:
-                        pure = False
-                        return
-                    _visit(key)
-                for value in node.values: _visit(value)
-            case _: _generic_visit(_node)
-    _visit(_root)
-    return pure
-
-class NativePureContainerCall(NativeCallAuthority):
-    native_declarations = (NativeDeclaration(builtins.frozenset), NativeDeclaration(builtins.set), NativeDeclaration(builtins.tuple), NativeDeclaration(builtins.list))
-    def require_closed(self) -> None:
-        self.require_original_operation()
-        if self.call.arguments.keywords or len(self.call.arguments.positional) > 1: raise ValueError('Container construction takes at most one positional argument')
-        if not self.call.arguments.positional: return
-        if self.call.arguments.positional[0].is_unpacked: raise ValueError('Unpacked container argument remains unproved')
-        if not (node := self.node).args or not _pure_literal_container_visitor(node.args[0]): raise ValueError('Container construction argument has unproved effects')

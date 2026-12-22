@@ -217,8 +217,7 @@ def _reads_dotted_path(module: ast.Module, module_name: str) -> bool:
 
 def _load_context_probe(_root):
     _s_is_load = False
-    match _root:
-        case ast.Load() as node: _s_is_load = True
+    if isinstance(_root, ast.Load): _s_is_load = True
     return _s_is_load
 
 def _package_head_conflict_probe(_root: ast.AST, old_head: str, new_head: str, *, keeps_source_head: bool):

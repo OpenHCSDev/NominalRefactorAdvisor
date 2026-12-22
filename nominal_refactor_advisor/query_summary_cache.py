@@ -226,7 +226,6 @@ class _ModuleSummaries:
         return ((inputs := self.inputs_for(identity, hashlib.sha256(syntax).hexdigest(), roots, source_digest=source_text.digest)), summary if (summary := self.get(inputs)) is not None else ModuleSummaryRequest(inputs=inputs, syntax=syntax, source_text=source_text))
     def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
         for source in sources: yield (source, source.prepare_summary(self, roots))
-    def prepare_all(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> tuple[ModuleSummaryPreparation, ...]: return tuple((prep for _, prep in self.iter_prepared(sources, roots)))
     def worker_compiler(self) -> Callable[[PendingModuleSummary], ModuleCompilationOutcome]: return compile_summary_request
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
         if syntax: self._syntax[summary.inputs.cache_key] = syntax

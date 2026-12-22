@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ShallowAstNodeProbe, FunctionDefVisitorMixin
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.ast_projection import visit_children, FunctionDefVisitorMixin
+from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -12,12 +12,6 @@ _SELF_OR_CLS_NAMES = frozenset({'self', 'cls'})
 
 def _ast_expr_tuple(expr: ast.expr | None) -> tuple[ast.expr, ...]: return () if expr is None else (expr,)
 
-def _string_constant_value(node: ast.Constant) -> tuple[bool, str]:
-    if (raw := node.value) is None: return (False, '')
-    try:
-        text: str = '' + raw
-    except TypeError: return (False, '')
-    return (True, text)
 _DirectKeyExpr = declare_record('_DirectKeyExpr', [('attr_name', 'str'), ('is_call', 'bool')])
 _HelperForwardSite = declare_record('_HelperForwardSite', [('callee_name', 'str'), ('arg_index', 'int'), ('key_expr', '_DirectKeyExpr')])
 _MemberNamedCallSite = declare_record('_MemberNamedCallSite', [('target_name', 'str'), ('lookup_method', 'str'), ('lineno', 'int'), ('direct_keys', 'tuple[_DirectKeyExpr, ...]'), ('enclosing_func', 'str'), ('param_index', 'int')], namespace={'candidate_key_exprs': lambda self, forward_sites: list(self.direct_keys) if self.direct_keys else [] if not self.enclosing_func else [fwd.key_expr for fwd in forward_sites if fwd.callee_name == self.enclosing_func and fwd.arg_index == self.param_index]})
@@ -47,54 +41,16 @@ class CompanionFamilyJoin:
         return lines
     def to_payload(self) -> dict[str, object]:
         return {'source_family': self.source_family_fqn, 'key_producer': self.key_producer, 'key_is_call': self.key_is_call, 'target_family': self.target_family_fqn, 'lookup_method': self.lookup_method, 'site_file': self.site_file, 'site_line': self.site_line, 'matched_count': self.matched_count, 'missing_count': self.missing_count, 'entries': [entry.to_payload() for entry in self.entries]}
-_ShallowNodeProbe = declare_member('_ShallowNodeProbe', (ShallowAstNodeProbe,))
+def _name_probe(_node: ast.AST) -> str: return _node.id if isinstance(_node, ast.Name) else ''
 
-def _name_probe(_node: ast.AST):
-    identifier: str = ''
-    match _node:
-        case ast.Name(): identifier = _node.id
-    return identifier
-
-class _AttrProbe(_ShallowNodeProbe):
-    def __init__(self) -> None:
-        self.base_name: str = ''
-        self.attr_name: str = ''
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.attr_name = node.attr
-        self.base_name = _name_probe(node.value)
-
-class _StringLiteralProbe(_ShallowNodeProbe):
-    def __init__(self) -> None:
-        self.has_string: bool = False
-        self.string_value: str = ''
-        self.is_none: bool = False
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is None:
-            self.is_none = True
-            return
-        is_str, text = _string_constant_value(node)
-        if is_str:
-            self.has_string = True
-            self.string_value = text
-
-def _key_arg_extractor(_node: ast.AST):
-    keys: list[_DirectKeyExpr] = []
-    match _node:
-        case ast.Attribute(): keys.append(_DirectKeyExpr(attr_name=_node.attr, is_call=False))
-        case ast.Call():
-            if _node.args or _node.keywords: return keys
-            attr_probe = _AttrProbe()
-            attr_probe.visit(_node.func)
-            if attr_probe.attr_name: keys.append(_DirectKeyExpr(attr_name=attr_probe.attr_name, is_call=True))
-    return keys
-
-def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]: return tuple(_key_arg_extractor(expr))
+def _extract_key_exprs(expr: ast.AST) -> tuple[_DirectKeyExpr, ...]:
+    if isinstance(expr, ast.Attribute): return (_DirectKeyExpr(attr_name=expr.attr, is_call=False),)
+    if isinstance(expr, ast.Call) and not expr.args and not expr.keywords and isinstance(expr.func, ast.Attribute):
+        return (_DirectKeyExpr(attr_name=expr.func.attr, is_call=True),)
+    return ()
 
 def _callee_simple_name(func_expr: ast.AST) -> str:
-    if (direct := _name_probe(func_expr)): return direct
-    attr_probe = _AttrProbe()
-    attr_probe.visit(func_expr)
-    return attr_probe.attr_name
+    return func_expr.id if isinstance(func_expr, ast.Name) else func_expr.attr if isinstance(func_expr, ast.Attribute) else ''
 
 class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:
@@ -118,20 +74,14 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not arg_name or not self._func_stack: return ('', -1)
         fn_name, fn_params = self._func_stack[-1]
         return (fn_name, fn_params.index(arg_name)) if arg_name in fn_params else ('', -1)
-    def _maybe_record_lookup_site(self, node: ast.Call, attr_probe: _AttrProbe) -> None:
-        if not attr_probe.base_name or attr_probe.attr_name not in _LOOKUP_METHODS or (not node.args): return
-        arg0 = node.args[0]
-        direct_keys = _extract_key_exprs(arg0)
-        enclosing_func = ''
-        param_index = -1
-        if not direct_keys: enclosing_func, param_index = self._resolve_enclosing_param(_name_probe(arg0))
-        self.lookup_sites.append(_MemberNamedCallSite(target_name=attr_probe.base_name, lookup_method=attr_probe.attr_name, lineno=node.lineno, direct_keys=direct_keys, enclosing_func=enclosing_func, param_index=param_index))
     def _record_forwarded_args(self, callee_name: str, args: Sequence[ast.expr]) -> None:
         for idx, arg in enumerate(args): self.forward_sites.extend((_HelperForwardSite(callee_name=callee_name, arg_index=idx, key_expr=key_expr) for key_expr in _extract_key_exprs(arg)))
     def visit_Call(self, node: ast.Call) -> None:
-        attr_probe = _AttrProbe()
-        attr_probe.visit(node.func)
-        self._maybe_record_lookup_site(node, attr_probe)
+        if isinstance(node.func, ast.Attribute) and (base_name := _name_probe(node.func.value)) and node.func.attr in _LOOKUP_METHODS and node.args:
+            arg0 = node.args[0]
+            direct_keys = _extract_key_exprs(arg0)
+            enclosing_func, param_index = ('', -1) if direct_keys else self._resolve_enclosing_param(_name_probe(arg0))
+            self.lookup_sites.append(_MemberNamedCallSite(target_name=base_name, lookup_method=node.func.attr, lineno=node.lineno, direct_keys=direct_keys, enclosing_func=enclosing_func, param_index=param_index))
         if (callee := _callee_simple_name(node.func)) == 'partial' and len(node.args) >= 2:
             if (target_callee := _callee_simple_name(node.args[0])): self._record_forwarded_args(target_callee, node.args[1:])
         elif callee: self._record_forwarded_args(callee, node.args)
@@ -149,30 +99,26 @@ class _ClassMetadataCollector(ast.NodeVisitor):
             self.generic_visit(node)
             return
         for kw in node.keywords:
-            if kw.arg == 'discovery_package':
-                lit = _StringLiteralProbe()
-                lit.visit(kw.value)
-                if lit.has_string: self.discovery_package = lit.string_value
+            if kw.arg == 'discovery_package' and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                self.discovery_package = kw.value.value
         for stmt in node.body: _class_body_item_collector(stmt, self)
     def _record_attr(self, attr_name: str, value_node: ast.expr) -> None:
-        lit = _StringLiteralProbe()
-        lit.visit(value_node)
-        if lit.has_string: self.string_attrs[attr_name] = lit.string_value
-        elif lit.is_none: self.none_attrs.add(attr_name)
+        if isinstance(value_node, ast.Constant):
+            if value_node.value is None: self.none_attrs.add(attr_name)
+            elif isinstance(value_node.value, str): self.string_attrs[attr_name] = value_node.value
 
 def _class_body_item_collector(_root, parent: _ClassMetadataCollector):
-    _parent = parent
     def _visit(_node):
         match _node:
             case ast.Assign() as node:
                 for target in node.targets:
-                    if (name := _name_probe(target)): _parent._record_attr(name, node.value)
+                    if (name := _name_probe(target)): parent._record_attr(name, node.value)
             case ast.AnnAssign() as node:
                 if not (name := _name_probe(node.target)): return
-                for value_node in _ast_expr_tuple(node.value): _parent._record_attr(name, value_node)
+                for value_node in _ast_expr_tuple(node.value): parent._record_attr(name, value_node)
             case ast.FunctionDef() as node:
                 _ret_probe_values = _single_return_probe(node.body)
-                if _ret_probe_values: _parent.method_returns[node.name] = _ret_probe_values[0]
+                if _ret_probe_values: parent.method_returns[node.name] = _ret_probe_values[0]
     _visit(_root)
 
 def _single_return_probe(_roots):
@@ -185,54 +131,26 @@ def _single_return_probe(_roots):
     for _item in _roots: _visit(_item)
     return values
 
-class _KeyExprEvaluator(_ShallowNodeProbe):
-    def __init__(self, declared_name: str, attrs: dict[str, str]) -> None:
-        self.declared_name = declared_name
-        self.attrs = attrs
-        self.resolved: str = ''
-        self.ok: bool = False
-    def _eval(self, expr: ast.AST) -> tuple[bool, str]:
-        sub = _KeyExprEvaluator(self.declared_name, self.attrs)
-        sub.visit(expr)
-        return (sub.ok, sub.resolved)
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is None:
-            self.resolved = ''
-            self.ok = True
-            return
-        is_str, text = _string_constant_value(node)
-        if is_str:
-            self.resolved = text
-            self.ok = True
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _name_probe(node.value) not in _SELF_OR_CLS_NAMES: return
-        if node.attr == 'declared_name':
-            self.resolved = self.declared_name
-            self.ok = True
-        elif node.attr in self.attrs:
-            self.resolved = self.attrs[node.attr]
-            self.ok = True
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        if ast.dump(node.op) != 'Or()': return
-        for operand in node.values:
-            ok, value = self._eval(operand)
-            if ok and value:
-                self.resolved = value
-                self.ok = True
-                return
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
+def _eval_key_expr(expr: ast.AST, declared_name: str, attrs: dict[str, str]) -> tuple[bool, str]:
+    if isinstance(expr, ast.Constant):
+        if expr.value is None: return (True, '')
+        if isinstance(expr.value, str): return (True, expr.value)
+    elif isinstance(expr, ast.Attribute) and _name_probe(expr.value) in _SELF_OR_CLS_NAMES:
+        if expr.attr == 'declared_name': return (True, declared_name)
+        if expr.attr in attrs: return (True, attrs[expr.attr])
+    elif isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
+        for operand in expr.values:
+            ok, value = _eval_key_expr(operand, declared_name, attrs)
+            if ok and value: return (True, value)
+    elif isinstance(expr, ast.JoinedStr):
         parts: list[str] = []
-        for item in node.values:
-            ok, value = self._eval(item)
-            if not ok: return
+        for item in expr.values:
+            ok, value = _eval_key_expr(item, declared_name, attrs)
+            if not ok: return (False, '')
             parts.append(value)
-        self.resolved = ''.join(parts)
-        self.ok = True
-    def visit_FormattedValue(self, node: ast.FormattedValue) -> None:
-        ok, value = self._eval(node.value)
-        if ok:
-            self.resolved = value
-            self.ok = True
+        return (True, ''.join(parts))
+    elif isinstance(expr, ast.FormattedValue): return _eval_key_expr(expr.value, declared_name, attrs)
+    return (False, '')
 
 def _parse_module_cached(index: RepositoryQueryIndex, module_name: str, cache: dict[str, ast.Module | None]) -> ast.Module | None:
     if module_name in cache: return cache[module_name]
@@ -262,9 +180,8 @@ def _evaluate_member_key(index: RepositoryQueryIndex, member_cls: QueryClassReco
     attrs, return_expr = (_attrs, _return_expr)
     if not key_expr.is_call: return attrs.get(key_expr.attr_name, '')
     if return_expr is None: return ''
-    evaluator = _KeyExprEvaluator(declared_name, attrs)
-    evaluator.visit(return_expr)
-    return evaluator.resolved if evaluator.ok else ''
+    ok, resolved = _eval_key_expr(return_expr, declared_name, attrs)
+    return resolved if ok else ''
 
 def enclosing_declared_family_root(index: RepositoryQueryIndex, target: QueryClassRecord) -> QueryClassRecord | None:
     if index.family_member_names(target): return target

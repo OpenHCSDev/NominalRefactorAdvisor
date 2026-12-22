@@ -707,8 +707,6 @@ class CompactGlobalProjectionAccumulator:
     _projections_by_family: dict[type[CollectedFamily], list[object]] = field(default_factory=dict, init=False, repr=False)
     @classmethod
     def from_detector_types(cls, detector_types: tuple[type[IssueDetector], ...]) -> CompactGlobalProjectionAccumulator: return cls(tuple((detector_type for detector_type in detector_types if issubclass(detector_type, CompactModuleProjectionDetectorMixin))))
-    def add_module(self, module: ParsedModule) -> None:
-        for family in self.projection_families: self.add_family_projections(family, tuple(collect_family_items(module, family)))
     @property
     def detector_types_by_family(self) -> dict[type[CollectedFamily], tuple[type[IssueDetector], ...]]:
         grouped: dict[type[CollectedFamily], list[type[IssueDetector]]] = {}
@@ -717,10 +715,6 @@ class CompactGlobalProjectionAccumulator:
         return {family: tuple(types) for family, types in grouped.items()}
     @property
     def projection_families(self) -> tuple[type[CollectedFamily], ...]: return tuple(self.detector_types_by_family)
-    def add_family_projections(self, family: type[CollectedFamily], projections: Sequence[object]) -> None:
-        for projection in projections:
-            if self._retains_ast(projection): raise TypeError(f"{family.__name__} compact projection for {', '.join((detector_type.__name__ for detector_type in self.detector_types_by_family[family]))} retains an AST")
-        self._projections_by_family.setdefault(family, []).extend(projections)
     def findings_by_detector(self, config: DetectorConfig) -> dict[type[IssueDetector], list[RefactorFinding]]: return _compact_findings_by_detector(self.detector_types, {family: tuple(self._projections_by_family.get(family, ())) for family in self.projection_families}, config)
     @property
     def projection_count(self) -> int: return sum((len(projections) for projections in self._projections_by_family.values()))
@@ -770,31 +764,6 @@ def _compact_findings_by_detector(detector_types: tuple[type[IssueDetector], ...
         del detector_findings
     return findings
 
-def accumulate_compact_global_projections_for_roots(roots: tuple[Path, ...], detector_types: tuple[type[IssueDetector], ...], *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> CompactGlobalProjectionAccumulator:
-    active_source_policy = source_policy or PythonSourcePathPolicy()
-    accumulator = CompactGlobalProjectionAccumulator.from_detector_types(detector_types)
-    seen_paths: set[Path] = set()
-    for root in roots:
-        parser = PythonModuleRootParser.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=active_source_policy)
-        for path in parser.inputs.paths(root, active_source_policy):
-            if (normalized_path := parser.inputs.normalized_path(path)) in seen_paths: continue
-            seen_paths.add(normalized_path)
-            missing_families = list(accumulator.projection_families)
-            if (family_cache_dir := parser.collected_family_cache_dir) is not None and (source := parser.inputs.read_text(path)):
-                family_cache = CollectedFamilyCacheContext.from_source(path=path, module_name=parser.inputs.identity(path, root).import_name, source=source, family_cache_dir=family_cache_dir)
-                missing_families = []
-                for family in accumulator.projection_families:
-                    if (projections := family_cache.load_items(family)) is None:
-                        missing_families.append(family)
-                        continue
-                    accumulator.add_family_projections(family, cast(tuple[object, ...], projections))
-            if not missing_families: continue
-            for module in parser.parsed_source_paths((path,)):
-                for family in missing_families: accumulator.add_family_projections(family, tuple(collect_family_items(module, family)))
-                del module
-    gc.collect()
-    return accumulator
-
 @dataclass(frozen=True)
 class CompactProjectionCacheSource(CollectedFamilyCacheContext):
     source: str
@@ -817,19 +786,14 @@ class CompactFamilyProjectionReceipt:
         if self.content_signature is not None: manifest._record_content_signature(source, self.family, self.content_signature)
 
 @dataclass(frozen=True)
-class CompactFamilyProjectionBatch(CompactFamilyProjectionReceipt):
+class VerifiedAstFreeProjectionBatch(CompactFamilyProjectionReceipt):
     items: tuple[object, ...]
+    def __post_init__(self) -> None: return None
     @property
     def receipt(self) -> CompactFamilyProjectionReceipt: return CompactFamilyProjectionReceipt(family=self.family, content_signature=self.content_signature)
     def add_to(self, manifest: BoundedCompactProjectionManifest, source: CompactProjectionCacheSource) -> None:
         super().add_to(manifest, source)
         manifest.runtime_projections[self.family, source.resolved_path_text] = self.items
-    def __post_init__(self) -> None:
-        if any((CompactGlobalProjectionAccumulator._retains_ast(item) for item in self.items)): raise TypeError(f'{self.family.__name__} projection retains an AST')
-
-@dataclass(frozen=True)
-class VerifiedAstFreeProjectionBatch(CompactFamilyProjectionBatch):
-    def __post_init__(self) -> None: return None
 
 CompactProjectionBuildResult = declare_record('CompactProjectionBuildResult', [('path', 'Path'), ('projection_batches', 'tuple[CompactFamilyProjectionReceipt, ...]'), ('cache_bundle_complete', 'bool'), ('local_findings', 'tuple[RefactorFinding, ...]'), ('local_analysis_seconds', 'float'), ('total_seconds', 'float')])
 
@@ -837,8 +801,8 @@ CompactProjectionBuildResult = declare_record('CompactProjectionBuildResult', [(
 def build_compact_projection_shard(request: CompactProjectionBuildRequest) -> CompactProjectionBuildResult:
     started = perf_counter()
     source = request.source
-    projection_batches: list[CompactFamilyProjectionBatch] = []
-    def add_runtime_projection(family: type[CollectedFamily], projections: Sequence[object], signature: str | None) -> None: projection_batches.append((VerifiedAstFreeProjectionBatch if signature is not None else CompactFamilyProjectionBatch)(family=family, items=tuple(projections), content_signature=signature))
+    projection_batches: list[VerifiedAstFreeProjectionBatch] = []
+    def add_runtime_projection(family: type[CollectedFamily], projections: Sequence[object], signature: str | None) -> None: projection_batches.append((VerifiedAstFreeProjectionBatch if signature is not None else VerifiedAstFreeProjectionBatch)(family=family, items=tuple(projections), content_signature=signature))
     local_findings: tuple[RefactorFinding, ...] = ()
     local_analysis_seconds = 0.0
     fallback_local_detector_types = request.local_detector_types
@@ -1027,9 +991,6 @@ class BoundedCompactProjectionManifest:
         self._source_projection_signatures[key] = signature
         if persist: source.record_content_signature(family, signature, self._content_signature_demand(source, family) or '')
     def store_content_signature_indexes(self) -> None: flush_family_sqlite_stores()
-    def cache_entry_exists(self, source: CompactProjectionCacheSource, family: type[CollectedFamily]) -> bool: return source.entry_exists(family, self._content_signature_demand(source, family) or '')
-    def cache_missing_families(self, source: CompactProjectionCacheSource) -> tuple[type[CollectedFamily], ...]: return source.missing_families_for_bundle(self.projection_families, tuple(((family, demand_signature) for family in self.projection_families if (demand_signature := self._content_signature_demand(source, family)) is not None)))
-    def cache_bundle_is_complete(self, source: CompactProjectionCacheSource) -> bool: return source.bundle_is_complete(self.projection_families, tuple(((family, demand_signature) for family in self.projection_families if (demand_signature := self._content_signature_demand(source, family)) is not None)))
     @suspend_cyclic_gc()
     def _projections_for_family(self, family: type[CollectedFamily], *, derive_content_identity: bool) -> tuple[object, ...]: return tuple(self.deferred_projections_for_family(family, derive_content_identity=derive_content_identity))
     def projections_for_family(self, family: type[CollectedFamily]) -> tuple[object, ...]: return self._projections_for_family(family, derive_content_identity=False)
@@ -1520,7 +1481,7 @@ def _analyze_compact_roots_with_cache_body(roots: tuple[Path, ...], config: Dete
                     local_findings.extend(result.local_findings)
                 for batch in result.projection_batches:
                     batch.add_to(projection_manifest, target_source)
-                    if isinstance(batch, CompactFamilyProjectionBatch):
+                    if isinstance(batch, VerifiedAstFreeProjectionBatch):
                         if (slot_pos := target_slot_index.get((batch.family, normalized_path))) is not None: target_slots_by_family[batch.family][slot_pos] = (target_source, batch.items)
                         else: target_slots_by_family[batch.family].append((target_source, batch.items))
             for normalized_path, local_identity in local_identity_by_path.items():
@@ -2717,4 +2678,3 @@ def analyze_lean_export(path: Path) -> list[RefactorFinding]: return findings_fr
 
 def plan_path(root: Path, config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True) -> list[RefactorPlan]: return build_refactor_plans(analyze_path(root, config, cache_dir=cache_dir, use_parse_cache=use_parse_cache), root)
 
-def plan_paths(roots: tuple[Path, ...], config: DetectorConfig | None=None, *, cache_dir: Path | None=None, use_parse_cache: bool=True) -> list[RefactorPlan]: return build_refactor_plans(analyze_paths(roots, config, cache_dir=cache_dir, use_parse_cache=use_parse_cache), roots[0])

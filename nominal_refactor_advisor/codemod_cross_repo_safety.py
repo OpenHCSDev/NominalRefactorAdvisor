@@ -266,10 +266,9 @@ def _ast_string_literal_from_constant(node: ast.Constant) -> str | None: return 
 
 def _direct_name_collector(_roots):
     _s_names = []
-    def _visit(_node):
+    for _node in _roots:
         match _node:
             case ast.Name() as node: _s_names.append(node.id)
-    for _item in _roots: _visit(_item)
     return _s_names
 
 def _direct_name_ids(nodes: Iterable[ast.expr]) -> tuple[str, ...]: return tuple(_direct_name_collector(nodes))
@@ -333,7 +332,7 @@ def _class_body_surface_visitor(_roots):
     _s_entry_point_groups = set()
     def _h__record_def(name: str):
         if not name.startswith('_'): _s_members.add(name)
-    def _visit(_node):
+    for _node in _roots:
         match _node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _h__record_def(node.name)
             case ast.ClassDef() as node: _h__record_def(node.name)
@@ -345,7 +344,6 @@ def _class_body_surface_visitor(_roots):
                 names = _direct_name_ids((node.target,))
                 _s_members.update((name for name in names if not name.startswith('_')))
                 if 'entry_point_group' in names and (val := _ast_string_literal(node.value)) is not None: _s_entry_point_groups.add(val)
-    for _item in _roots: _visit(_item)
     return (_s_entry_point_groups, _s_members)
 
 def _module_top_level_surface_visitor(_roots):

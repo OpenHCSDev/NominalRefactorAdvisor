@@ -198,8 +198,6 @@ class ClassBodyIndex:
                     for identity in (self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)).identities:
                         if identity in wanted_identities: found[identity].append(symbol)
             return {identity: tuple(symbols) for identity, symbols in found.items()}
-    @cached_property
-    def unpaired_declarations(self) -> tuple[ClassBodyDeclarationIdentity, ...]: return tuple(sorted((identity for identity, symbols in self.holders.items() if len(symbols) > self.holder_limit)))
     def overlap(self, first: str, second: str) -> ClassBodyOverlap: return ClassBodyOverlap.of(self.classes_by_symbol[first], self.declarations_of(first), self.classes_by_symbol[second], self.declarations_of(second))
     @cached_property
     def overlaps(self) -> tuple[ClassBodyOverlap, ...]: return self._overlaps_of(self.holders.values())
@@ -217,9 +215,6 @@ class ClassBodyIndex:
         holders = self.holders_for_identities(frozenset(target_names), frozenset(target_identities))
         return self._overlaps_of((holders.get(identity, ()) for identity in target_identities))
     def _overlaps_of(self, holder_groups: Iterable[tuple[str, ...]]) -> tuple[ClassBodyOverlap, ...]: return tuple((self.overlap(first, second) for first, second in sorted({_item for symbols in holder_groups if not len(symbols) > self.holder_limit for _item in combinations(sorted(symbols), 2)})))
-    def overlaps_among(self, symbols: Iterable[str]) -> tuple[ClassBodyOverlap, ...]:
-        wanted = frozenset(symbols)
-        return tuple((overlap for overlap in self.overlaps if overlap.first.symbol in wanted and overlap.second.symbol in wanted))
     def _declaration(self, module_name: str, declaration: ClassBodyDeclarationDigest) -> ClassBodyDeclaration:
         return UnprovedClassBodyDeclaration(declaration) if declaration.unbound else ProvedClassBodyDeclaration(declaration, (identity := ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted(declaration.bindings)))), field_identity=declaration.field_declaration.resolved_body_declaration(identity, module_name, declaration, self)) if not declaration.deferred else UnprovedClassBodyDeclaration(declaration) if (settlements := StarSettlements.keyed(((deferred.name, self.exposure.star_settlement(module_name, deferred.name, deferred.unshadowed)) for deferred in declaration.deferred))).unsettled else ProvedClassBodyDeclaration(declaration, (identity := ClassBodyDeclarationIdentity(declaration.digest, tuple(sorted((*declaration.bindings, *settlements.settled))))), field_identity=self._field_identity(module_name, declaration, identity))
     def _field_identity(self, module_name: str, declaration: ClassBodyDeclarationDigest, identity: ClassBodyDeclarationIdentity) -> ClassBodyDeclarationIdentity | None: return declaration.field_declaration.field_identity(identity, lambda bare: next(iter(self._declaration(module_name, bare).identities), None), self.field_declarations)

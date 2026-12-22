@@ -408,4 +408,3 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
                     seen.add(identity.resolved_path)
                     yield identity
     def selected_source_modules(self, roots: Iterable[Path], policy: PythonSourcePathPolicy) -> tuple[SourceModule, ...]: return tuple((self._files_by_resolved_path[identity.resolved_path].for_identity(identity) for identity in self._selected_identities(roots, policy)))
-    def selected_modules(self, roots: Iterable[Path], policy: PythonSourcePathPolicy) -> ParsedModuleSet: return ParsedModuleSet.of((self._parsed_module(identity) for identity in self._selected_identities(roots, policy)))

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CallNodeCollector, CallKeywords, ExpressionReference, ShallowAstNodeProbe, visit_children
+from nominal_refactor_advisor.ast_projection import CallNodeCollector, CallKeywords, ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -137,8 +137,7 @@ def _function_def_probe(_node: ast.AST):
     def _record(node: FunctionNode) -> None:
         nonlocal found
         found = node
-    match _node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef(): _record(_node)
+    if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)): _record(_node)
     return found
 
 def as_function_node(node: ast.AST) -> FunctionNode | None: return _function_def_probe(node)
@@ -156,17 +155,6 @@ def overriding_declarations(answered: AnsweredMethod, method_name: str) -> tuple
     class_index = answered.snapshot.required_class_family_index
     return tuple(((desc_cls.file_path, override_fn) for desc_sym in sorted(answered.descendants) if (desc_cls := class_index.class_for(desc_sym)) is not None if (override_fn := _method_in_class_body(desc_cls.node, method_name)) is not None))
 
-class DirectCallProbe(ShallowAstNodeProbe):
-    def __init__(self, expected_func: ast.AST) -> None:
-        self.expected_func = expected_func
-        self.calls: list[ast.Call] = []
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.func is self.expected_func: self.calls.append(node)
-    @classmethod
-    def matched_calls(cls, parent: ast.AST, expected_func: ast.AST) -> list[ast.Call]:
-        probe = cls(expected_func)
-        probe.visit(parent)
-        return probe.calls
 
 def _collect_call_keyword_replacements(file_path: str, geometry: SourceTextGeometry, call: ast.Call, qualname: str, parameter_name: str, new_name: str, out: dict[str, list[SourceTextSpanReplacement]]) -> None:
     if (keywords := CallKeywords.of(call.keywords)).splats:

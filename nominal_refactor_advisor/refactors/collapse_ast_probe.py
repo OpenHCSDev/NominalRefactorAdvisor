@@ -93,6 +93,28 @@ def _render_handler_body(raw_stmts: Sequence[ast.stmt], vparam: str, res_attr: s
     lines.append('return _result')
     return lines
 
+def _extract_init_params_and_defaults(init_fn: ast.FunctionDef | None, class_default_attrs: list[tuple[str, ast.expr, str | None]]) -> tuple[list[tuple[str, str | None, str]], list[tuple[str, ast.expr, str | None]]] | None:
+    stored_params: list[tuple[str, str | None, str]] = []
+    default_attrs: list[tuple[str, ast.expr, str | None]] = list(class_default_attrs)
+    if init_fn is None: return (stored_params, default_attrs)
+    if init_fn.args.vararg is not None or init_fn.args.kwarg is not None or init_fn.args.defaults or init_fn.args.kw_defaults or init_fn.args.kwonlyargs: return None
+    raw_init_params = [*init_fn.args.posonlyargs, *init_fn.args.args][1:]
+    param_by_name = {p.arg: p for p in raw_init_params}
+    for stmt in statements_after_docstring(init_fn.body):
+        if (assign := as_ast(stmt, ast.Assign)) is not None and len(assign.targets) == 1:
+            attr, val, ann_src = (self_attr_name(assign.targets[0]), assign.value, None)
+        elif (ann_assign := as_ast(stmt, ast.AnnAssign)) is not None and ann_assign.value is not None:
+            attr, val, ann_src = (self_attr_name(ann_assign.target), ann_assign.value, ast.unparse(ann_assign.annotation))
+        else: return None
+        if attr is None or val is None: return None
+        if (rhs_name := name_id(val)) is not None and rhs_name in param_by_name:
+            p = param_by_name[rhs_name]
+            stored_params.append((rhs_name, None if p.annotation is None else ast.unparse(p.annotation), attr))
+        else:
+            default_attrs = [d for d in default_attrs if d[0] != attr]
+            default_attrs.append((attr, val, ann_src))
+    return (stored_params, default_attrs) if len(stored_params) == len(raw_init_params) else None
+
 def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
     if cls_node.decorator_list or cls_node.keywords or not cls_node.bases: return None
     base_names = tuple((bare if (bare := name_id(expr)) is not None else f'{owner}.{_attr.attr}' if (_attr := as_ast(expr, ast.Attribute)) is not None and (owner := name_id(_attr.value)) is not None else '' for expr in cls_node.bases))
@@ -137,33 +159,8 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
         if other_methods: return None
         simple = _inspect_simple_collector(cls_node, init_fn, visit_fns[0], classmethod_fns) if len(visit_fns) == 1 and init_fn is not None and (not class_default_attrs) else None
         return simple if simple is not None else _inspect_dfs_visitor(cls_node, init_fn, visit_fns, class_default_attrs, classmethod_fns)
-    stored_params: list[tuple[str, str | None, str]] = []
-    default_attrs: list[tuple[str, ast.expr, str | None]] = list(class_default_attrs)
-    if init_fn is not None:
-        if init_fn.args.vararg is not None or init_fn.args.kwarg is not None or init_fn.args.defaults or init_fn.args.kw_defaults or init_fn.args.kwonlyargs: return None
-        raw_init_params = [*init_fn.args.posonlyargs, *init_fn.args.args][1:]
-        param_by_name = {p.arg: p for p in raw_init_params}
-        for stmt in statements_after_docstring(init_fn.body):
-            assign = as_ast(stmt, ast.Assign)
-            ann_assign = as_ast(stmt, ast.AnnAssign)
-            if assign is not None and len(assign.targets) == 1:
-                attr = self_attr_name(assign.targets[0])
-                val: ast.expr | None = assign.value
-                ann_src: str | None = None
-            elif ann_assign is not None and ann_assign.value is not None:
-                attr = self_attr_name(ann_assign.target)
-                val = ann_assign.value
-                ann_src = ast.unparse(ann_assign.annotation)
-            else: return None
-            if attr is None or val is None: return None
-            if (rhs_name := name_id(val)) is not None and rhs_name in param_by_name:
-                p = param_by_name[rhs_name]
-                p_ann = None if p.annotation is None else ast.unparse(p.annotation)
-                stored_params.append((rhs_name, p_ann, attr))
-            else:
-                default_attrs = [d for d in default_attrs if d[0] != attr]
-                default_attrs.append((attr, val, ann_src))
-        if len(stored_params) != len(raw_init_params): return None
+    if (extracted := _extract_init_params_and_defaults(init_fn, class_default_attrs)) is None: return None
+    stored_params, default_attrs = extracted
     if len(default_attrs) > 16: return None
     allowed_attrs = frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs)])
     for _, vfn in visit_fns:
@@ -299,33 +296,8 @@ def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None
     if not visit_fns: return None
     for _, vfn in visit_fns:
         if len(vfn.args.args) != 2 or vfn.args.kwonlyargs or vfn.args.vararg or vfn.args.kwarg: return None
-    stored_params: list[tuple[str, str | None, str]] = []
-    default_attrs: list[tuple[str, ast.expr, str | None]] = list(class_default_attrs)
-    if init_fn is not None:
-        if init_fn.args.vararg is not None or init_fn.args.kwarg is not None or init_fn.args.defaults or init_fn.args.kw_defaults or init_fn.args.kwonlyargs: return None
-        raw_init_params = [*init_fn.args.posonlyargs, *init_fn.args.args][1:]
-        param_by_name = {p.arg: p for p in raw_init_params}
-        for stmt in statements_after_docstring(init_fn.body):
-            assign = as_ast(stmt, ast.Assign)
-            ann_assign = as_ast(stmt, ast.AnnAssign)
-            if assign is not None and len(assign.targets) == 1:
-                attr = self_attr_name(assign.targets[0])
-                val: ast.expr | None = assign.value
-                ann_src: str | None = None
-            elif ann_assign is not None and ann_assign.value is not None:
-                attr = self_attr_name(ann_assign.target)
-                val = ann_assign.value
-                ann_src = ast.unparse(ann_assign.annotation)
-            else: return None
-            if attr is None or val is None: return None
-            if (rhs_name := name_id(val)) is not None and rhs_name in param_by_name:
-                p = param_by_name[rhs_name]
-                p_ann = None if p.annotation is None else ast.unparse(p.annotation)
-                stored_params.append((rhs_name, p_ann, attr))
-            else:
-                default_attrs = [d for d in default_attrs if d[0] != attr]
-                default_attrs.append((attr, val, ann_src))
-        if len(stored_params) != len(raw_init_params): return None
+    if (extracted := _extract_init_params_and_defaults(init_fn, class_default_attrs)) is None: return None
+    stored_params, default_attrs = extracted
     allowed = frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), 'generic_visit'])
     if not default_attrs or len(default_attrs) > 16: return None
     parsed_cms: list[_ClassMethodWrapper] = []

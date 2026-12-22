@@ -27,7 +27,7 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 from nominal_refactor_advisor.lexical_bindings import CompactParameterKind, FunctionAnnotationVisitor, FunctionArgumentSource, LexicalScopeBindingAuthority
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
-from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDictionaryKey, NativeScalar, NativeConstantContentsABC, NativeScalarValueABC, NativeTypeDeclaration, OwnerIndependentMethodWrapper
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDictionaryKey, NativeConstantContentsABC, NativeScalarValueABC, NativeTypeDeclaration, OwnerIndependentMethodWrapper
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineSegmentAuthority
 from nominal_refactor_advisor.source_identity import python_source_cache_signature, source_path_text
@@ -529,7 +529,7 @@ class NativeOperandStack:
     call_prelude: list[dis.Instruction] = field(default_factory=list)
     code: CodeType | None = field(default=None, kw_only=True)
     call_factory: Callable[[int, tuple[NativeProducedValue, ...], NativeCallSlotABC], NativeCallValue] = field(default=NativeCallValue, init=False)
-    def capture_instruction(self, instruction: dis.Instruction, operation: NativePrimitiveOperation | None, creation_context: NativeCodeObservation | None=None) -> None:
+    def capture_instruction(self, instruction: dis.Instruction, operation: NativePrimitiveOperation | None, creation_context: NativeDeclarationObservation | None=None) -> None:
         if operation is not None: operation.capture(self, instruction)
         elif creation_context is not None: self.backend.capture_function_operand(self, creation_context, instruction)
         else: raise ValueError('Native operand has no admitted instruction observation')
@@ -680,54 +680,6 @@ class NativePrimitiveOperation(Enum):
         if self._resolve_binding is None: raise ValueError('Structural native operation has no binding action')
         return self._resolve_binding(resolver, binding)
 
-@dataclass(eq=False)
-class NativeCodeObservation:
-    code: CodeType
-    _walk: list[dis.Instruction] = field(default_factory=list, init=False)
-    # Indexes over `_walk`. Its list keeps each observed object alive, so an
-    # identity cannot be reused while the observation exists.
-    _walk_identities: set[int] = field(default_factory=set, init=False)
-    _walk_positions: dict[int, int] = field(default_factory=dict, init=False)
-    _walk_positions_indexed: int = field(default=0, init=False)
-    emissions: list[NativeCodeEmission] = field(default_factory=list, init=False)
-    current: NativeCodeEmission | None = field(default=None, init=False)
-    _boundary: dis.Instruction | None = field(default=None, init=False)
-    @property
-    def instructions(self) -> tuple[dis.Instruction, ...]: return tuple(self._walk)
-    def observed(self, instruction: dis.Instruction) -> bool: return id(instruction) in self._walk_identities
-    def following(self, offset: int, count: int) -> tuple[dis.Instruction, ...]:
-        if (indexed := self._walk_positions_indexed) < len((walk := self._walk)):
-            positions = self._walk_positions
-            for index in range(indexed, len(walk)): positions.setdefault(walk[index].offset, index)
-            self._walk_positions_indexed = len(walk)
-        return () if (position := self._walk_positions.get(offset)) is None else tuple(self._walk[position + 1:position + 1 + count])
-    @property
-    def initial_instructions(self) -> tuple[dis.Instruction, ...]: return tuple(takewhile(lambda instruction: instruction is not self._boundary, self._walk))
-    boundary = AliasProperty[dis.Instruction | None]("_boundary")
-    def require_current_creation(self, instruction: dis.Instruction) -> NativeCodeEmission:
-        if (emission := self.current) is None or emission.creation is None or emission.containing_code is not self.code: raise ValueError('Native function operand has no original frame creation')
-        if emission.source_span is None or None in instruction.positions: raise ValueError('Native function operand has incomplete source ranges')
-        for event in (emission.load, emission.creation, instruction):
-            if not self.observed(event): raise ValueError('Native function operand requires its original instruction')
-        if emission.load.offset >= emission.creation.offset or instruction.offset < emission.creation.offset: raise ValueError('Native function operand has a nonforward creation chain')
-        if instruction is not emission.creation and (not any((event is instruction for event in emission.attachments))): raise ValueError('Native function operand has no original creation attachment')
-        return emission
-    def require_creation(self, instruction: dis.Instruction) -> NativeCodeEmission:
-        if None in instruction.positions: raise ValueError('Native creation instruction has incomplete source ranges')
-        initial = self.initial_instructions
-        if not any((event is instruction for event in initial)): raise ValueError('Native creation instruction is outside this prefix')
-        if len((candidates := tuple((emission for emission in self.emissions if emission.containing_code is self.code and emission.creation is not None and (emission.source_span is not None) and any((event is emission.load for event in initial)) and any((event is emission.creation for event in initial)) and (emission.load.offset < emission.creation.offset <= instruction.offset) and (instruction is emission.creation or any((event is instruction for event in emission.attachments))))))) != 1:
-            raise ValueError('Native helper creation has no unique observed event')
-        return candidates[0]
-    def observe(self, instruction: dis.Instruction) -> None:
-        if (identity := id(instruction)) in (walk_identities := self._walk_identities): return
-        if self._boundary is None:
-            p0, p1, p2, p3 = instruction.positions
-            if p0 is not None and p1 is not None and (p2 is not None) and (p3 is not None) and (p0 != (firstlineno := self.code.co_firstlineno) or p1 != firstlineno or p2 != 0 or (p3 != 0)): self._boundary = instruction
-        walk_identities.add(identity)
-        self._walk.append(instruction)
-    def observe_values(self, instruction: dis.Instruction, previous: NativeCodeEmission | None, *, requires_prefix: bool) -> None: """Code-only observations retain prefixes and creations without value streams."""
-
 @dataclass(frozen=True, slots=True)
 class NativeCaptureSite:
     frame: NativeFrameOrigin
@@ -766,14 +718,10 @@ class ExactNativeClassCapture(NativeClassCapture):
     prologue: NativeClassPrologue
     @property
     def creation(self) -> NativeCaptureSite: return self.body.require_creation()
-    def construction_in(self, store: NativeValueStore) -> NativeCallValue: return self._require_construction_value(store, store.value)
     def definition_construction_in(self, store: NativeValueStore) -> NativeCallValue:
         if len((candidates := tuple((value for value in store.values if isinstance(value, NativeCallValue) and value.source_span == self.source_span)))) != 1:
             raise ValueError('Native definition has no unique class construction')
-        value = self._require_construction_value(store, candidates[0])
-        store.applications_after(value)
-        return value
-    def _require_construction_value(self, store: NativeValueStore, value: NativeProducedValue) -> NativeCallValue:
+        value = candidates[0]
         store.require_value(value)
         if store.frame is not self.builder.frame or self.creation.frame is not store.frame: raise ValueError('Native class result belongs to a different creator frame')
         if not isinstance(value, NativeCallValue) or value.source_span != self.source_span: raise ValueError('Native class result has no original construction call')
@@ -781,6 +729,8 @@ class ExactNativeClassCapture(NativeClassCapture):
         for operand in value.productions(): store.require_value(operand)
         if not isinstance(value.callee, NativeClassBuilderValue) or value.callee.instruction_offset != self.builder.instruction_offset: raise ValueError('Native class call differs from its original builder load')
         self.creation.require_definition_operand(value.arguments[0])
+        value = value
+        store.applications_after(value)
         return value
     def prologue_return_operand(self, receipt: NativeReturn, value: NativeProducedValue) -> NativeProducedValue:
         if not receipt.frame.is_body_of(self.body): raise ValueError('Native return belongs to a different class body')
@@ -892,7 +842,7 @@ class NativeValueStoreWindow(NativeOperandObservation):
     store: NativeInstructionSite | None = None
     closed: bool = False
     receipt_type: ClassVar[type[NativeValueStore]] = NativeValueStore
-    creation_context: NativeCodeObservation | None = field(default=None, kw_only=True)
+    creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
     def capture_instruction(self, instruction: dis.Instruction) -> None:
         if (operation := self.operations.get(instruction.opcode)) is not None and operation.terminates_prefix: raise ValueError('Native operand window reached its transfer boundary')
         if (context := self.creation_context) is not None and context.code is not self.code: raise ValueError('Native operand window has no original creation context')
@@ -945,7 +895,7 @@ class NativeEntryValueWindow(NativeValueStoreWindow):
 class NativeContinuationWindow(NativeOperandObservation):
     stores: dict[int, NativeBindingTransfer] = field(default_factory=dict)
     code: CodeType | None = field(default=None, kw_only=True)
-    creation_context: NativeCodeObservation | None = field(default=None, kw_only=True)
+    creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
     last_instruction_offset: int = field(default=-1, init=False)
     def record_store(self, binding: NativeBindingTransfer) -> NativeBindingTransfer:
         original = self.stores.setdefault(binding.instruction_offset, binding)
@@ -967,7 +917,7 @@ class NativeStoreStream:
     code: CodeType
     operations: dict[int, NativePrimitiveOperation]
     continuation: NativeContinuationWindow | None = field(default=None, init=False)
-    creation_context: NativeCodeObservation | None = field(default=None, kw_only=True)
+    creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
     def new_continuation(self) -> NativeContinuationWindow:
         if (context := self.creation_context) is not None and context.code is not self.code: raise ValueError('Native stream has no original creation context')
         return NativeContinuationWindow(code=self.code, creation_context=context)
@@ -1010,7 +960,15 @@ class NativeValueStoreStream(NativeStoreStream):
 NativeScopeReceipts = declare_record('NativeScopeReceipts', [('frame', 'NativeFrameOrigin'), ('constant_stores', 'tuple[NativeConstantStore, ...]'), ('value_stores', 'tuple[NativeValueStore, ...]'), ('continuation', 'NativeReturn | None')], slots=True)
 
 @dataclass(eq=False)
-class NativeDeclarationObservation(NativeCodeObservation):
+class NativeDeclarationObservation:
+    code: CodeType
+    _walk: list[dis.Instruction] = field(default_factory=list, init=False)
+    _walk_identities: set[int] = field(default_factory=set, init=False)
+    _walk_positions: dict[int, int] = field(default_factory=dict, init=False)
+    _walk_positions_indexed: int = field(default=0, init=False)
+    emissions: list[NativeCodeEmission] = field(default_factory=list, init=False)
+    current: NativeCodeEmission | None = field(default=None, init=False)
+    _boundary: dis.Instruction | None = field(default=None, init=False)
     operations: dict[int, NativePrimitiveOperation]
     _window_items: list[tuple[dis.Instruction, NativeCodeEmission | None]] = field(default_factory=list, init=False, repr=False)
     _window_depth: int = field(default=0, init=False, repr=False)
@@ -1073,6 +1031,40 @@ class NativeDeclarationObservation(NativeCodeObservation):
             previous.installation = self._observe_installation_store(instruction, previous.installation)
             return
         self._observe_non_store_instruction(instruction)
+    @property
+    def instructions(self) -> tuple[dis.Instruction, ...]: return tuple(self._walk)
+    def observed(self, instruction: dis.Instruction) -> bool: return id(instruction) in self._walk_identities
+    def following(self, offset: int, count: int) -> tuple[dis.Instruction, ...]:
+        if (indexed := self._walk_positions_indexed) < len((walk := self._walk)):
+            positions = self._walk_positions
+            for index in range(indexed, len(walk)): positions.setdefault(walk[index].offset, index)
+            self._walk_positions_indexed = len(walk)
+        return () if (position := self._walk_positions.get(offset)) is None else tuple(self._walk[position + 1:position + 1 + count])
+    @property
+    def initial_instructions(self) -> tuple[dis.Instruction, ...]: return tuple(takewhile(lambda instruction: instruction is not self._boundary, self._walk))
+    boundary = AliasProperty[dis.Instruction | None]("_boundary")
+    def require_current_creation(self, instruction: dis.Instruction) -> NativeCodeEmission:
+        if (emission := self.current) is None or emission.creation is None or emission.containing_code is not self.code: raise ValueError('Native function operand has no original frame creation')
+        if emission.source_span is None or None in instruction.positions: raise ValueError('Native function operand has incomplete source ranges')
+        for event in (emission.load, emission.creation, instruction):
+            if not self.observed(event): raise ValueError('Native function operand requires its original instruction')
+        if emission.load.offset >= emission.creation.offset or instruction.offset < emission.creation.offset: raise ValueError('Native function operand has a nonforward creation chain')
+        if instruction is not emission.creation and (not any((event is instruction for event in emission.attachments))): raise ValueError('Native function operand has no original creation attachment')
+        return emission
+    def require_creation(self, instruction: dis.Instruction) -> NativeCodeEmission:
+        if None in instruction.positions: raise ValueError('Native creation instruction has incomplete source ranges')
+        initial = self.initial_instructions
+        if not any((event is instruction for event in initial)): raise ValueError('Native creation instruction is outside this prefix')
+        if len((candidates := tuple((emission for emission in self.emissions if emission.containing_code is self.code and emission.creation is not None and (emission.source_span is not None) and any((event is emission.load for event in initial)) and any((event is emission.creation for event in initial)) and (emission.load.offset < emission.creation.offset <= instruction.offset) and (instruction is emission.creation or any((event is instruction for event in emission.attachments))))))) != 1:
+            raise ValueError('Native helper creation has no unique observed event')
+        return candidates[0]
+    def observe(self, instruction: dis.Instruction) -> None:
+        if (identity := id(instruction)) in (walk_identities := self._walk_identities): return
+        if self._boundary is None:
+            p0, p1, p2, p3 = instruction.positions
+            if p0 is not None and p1 is not None and (p2 is not None) and (p3 is not None) and (p0 != (firstlineno := self.code.co_firstlineno) or p1 != firstlineno or p2 != 0 or (p3 != 0)): self._boundary = instruction
+        walk_identities.add(identity)
+        self._walk.append(instruction)
 
 @dataclass(eq=False)
 class NativeScopeObservation(NativeDeclarationObservation):
@@ -1112,13 +1104,13 @@ class NativeInventoryPolicy(ABC):
     def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool: raise NotImplementedError
     @classmethod
     @abstractmethod
-    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeCodeObservation: raise NotImplementedError
+    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeDeclarationObservation: raise NotImplementedError
 
 class FullScopeInventory(NativeInventoryPolicy):
     @classmethod
     def includes_scope(cls, has_children: bool, requires_prefix: bool) -> bool: return True
     @classmethod
-    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeCodeObservation:
+    def start_scope(cls, parent: CodeType, primitive_operations: dict[int, NativePrimitiveOperation], observations: list[NativeScopeObservation]) -> NativeDeclarationObservation:
         prefix = NativeScopeObservation(parent, primitive_operations)
         observations.append(prefix)
         return prefix
@@ -1130,7 +1122,7 @@ class NativeCreationInventory(NativeScopeInventoryABC):
     root_code: CodeType
     emissions: tuple[NativeCodeEmission, ...]
     builder_loads: tuple[NativeInstructionSite, ...]
-    prefixes: dict[int, NativeCodeObservation]
+    prefixes: dict[int, NativeDeclarationObservation]
     observations: tuple[NativeScopeObservation, ...] = ()
     frame_origins: dict[int, NativeFrameOrigin] = field(default_factory=dict, init=False)
     scopes: tuple[NativeScopeReceipts, ...] = field(default=(), init=False)
@@ -1339,27 +1331,27 @@ class NativeCreationOperation(ABC, metaclass=AutoRegisterMeta):
     __skip_if_no_key__ = True
     native_name: ClassVar[str]
     @classmethod
-    def capture_prologue(cls, stack: NativeOperandStack, prefix: NativeCodeObservation, instruction: dis.Instruction) -> None: raise ValueError('Native creation has no prologue value proof')
+    def capture_prologue(cls, stack: NativeOperandStack, prefix: NativeDeclarationObservation, instruction: dis.Instruction) -> None: raise ValueError('Native creation has no prologue value proof')
     @classmethod
     def capture_operands(cls, stack: NativeOperandStack, emission: NativeCodeEmission, instruction: dis.Instruction) -> None: raise ValueError('Native creation operation has no function operand proof')
     @classmethod
     @abstractmethod
-    def advance(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: raise NotImplementedError
+    def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: raise NotImplementedError
 
 class CreatedNativeFunctionOperation(NativeCreationOperation):
     __slots__ = ()
     @classmethod
-    def advance(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: return None if current is None or current.creation is None else cls._advance_created(backend, current, instruction)
+    def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None: return None if current is None or current.creation is None else cls._advance_created(backend, current, instruction)
     @classmethod
     @abstractmethod
-    def _advance_created(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None: raise NotImplementedError
+    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None: raise NotImplementedError
 
 LoadNativeCode = declare_member('LoadNativeCode', (NativeCreationOperation,), native_name='LOAD_CONST', advance=classmethod(lambda cls, backend, current, instruction, emission: emission))
 
 class NativeFunctionCreationOperation(NativeCreationOperation):
     __slots__ = ()
     @classmethod
-    def capture_prologue(cls, stack: NativeOperandStack, prefix: NativeCodeObservation, instruction: dis.Instruction) -> None: cls.capture_operands(stack, prefix.require_creation(instruction), instruction)
+    def capture_prologue(cls, stack: NativeOperandStack, prefix: NativeDeclarationObservation, instruction: dis.Instruction) -> None: cls.capture_operands(stack, prefix.require_creation(instruction), instruction)
 
 class MakeNativeFunction(NativeFunctionCreationOperation):
     native_name = 'MAKE_FUNCTION'
@@ -1370,7 +1362,7 @@ class MakeNativeFunction(NativeFunctionCreationOperation):
         if not isinstance((code := inputs[-1]), NativeTypedValue) or code.native_type is not CodeType or code.source_span != emission.source_span: raise ValueError('Native function creation has a different code operand')
         stack.stack.append(stack.emit(NativeFunctionValue(instruction.offset, inputs), instruction))
     @classmethod
-    def advance(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
+    def advance(cls, backend: CPythonCreationBackend, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
         if current is None or current.creation is not None: return None
         current.creation = instruction
         return current
@@ -1383,7 +1375,7 @@ class AttachNativeFunctionAttribute(CreatedNativeFunctionOperation, NativeFuncti
             raise ValueError('Native function attachment has a different original function')
         stack.stack.append(stack.emit(NativeFunctionAttributeValue(instruction.offset, inputs, instruction.arg), instruction))
     @classmethod
-    def _advance_created(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
+    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
         if current.applications or current.application_prelude or instruction.arg not in backend.attribute_flags: return None
         current.attachments.append(instruction)
         return current
@@ -1391,14 +1383,14 @@ class AttachNativeFunctionAttribute(CreatedNativeFunctionOperation, NativeFuncti
 class PrepareNativeDefinitionApplication(CreatedNativeFunctionOperation):
     native_name = 'PRECALL'
     @classmethod
-    def _advance_created(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
+    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
         current.application_prelude.append(instruction)
         return current
 
 class ApplyNativeDefinition(CreatedNativeFunctionOperation):
     native_name = 'CALL'
     @classmethod
-    def _advance_created(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
+    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None:
         try: backend.require_definition_application(current.application_prelude, instruction)
         except ValueError: return None
         current.applications.append(NativeDefinitionApplicationObservation(instruction, tuple(current.application_prelude)))
@@ -1410,7 +1402,7 @@ class InstallNativeFunction(CreatedNativeFunctionOperation):
     operation: ClassVar[NativePrimitiveOperation] = NativePrimitiveOperation.STORE_NAME
     native_name = operation.name
     @classmethod
-    def _advance_created(cls, backend: ContiguousNativeCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None: return current._advance_created(instruction, cls)
+    def _advance_created(cls, backend: CPythonCreationBackend, current: NativeCodeEmission, instruction: dis.Instruction) -> NativeCodeEmission | None: return current._advance_created(instruction, cls)
 
 InstallGlobalNativeFunction = declare_member('InstallGlobalNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_GLOBAL, native_name=NativePrimitiveOperation.STORE_GLOBAL.name)
 InstallFastNativeFunction = declare_member('InstallFastNativeFunction', (InstallNativeFunction,), operation=NativePrimitiveOperation.STORE_FAST, native_name=NativePrimitiveOperation.STORE_FAST.name)
@@ -1454,7 +1446,6 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     def require_type_query(self, declaration: NativeDeclaration) -> None: raise ValueError('Native one-operand type query remains unproved')
     def require_descriptor_wrapping(self, declaration: NativeDeclaration) -> None: raise ValueError('Native descriptor wrapping remains unproved')
     def type_constructor_slot(self, declaration: NativeClassMroDeclaration) -> NativeTypeConstructorSlot: raise ValueError('Actual native constructor slot remains unproved')
-    def type_dictionary_storage(self, declaration: NativeClassMroDeclaration) -> dict[NativeDictionaryKey, object]: raise ValueError('Actual native type dictionary storage remains unproved')
     def root_type_dictionary_normalization(self, fields: Mapping[NativeDictionaryKey, type]) -> NativeTypeDictionaryNormalization: raise ValueError('Native root type dictionary normalization remains unproved')
     def require_type_dictionary_copy(self) -> None: raise ValueError('Native type dictionary creation remains unproved')
     def require_type_descriptor_storage(self, name: str, constructor: NativeDeclaration) -> None: raise ValueError('Native type descriptor storage remains unproved')
@@ -1463,7 +1454,7 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     def require_owner_independent_wrapping(self, declaration: NativeDeclaration) -> None: raise ValueError('Native owner-independent wrapping remains unproved')
     def require_dictionary_class_lookup(self, declaration_type: type) -> None: raise ValueError('Native dictionary class-key lookup remains unproved')
     def require_invocation(self, prelude: list[dis.Instruction], call: dis.Instruction) -> None: raise ValueError('Native call protocol remains unproved')
-    def generated_class_frame(self, emission: NativeCodeEmission, body: NativeCodeEmission, source_span: SourceByteSpan, prologue: NativeClassPrologue, containing: NativeCodeObservation) -> NativeGeneratedClassFrame: raise ValueError('Generated class wrapper activation remains unproved')
+    def generated_class_frame(self, emission: NativeCodeEmission, body: NativeCodeEmission, source_span: SourceByteSpan, prologue: NativeClassPrologue, containing: NativeDeclarationObservation) -> NativeGeneratedClassFrame: raise ValueError('Generated class wrapper activation remains unproved')
     @property
     def call_operand_order(self) -> NativeCallOperandOrder: raise ValueError('Native call operand layout remains unproved')
     @property
@@ -1484,14 +1475,13 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
     def require_tuple_construction(self, node: ast.Tuple) -> None: raise ValueError('Native tuple construction remains unproved')
     @property
     def primitive_operations(self) -> dict[int, NativePrimitiveOperation]: return {}
-    def admits(self, instruction: dis.Instruction, operation: NativePrimitiveOperation | None, creation_context: NativeCodeObservation | None) -> bool: return not instruction.is_jump_target and (operation is not None or (creation_context is not None and self.admits_function_operand(instruction)))
+    def admits(self, instruction: dis.Instruction, operation: NativePrimitiveOperation | None, creation_context: NativeDeclarationObservation | None) -> bool: return not instruction.is_jump_target and (operation is not None or (creation_context is not None and self.admits_function_operand(instruction)))
     def admits_function_operand(self, instruction: dis.Instruction) -> bool: return False
-    def capture_function_operand(self, stack: NativeOperandStack, context: NativeCodeObservation, instruction: dis.Instruction) -> None: raise ValueError('Native compiler has no function operand proof')
+    def capture_function_operand(self, stack: NativeOperandStack, context: NativeDeclarationObservation, instruction: dis.Instruction) -> None: raise ValueError('Native compiler has no function operand proof')
     def require_object_release(self, value: object) -> None: raise ValueError('Native object lifetime remains unproved')
     def require_inert_instance_release(self, exact_type: type) -> None: raise ValueError('Native instance lifetime remains unproved')
     def require_dictionary_construction(self, node: ast.Dict) -> None: raise ValueError('Native dictionary construction remains unproved')
     def require_empty_dictionary_creation(self, node: ast.Dict) -> None: raise ValueError('Native empty dictionary creation remains unproved')
-    def require_dictionary_scalar_store(self, key: NativeScalar) -> None: raise ValueError('Native dictionary item storage remains unproved')
     def require_dictionary_key(self, key: object) -> NativeDictionaryKey:
         if NativeScalarValueABC.supports_scalar(key): return cast(NativeDictionaryKey, key)
         try: self.require_static_type_mro(key)
@@ -1503,13 +1493,13 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
         for owner in self.require_static_type_mro(value_type):
             if property.__set_name__.__name__ in type.__getattribute__(owner, '__dict__'): raise ValueError('Native class member installation hook remains unproved')
     def require_static_type_release(self, value: object) -> None: raise ValueError('Native static type lifetime has no admitted runtime proof')
-    def class_prologue(self, prefix: NativeCodeObservation) -> NativeClassPrologue: return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_COMPILER)
+    def class_prologue(self, prefix: NativeDeclarationObservation) -> NativeClassPrologue: return OpenNativeClassPrologue(NativeExecutionUnavailable.UNSUPPORTED_COMPILER)
     def inventory(self, code: CodeType, compilation: NativeCompilationIdentity) -> NativeCreationInventory: return self._inventory(code, compilation, policy=FullScopeInventory)
     def _inventory(self, code: CodeType, compilation: NativeCompilationIdentity, *, policy: type[NativeInventoryPolicy]) -> NativeCreationInventory:
         pending = [(code, False)]
         emissions: list[NativeCodeEmission] = []
         builders: list[NativeInstructionSite] = []
-        prefixes: dict[int, NativeCodeObservation] = {}
+        prefixes: dict[int, NativeDeclarationObservation] = {}
         observations: list[NativeScopeObservation] = []
         primitive_operations = self.primitive_operations
         while pending:
@@ -1606,10 +1596,17 @@ class ExactNativeAnnotationOrder(NativeAnnotationOrder):
 
 OpenNativeAnnotationOrder = declare_record('OpenNativeAnnotationOrder', [('reason', 'NativeAnnotationOrderUnavailable')], _bases=(NativeAnnotationOrder,), slots=True, namespace={'visit_roots': lambda self, visitor, roots: (visitor.visit_unordered_annotations(roots), None)[1]})
 
-class ContiguousNativeCreationBackend(NativeCreationBackend):
+class CPythonCreationBackend(NativeCreationBackend):
     class_capture_fallback = NativeExecutionUnavailable.NO_EMITTED_CODE
     attribute_flags: frozenset[int]
     application_prelude: tuple[type[NativeCreationOperation], ...]
+    descriptor_wrappers: ClassVar[tuple[NativeDeclaration, ...]] = tuple((NativeDeclaration(native) for native in (classmethod, property, staticmethod)))
+    ordinary_member_getters = tuple((type.__getattribute__(owner, '__getattribute__') for owner in (object, str, int, bool, tuple, list, dict)))
+    abstract_member_marker = "__isabstractmethod__"
+    implicit_instance_members: ClassVar[frozenset[str]] = frozenset(('__dict__', '__weakref__'))
+    inert_instance_types: ClassVar[tuple[type, ...]] = (str, type(None), bool, int, object)
+    generic_alias_origins: ClassVar[tuple[NativeDeclaration, ...]] = tuple((NativeDeclaration(origin) for origin in (dict, enumerate, frozenset, list, set, tuple, BaseExceptionGroup)))
+    class_variable = NativeDeclaration(ClassVar)
     def require_invocation(self, prelude: list[dis.Instruction], call: dis.Instruction) -> None:
         if len(prelude) != len(self.application_prelude): raise ValueError('Native invocation has a different preparation protocol')
         if (span := NativeInstructionSite.span_for(call)) is None or type(call.arg) is not int or call.arg < 0: raise ValueError('Native invocation lacks its source range or argument count')
@@ -1624,10 +1621,10 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
     @cached_property
     def primitive_operations(self) -> dict[int, NativePrimitiveOperation]: return {dis.opmap[operation.name]: operation for operation in NativePrimitiveOperation if operation.name in dis.opmap}
     def admits_function_operand(self, instruction: dis.Instruction) -> bool: return instruction.opcode in self.operations
-    def capture_function_operand(self, stack: NativeOperandStack, context: NativeCodeObservation, instruction: dis.Instruction) -> None:
+    def capture_function_operand(self, stack: NativeOperandStack, context: NativeDeclarationObservation, instruction: dis.Instruction) -> None:
         if (operation := self.operations.get(instruction.opcode)) is None: raise ValueError('Native function operand operation remains unproved')
         operation.capture_operands(stack, context.require_current_creation(instruction), instruction)
-    def class_prologue(self, prefix: NativeCodeObservation) -> NativeClassPrologue:
+    def class_prologue(self, prefix: NativeDeclarationObservation) -> NativeClassPrologue:
         if not (initial := prefix.initial_instructions): return OpenNativeClassPrologue(NativeExecutionUnavailable.INCOMPLETE_SOURCE_RANGES)
         stack = NativeOperandStack(code=prefix.code)
         for instruction in initial:
@@ -1653,6 +1650,123 @@ class ContiguousNativeCreationBackend(NativeCreationBackend):
     def observe(self, current: NativeCodeEmission | None, instruction: dis.Instruction, emission: NativeCodeEmission | None) -> NativeCodeEmission | None:
         if instruction.is_jump_target: current = None
         return None if (operation := self.operations.get(instruction.opcode)) is None else operation.advance(self, current, instruction, emission)
+    def require_default_initializer_entry(self, dispatcher: NativeDeclaration, allocator: NativeDeclaration) -> None:
+        if dispatcher.declaration is not type.__call__ or allocator.declaration is not object.__new__: raise ValueError('Initializer entry requires exact default native dispatch/allocation')
+        if self.compiler_identity != CompilerIdentity.running(): raise ValueError('Initializer entry requires its actual interpreter backend')
+        self.require_static_type_mro(type)
+        self.require_static_type_mro(object)
+    def require_initializer_receiver_retention(self, dispatcher: NativeDeclaration, allocator: NativeDeclaration) -> None: self.require_default_initializer_entry(dispatcher, allocator)
+    def require_default_initializer_return(self, dispatcher: NativeDeclaration, allocator: NativeDeclaration) -> None: self.require_default_initializer_entry(dispatcher, allocator)
+    def require_type_query(self, declaration: NativeDeclaration) -> None:
+        if declaration.declaration is not type: raise ValueError("Type query does not select the exact native primitive")
+        self.require_static_type_release(type)
+    def require_descriptor_wrapping(self, declaration: NativeDeclaration) -> None:
+        if declaration not in self.descriptor_wrappers: raise ValueError("Descriptor wrapping has no supported native contract")
+        self.require_static_type_mro(declaration.declaration)
+    def _require_running_backend(self, subject: str) -> None:
+        if self.compiler_identity != CompilerIdentity.running(): raise ValueError(f"{subject} requires its actual interpreter backend")
+    @cached_property
+    def _type_dictionary_getter(self) -> Callable[[type], object]: return ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.py_object)(("PyType_GetDict", ctypes.pythonapi))
+    def _type_storage_owner(self, declaration: NativeClassMroDeclaration) -> type:
+        self._require_running_backend("Native type storage")
+        if sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or not sys._is_gil_enabled(): raise ValueError("Native type storage extraction requires a GIL-enabled build")
+        return declaration.declaration
+    @cached_property
+    def _type_constructor_slot_id(self) -> int:
+        if len((values := tuple((words[2] for words in tuple((line.split() for line in (Path(sysconfig.get_path('include')) / 'typeslots.h').read_text().splitlines())) if len(words) == 3 and words[:2] == ['#define', 'Py_tp_new'])))) != 1 or not values[0].isdecimal():
+            raise ValueError('Installed interpreter header has no exact Py_tp_new identifier')
+        return int(values[0])
+    @cached_property
+    def _type_constructor_slot_getter(self) -> Callable[[type, int], int | None]: return ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_int)(("PyType_GetSlot", ctypes.pythonapi))
+    def type_constructor_slot(self, declaration: NativeClassMroDeclaration) -> NativeTypeConstructorSlot:
+        if (address := self._type_constructor_slot_getter(self._type_storage_owner(declaration), self._type_constructor_slot_id)) is None: raise ValueError('Native type has no constructor slot')
+        return NativeTypeConstructorSlot(self, declaration, address)
+    def require_type_descriptor_storage(self, name: str, constructor: NativeDeclaration) -> None:
+        self.require_dictionary_key(name)
+        self.require_descriptor_wrapping(constructor)
+        self.require_type_dictionary_copy()
+        if self.class_construction_fields(frozenset((name,))): raise ValueError("Type construction field storage remains unproved")
+        if NativeClassMroDeclaration(type).member_owner(name) is not None: raise ValueError("Native metaclass member precedence remains unproved")
+    def require_type_dictionary_copy(self) -> None:
+        self.require_static_type_mro(type)
+        self.require_static_type_mro(dict)
+        self._require_running_backend("Type storage")
+    def require_plain_instance_field(self, name: str) -> None:
+        self.require_dictionary_key(name)
+        self.require_static_type_mro(object)
+        if self.compiler_identity != CompilerIdentity.running(): raise ValueError('Instance storage requires its actual interpreter backend')
+        if name in self.implicit_instance_members or NativeClassMroDeclaration(object).member_owner(name) is not None: raise ValueError('Native object member storage remains unproved')
+    def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
+        if declaration not in CachedPropertyDescriptor.native_declarations: raise ValueError("Cached wrapping has no supported descriptor declaration")
+        CachedPropertyDescriptor.require_current_source()
+        for name in ("__init__", "__set_name__"):
+            function = type.__getattribute__(declaration.declaration, name)
+            compilation = NativePythonCompilation.from_function(function)
+            NativeDeclaration(function).require_source_matches(compilation.function_definition(function))
+        self.require_static_type_mro(type)
+        self.require_static_type_release(object)
+    def require_owner_independent_wrapping(self, declaration: NativeDeclaration) -> None:
+        OwnerIndependentMethodWrapper.select(declaration).require_current_source()
+        if type(partial) is not type: raise ValueError("Owner-independent wrapping requires the native partial type")
+        CPythonStaticTypeRequirement.IMMUTABLETYPE.require(type.__getattribute__(partial, "__flags__"))
+    def require_dictionary_class_lookup(self, declaration_type: type) -> None:
+        self.require_static_type_mro(declaration_type)
+        self.require_static_type_release(dict)
+    def require_nonabstract_member_type(self, value_type: type) -> None:
+        self.require_static_type_mro(value_type)
+        declaration = NativeClassMroDeclaration(value_type)
+        getter = type.__getattribute__(value_type, '__getattribute__')
+        if not any((getter is original for original in self.ordinary_member_getters)): raise ValueError('Native abstract-member getter remains unproved')
+        if declaration.member_owner('__getattr__') is not None or declaration.member_owner(self.abstract_member_marker) is not None: raise ValueError('Native abstract-member marker lookup remains unproved')
+    def require_nonabstract_member(self, value_type: type) -> None:
+        self.require_nonabstract_member_type(value_type)
+        if type.__getattribute__(value_type, "__dictoffset__") != 0: raise ValueError("Native abstract-member instance storage remains unproved")
+    def require_fresh_class_namespace(self, metaclass: NativeClassMroDeclaration) -> None:
+        if self.compiler_identity != CompilerIdentity.running(): raise ValueError("Fresh class namespace requires its actual native interpreter backend")
+        metaclass.require_type_preparation()
+    def class_construction_fields(self, names: frozenset[NativeDictionaryKey]) -> tuple[CPythonClassConstructionField, ...]: return tuple((requirement for requirement in CPythonClassConstructionField if requirement.value in names and requirement.native_active))
+    def require_fresh_function_namespace(self, compilation: NativeCompilationIdentity) -> None:
+        if compilation.interpreter != InterpreterBuild.running() or self.compiler_identity != CompilerIdentity.running(): raise ValueError('Fresh function namespace requires its actual native interpreter backend')
+    @classmethod
+    def require_inert_instance_release(cls, exact_type: type) -> None:
+        if not any((exact_type is declared for declared in cls.inert_instance_types)): raise ValueError('Native instance lifetime remains unproved')
+    @classmethod
+    def require_object_release(cls, value: object) -> None:
+        if type(value) is type: cls.require_static_type_release(value)
+        else: cls.require_inert_instance_release(type(value))
+    @staticmethod
+    def require_static_type_release(value: object) -> None:
+        if type(value) is not type: raise ValueError('Native static type lifetime remains unproved')
+        flags = type.__getattribute__(value, '__flags__')
+        for requirement in CPythonStaticTypeRequirement: requirement.require(flags)
+    def require_generic_alias_construction(self, origin: NativeDeclaration) -> None:
+        if origin not in self.generic_alias_origins: raise ValueError("Native origin has no admitted generic alias constructor")
+        self.require_static_type_release(origin.declaration)
+    def dictionary_construction_initial_operand(self, node: ast.Dict) -> ast.expr | None:
+        if not isinstance(node, ast.Dict): raise ValueError("Dictionary construction requires original dictionary syntax")
+        if not node.keys or node.keys[0] is None: return None
+        try: LiteralExpressionEffects(node.keys[0]).hashable_value
+        except ValueError: return None
+        return node.values[0]
+    def require_tuple_construction(self, node: ast.Tuple) -> None:
+        if not isinstance(node, ast.Tuple) or not isinstance(node.ctx, ast.Load): raise ValueError("Tuple construction requires original load syntax")
+        if any(isinstance(element, ast.Starred) for element in node.elts): raise ValueError("Unpacked tuple construction remains unproved")
+    def require_dictionary_construction(self, node: ast.Dict) -> None:
+        retained_values: dict[Hashable, ast.expr] = {}
+        for key_node, value_node in zip(node.keys, node.values, strict=True):
+            if key_node is None: raise ValueError('Unpacked mapping construction remains unproved')
+            if (key := LiteralExpressionEffects(key_node).hashable_value) in retained_values: self.require_inert_instance_release(type(LiteralExpressionEffects(retained_values[key]).value))
+            retained_values[key] = value_node
+    def require_empty_dictionary_creation(self, node: ast.Dict) -> None:
+        if not isinstance(node, ast.Dict) or node.keys or node.values: raise ValueError('Fresh empty dictionary requires its original empty syntax')
+        self.require_dictionary_construction(node)
+    def require_dictionary_store(self, key: NativeDictionaryKey) -> None:
+        self.require_dictionary_key(key)
+        self.require_object_release(key)
+    def require_classvar_binding(self, argument: InertNativeArgumentWitness) -> None:
+        declaration = self.class_variable.declaration
+        try: declaration._getitem(declaration, argument.value)
+        except (TypeError, SyntaxError) as error: raise ValueError('Native ClassVar argument binding rejected') from error
 
 _DIS_ALL_OPNAME: Sequence[str] = getattr(dis, '_all_opname', dis.opname)
 _DIS_DEOPTOP: Callable[[int], int] = getattr(dis, '_deoptop', lambda op: op)
@@ -1894,164 +2008,6 @@ class CPythonClassConstructionField(StrEnum):
     def require_value(self, value: CapturedReferenceResolution, namespace: NamespaceCreationEvidenceABC) -> None: self.validator(self, value, namespace)
     def require_default(self) -> None: raise ValueError(f"Native class construction for {self.value} remains unproved")
 
-class CPythonClassConstruction(NativeCreationBackend):
-    descriptor_wrappers: ClassVar[tuple[NativeDeclaration, ...]] = tuple((NativeDeclaration(native) for native in (classmethod, property, staticmethod)))
-    # These exact native getters implement ordinary attribute lookup. The
-    # declaration is about lookup behavior, not membership in a scalar domain.
-    # No analyzed instance, descriptor or user-defined getter is invoked.
-    ordinary_member_getters = tuple((type.__getattribute__(owner, '__getattribute__') for owner in (object, str, int, bool, tuple, list, dict)))
-    abstract_member_marker = "__isabstractmethod__"
-    implicit_instance_members: ClassVar[frozenset[str]] = frozenset(('__dict__', '__weakref__'))
-    """type_new's generated instance-layout descriptors, not prepared body keys."""
-    def require_default_initializer_entry(self, dispatcher: NativeDeclaration, allocator: NativeDeclaration) -> None:
-        if dispatcher.declaration is not type.__call__ or allocator.declaration is not object.__new__: raise ValueError('Initializer entry requires exact default native dispatch/allocation')
-        if self.compiler_identity != CompilerIdentity.running(): raise ValueError('Initializer entry requires its actual interpreter backend')
-        self.require_static_type_mro(type)
-        self.require_static_type_mro(object)
-        # type_call invokes tp_new with the original args/kwargs. object_new
-        # accepts those operands when tp_init is not object_init and allocates
-        # exactly the requested type. Consequently type_call's subtype test
-        # succeeds and its actual-type tp_init dispatch enters slot_tp_init.
-        # A plain source function is bound to that allocated receiver. Unlike
-        # inert object() binding, this law must NOT reject initializer arguments.
-        # slot_tp_init's exact-None check and type_call's result/DECREF paths
-        # occur AFTER entry and are deliberately not discharged here.
-    def require_initializer_receiver_retention(self, dispatcher: NativeDeclaration, allocator: NativeDeclaration) -> None: self.require_default_initializer_entry(dispatcher, allocator)
-        # Generic type_call owns tp_new's `obj` across slot_tp_init, including
-        # source frame cleanup. CPython 3.14 CALL_ALLOC_AND_ENTER_INIT instead
-        # duplicates self into the _Py_InitCleanup shim before entering that
-        # frame. Either path retains the receiver, not arbitrary CALL operands:
-        # the specialized path transfers arguments and closes the class callee.
-        # No retention in unrelated/nested frames or after return is granted.
-    def require_default_initializer_return(self, dispatcher: NativeDeclaration, allocator: NativeDeclaration) -> None: self.require_default_initializer_entry(dispatcher, allocator)
-        # Generic slot_tp_init consumes exact None before type_call transfers
-        # its owned `obj`. CPython 3.14's specialized init shim instead checks
-        # exact None with EXIT_INIT_CHECK, then returns its retained receiver.
-        # Neither route substitutes an object or proves its current class: a
-        # body can change __class__. Non-None, exception and final-release paths
-        # remain outside this normal-result transfer law.
-    def require_type_query(self, declaration: NativeDeclaration) -> None:
-        # type(x) reads Py_TYPE(x); unlike three-operand type(), it neither
-        # performs attribute lookup nor invokes construction or instance hooks.
-        if declaration.declaration is not type: raise ValueError("Type query does not select the exact native primitive")
-        self.require_static_type_release(type)
-    def require_descriptor_wrapping(self, declaration: NativeDeclaration) -> None:
-        if declaration not in self.descriptor_wrappers: raise ValueError("Descriptor wrapping has no supported native contract")
-        self.require_static_type_mro(declaration.declaration)
-    def _require_running_backend(self, subject: str) -> None:
-        if self.compiler_identity != CompilerIdentity.running(): raise ValueError(f"{subject} requires its actual interpreter backend")
-    @cached_property
-    def _type_dictionary_getter(self) -> Callable[[type], object]:
-        # PYFUNCTYPE retains the GIL. PyType_GetDict is the CPython read-only
-        # borrowed-reference API; py_object retains its returned Python value.
-        return ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.py_object)(
-            ("PyType_GetDict", ctypes.pythonapi)
-        )
-    def _type_storage_owner(self, declaration: NativeClassMroDeclaration) -> type:
-        self._require_running_backend("Native type storage")
-        if sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or not sys._is_gil_enabled(): raise ValueError("Native type storage extraction requires a GIL-enabled build")
-        return declaration.declaration
-    @cached_property
-    def _type_constructor_slot_id(self) -> int:
-        if len((values := tuple((words[2] for words in tuple((line.split() for line in (Path(sysconfig.get_path('include')) / 'typeslots.h').read_text().splitlines())) if len(words) == 3 and words[:2] == ['#define', 'Py_tp_new'])))) != 1 or not values[0].isdecimal():
-            raise ValueError('Installed interpreter header has no exact Py_tp_new identifier')
-        return int(values[0])
-    @cached_property
-    def _type_constructor_slot_getter(self) -> Callable[[type, int], int | None]:
-        # This read keeps the GIL and invokes no target class or descriptor.
-        return ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_int)(
-            ("PyType_GetSlot", ctypes.pythonapi)
-        )
-    def type_constructor_slot(self, declaration: NativeClassMroDeclaration) -> NativeTypeConstructorSlot:
-        if (address := self._type_constructor_slot_getter(self._type_storage_owner(declaration), self._type_constructor_slot_id)) is None: raise ValueError('Native type has no constructor slot')
-        return NativeTypeConstructorSlot(self, declaration, address)
-    def type_dictionary_storage(self, declaration: NativeClassMroDeclaration) -> dict[NativeDictionaryKey, object]:
-        if object.__getattribute__((storage := self._type_dictionary_getter(self._type_storage_owner(declaration))), '__class__') is not dict:
-            raise TypeError('Native type dictionary did not expose exact dictionary storage')
-        typed_storage = cast(dict[NativeDictionaryKey, object], storage)
-        for key in typed_storage: self.require_dictionary_key(key)
-        return typed_storage
-    def require_type_descriptor_storage(
-        self, name: str, constructor: NativeDeclaration
-    ) -> None:
-        # type_new copies an exact prepared dictionary. An already wrapped
-        # native descriptor is not one of its automatic function adaptations.
-        # Construction fields and native metaclass precedence need other laws;
-        # neither is silently treated as an ordinary stored member here.
-        self.require_dictionary_key(name)
-        self.require_descriptor_wrapping(constructor)
-        self.require_type_dictionary_copy()
-        if self.class_construction_fields(frozenset((name,))): raise ValueError("Type construction field storage remains unproved")
-        if NativeClassMroDeclaration(type).member_owner(name) is not None: raise ValueError("Native metaclass member precedence remains unproved")
-    def require_type_dictionary_copy(self) -> None:
-        # Ordinary type_new_init copies the supplied exact dictionary with
-        # PyDict_Copy and installs that fresh storage on the new heap type.
-        # Later normalization and callbacks are separate construction effects.
-        self.require_static_type_mro(type)
-        self.require_static_type_mro(dict)
-        self._require_running_backend("Type storage")
-    def require_plain_instance_field(self, name: str) -> None:
-        self.require_dictionary_key(name)
-        self.require_static_type_mro(object)
-        if self.compiler_identity != CompilerIdentity.running(): raise ValueError('Instance storage requires its actual interpreter backend')
-        if name in self.implicit_instance_members or NativeClassMroDeclaration(object).member_owner(name) is not None: raise ValueError('Native object member storage remains unproved')
-    def require_cached_property_wrapping(self, declaration: NativeDeclaration) -> None:
-        if declaration not in CachedPropertyDescriptor.native_declarations: raise ValueError("Cached wrapping has no supported descriptor declaration")
-        CachedPropertyDescriptor.require_current_source()
-        for name in ("__init__", "__set_name__"):
-            function = type.__getattribute__(declaration.declaration, name)
-            compilation = NativePythonCompilation.from_function(function)
-            NativeDeclaration(function).require_source_matches(
-                compilation.function_definition(function)
-            )
-        # The certificate fixes the heap class's Python methods and ordinary
-        # instance slots; their allocation/metadata access uses these primitives.
-        self.require_static_type_mro(type)
-        self.require_static_type_release(object)
-    def require_owner_independent_wrapping(self, declaration: NativeDeclaration) -> None:
-        # Applying the wrapper constructs a native partial over update_wrapper and calls
-        # it once; the family member checks the Python source on each side of that call.
-        # partial is a heap type, so its static lifetime is not the question: immutability
-        # is, since it fixes the construction and call slots nobody can then replace. The
-        # transient partial only references functions and exact tuples when released.
-        OwnerIndependentMethodWrapper.select(declaration).require_current_source()
-        if type(partial) is not type: raise ValueError("Owner-independent wrapping requires the native partial type")
-        CPythonStaticTypeRequirement.IMMUTABLETYPE.require(
-            type.__getattribute__(partial, "__flags__")
-        )
-    def require_dictionary_class_lookup(self, declaration_type: type) -> None:
-        # Every resident key has the shared dictionary-key contract. Exact
-        # static type objects use ordinary native identity hash/equality; the
-        # caller independently proves original exact-dictionary contents.
-        self.require_static_type_mro(declaration_type)
-        self.require_static_type_release(dict)
-    def require_nonabstract_member_type(self, value_type: type) -> None:
-        self.require_static_type_mro(value_type)
-        declaration = NativeClassMroDeclaration(value_type)
-        getter = type.__getattribute__(value_type, '__getattribute__')
-        if not any((getter is original for original in self.ordinary_member_getters)): raise ValueError('Native abstract-member getter remains unproved')
-        if declaration.member_owner('__getattr__') is not None or declaration.member_owner(self.abstract_member_marker) is not None: raise ValueError('Native abstract-member marker lookup remains unproved')
-    def require_nonabstract_member(self, value_type: type) -> None:
-        self.require_nonabstract_member_type(value_type)
-        if type.__getattribute__(value_type, "__dictoffset__") != 0: raise ValueError("Native abstract-member instance storage remains unproved")
-    def require_fresh_class_namespace(
-        self, metaclass: NativeClassMroDeclaration
-    ) -> None:
-        # The actual selected descriptor is inspected, never invoked. The source
-        # owner proves metaclass selection, header completion and behavior at its
-        # activation; this law supplies no observed namespace or later class result.
-        if self.compiler_identity != CompilerIdentity.running():
-            raise ValueError(
-                "Fresh class namespace requires its actual native interpreter backend"
-            )
-        metaclass.require_type_preparation()
-    def class_construction_fields(self, names: frozenset[NativeDictionaryKey]) -> tuple[CPythonClassConstructionField, ...]: return tuple((requirement for requirement in CPythonClassConstructionField if requirement.value in names and requirement.native_active))
-
-class CPythonFunctionConstruction(NativeCreationBackend):
-    __slots__ = ()
-    def require_fresh_function_namespace(self, compilation: NativeCompilationIdentity) -> None:
-        if compilation.interpreter != InterpreterBuild.running() or self.compiler_identity != CompilerIdentity.running(): raise ValueError('Fresh function namespace requires its actual native interpreter backend')
-
 class CPythonStaticTypeRequirement(IntEnum):
     IMMUTABLETYPE = (1 << 8, True)
     HEAPTYPE = (1 << 9, False)
@@ -2063,71 +2019,7 @@ class CPythonStaticTypeRequirement(IntEnum):
     def require(self, flags: int) -> None:
         if bool(flags & self.value) is not self.required: raise ValueError('Native static type lifetime remains unproved')
 
-class CPythonValueLifetime:
-    __slots__ = ()
-    inert_instance_types: ClassVar[tuple[type, ...]] = (str, type(None), bool, int, object)
-    @classmethod
-    def require_inert_instance_release(cls, exact_type: type) -> None:
-        if not any((exact_type is declared for declared in cls.inert_instance_types)): raise ValueError('Native instance lifetime remains unproved')
-    @classmethod
-    def require_object_release(cls, value: object) -> None:
-        if type(value) is type: cls.require_static_type_release(value)
-        else: cls.require_inert_instance_release(type(value))
-    @staticmethod
-    def require_static_type_release(value: object) -> None:
-        if type(value) is not type: raise ValueError('Native static type lifetime remains unproved')
-        flags = type.__getattribute__(value, '__flags__')
-        for requirement in CPythonStaticTypeRequirement: requirement.require(flags)
-
-class CPythonContainerConstruction(NativeCreationBackend):
-    __slots__ = ()
-    generic_alias_origins: ClassVar[tuple[NativeDeclaration, ...]] = tuple((NativeDeclaration(origin) for origin in (dict, enumerate, frozenset, list, set, tuple, BaseExceptionGroup)))
-    def require_generic_alias_construction(self, origin: NativeDeclaration) -> None:
-        if origin not in self.generic_alias_origins: raise ValueError("Native origin has no admitted generic alias constructor")
-        self.require_static_type_release(origin.declaration)
-    def dictionary_construction_initial_operand(
-        self, node: ast.Dict
-    ) -> ast.expr | None:
-        # compiler_subdict/codegen_subdict evaluate the initial value before
-        # MAP_ADD, nonempty BUILD_MAP or BUILD_CONST_KEY_MAP. Earlier empty map
-        # allocation has no key/value protocol effects. Unknown first-key
-        # evaluation retains the whole-expression bound.
-        if not isinstance(node, ast.Dict):
-            raise ValueError(
-                "Dictionary construction requires original dictionary syntax"
-            )
-        if not node.keys or node.keys[0] is None: return None
-        try: LiteralExpressionEffects(node.keys[0]).hashable_value
-        except ValueError: return None
-        return node.values[0]
-    def require_tuple_construction(self, node: ast.Tuple) -> None:
-        if not isinstance(node, ast.Tuple) or not isinstance(node.ctx, ast.Load): raise ValueError("Tuple construction requires original load syntax")
-        if any(isinstance(element, ast.Starred) for element in node.elts): raise ValueError("Unpacked tuple construction remains unproved")
-    def require_dictionary_construction(self, node: ast.Dict) -> None:
-        retained_values: dict[Hashable, ast.expr] = {}
-        for key_node, value_node in zip(node.keys, node.values, strict=True):
-            if key_node is None: raise ValueError('Unpacked mapping construction remains unproved')
-            if (key := LiteralExpressionEffects(key_node).hashable_value) in retained_values: self.require_inert_instance_release(type(LiteralExpressionEffects(retained_values[key]).value))
-            retained_values[key] = value_node
-    def require_empty_dictionary_creation(self, node: ast.Dict) -> None:
-        if not isinstance(node, ast.Dict) or node.keys or node.values: raise ValueError('Fresh empty dictionary requires its original empty syntax')
-        self.require_dictionary_construction(node)
-    def require_dictionary_scalar_store(self, key: NativeScalar) -> None:
-        if not NativeScalarValueABC.supports_scalar(key): raise ValueError("Native dictionary stores require an exact scalar key")
-        self.require_dictionary_store(key)
-    def require_dictionary_store(self, key: NativeDictionaryKey) -> None:
-        self.require_dictionary_key(key)
-        self.require_object_release(key)
-
-class CPythonTypingConstruction(NativeCreationBackend):
-    __slots__ = ()
-    class_variable = NativeDeclaration(ClassVar)
-    def require_classvar_binding(self, argument: InertNativeArgumentWitness) -> None:
-        declaration = self.class_variable.declaration
-        try: declaration._getitem(declaration, argument.value)
-        except (TypeError, SyntaxError) as error: raise ValueError('Native ClassVar argument binding rejected') from error
-
-class EagerAnnotationOrderBackend(CPythonValueLifetime, ContiguousNativeCreationBackend, SpanOnlyCreationBackend, CPythonClassConstruction, CPythonFunctionConstruction, CPythonContainerConstruction, CPythonTypingConstruction):
+class EagerAnnotationOrderBackend(CPythonCreationBackend, SpanOnlyCreationBackend):
     __slots__ = ()
     attribute_flags = frozenset()
     application_prelude: tuple[type[NativeCreationOperation], ...] = ()
@@ -2168,14 +2060,7 @@ class CPythonGeneratedClassBinding(StrEnum):
         if any((binding.name == value.name and binding.instruction_offset < value.instruction_offset for binding in prologue.bindings)): raise ValueError('Generated class closure is shadowed in its body prologue')
         return NativeGeneratedFrameBinding(value, self.declaration)
 
-class CPython314CreationBackend(
-    CPythonValueLifetime,
-    ContiguousNativeCreationBackend,
-    CPythonClassConstruction,
-    CPythonFunctionConstruction,
-    CPythonContainerConstruction,
-    CPythonTypingConstruction,
-):
+class CPython314CreationBackend(CPythonCreationBackend):
     compiler_identity = CompilerIdentity("cpython", PythonVersion(3, 14))
     application_prelude = ()
     def root_type_dictionary_normalization(self, fields: Mapping[NativeDictionaryKey, type]) -> NativeTypeDictionaryNormalization:
@@ -2238,7 +2123,7 @@ class CPython314CreationBackend(
     @cached_property
     def attribute_flags(self) -> frozenset[int]: return frozenset(1 << index for index, _ in enumerate(self.native_attributes))
     def proves_body(self, emission: NativeCodeEmission) -> bool: return any(event.arg == self.annotate_flag for event in emission.attachments)
-    def generated_class_frame(self, emission: NativeCodeEmission, body: NativeCodeEmission, source_span: SourceByteSpan, prologue: NativeClassPrologue, containing: NativeCodeObservation) -> NativeGeneratedClassFrame:
+    def generated_class_frame(self, emission: NativeCodeEmission, body: NativeCodeEmission, source_span: SourceByteSpan, prologue: NativeClassPrologue, containing: NativeDeclarationObservation) -> NativeGeneratedClassFrame:
         if emission.source_span != source_span or emission.creation is None or body.containing_code is not emission.code: raise ValueError('Generated class wrapper differs from its class range')
         boundary = max((emission.creation, *emission.attachments), key=attrgetter('offset'))
         if containing.code is not emission.containing_code: raise ValueError('Generated class wrapper has no observed containing walk')

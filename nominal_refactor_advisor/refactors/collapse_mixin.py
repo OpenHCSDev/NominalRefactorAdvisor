@@ -1,6 +1,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, FunctionDefVisitorMixin, ShallowAstNodeProbe
-from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
+from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import io
 from pathlib import Path
@@ -9,7 +9,7 @@ import tokenize
 from types import MappingProxyType
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Generic, TypeVar
+from typing import TypeVar
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_line_numbers, statement_start_line, variadic_parameters
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -64,8 +64,7 @@ def _sole_unsubscripted_mixin_base(mixin_node: ast.ClassDef) -> str:
         case ast.Subscript(value=inner):
             candidate: ast.expr = inner
         case other: candidate = other
-    match candidate:
-        case ast.Name() | ast.Attribute(): return ast.unparse(candidate)
+    if isinstance(candidate, (ast.Name, ast.Attribute)): return ast.unparse(candidate)
     return ''
 
 def _decorator_source_lines(decorators: list[ast.expr], source: str, target_indent: str) -> tuple[str, ...]:
@@ -84,11 +83,9 @@ def _parse_dataclass_options(decorator: ast.expr) -> dict[str, bool] | None:
         opts[kw.name] = flag
     return opts
 
-def _is_classvar_or_kw_only_annotation(annotation: ast.expr) -> bool: return True if _ast_leaf_name(annotation) == 'KW_ONLY' else isinstance(annotation, ast.Subscript) and _ast_leaf_name(annotation.value) == 'ClassVar'
-
 def _has_dataclass_fields(node: ast.ClassDef) -> bool:
     for stmt in node.body:
-        if (ann_stmt := as_ast(stmt, ast.AnnAssign)) is not None and (not _is_classvar_or_kw_only_annotation(ann_stmt.annotation)): return True
+        if (ann_stmt := as_ast(stmt, ast.AnnAssign)) is not None and (not (True if _ast_leaf_name(ann_stmt.annotation) == 'KW_ONLY' else isinstance(ann_stmt.annotation, ast.Subscript) and _ast_leaf_name(ann_stmt.annotation.value) == 'ClassVar')): return True
     return False
 
 def _reconcile_mixin_decorators(mixin: OverlapClass, mixin_source: str, owner: OverlapClass, owner_member_names: frozenset[str]) -> tuple[tuple[str, ...], bool]:
@@ -189,8 +186,7 @@ def _dataclass_declares_slots(node: ast.ClassDef) -> bool:
     return False
 
 def _is_field_declaration_stmt(stmt: ast.stmt) -> bool:
-    match stmt:
-        case ast.AnnAssign() | ast.Assign(): return True
+    if isinstance(stmt, (ast.AnnAssign, ast.Assign)): return True
     return False
 
 def _following_attribute_docstring(body: Sequence[ast.stmt], index: int) -> ast.stmt | None: return None if not _is_field_declaration_stmt(body[index]) or (next_index := (index + 1)) >= len(body) else candidate if _is_string_expr_stmt((candidate := body[next_index])) else None
@@ -542,20 +538,11 @@ class _TopLevelBindingsCollector(FunctionDefVisitorMixin, ShallowAstNodeProbe):
             self.local_defs.add(target_name)
             self.all_bound.add(target_name)
 
-class _SingleValueAstProbe(ShallowAstNodeProbe, Generic[_TProbe]):
-    value: _TProbe
-    @classmethod
-    def of(cls, node: ast.AST) -> _TProbe:
-        probe = cls()
-        probe.visit(node)
-        return probe.value
-
 def _subscript_args_probe(_node: ast.AST):
     value = ()
-    match _node:
-        case ast.Subscript():
-            _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_probe(_node.slice)
-            value = _tuple_probe_elts if _tuple_probe_is_tuple else (_node.slice,)
+    if isinstance(_node, ast.Subscript):
+        _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_probe(_node.slice)
+        value = _tuple_probe_elts if _tuple_probe_is_tuple else (_node.slice,)
     return value
 
 def _tuple_elts_probe(node: ast.AST):
@@ -746,7 +733,6 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         self._owner_defaulted_type_params = owner_defaulted_type_params
         self._mixin_type_params = mixin_type_params
         self._body_type_param_subs = body_type_param_subs
-    def _slice_contains_target_name(self, expr: ast.expr) -> bool: return any((name_id(child) == self._target for child in ast.walk(expr)))
     def _projected_generic_subscript(self, caller_args: tuple[str, ...], lineno: int) -> str | None:
         effective_args = tuple((_apply_type_param_substitutions([arg], dict(self._body_type_param_subs))[0] for arg in caller_args)) if self._body_type_param_subs else caller_args
         if not self._owner_fixed_type_args:
@@ -802,7 +788,7 @@ class _MixinNameRefCollector(_ScopedRefCollectorBase):
         return f"{self._owner_name}[{', '.join(projected_args)}]" if projected_args else self._owner_name
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if (False if self._annotation_depth <= 0 else name_id(node.value) == self._target) and (not self._owner_is_generic or bool(self._owner_fixed_type_args) or (bool(self._mixin_type_params) and self._owner_type_params != self._mixin_type_params)):
-            if self._slice_contains_target_name(node.slice):
+            if any((name_id(child) == self._target for child in ast.walk(node.slice))):
                 self.unsafe_ref = True
                 self.unsafe_reason = f'nested generic subscript referencing `{self._target}` at line {node.lineno} cannot be safely rewritten into `{self._owner_name}`.'
                 return
@@ -939,28 +925,26 @@ def _none_constant_probe(_root):
         case ast.Constant() as node: _s_is_none = node.value is None
     return _s_is_none
 
-class _ClassBodyDeclaredNameNoneProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.assigned_values: dict[str, ast.AST] = {}
-        self.assigned_names: set[str] = set()
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for target in node.targets:
-            if (name := name_id(target)) is not None:
-                self.assigned_names.add(name)
-                self.assigned_values[name] = node.value
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (name := name_id(node.target)) is not None:
-            self.assigned_names.add(name)
-            if node.value is not None: self.assigned_values[name] = node.value
-    def declares_family_root(self, mixin: OverlapClass) -> bool: return True if mixin.facts.declares_autoregister_meta or '__registry__' in self.assigned_names or any((kw.arg == 'affix' for kw in mixin.node.keywords)) else any((base.rsplit('.', 1)[-1] in _REGISTERING_FAMILY_BASE_NAMES for base in mixin.facts.declared_base_names))
-    def is_unregistered_member(self, mixin: OverlapClass) -> bool: return True if mixin.facts.is_abstract or ('declared_name' in self.assigned_values and _none_constant_probe(self.assigned_values['declared_name'])) else any((kw.arg == 'declared_name' and _none_constant_probe(kw.value) for kw in mixin.node.keywords))
+def _class_body_assignments(stmts: Iterable[ast.stmt]) -> tuple[set[str], dict[str, ast.AST]]:
+    names: set[str] = set()
+    values: dict[str, ast.AST] = {}
+    for stmt in stmts:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if (name := name_id(target)) is not None:
+                    names.add(name)
+                    values[name] = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and (name := name_id(stmt.target)) is not None:
+            names.add(name)
+            if stmt.value is not None: values[name] = stmt.value
+    return (names, values)
 _STDLIB_INERT_INIT_SUBCLASS_BASES: frozenset[str] = frozenset({'builtins.object', 'abc.ABC', 'typing.Generic', 'typing.Protocol', 'enum.Enum', 'enum.IntEnum', 'enum.StrEnum', 'enum.Flag', 'enum.IntFlag', 'enum.ReprEnum'})
 
 def _registered_family_refusal_reason(snapshot: CodemodSourceSnapshot, mixin: OverlapClass) -> str:
-    body_probe = _ClassBodyDeclaredNameNoneProbe()
-    for stmt in mixin.node.body: body_probe.visit(stmt)
-    if body_probe.declares_family_root(mixin): return f'`{mixin.qualname}` declares a family / registry root and cannot be collapsed.'
-    is_unregistered = body_probe.is_unregistered_member(mixin)
+    assigned_names, assigned_values = _class_body_assignments(mixin.node.body)
+    if mixin.facts.declares_autoregister_meta or '__registry__' in assigned_names or any((kw.arg == 'affix' for kw in mixin.node.keywords)) or any((base.rsplit('.', 1)[-1] in _REGISTERING_FAMILY_BASE_NAMES for base in mixin.facts.declared_base_names)):
+        return f'`{mixin.qualname}` declares a family / registry root and cannot be collapsed.'
+    is_unregistered = mixin.facts.is_abstract or ('declared_name' in assigned_values and _none_constant_probe(assigned_values['declared_name'])) or any((kw.arg == 'declared_name' and _none_constant_probe(kw.value) for kw in mixin.node.keywords))
     verdicts = snapshot.class_overlap_verdicts
     ancestor_symbols: list[str] = []
     try: ancestor_symbols.extend((sym for sym in verdicts.linearized(mixin.symbol) if sym != mixin.symbol))
@@ -1574,7 +1558,9 @@ def _module_object_escape_refusal_reason(snapshot: CodemodSourceSnapshot, mixin_
 @dataclass(frozen=True, kw_only=True)
 class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        NeedsInput.fail_if((registration_reason := _registered_family_refusal_reason(snapshot, (mixin := OverlapClass.require(snapshot, self.target)))), registration_reason, NeededInput.SOURCE_CHANGE)
+        try: mixin = OverlapClass.require(snapshot, self.target)
+        except ValueError as exc: raise NeedsInput(f'`{self.target.qualname or self.target.target_id}` is not a rewritable `class` statement ({exc}); collapse-mixin requires a `class` statement.', NeededInput.OPERATION) from exc
+        NeedsInput.fail_if((registration_reason := _registered_family_refusal_reason(snapshot, mixin)), registration_reason, NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if((open_ext_reason := _open_extension_ancestor_refusal_reason(snapshot, mixin)), open_ext_reason, NeededInput.PROOF)
         NeedsInput.fail_if((string_ref_reason := _string_import_refusal_reason(snapshot, (mixin_parsed := (parsed_by_path := {m.file_path: m for m in snapshot.parsed_modules})[mixin.file_path]).module_name, mixin.facts.simple_name)), string_ref_reason, NeededInput.PROOF)
         NeedsInput.fail_if((non_direct_import_reason := _non_direct_import_refusal_reason(snapshot, {mixin_parsed.module_name: frozenset({mixin.facts.simple_name})}, {mixin.facts.simple_name: mixin.file_path})), non_direct_import_reason, NeededInput.PROOF)
@@ -1582,7 +1568,8 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
         index = snapshot.overlap_class_index
         direct_subclasses = [desc_cls for desc_sym in index.descendant_symbols(mixin.symbol) if (desc_cls := index.classes_by_symbol.get(desc_sym)) is not None and mixin.symbol in desc_cls.resolved_base_symbols]
         if len(direct_subclasses) != 1: raise NeedsInput(f'`{mixin.qualname}` has {len(direct_subclasses)} direct subclass(es); collapse-mixin requires exactly 1 direct owner.', NeededInput.SOURCE_CHANGE)
-        owner = OverlapClass.for_symbol(snapshot, direct_subclasses[0].symbol)
+        try: owner = OverlapClass.for_symbol(snapshot, direct_subclasses[0].symbol)
+        except ValueError as exc: raise NeedsInput(f'sole consumer `{direct_subclasses[0].symbol}` is not a rewritable `class` statement ({exc}); collapse-mixin requires a `class` statement consumer.', NeededInput.OPERATION) from exc
         if '__init_subclass__' in _declared_member_names(mixin.node):
             raise NeedsInput(f'`{mixin.qualname}` defines `__init_subclass__`; collapsing it into `{owner.qualname}` would drop `__init_subclass__` execution and class-header keyword handling for `{owner.qualname}` itself.', NeededInput.PROOF)
         NeedsInput.fail_if((decorator_overlap_reason := _overlapping_nonstandard_decorator_refusal(mixin, owner)), decorator_overlap_reason, NeededInput.PROOF)
@@ -1646,9 +1633,8 @@ class CollapseSingleConsumerMixinOperation(RepositorySourceReprovedOperation):
             concrete.update((method_name for method_name in anc_facts.method_names if method_name not in abstract))
         inherited_concrete_methods = frozenset(concrete)
         kept_stmts = _kept_mixin_body_statements(mixin.node, owner_member_names, inherited_concrete_methods)
-        hoisted_probe = _ClassBodyDeclaredNameNoneProbe()
-        for stmt in kept_stmts: hoisted_probe.visit(stmt)
-        rewrite_spec = _MixinRefRewriteSpec(target_name=mixin_simple, owner_name=owner.facts.simple_name, owner_members=_declared_member_names(owner.node), mixin_members=_declared_member_names(mixin.node), promoted_base=_sole_unsubscripted_mixin_base(mixin.node), hoisted_mixin_members=frozenset(hoisted_probe.assigned_values), owner_is_generic=owner_is_generic, owner_fixed_type_args=owner_fixed_type_args, owner_type_params=owner_type_params, owner_defaulted_type_params=owner_defaulted_type_params, mixin_type_params=mixin_type_params)
+        _, hoisted_values = _class_body_assignments(kept_stmts)
+        rewrite_spec = _MixinRefRewriteSpec(target_name=mixin_simple, owner_name=owner.facts.simple_name, owner_members=_declared_member_names(owner.node), mixin_members=_declared_member_names(mixin.node), promoted_base=_sole_unsubscripted_mixin_base(mixin.node), hoisted_mixin_members=frozenset(hoisted_values), owner_is_generic=owner_is_generic, owner_fixed_type_args=owner_fixed_type_args, owner_type_params=owner_type_params, owner_defaulted_type_params=owner_defaulted_type_params, mixin_type_params=mixin_type_params)
         self_ref_replacements = _collect_folded_mixin_self_ref_replacements(mixin_node=mixin.node, mixin_source=mixin_source, owner_member_names=owner_member_names, inherited_concrete_methods=inherited_concrete_methods, owner_has_future_annotations=owner_has_future_annotations, rewrite_spec=rewrite_spec, body_type_param_subs=type_param_subs)
         rationale = self.rationale_text(f'Folds single-consumer mixin `{mixin.qualname}` back into its sole concrete owner `{owner.qualname}` and deletes `{mixin.qualname}` (no pass-through facade).')
         cooperative_super_spans, inlined_super_stmts = _plan_cooperative_super_inlines(mixin, mixin_source, owner, owner_source, type_param_subs=type_param_subs, self_ref_replacements=self_ref_replacements, mixin_name=mixin_simple)

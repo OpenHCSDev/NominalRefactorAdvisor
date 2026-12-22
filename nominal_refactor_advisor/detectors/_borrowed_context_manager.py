@@ -16,23 +16,22 @@ _REUSABLE_CONTEXT_NAMES = frozenset({'lock', 'mutex', 'semaphore', 'guard', 'sta
 _CM_DECORATOR_NAMES = frozenset({'contextmanager', 'asynccontextmanager'})
 
 def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
-    _param_names = param_names
     (rebound_names): set[str] = set()
     (entered): list[tuple[ast.With | ast.AsyncWith, str]] = []
     def _record_with(node: ast.With | ast.AsyncWith) -> None:
-        entered.extend(((node, name) for item in node.items if (name := ExpressionReference.decoded(item.context_expr).identifier) in _param_names))
+        entered.extend(((node, name) for item in node.items if (name := ExpressionReference.decoded(item.context_expr).identifier) in param_names))
         visit_children(node, _visit)
     def _visit(_node):
         match _node:
             case ast.Lambda(): pass
             case ast.Assign() as node:
-                rebound_names.update((name for target in node.targets if (name := ExpressionReference.decoded(target).identifier) in _param_names))
+                rebound_names.update((name for target in node.targets if (name := ExpressionReference.decoded(target).identifier) in param_names))
                 visit_children(node, _visit)
             case ast.AnnAssign() as node:
-                if node.value and (name := ExpressionReference.decoded(node.target).identifier) in _param_names: rebound_names.add(name)
+                if node.value and (name := ExpressionReference.decoded(node.target).identifier) in param_names: rebound_names.add(name)
                 visit_children(node, _visit)
             case ast.NamedExpr() as node:
-                if (name := ExpressionReference.decoded(node.target).identifier) in _param_names: rebound_names.add(name)
+                if (name := ExpressionReference.decoded(node.target).identifier) in param_names: rebound_names.add(name)
                 visit_children(node, _visit)
             case ast.With() as node: _record_with(node)
             case ast.AsyncWith() as node: _record_with(node)

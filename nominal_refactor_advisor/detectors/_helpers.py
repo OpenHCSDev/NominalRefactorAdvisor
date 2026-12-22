@@ -10,7 +10,6 @@ from itertools import combinations
 from typing import Callable, Generic, TypeAlias, TypeVar, cast, Iterable
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, end_line_numbers, variadic_parameters
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
-from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_method_facets import CompactClassMethod, CompactClassMethodSemanticProfile, CompactMethodSemanticCoordinate, CompactMethodSemanticCoordinateKind, MethodFamilyResidueRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.class_syntax_facets import annotation_type_names
@@ -27,14 +26,13 @@ from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_algebra import FiniteAxisSystem, ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import ClassFamilyCompressionProfile, CompressionCertificate
-from nominal_refactor_advisor.semantic_identity import inheritance_identity_attribute_projection_common_names
 import ast
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.observation_shapes import BuilderCallShape
 from nominal_refactor_advisor.semantic_match import as_ast, assigned_named_value_binding, attribute_call_match, constant_value, Maybe, name_id, named_call_assignment, named_value_binding, return_call, single_assign_target, single_item, single_named_call_argument, single_return_call, single_return_value, iter_ast_nodes
-from nominal_refactor_advisor.detectors._base import _is_classmethod, _module_builder_call_shapes, _PIPELINE_ASSIGN_STAGE, _PIPELINE_RETURN_STAGE, _self_attr_name, CANDIDATE_COLLECTION_AUTHORITY, ClassFamilyWitnessCarrier, ClassMethodLineWitnessCandidate, ConcreteCandidateDetectorShape, ConcreteConfigFieldProbeCandidate, ConcreteTypeUnionContractCandidate, DerivedQueryIndexCandidate, DetectorConfig, DynamicSelfFieldSelectionCandidate, EnumMetadataTableCandidate, FindingAssemblyPipelineCandidate, FragmentedFamilyAuthorityCandidate, GuardedDelegatorCandidate, GuardedWrapperSpecPair, IssueDetector, MethodFamilyLatticeMetricsCarrier, MethodFamilyRelationSpecCarrier, NamedFunctionNode, NominalAuthorityShape, OverlappingInheritanceFamiliesCandidate, PipelineAssemblyStage, PropertyAliasHookGroup, ReflectiveSelfAttributeCandidate, RegisteredUnionSurfaceCandidate, RepeatedBaseBundleCandidate, RepeatedResultAssemblyPipelineCandidate, ResultAssemblyPipelineFunction, SchemaAccessorFamilyCandidate, SemanticOverlapMethodCandidate, SemanticOverlapMethodFamilyCandidate, SemanticOverlapResidueAxisCandidate, StaticModulePatternDetector, StaticTypedObservationDetectorCandidate, StringBackedReflectiveNominalLookupCandidate, StructuralObservationPropertyCandidate, SUPPORT_PROJECTION_AUTHORITY, TupleIndexSemanticOpacityCandidate, TypedCandidateCastBoilerplateCandidate
-from nominal_refactor_advisor.detectors._substrate_support import _constant_string, _IGNORED_ANCESTOR_NAMES, _IGNORED_BASE_NAMES, _is_abstract_method, _is_private_symbol_name, _module_class_defs_by_name, _selector_attribute_name, CLASS_INDEX_PROJECTION, CLASS_NODE_AUTHORITY, _class_ancestor_name_map
+from nominal_refactor_advisor.detectors._base import _is_classmethod, _module_builder_call_shapes, _PIPELINE_ASSIGN_STAGE, _PIPELINE_RETURN_STAGE, _self_attr_name, CANDIDATE_COLLECTION_AUTHORITY, ClassFamilyWitnessCarrier, ClassMethodLineWitnessCandidate, ConcreteCandidateDetectorShape, ConcreteConfigFieldProbeCandidate, ConcreteTypeUnionContractCandidate, DerivedQueryIndexCandidate, DetectorConfig, DynamicSelfFieldSelectionCandidate, EnumMetadataTableCandidate, FindingAssemblyPipelineCandidate, FragmentedFamilyAuthorityCandidate, GuardedDelegatorCandidate, GuardedWrapperSpecPair, IssueDetector, MethodFamilyLatticeMetricsCarrier, MethodFamilyRelationSpecCarrier, NamedFunctionNode, OverlappingInheritanceFamiliesCandidate, PipelineAssemblyStage, PropertyAliasHookGroup, ReflectiveSelfAttributeCandidate, RegisteredUnionSurfaceCandidate, RepeatedBaseBundleCandidate, RepeatedResultAssemblyPipelineCandidate, ResultAssemblyPipelineFunction, SchemaAccessorFamilyCandidate, SemanticOverlapMethodCandidate, SemanticOverlapMethodFamilyCandidate, SemanticOverlapResidueAxisCandidate, StaticModulePatternDetector, StaticTypedObservationDetectorCandidate, StringBackedReflectiveNominalLookupCandidate, StructuralObservationPropertyCandidate, SUPPORT_PROJECTION_AUTHORITY, TupleIndexSemanticOpacityCandidate, TypedCandidateCastBoilerplateCandidate
+from nominal_refactor_advisor.detectors._substrate_support import _constant_string, _IGNORED_BASE_NAMES, _is_abstract_method, _is_private_symbol_name, _module_class_defs_by_name, _selector_attribute_name, CLASS_INDEX_PROJECTION, CLASS_NODE_AUTHORITY, _class_ancestor_name_map
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 BaseBundleClassGroups: TypeAlias = dict[tuple[str, ...], list[ast.ClassDef]]
 NamedStringSequenceSpec: TypeAlias = tuple[str, int, tuple[str, ...]]
@@ -49,12 +47,6 @@ _IMPLICIT_METHOD_PARAMETER_NAMES = frozenset({'self', 'cls'})
 _SEQUENCE_WRAPPER_CALL_NAMES = BuiltinCallName.sequence_wrapper_names()
 
 class HelperSupportProjectionAuthority:
-    def common_semantic_key_attr_names(self, concrete_descendants: tuple[IndexedClass, ...]) -> tuple[str, ...]:
-        return inheritance_identity_attribute_projection_common_names(tuple((tuple((name for name, value in CLASS_NODE_AUTHORITY.direct_assignments(descendant.node).items() if value is not None)) for descendant in concrete_descendants)))
-    def derivable_nominal_root_names(self, shapes: Sequence[NominalAuthorityShape]) -> tuple[str, ...]:
-        root_counts: Counter[str] = Counter()
-        for shape in shapes: root_counts.update((name for name in {*shape.declared_base_names, *shape.ancestor_names} if name not in _IGNORED_ANCESTOR_NAMES and name != shape.class_name))
-        return sorted_tuple((root_name for root_name, count in root_counts.items() if count >= 3))
     def expression_root_names(self, node: ast.AST) -> set[str]:
         roots: set[str] = set()
         class Visitor(ast.NodeVisitor):
@@ -68,24 +60,6 @@ class HelperSupportProjectionAuthority:
         Visitor().visit(node)
         return roots
     def if_returns_none_only(self, node: ast.If) -> bool: return bool(len(node.body) == 1 and isinstance(node.body[0], ast.Return) and StatementValue.of(node.body[0]).compact_value().value_is_none_literal and (not node.orelse))
-    def module_string_sequence_assignments(self, module: ParsedModule) -> NamedStringSequenceSpecs:
-        return tuple(((binding.name, binding.line, string_items) for binding in SUPPORT_PROJECTION_AUTHORITY.module_named_value_bindings(module) if isinstance(binding.value, (ast.Tuple, ast.List)) if len((string_items := tuple((item.value for item in binding.value.elts if isinstance(item, ast.Constant) and isinstance(item.value, str))))) == len(binding.value.elts) if not len(string_items) < 3))
-    def queue_pop_target_name(self, statement: ast.stmt, queue_name: str) -> str | None:
-        assignment_node = as_ast(statement, ast.Assign)
-        assignment = named_call_assignment(assignment_node) if assignment_node else None
-        pop_call = attribute_call_match(assignment.call, method_name='pop', owner_type=ast.Name, owner_name=queue_name, single_argument_required=True) if assignment is not None else None
-        return None if pop_call is None or constant_value(pop_call.single_argument) != 0 else assignment.target_name
-    def result_append_args(self, node: ast.FunctionDef | ast.AsyncFunctionDef, result_name: str) -> tuple[ast.AST, ...]:
-        return tuple((current.args[0] for current in _walk_nodes(node) if isinstance(current, ast.Call) and isinstance(current.func, ast.Attribute) and (current.func.attr == _APPEND_METHOD_NAME) and isinstance(current.func.value, ast.Name) and (current.func.value.id == result_name) and (len(current.args) == 1)))
-    def module_level_subject_parameter_name(self, qualname: str, function: NamedFunctionNode) -> str | None:
-        return None if '.' in qualname or function.name.startswith('__') or function.decorator_list or (not (arguments := _FunctionSignatureView(function).arguments)) else None if (parameter_name := arguments[0].arg) in _IMPLICIT_METHOD_PARAMETER_NAMES else parameter_name
-    def shared_family_name(self, class_names: Sequence[str]) -> str | None:
-        if not class_names: return None
-        prefix = class_names[0]
-        for name in class_names[1:]:
-            while prefix and (not name.startswith(prefix)):
-                prefix = prefix[:-1]
-        return prefix or None
 HELPER_SUPPORT_PROJECTION_AUTHORITY = HelperSupportProjectionAuthority()
 
 def _class_direct_constant_string_assignments(node: ast.ClassDef) -> dict[str, str]: return {name: string_value for name, value in CLASS_NODE_AUTHORITY.direct_assignments(node).items() if (string_value := _constant_string(value)) is not None}
@@ -820,10 +794,7 @@ class _FunctionSignatureView:
         if self.function.args.kwarg is not None: names.add(self.function.args.kwarg.arg)
         return names
     @property
-    def explicit_parameter_names(self) -> set[str]: return self.parameter_names - _IMPLICIT_METHOD_PARAMETER_NAMES
-    @property
     def arguments(self) -> tuple[ast.arg, ...]: return (*self.function.args.posonlyargs, *self.function.args.args, *self.function.args.kwonlyargs)
-    def has_parameter(self, parameter_name: str) -> bool: return any((arg.arg == parameter_name for arg in self.function.args.args))
 
 class TransportProjectionAuthority:
     def attribute_path(self, node: ast.AST) -> tuple[str, ...] | None:
@@ -847,7 +818,6 @@ class TransportProjectionAuthority:
         return Maybe.of(single_return_call(statements_without_docstring(function.body))).map(self.call_chain_from_outer_call).project(lambda chain: chain if len(chain) >= min_depth and (exact_depth is None or len(chain) == exact_depth) else None).with_projection(lambda chain: self.transported_values(function, chain)).unwrap_or_none()
     def field_delegate_match(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[ast.Call, ...], tuple[ast.AST, ...]] | None:
         return None if (call := single_return_call(statements_without_docstring(function.body))) is None or not isinstance(call.func, ast.Attribute) or (path := self.attribute_path(call.func)) is None or (len(path) < 3) or (path[0] not in _IMPLICIT_METHOD_PARAMETER_NAMES) else None if (values := self.transported_values(function, (call,))) is None else ((call,), values)
-    def forwarding_match(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[ast.Call, ...], tuple[ast.AST, ...]] | None: return self.call_chain_match(function) or self.field_delegate_match(function)
 TRANSPORT_PROJECTION_AUTHORITY = TransportProjectionAuthority()
 
 def _call_chain_transport_values(chain: tuple[ast.Call, ...]) -> tuple[ast.AST, ...]:
@@ -944,16 +914,6 @@ ClassShapeCandidateFactory = Callable[[ParsedModule, ast.ClassDef, ClassShapeT],
 
 class HelperSyntaxProjectionAuthority:
     def abstract_method_names(self, node: ast.ClassDef) -> tuple[str, ...]: return sorted_tuple((method.name for method in CLASS_NODE_AUTHORITY.methods(node) if _is_abstract_method(method)))
-    def direct_source_attribute_name(self, node: ast.AST, source_name: str) -> str | None: return None if (attribute := as_ast(node, ast.Attribute)) is None or name_id(attribute.value) != source_name else attribute.attr
-    def classvar_assignment_names(self, node: ast.ClassDef) -> tuple[str, ...] | None:
-        assigned_names: list[str] = []
-        for statement in statements_without_docstring(node.body):
-            if (binding := assigned_named_value_binding(statement)) is None or not _is_simple_classvar_value(binding.value): return None
-            assigned_names.append(binding.name)
-        return tuple(assigned_names)
-    def class_declares_finding_spec(self, node: ast.ClassDef) -> bool: return any((isinstance(statement, ast.Assign) and any((name_id(target) == 'finding_spec' for target in statement.targets)) for statement in node.body))
-    def class_shape_candidates(self, module: ParsedModule, shape_projector: ClassShapeProjector[ClassShapeT], candidate_factory: ClassShapeCandidateFactory[ClassShapeT, BuiltCandidateT]) -> tuple[BuiltCandidateT, ...]:
-        return tuple((candidate_factory(module, node, shape) for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef) if (shape := shape_projector(node)) is not None))
     def annotation_root_name(self, node: ast.AST) -> str | None:
         return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else self.annotation_root_name(node.value) if isinstance(node, ast.Subscript) else self.annotation_root_name(node.left) or self.annotation_root_name(node.right) if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) else None
     def class_base_names(self, node: ast.ClassDef) -> tuple[str, ...]: return tuple((base_name for base in node.bases if (base_name := ExpressionReference.decoded(base).terminal_name) is not None))
@@ -978,42 +938,9 @@ class HelperSyntaxProjectionAuthority:
                 if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and isinstance(value, ast.Name) and (value.id in parameter_annotations)): continue
                 typed_fields.setdefault(target.attr, parameter_annotations[value.id])
         return sorted_tuple(typed_fields.items())
-    def shared_typed_field_names(self, concrete: NominalAuthorityShape, authority: NominalAuthorityShape) -> tuple[str, ...]:
-        concrete_types = dict(concrete.field_type_map)
-        return tuple((name for name, annotation_text in authority.field_type_map if concrete_types.get(name) == annotation_text))
-    def simple_attribute_accesses(self, node: ast.AST) -> tuple[tuple[str, str], ...]: return tuple(((current.value.id, current.attr) for current in _walk_nodes(node) if isinstance(current, ast.Attribute) and isinstance(current.value, ast.Name) and (current.value.id not in {'self', 'cls'})))
-    def metadata_only_class_assignment_names(self, node: ast.ClassDef) -> tuple[str, ...] | None:
-        assigned_names: list[str] = []
-        for statement in statements_without_docstring(node.body):
-            if isinstance(statement, ast.Pass): continue
-            if (binding := assigned_named_value_binding(statement)) is None or not _is_declarative_class_value(binding.value): return None
-            assigned_names.append(binding.name)
-        return tuple(assigned_names)
     def type_name_set(self, node: ast.AST) -> tuple[str, ...]: return (node.id,) if isinstance(node, ast.Name) else (ast.unparse(node),) if isinstance(node, ast.Attribute) else sorted_tuple({type_name for element in node.elts for type_name in self.type_name_set(element)}) if isinstance(node, ast.Tuple) else ()
     def subclasses_root_expression(self, node: ast.AST) -> str | None:
         return None if (subclasses_call := (single_named_call_argument(node, call_name=BuiltinCallName.LIST, argument_type=ast.Call) or as_ast(node, ast.Call))) is None else None if (match := attribute_call_match(subclasses_call, method_name='__subclasses__', owner_type=ast.AST, argument_count=0)) is None else ast.unparse(match.owner)
-    def extends_subclasses_queue(self, statement: ast.stmt, queue_name: str, current_name: str) -> bool:
-        return False if not isinstance(statement, ast.Expr) else False if (call_match := attribute_call_match(statement.value, method_name='extend', owner_type=ast.Name, argument_count=1)) is None or call_match.owner.id != queue_name else self.subclasses_root_expression(call_match.call.args[0]) == current_name
-    def parameter_receiver_attribute_names(self, function: ast.FunctionDef | ast.AsyncFunctionDef, parameter_name: str) -> tuple[str, ...]: return sorted_tuple({item.attr for item in _walk_nodes(function) if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and (item.value.id == parameter_name)})
-    def direct_forwarded_parameter_names(self, call: ast.Call, *, parameter_names: set[str]) -> tuple[str, ...] | None:
-        forwarded: list[str] = []
-        seen: set[str] = set()
-        for argument in call.args:
-            if isinstance(argument, ast.Name) and argument.id in parameter_names:
-                if argument.id not in seen:
-                    seen.add(argument.id)
-                    forwarded.append(argument.id)
-                continue
-            return None
-        if (keywords := CallKeywords.of(call.keywords)).splats: return None
-        for keyword in keywords.named:
-            if isinstance(keyword.value, ast.Name) and keyword.value.id in parameter_names:
-                if keyword.value.id not in seen:
-                    seen.add(keyword.value.id)
-                    forwarded.append(keyword.value.id)
-                continue
-            return None
-        return tuple(forwarded)
 HELPER_SYNTAX_PROJECTION_AUTHORITY = HelperSyntaxProjectionAuthority()
 
 def _enum_metadata_property_table(method: ast.FunctionDef) -> str | None:

@@ -99,10 +99,9 @@ class StateDictCpuHashSiteFamily(RestatingSiteFamily):
                                 has_on_device_reduction = False
                                 for __root in __roots:
                                     for __node in iter_ast_preorder(__root):
-                                        match __node:
-                                            case ast.Call():
-                                                if (terminal := (ExpressionReference.decoded(__node.func).terminal_name or '')) in _HASH_FEED_NAMES: has_hash_feed = True
-                                                if terminal in _ON_DEVICE_REDUCTION_ATTRS: has_on_device_reduction = True
+                                        if isinstance(__node, ast.Call):
+                                            if (terminal := (ExpressionReference.decoded(__node.func).terminal_name or '')) in _HASH_FEED_NAMES: has_hash_feed = True
+                                            if terminal in _ON_DEVICE_REDUCTION_ATTRS: has_on_device_reduction = True
                                 _probe_has_hash_feed, _probe_has_on_device_reduction = (has_hash_feed, has_on_device_reduction)
                                 if _probe_has_hash_feed and (not _probe_has_on_device_reduction): raw_hash_loops.append((_node, iter_source))
             _visitor_has_hash_builder, _visitor_raw_hash_loops = (has_hash_builder, raw_hash_loops)
