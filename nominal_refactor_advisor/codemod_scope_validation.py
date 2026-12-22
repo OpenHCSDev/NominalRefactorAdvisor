@@ -23,7 +23,7 @@ from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, Sou
 from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProjection, TypeCheckingGuardReference
 from nominal_refactor_advisor.codemod_source_edits import Include
 from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleNameReferenceSurface
-from nominal_refactor_advisor.lexical_bindings import AsyncCompoundStatementVisitor, FunctionDefaultVisitor, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, _collect_scope_bindings
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
 from nominal_refactor_advisor.local_dataflow import pattern_bound_names, target_binding_names
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex
@@ -39,16 +39,6 @@ class CodemodLexicalScopeError(NeedsInput):
     @property
     def undefined_names(self) -> tuple[str, ...]: return tuple(dict.fromkeys((issue.name for _file_path, issue in self.issues if issue.kind == 'undefined_name')))
 LexicalScopeIssue = declare_record('LexicalScopeIssue', [('scope', 'str'), ('kind', 'str'), ('name', 'str'), ('line', 'int')], namespace={'identity': property(lambda self: (self.scope, self.kind, self.name))})
-
-class _RuntimeModuleBindingCollector(ScopeBindingCollector):
-    def __init__(self, references: tuple[TypeCheckingGuardReference, ...]) -> None:
-        super().__init__()
-        self._references = references
-    def visit_If(self, node: ast.If) -> None:
-        self.visit(node.test)
-        if not any((reference.matches(node.test) for reference in self._references)):
-            for stmt in node.body: self.visit(stmt)
-        for stmt in node.orelse: self.visit(stmt)
 
 def _type_checking_guards(parsed: ParsedModule, references: tuple[TypeCheckingGuardReference, ...]) -> frozenset[ast.If]: return frozenset() if not references else frozenset((node for _, node in parsed.syntax_index.indexed_nodes_of_type(ast.If) if any((reference.matches(node.test) for reference in references))))
 
@@ -80,189 +70,117 @@ def _is_deferred_annotation_surface(surface: ModuleNameReferenceSurface, parents
         current = parents.get(current)
     return False
 
-class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVisitor):
-    def __init__(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, *, scope_name: str, node_index: ModuleNodeIndex, type_checking_guards: frozenset[ast.If], future_annotations: bool, issues: list[LexicalScopeIssue]) -> None:
-        self._fn = fn
-        self._scope_name = scope_name
-        self._node_index = node_index
-        self._local_vars = node_index.local_names(fn)
-        self._type_checking_guards = type_checking_guards
-        self._future_annotations = future_annotations
-        self._issues = issues
-        self._assigned: set[str] = set(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(fn))
-        self._deleted: set[str] = set()
-        self._loop_break_assigned: list[set[str]] = []
-    def check(self) -> None:
-        if not self._local_vars: return
-        self._visit_block(self._fn.body)
-    def _mark_assigned(self, names: Iterable[str]) -> None:
-        for name in names:
-            self._assigned.add(name)
-            self._deleted.discard(name)
-    def _check_local_read(self, node: ast.Name) -> None:
-        if (name := node.id) not in self._local_vars or self._node_index.binder_of(node, name) is not self._fn: return
-        if name in self._deleted: self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='read_after_delete', name=name, line=node.lineno))
-        elif name not in self._assigned: self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='unbound_local', name=name, line=node.lineno))
-    def _visit_block(self, stmts: Sequence[ast.stmt]) -> None:
-        for stmt in stmts: self.visit(stmt)
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Load): self._check_local_read(node)
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self.visit(node.value)
-        self._mark_assigned((node.target.id,))
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None: self.visit(node.generators[0].iter)
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        for gen in node.generators:
-            self.visit(gen.iter)
-            for cond in gen.ifs: self.visit(cond)
-        self.visit(node.elt)
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        for gen in node.generators:
-            self.visit(gen.iter)
-            for cond in gen.ifs: self.visit(cond)
-        self.visit(node.elt)
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        for gen in node.generators:
-            self.visit(gen.iter)
-            for cond in gen.ifs: self.visit(cond)
-        self.visit(node.key)
-        self.visit(node.value)
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for dec in node.decorator_list: self.visit(dec)
-        for default in FunctionDefaultVisitor.default_roots(node.args): self.visit(default)
-        if not self._future_annotations:
-            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *(arg for arg in (node.args.vararg, node.args.kwarg) if arg is not None)):
-                match arg.annotation:
-                    case ast.expr() as ann: self.visit(ann)
-            match node.returns:
-                case ast.expr() as ret: self.visit(ret)
-        self._mark_assigned((node.name,))
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for expr in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): self.visit(expr)
-        self._mark_assigned((node.name,))
-    def visit_Import(self, node: ast.Import) -> None: self._mark_assigned(ImportBoundNameProjection(node).names())
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self._mark_assigned(ImportBoundNameProjection(node).names())
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None: self._mark_assigned((node.name.id,))
-    def visit_Global(self, node: ast.Global) -> None: return
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None: return
-    def visit_Break(self, node: ast.Break) -> None:
-        if self._loop_break_assigned: self._loop_break_assigned[-1].update(self._assigned)
-    def _visit_non_name_target(self, target: ast.expr) -> None:
-        if not isinstance(target, ast.Name): self.visit(target)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.visit(node.value)
-        for target in node.targets:
-            self._visit_non_name_target(target)
-            self._mark_assigned(target_binding_names(target))
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        match node.value:
-            case ast.expr() as val:
-                self.visit(val)
-                self._visit_non_name_target(node.target)
-                self._mark_assigned(target_binding_names(node.target))
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if isinstance(node.target, ast.Name): self._check_local_read(node.target)
-        else: self.visit(node.target)
-        self.visit(node.value)
-        self._mark_assigned(target_binding_names(node.target))
-    def visit_Delete(self, node: ast.Delete) -> None:
-        for target in node.targets:
-            if isinstance(target, ast.Name):
-                if target.id in self._local_vars:
-                    self._deleted.add(target.id)
-                    self._assigned.discard(target.id)
-            else: self.visit(target)
-    def visit_If(self, node: ast.If) -> None:
-        self.visit(node.test)
-        if node in self._type_checking_guards: return
-        saved_assigned = set(self._assigned)
-        saved_deleted = set(self._deleted)
-        self._visit_block(node.body)
-        then_assigned = set(self._assigned)
-        then_deleted = set(self._deleted)
-        self._assigned = set(saved_assigned)
-        self._deleted = set(saved_deleted)
-        self._visit_block(node.orelse)
-        else_assigned = set(self._assigned)
-        else_deleted = set(self._deleted)
-        then_exits = _branch_always_exits(node.body)
-        else_exits = _branch_always_exits(node.orelse)
-        if then_exits and (not else_exits):
-            self._assigned = else_assigned
-            self._deleted = else_deleted
-        elif else_exits and (not then_exits):
-            self._assigned = then_assigned
-            self._deleted = then_deleted
-        elif not then_exits and (not else_exits):
-            self._assigned = saved_assigned | then_assigned | else_assigned
-            self._deleted = saved_deleted & then_deleted & else_deleted
-    def _visit_loop(self, body: Sequence[ast.stmt], orelse: Sequence[ast.stmt], *, target_names: Iterable[str]=()) -> None:
-        saved_assigned = set(self._assigned)
-        saved_deleted = set(self._deleted)
-        self._loop_break_assigned.append(set())
-        self._mark_assigned(target_names)
-        self._visit_block(body)
-        self._assigned = saved_assigned | self._assigned | self._loop_break_assigned.pop()
-        self._deleted = saved_deleted & self._deleted
+def _check_function_local_flow(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, scope_name: str, node_index: ModuleNodeIndex, type_checking_guards: frozenset[ast.If], future_annotations: bool, issues: list[LexicalScopeIssue]) -> None:
+    if not (local_vars := node_index.local_names(fn)): return
+    assigned: set[str] = set(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(fn))
+    deleted: set[str] = set()
+    loop_breaks: list[set[str]] = []
+    def mark(names: Iterable[str]) -> None:
+        assigned.update(names); deleted.difference_update(names)
+    def check_read(node: ast.Name) -> None:
+        if (name := node.id) not in local_vars or node_index.binder_of(node, name) is not fn: return
+        if name in deleted: issues.append(LexicalScopeIssue(scope=scope_name, kind='read_after_delete', name=name, line=node.lineno))
+        elif name not in assigned: issues.append(LexicalScopeIssue(scope=scope_name, kind='unbound_local', name=name, line=node.lineno))
+    def walk_block(stmts: Sequence[ast.stmt]) -> None:
+        for s in stmts: walk(s)
+    def walk_target(target: ast.expr) -> None:
+        if not isinstance(target, ast.Name): walk(target)
+    def walk_loop(body: Sequence[ast.stmt], orelse: Sequence[ast.stmt], target_names: Iterable[str]=()) -> None:
+        nonlocal assigned, deleted
+        sa, sd = set(assigned), set(deleted)
+        loop_breaks.append(set()); mark(target_names); walk_block(body)
+        assigned, deleted = sa | assigned | loop_breaks.pop(), sd & deleted
         if orelse:
-            self._visit_block(orelse)
-            if _branch_always_exits(orelse): self._mark_assigned(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(body))
-    def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
-        self.visit(node.iter)
-        self._visit_non_name_target(node.target)
-        self._visit_loop(node.body, node.orelse, target_names=target_binding_names(node.target))
-    def visit_While(self, node: ast.While) -> None:
-        self.visit(node.test)
-        self._visit_loop(node.body, node.orelse)
-    def visit_With(self, node: ast.With | ast.AsyncWith) -> None:
-        for item in node.items:
-            self.visit(item.context_expr)
-            match item.optional_vars:
-                case ast.expr() as vars_target:
-                    self._visit_non_name_target(vars_target)
-                    self._mark_assigned(target_binding_names(vars_target))
-        self._visit_block(node.body)
-    def visit_Try(self, node: ast.Try | ast.TryStar) -> None:
-        saved_assigned = set(self._assigned)
-        saved_deleted = set(self._deleted)
-        self._visit_block(node.body)
-        try_assigned = set(self._assigned)
-        try_deleted = set(self._deleted)
-        after_assigned = set(try_assigned)
-        for handler in node.handlers:
-            match handler.type:
-                case ast.expr() as exc_type:
-                    self._assigned = set(try_assigned)
-                    self._deleted = set(try_deleted)
-                    self.visit(exc_type)
-            self._assigned = set(try_assigned)
-            self._deleted = set(try_deleted)
-            self._mark_assigned(capture_names(handler))
-            self._visit_block(handler.body)
-            after_assigned.update(self._assigned)
-        if node.orelse:
-            self._assigned = set(try_assigned)
-            self._deleted = set(try_deleted)
-            self._visit_block(node.orelse)
-            after_assigned.update(self._assigned)
-        self._assigned = saved_assigned | after_assigned
-        self._deleted = saved_deleted
-        if node.finalbody: self._visit_block(node.finalbody)
-    def visit_Match(self, node: ast.Match) -> None:
-        self.visit(node.subject)
-        saved_assigned = set(self._assigned)
-        saved_deleted = set(self._deleted)
-        union_assigned = set(saved_assigned)
-        for case in node.cases:
-            self._assigned = set(saved_assigned)
-            self._deleted = set(saved_deleted)
-            self._mark_assigned(pattern_bound_names(case.pattern))
-            match case.guard:
-                case ast.expr() as guard: self.visit(guard)
-            self._visit_block(case.body)
-            union_assigned.update(self._assigned)
-        self._assigned = union_assigned
-        self._deleted = saved_deleted
+            walk_block(orelse)
+            if _branch_always_exits(orelse): mark(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(body))
+    def walk(node: ast.AST) -> None:
+        nonlocal assigned, deleted
+        match node:
+            case ast.Name(ctx=ast.Load()): check_read(node)
+            case ast.NamedExpr(value=val, target=tgt): walk(val); mark((tgt.id,))
+            case ast.GeneratorExp(generators=[first, *_]): walk(first.iter)
+            case ast.ListComp(generators=gens, elt=elt) | ast.SetComp(generators=gens, elt=elt):
+                for g in gens:
+                    walk(g.iter)
+                    for c in g.ifs: walk(c)
+                walk(elt)
+            case ast.DictComp(generators=gens, key=k, value=v):
+                for g in gens:
+                    walk(g.iter)
+                    for c in g.ifs: walk(c)
+                walk(k); walk(v)
+            case ast.Lambda(args=args):
+                for d in (*args.defaults, *args.kw_defaults):
+                    if d is not None: walk(d)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                for e in (*node.decorator_list, *(d for d in (*node.args.defaults, *node.args.kw_defaults) if d is not None)): walk(e)
+                if not future_annotations:
+                    for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *(x for x in (node.args.vararg, node.args.kwarg) if x is not None)):
+                        if a.annotation is not None: walk(a.annotation)
+                    if node.returns is not None: walk(node.returns)
+                mark((node.name,))
+            case ast.ClassDef():
+                for e in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): walk(e)
+                mark((node.name,))
+            case ast.Import() | ast.ImportFrom(): mark(ImportBoundNameProjection(node).names())
+            case ast.TypeAlias(name=nm): mark((nm.id,))
+            case ast.Global() | ast.Nonlocal(): return
+            case ast.Break():
+                if loop_breaks: loop_breaks[-1].update(assigned)
+            case ast.Assign(targets=tgts, value=val):
+                walk(val)
+                for t in tgts: walk_target(t); mark(target_binding_names(t))
+            case ast.AnnAssign(target=tgt, value=ast.expr() as val):
+                walk(val); walk_target(tgt); mark(target_binding_names(tgt))
+            case ast.AnnAssign(): return
+            case ast.AugAssign(target=tgt, value=val):
+                if isinstance(tgt, ast.Name): check_read(tgt)
+                else: walk(tgt)
+                walk(val); mark(target_binding_names(tgt))
+            case ast.Delete(targets=tgts):
+                for t in tgts:
+                    if isinstance(t, ast.Name):
+                        if t.id in local_vars: deleted.add(t.id); assigned.discard(t.id)
+                    else: walk(t)
+            case ast.If(test=test, body=body, orelse=orelse):
+                walk(test)
+                if node in type_checking_guards: return
+                sa, sd = set(assigned), set(deleted)
+                walk_block(body); ta, td = set(assigned), set(deleted)
+                assigned, deleted = set(sa), set(sd)
+                walk_block(orelse); ea, ed = set(assigned), set(deleted)
+                te, ee = _branch_always_exits(body), _branch_always_exits(orelse)
+                if te and not ee: assigned, deleted = ea, ed
+                elif ee and not te: assigned, deleted = ta, td
+                elif not te and not ee: assigned, deleted = sa | ta | ea, sd & td & ed
+            case ast.For(iter=it, target=tgt, body=body, orelse=orelse) | ast.AsyncFor(iter=it, target=tgt, body=body, orelse=orelse):
+                walk(it); walk_target(tgt); walk_loop(body, orelse, target_binding_names(tgt))
+            case ast.While(test=test, body=body, orelse=orelse):
+                walk(test); walk_loop(body, orelse)
+            case ast.With(items=items, body=body) | ast.AsyncWith(items=items, body=body):
+                for item in items:
+                    walk(item.context_expr)
+                    if item.optional_vars is not None: walk_target(item.optional_vars); mark(target_binding_names(item.optional_vars))
+                walk_block(body)
+            case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
+                sa, sd = set(assigned), set(deleted)
+                walk_block(body); ta, td = set(assigned), set(deleted); aa = set(ta)
+                for h in handlers:
+                    if h.type is not None: assigned, deleted = set(ta), set(td); walk(h.type)
+                    assigned, deleted = set(ta), set(td); mark(capture_names(h)); walk_block(h.body); aa.update(assigned)
+                if orelse: assigned, deleted = set(ta), set(td); walk_block(orelse); aa.update(assigned)
+                assigned, deleted = sa | aa, sd
+                if finalbody: walk_block(finalbody)
+            case ast.Match(subject=subj, cases=cases):
+                walk(subj); sa, sd = set(assigned), set(deleted); ua = set(sa)
+                for c in cases:
+                    assigned, deleted = set(sa), set(sd); mark(pattern_bound_names(c.pattern))
+                    if c.guard is not None: walk(c.guard)
+                    walk_block(c.body); ua.update(assigned)
+                assigned, deleted = ua, sd
+            case _:
+                for child in ast.iter_child_nodes(node): walk(child)
+    walk_block(fn.body)
 
 @dataclass(frozen=True)
 class _ModuleScopeContext:
@@ -275,9 +193,9 @@ class _ModuleScopeContext:
     def of(cls, parsed: ParsedModule) -> _ModuleScopeContext:
         tree = parsed.module
         references = TypeCheckingGuardProjection.from_module(tree).references
-        runtime_collector = _RuntimeModuleBindingCollector(references)
-        for stmt in tree.body: runtime_collector.visit(stmt)
-        return cls(runtime_globals=frozenset(runtime_collector.bound_names) | _BUILTIN_AND_MODULE_NAMES, annotation_globals=ScopeBindingProjection.from_nodes(tree.body, node=tree).local_names | _BUILTIN_AND_MODULE_NAMES, names_checked=not any((alias.name == '*' for node in parsed.fact(ModuleImportStatements).imports for alias in node.names)), future_annotations=_has_future_annotations(tree), type_checking_guard_sources=frozenset((reference.source for reference in references)))
+        runtime_bound: set[str] = set()
+        _collect_scope_bindings(tree.body, runtime_bound, skip_if_body=(lambda test: any((ref.matches(test) for ref in references))) if references else None)
+        return cls(runtime_globals=frozenset(runtime_bound) | _BUILTIN_AND_MODULE_NAMES, annotation_globals=ScopeBindingProjection.from_nodes(tree.body, node=tree).local_names | _BUILTIN_AND_MODULE_NAMES, names_checked=not any((alias.name == '*' for node in parsed.fact(ModuleImportStatements).imports for alias in node.names)), future_annotations=_has_future_annotations(tree), type_checking_guard_sources=frozenset((reference.source for reference in references)))
     @cached_property
     def type_checking_references(self) -> tuple[TypeCheckingGuardReference, ...]: return tuple((TypeCheckingGuardReference(ast.parse(source, mode='eval').body) for source in sorted(self.type_checking_guard_sources)))
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
@@ -290,7 +208,7 @@ class _ModuleScopeContext:
             issues.extend((LexicalScopeIssue(scope=_scope_qualname(node_index.parents, surface.reference), kind='undefined_name', name=surface.reference.id, line=surface.reference.lineno) for surface in ModuleLexicalDependencyProjection.from_module(tree).direct_external_bindings if id(surface.reference) not in skipped_node_ids if surface.reference.id not in (self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals)))
         for _, fn in (*parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef), *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef)):
             if id(fn) not in skipped_node_ids:
-                _FunctionLocalFlowChecker(fn, scope_name=_scope_qualname(node_index.parents, fn), node_index=node_index, type_checking_guards=tc_guards, future_annotations=self.future_annotations, issues=issues).check()
+                _check_function_local_flow(fn, scope_name=_scope_qualname(node_index.parents, fn), node_index=node_index, type_checking_guards=tc_guards, future_annotations=self.future_annotations, issues=issues)
         return tuple(issues)
 
 @dataclass(frozen=True)

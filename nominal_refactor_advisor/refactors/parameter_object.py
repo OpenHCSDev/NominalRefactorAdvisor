@@ -40,30 +40,24 @@ def _scope_directive_visitor(_roots):
     for _item in _roots: _visit(_item)
     return names
 
-class _ImportedTargetNameVisitor(ast.NodeVisitor):
-    def __init__(self, module_name: str, symbol_name: str) -> None:
-        self.module_name = module_name
-        self.symbol_name = symbol_name
-        self.found = False
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level == 0 and node.module == self.module_name:
-            for alias in node.names:
-                if alias.name == self.symbol_name: self.found = True
+def _has_imported_target_name(tree: ast.AST, module_name: str, symbol_name: str) -> bool:
+    return any((node.level == 0 and node.module == module_name and any((a.name == symbol_name for a in node.names)) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)))
 
-class _SymbolReferenceVisitor(ast.NodeVisitor):
-    def __init__(self, authority: ModuleNominalBindingAuthority, target_symbol: str) -> None:
-        self.authority = authority
-        self.target_symbol = target_symbol
-        self.name_refs: list[ast.Name] = []
-        self.attr_refs: list[ast.Attribute] = []
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.authority.qualified_name_at(node, line=node.lineno) == self.target_symbol:
-            self.attr_refs.append(node)
-            return
-        self.generic_visit(node)
-    def visit_Name(self, node: ast.Name) -> None:
-        if not isinstance(node.ctx, ast.Load): return
-        if self.authority.qualified_name_at(node, line=node.lineno) == self.target_symbol: self.name_refs.append(node)
+def _collect_symbol_references(tree: ast.AST, authority: ModuleNominalBindingAuthority, target_symbol: str) -> tuple[list[ast.Name], list[ast.Attribute]]:
+    name_refs: list[ast.Name] = []
+    attr_refs: list[ast.Attribute] = []
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Attribute):
+            if authority.qualified_name_at(node, line=node.lineno) == target_symbol:
+                attr_refs.append(node)
+                continue
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load) and authority.qualified_name_at(node, line=node.lineno) == target_symbol: name_refs.append(node)
+            continue
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return (name_refs, attr_refs)
 
 @dataclass(frozen=True)
 class _ExtractedParameter(ABC):
@@ -405,9 +399,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                 if self.add_import is not None: _edits.append(_add_import_mutation(target.file_path, self.add_import, _rationale))
             for _ext_path in sorted(needs_class_import_files):
                 ext_module = snapshot.parsed_module_for_source_path(_ext_path)
-                already_imported = _ImportedTargetNameVisitor(_decl_module.module_name, class_name)
-                already_imported.visit(ext_module.module)
-                if not already_imported.found: _edits.append(_add_import_mutation(_ext_path, f'from {_decl_module.module_name} import {class_name}', _rationale))
+                if not _has_imported_target_name(ext_module.module, _decl_module.module_name, class_name): _edits.append(_add_import_mutation(_ext_path, f'from {_decl_module.module_name} import {class_name}', _rationale))
             return tuple(_edits)
         if fn_node.decorator_list:
             raise NeedsInput(f'{target.file_path}:{fn_node.lineno} `{fn_node.name}` carries decorators; remove or migrate decorators before converting to a parameter object', NeededInput.SOURCE_CHANGE)
@@ -449,14 +441,10 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
         any_caller_files: set[str] = set()
         imported_func_files: set[str] = set()
         for parsed in snapshot.parsed_modules:
-            if parsed.file_path != target.file_path:
-                imp_visitor = _ImportedTargetNameVisitor(decl_module.module_name, fn_node.name)
-                imp_visitor.visit(parsed.module)
-                if imp_visitor.found: imported_func_files.add(parsed.file_path)
-            ref_visitor = _SymbolReferenceVisitor(ModuleNominalBindingAuthority(parsed), target_symbol)
-            ref_visitor.visit(parsed.module)
+            if parsed.file_path != target.file_path and _has_imported_target_name(parsed.module, decl_module.module_name, fn_node.name): imported_func_files.add(parsed.file_path)
+            name_refs, attr_refs = _collect_symbol_references(parsed.module, ModuleNominalBindingAuthority(parsed), target_symbol)
             geometry = geometry_for(snapshot, geometries, parsed.file_path)
-            for ref_node, is_attr in [*((node, False) for node in ref_visitor.name_refs), *((node, True) for node in ref_visitor.attr_refs)]:
+            for ref_node, is_attr in [*((node, False) for node in name_refs), *((node, True) for node in attr_refs)]:
                 ref_start, _ = geometry.required_node_offsets(ref_node)
                 if parsed.file_path == target.file_path and fn_start_offset <= ref_start < fn_end_offset:
                     raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} recursively references `{fn_node.name}` inside its own body', NeededInput.SOURCE_CHANGE)
@@ -472,9 +460,7 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
                     ctor_target = class_name
                     if parsed.file_path != target.file_path:
                         existing_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(parsed.module.body)
-                        already_from_owner = _ImportedTargetNameVisitor(decl_module.module_name, class_name)
-                        already_from_owner.visit(parsed.module)
-                        NeedsInput.fail_if(class_name in existing_bound and (not already_from_owner.found), f'{parsed.file_path} already binds {class_name!r}; rename or import via module attribute before migrating', NeededInput.SOURCE_CHANGE)
+                        NeedsInput.fail_if(class_name in existing_bound and (not _has_imported_target_name(parsed.module, decl_module.module_name, class_name)), f'{parsed.file_path} already binds {class_name!r}; rename or import via module attribute before migrating', NeededInput.SOURCE_CHANGE)
                         bare_caller_files.add(parsed.file_path)
                 any_caller_files.add(parsed.file_path)
                 call_start, call_end = geometry.required_node_offsets(call)

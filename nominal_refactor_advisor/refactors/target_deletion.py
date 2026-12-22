@@ -100,19 +100,15 @@ def _simple_expr_tail_visitor(_root):
 
 def _expr_tail_name(expr: ast.expr) -> str: return _simple_expr_tail_visitor(expr)
 
-class _SameModuleSymbolRefVisitor(ast.NodeVisitor):
-    def __init__(self, symbol_name: str, excluded_node: ast.AST) -> None:
-        self._symbol_name = symbol_name
-        self._excluded_node = excluded_node
-        self.lines: list[int] = []
-    def visit(self, node: ast.AST) -> None:
-        if node is self._excluded_node: return
-        super().visit(node)
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self._symbol_name: self.lines.append(node.lineno)
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if any((_expr_tail_name(target) == '__all__' for target in node.targets)) and _dunder_all_export_collector(node.value, self._symbol_name): self.lines.append(node.lineno)
-        self.generic_visit(node)
+def _same_module_symbol_ref_lines(tree: ast.AST, symbol_name: str, excluded_node: ast.AST) -> list[int]:
+    lines: list[int] = []
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        if node is excluded_node: continue
+        if isinstance(node, ast.Name) and node.id == symbol_name or isinstance(node, ast.Assign) and any((_expr_tail_name(target) == '__all__' for target in node.targets)) and _dunder_all_export_collector(node.value, symbol_name): lines.append(node.lineno)
+        stack.extend(ast.iter_child_nodes(node))
+    return lines
 
 def _dunder_all_export_collector(root: ast.AST, symbol_name: str):
     _result = False
@@ -173,9 +169,7 @@ def _check_declaration_registration_effects(target_node: ast.AST, target_qualnam
 def _find_declaration_references(target_node: ast.AST, target_file: str, target_module: str, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
     refs: list[str] = []
     if (target_parsed := (parsed_by_path := {mod.file_path: mod for mod in snapshot.parsed_modules}).get(target_file)) is not None:
-        same_visitor = _SameModuleSymbolRefVisitor(target_qualname, target_node)
-        same_visitor.visit(target_parsed.module)
-        refs.extend((f'{target_file}:{line}' for line in sorted(set(same_visitor.lines))))
+        refs.extend((f'{target_file}:{line}' for line in sorted(set(_same_module_symbol_ref_lines(target_parsed.module, target_qualname, target_node)))))
     refs.extend((f'{candidate_cls.file_path}:{candidate_cls.line} (subclass {candidate_cls.qualname})' for candidate_symbol, candidate_cls in snapshot.overlap_class_index.classes_by_symbol.items() if not candidate_symbol == target_symbol if target_symbol in candidate_cls.resolved_base_symbols))
     for file_path in sorted(parsed_by_path):
         if not (file_path == target_file or target_qualname not in (other_mod := parsed_by_path[file_path]).source):
@@ -271,15 +265,16 @@ class SelectedTargetsOperation(RefactorRecipeOperation):
         return target_ids
 DeleteSelectedTargetsOperation = declare_record('DeleteSelectedTargetsOperation', _bases=(SelectedTargetsOperation,), kw_only=True, namespace={'source_edits': lambda self, context: deleted_targets_with_their_imports(context, self.selected_target_ids(context), rationale=self.rationale)})
 
-class _PrivateHelperReferenceProbe(ast.NodeVisitor):
-    def __init__(self, target_names: frozenset[str]) -> None:
-        self._target_names = target_names
-        self.referenced: set[str] = set()
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._target_names and isinstance(node.ctx, ast.Load): self.referenced.add(node.id)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in self._target_names: self.referenced.add(node.attr)
-        self.generic_visit(node)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self.referenced.update((alias.name for alias in node.names if alias.name in self._target_names))
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if (text := CompactValueExpression.project(node).constant_string) is not None and text in self._target_names: self.referenced.add(text)
+def _collect_private_helper_references(modules: Iterable[ast.AST], target_names: frozenset[str]) -> set[str]:
+    referenced: set[str] = set()
+    for mod in modules:
+        for node in ast.walk(mod):
+            if isinstance(node, ast.Name):
+                if node.id in target_names and isinstance(node.ctx, ast.Load): referenced.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                if node.attr in target_names: referenced.add(node.attr)
+            elif isinstance(node, ast.ImportFrom):
+                referenced.update((alias.name for alias in node.names if alias.name in target_names))
+            elif isinstance(node, ast.Constant) and (text := CompactValueExpression.project(node).constant_string) is not None and text in target_names:
+                referenced.add(text)
+    return referenced

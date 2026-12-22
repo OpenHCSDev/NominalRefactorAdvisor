@@ -50,7 +50,7 @@ from nominal_refactor_advisor.refactors.module_collapse import CLASS_MODULE_IDEN
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
 from nominal_refactor_advisor.registration_facets import PackageWalkRoot, _string_constant
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints, TestCollection
-from nominal_refactor_advisor.semantic_match import as_ast, constant_str, is_ast, name_id, sequence_elts
+from nominal_refactor_advisor.semantic_match import constant_str, name_id, sequence_elts
 
 _OPEN_COLLAPSE_EXCLUSION_MARKERS = ('Protocol', 'Interface', 'Plugin', 'Hook', 'Extension', 'Contract', 'API')
 _WRAPPER_COLLAPSE_MARKERS = ('Mixin', 'Wrapper', 'Helper', 'Bridge', 'Adapter', 'Shim', 'Facade')
@@ -1664,7 +1664,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()): _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
         cands.sort(key=lambda it: (it[2], it[3], -it[1], it[0], it[5]))
         sel = sorted(limit.take(cands), key=lambda it: (it[0], -it[1], it[5]))
-        breakdown = {v: 0 for v in (*_ALL_CHAIN_VERBS, 'push-type-switch', 'collapse-converter-chain')}
+        breakdown = dict.fromkeys((*_ALL_CHAIN_VERBS, 'push-type-switch', 'collapse-converter-chain'), 0)
         steps: list[tuple[str, ...]] = []
         net_loc_tot = net_cls_tot = 0
         for _, _, nl, nc, v, st in sel:

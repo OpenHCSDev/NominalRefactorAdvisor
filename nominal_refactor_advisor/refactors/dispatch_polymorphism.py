@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import ClassVar, Self, TypeAlias
+from typing import ClassVar, TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import match_guards
 from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
@@ -21,7 +21,6 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -785,8 +784,6 @@ class DispatchPolymorphismSource:
         rw = lambda stmts: self.host.rewrite_case_statements(stmts, self.host.strategy_name_source)
         return '\n'.join((f'class {self.case_class_names[dispatch_case]}({self.base_name}):', *header, *self.extraction.extra_case_lines(dispatch_case.arm, matches_signature=self.matches_signature, rewrite_statements=rw), '', f'    {self.apply_signature}:', *self.extraction.case_statement_lines(rw(dispatch_case.arm.statements))))
 
-def _module_defers_annotations(module_node: ast.Module) -> bool:
-    return any(isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__' and any(alias.name == 'annotations' for alias in stmt.names) for stmt in module_node.body)
 
 @dataclass(frozen=True, kw_only=True)
 class DispatchToPolymorphismOperation(SourceReprovedOperation):
@@ -824,7 +821,7 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
         NeedsInput.fail_if(len(frozenset(source.class_names)) != len(source.class_names), f'Dispatch literals derive duplicate class names: {source.class_names!r}', NeededInput.OWNER_PICK)
         insertion_line = NamedDeclarationSourceAuthority(source.host.insertion_anchor, context.sources_by_file_path[target_digest.file_path]).declaration_line_span.start_line
         declared_interpreter = DeclaredInterpreter.of(Path(target_digest.file_path))
-        self_ref = declared_interpreter.lazy_annotations or _module_defers_annotations(module_node) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)
+        self_ref = declared_interpreter.lazy_annotations or any((isinstance(stmt, ast.ImportFrom) and stmt.module == '__future__' and any((alias.name == 'annotations' for alias in stmt.names)) for stmt in module_node.body)) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)
         return SourceInsertion(file_path=target_digest.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(source.family_source(self_reference_resolves=self_ref) + '\n\n\n'), rationale=self.rationale_text(f'Insert dispatch strategy family {source.base_name!r}.'))
     def function_body_replacement(self, target_digest: AstTargetDigest, source: DispatchPolymorphismSource, source_by_path: Mapping[str, str]) -> SourceSpanReplacement:
         NeedsInput.fail_if(not (replaced := source.extraction.replaced_statements), 'dispatch function has no dispatch statements', NeededInput.OPERATION)

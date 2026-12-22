@@ -8,7 +8,7 @@ import re
 import tokenize
 from types import MappingProxyType
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_line_numbers, statement_start_line, variadic_parameters
-from nominal_refactor_advisor.ast_projection import CallKeywords, FunctionDefVisitorMixin, visit_children
+from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
@@ -24,7 +24,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynt
 from nominal_refactor_advisor.refactors.module_move_redirects import _SourceModuleObjectReads
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority, obsolete_import_edits
 from nominal_refactor_advisor.refactors.sibling_overrides import _autoregister_skips_unkeyed_intermediate
-from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, constant_bool, is_ast, is_load_context, is_write_context, iter_ast_nodes, name_id
+from nominal_refactor_advisor.semantic_match import as_ast, base_simple_name as _base_simple_name, constant_bool, is_load_context, is_write_context, iter_ast_nodes, name_id
 
 _TRIVIAL_BASES = frozenset({'object'})
 _DATACLASS_GENERATED_DUNDERS = frozenset({'__init__', '__repr__', '__eq__', '__hash__', '__setattr__', '__delattr__', '__match_args__'})

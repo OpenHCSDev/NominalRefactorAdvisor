@@ -436,9 +436,7 @@ class CompactHiddenImportPlan:
                 old_scope = base.exports_by_module[mod]
                 exports_by_module[mod] = new_scope
                 if not any_structural_change:
-                    if p.structural_plan_key() != old_p.structural_plan_key(): any_structural_change = True
-                    elif p.hidden and new_scope != old_scope: any_structural_change = True
-                    elif (ref_members := base.referenced_export_members.get(mod)) and any((new_scope.binds(member) != old_scope.binds(member) for member in ref_members)): any_structural_change = True
+                    if p.structural_plan_key() != old_p.structural_plan_key() or p.hidden and new_scope != old_scope or (ref_members := base.referenced_export_members.get(mod)) and any((new_scope.binds(member) != old_scope.binds(member) for member in ref_members)): any_structural_change = True
             if not any_structural_change: return base.plan
             if not dirty_edge_idxs:
                 reach_mask: list[int | None] = list(base.initial_reach_mask)

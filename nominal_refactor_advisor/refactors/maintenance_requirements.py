@@ -91,8 +91,7 @@ class RequireCallOutsideIterationOperation(DeclaredCallSelection, MaintenanceReq
         while parent is not None:
             if isinstance(parent, ast.For | ast.AsyncFor):
                 if child is not parent.iter: repeated.append(parent)
-            elif isinstance(parent, ast.While): repeated.append(parent)
-            elif isinstance(parent, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) and node is not (outer_iter := parent.generators[0].iter) and (node not in ast.walk(outer_iter)): repeated.append(parent)
+            elif isinstance(parent, ast.While) or isinstance(parent, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) and node is not (outer_iter := parent.generators[0].iter) and (node not in ast.walk(outer_iter)): repeated.append(parent)
             child = parent
             parent = parents.get(parent)
         return tuple(repeated)

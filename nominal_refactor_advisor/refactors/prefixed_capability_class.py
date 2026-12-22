@@ -31,21 +31,6 @@ def split_camel_tokens(name: str) -> tuple[str, ...]: return () if not name or n
 
 def _is_top_level_public_non_enum(indexed: CompactIndexedClass) -> bool: return '.' not in indexed.qualname and (not indexed.simple_name.startswith('_')) and (not indexed.enum_declaration.identity_reasons)
 
-class _PrefixMentionVisitor(ast.NodeVisitor):
-    def __init__(self, self_name: str, prefix_lower: str) -> None:
-        self.self_name = self_name
-        self.prefix_lower = prefix_lower
-        self.found = False
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and self.prefix_lower in node.value.lower(): self.found = True
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id != self.self_name and self.prefix_lower in node.id.lower(): self.found = True
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self.prefix_lower in node.attr.lower():
-            self.found = True
-            return
-        self.generic_visit(node)
-
 def _top_level_class_lookup(name: str, line: int, module_ast: ast.Module):
     _s__found = None
     def _visit(_node):
@@ -70,11 +55,11 @@ def _body_mentions_prefix_ast(indexed: CompactIndexedClass, prefix_lower: str, p
         try: module_ast = ast.parse(Path(indexed.file_path).read_text(encoding='utf-8'), filename=indexed.file_path)
         except (OSError, SyntaxError): return True
     if (class_node := _top_level_class_lookup(indexed.simple_name, indexed.line, module_ast)) is None: return True
-    visitor = _PrefixMentionVisitor(indexed.simple_name, prefix_lower)
     for stmt in class_node.body:
         if type(stmt) is ast.Expr and type(stmt.value) is ast.Constant and isinstance(stmt.value.value, str): continue
-        visitor.visit(stmt)
-        if visitor.found: return True
+        for node in ast.walk(stmt):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str) and prefix_lower in node.value.lower()) or (isinstance(node, ast.Name) and node.id != indexed.simple_name and prefix_lower in node.id.lower()) or (isinstance(node, ast.Attribute) and prefix_lower in node.attr.lower()):
+                return True
     return False
 
 class PrefixedCapabilityClassCandidate(ABC):

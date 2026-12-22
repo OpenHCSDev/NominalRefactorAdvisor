@@ -3,14 +3,11 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 import builtins
 import textwrap
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -101,59 +98,6 @@ def _chained_blocks_in_method(func: FunctionNode, mod_globals: frozenset[str]) -
         running_loads = running_loads | _load_names(body[pos])
         suffix_loads[pos] = running_loads
     return tuple((_ExtractedBlockCandidate(s1=s1, s2=s2, output_var=v2, input_params=tuple((p for p in ordered_params if p in free_inputs)), key_dump=dump_pair) for idx, v1, v2, s1, s2, rhs1, rhs2 in candidates if v1 not in (rest_loads := suffix_loads[idx + 2]) if v2 in rest_loads if _expr_has_nontrivial_computation(rhs2) if not _stmt_has_disallowed_control_or_super(s1) if not _stmt_has_disallowed_control_or_super(s2) if v1 in (loads2 := _load_names(rhs2)) if (free_inputs := ((_load_names(rhs1) | loads2 - {v1}) - _BUILTIN_NAMES - mod_globals)) <= param_set if not len((dump_pair := (ast.dump(s1, include_attributes=False), ast.dump(s2, include_attributes=False)))[0]) + len(dump_pair[1]) < _MIN_BLOCK_DUMP_LEN))
-
-def _collect_classes_and_methods(modules: Sequence[ParsedModule], class_index: CompactClassFamilyIndex) -> tuple[dict[str, dict[str, FunctionNode]], dict[str, frozenset[str]]]:
-    methods_by_symbol: dict[str, dict[str, FunctionNode]] = {}
-    globals_by_file: dict[str, frozenset[str]] = {}
-    for module in modules:
-        globals_by_file[module.file_path] = _module_global_names(module.module)
-        def _walk(stmts: Sequence[ast.stmt], prefix: tuple[str, ...]) -> None:
-            for stmt in stmts:
-                match stmt:
-                    case ast.ClassDef(name=cls_name, body=body):
-                        if (sym := class_index.symbol_for(file_path=module.file_path, qualname='.'.join((*prefix, cls_name)))) is not None:
-                            cls_methods: dict[str, FunctionNode] = {}
-                            for item in body:
-                                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)): cls_methods[item.name] = item
-                            methods_by_symbol[sym] = cls_methods
-                        _walk(body, (*prefix, cls_name))
-        _walk(module.module.body, ())
-    return (methods_by_symbol, globals_by_file)
-
-def find_sibling_override_blocks(modules: Sequence[ParsedModule]) -> tuple[SiblingOverrideBlockSite, ...]:
-    class_index = CompactClassFamilyIndex.from_modules(modules)
-    methods_by_symbol, globals_by_file = _collect_classes_and_methods(modules, class_index)
-    groups: dict[tuple[str, str], list[tuple[CompactIndexedClass, FunctionNode]]] = defaultdict(list)
-    for sym, methods in sorted(methods_by_symbol.items()):
-        if (indexed := class_index.class_for(sym)) is None: continue
-        ancestors = class_index.ancestor_symbols(sym)
-        for method_name, func in sorted(methods.items()):
-            if not method_name.startswith('__'):
-                for anc_sym in ancestors:
-                    if method_name in methods_by_symbol.get(anc_sym, {}):
-                        groups[anc_sym, method_name].append((indexed, func))
-                        break
-    sites: list[SiblingOverrideBlockSite] = []
-    for (anc_sym, method_name), members in sorted(groups.items()):
-        if len(members) < 2 or (anc_class := class_index.class_for(anc_sym)) is None: continue
-        anc_method = methods_by_symbol.get(anc_sym, {}).get(method_name)
-        anc_line = anc_method.lineno if anc_method is not None else anc_class.line
-        by_dump: dict[tuple[str, str], list[tuple[CompactIndexedClass, _ExtractedBlockCandidate]]] = defaultdict(list)
-        for indexed, func in members:
-            for block in _chained_blocks_in_method(func, globals_by_file.get(indexed.file_path, frozenset())): by_dump[block.key_dump].append((indexed, block))
-        for _dump, occs in sorted(by_dump.items()):
-            occ_symbols = frozenset((idx.symbol for idx, _ in occs))
-            independent = [(idx, blk) for idx, blk in occs if occ_symbols.isdisjoint(class_index.ancestor_symbols(idx.symbol))]
-            per_class: dict[str, tuple[CompactIndexedClass, _ExtractedBlockCandidate]] = {}
-            for idx, blk in sorted(independent, key=lambda item: (item[0].file_path, item[1].s1.lineno)):
-                if idx.symbol not in per_class: per_class[idx.symbol] = (idx, blk)
-            if len(per_class) < 2: continue
-            ordered_entries = sorted(per_class.values(), key=lambda item: (item[0].file_path, item[1].s1.lineno))
-            first_blk = ordered_entries[0][1]
-            occ_specs = tuple((SiblingBlockOccurrenceSpec(file_path=idx.file_path, class_qualname=idx.qualname, method_name=method_name, first_stmt_line=blk.s1.lineno) for idx, blk in ordered_entries))
-            sites.append(SiblingOverrideBlockSite(ancestor_file_path=anc_class.file_path, ancestor_qualname=anc_class.qualname, ancestor_line=anc_line, method_name=method_name, output_var=first_blk.output_var, input_params=first_blk.input_params, occurrences=occ_specs))
-    sites.sort(key=lambda s: (s.occurrences[0].file_path, s.occurrences[0].first_stmt_line, s.output_var))
-    return tuple(sites)
 
 def _find_method_in_class(class_node: ast.ClassDef, method_name: str) -> FunctionNode | None:
     for stmt in class_node.body:
@@ -256,4 +200,4 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             blk_start_off = geometry.line_anchor_offset(blk.s1.lineno)
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=blk_start_off, end_offset=geometry.line_anchor_offset(blk_end_line + 1) if blk_end_line < len(geometry.lines) else len(geometry.source), replacement_source=f'{geometry.line_indent(blk_start_off)}{blk.output_var} = {prefix}.{helper_name}({call_args})\n'))
         return (geometry.nominal_edit(file_path=file_path, replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale), *insertions)
-__all__ = ('ExtractSiblingOverrideBlockOperation', 'MethodBindingKind', 'SiblingBlockOccurrenceSpec', 'SiblingOverrideBlockFindingRecipeSynthesizer', 'SiblingOverrideBlockSite', 'find_sibling_override_blocks')
+__all__ = ('ExtractSiblingOverrideBlockOperation', 'MethodBindingKind', 'SiblingBlockOccurrenceSpec', 'SiblingOverrideBlockFindingRecipeSynthesizer', 'SiblingOverrideBlockSite')

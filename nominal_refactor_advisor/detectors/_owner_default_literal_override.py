@@ -1,6 +1,7 @@
 from __future__ import annotations
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily
@@ -15,7 +16,7 @@ from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.owner_default_literal_override import DropRedundantOwnerDefaultArgOperation, OwnerDefaultCallSiteSpec, OwnerDefaultConstant, OwnerDefaultLiteralOverrideSite, _decode_scalar_literal, _extract_class_owner_defaults, _is_test_path, _reference_parts
+from nominal_refactor_advisor.refactors.owner_default_literal_override import DropRedundantOwnerDefaultArgOperation, OwnerDefaultCallSiteSpec, OwnerDefaultConstant, OwnerDefaultLiteralOverrideSite, _decode_scalar_literal, _extract_class_owner_defaults, _is_test_path
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -53,7 +54,7 @@ class OwnerDefaultLiteralOverrideProjectionFamily(RestatingSiteFamily[OwnerDefau
                     for ch in node.body: _visit(ch)
                     scope_parts.pop()
                 case ast.Call():
-                    if (parts := _reference_parts(node.func)) and node.keywords and (kws := tuple(((kw.arg, d[0], d[1]) for kw in node.keywords if kw.arg and (d := _decode_scalar_literal(kw.value))))):
+                    if (parts := ExpressionReference.decoded(node.func).attribute_chain) and node.keywords and (kws := tuple(((kw.arg, d[0], d[1]) for kw in node.keywords if kw.arg and (d := _decode_scalar_literal(kw.value))))):
                         lbl = '.'.join(scope_parts) or '<module>'
                         calls.append(CompactLiteralKwargCall(file_path=parsed_module.file_path, lineno=node.lineno, symbol=lbl, group=lbl, detail=parts, enclosing_classes=tuple(enclosing), col_offset=node.col_offset, func_parts=parts, literal_kwargs=kws))
                     for ch in ast.iter_child_nodes(node): _visit(ch)

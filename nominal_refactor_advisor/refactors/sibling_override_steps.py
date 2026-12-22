@@ -1062,9 +1062,7 @@ class SiblingOverrideStepHoist:
             middles = tuple((sibling.statements[prefix_len:len(sibling.statements) - suffix_len] for sibling in siblings))
             if (needed_from_prefix := (prefix_bound & {_item for middle in middles for _item in _read_names(middle)})):
                 definite_names, definite_annotations = _ordered_definite_bindings(candidate_prefix)
-                if not needed_from_prefix <= set(definite_names): prefix_len = 0
-                elif (extra_names := tuple((name for name in definite_names if name in needed_from_prefix and name not in param_names))) and ExtraHookParams.for_method(declaring_method, extra_names, definite_annotations) is None:
-                    prefix_len = 0
+                if not needed_from_prefix <= set(definite_names) or (extra_names := tuple((name for name in definite_names if name in needed_from_prefix and name not in param_names))) and ExtraHookParams.for_method(declaring_method, extra_names, definite_annotations) is None: prefix_len = 0
                 else:
                     forwarded_names = extra_names
                     forwarded_annotations = {name: definite_annotations[name] for name in extra_names if name in definite_annotations}

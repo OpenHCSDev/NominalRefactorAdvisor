@@ -301,7 +301,7 @@ def _conditional_branch_statement_probe(node: ast.AST):
         case ast.If(): return _all_conditional_branch_declarations((*node.body, *node.orelse))
         case _: return False
 
-def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool: return all((not not _conditional_branch_statement_probe(stmt) for stmt in statements))
+def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool: return all((bool(_conditional_branch_statement_probe(stmt)) for stmt in statements))
 
 def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ...]] | None:
     if (node := as_ast(node, ast.If)) is None: return None
@@ -501,21 +501,6 @@ class SourceTopLevelDeclarationIndex(ParsedModuleFact):
         return tuple(dict.fromkeys((self.required_declaration(name) for name in requested_names)))
 _OPTIONAL_IMPORT_ERROR_NAMES = frozenset(('ImportError', 'ModuleNotFoundError'))
 
-class _OptionalImportErrorNameVisitor(ast.NodeVisitor):
-    def __init__(self) -> None: self.valid = False
-    def visit_Name(self, node: ast.Name) -> None: self.valid = node.id in _OPTIONAL_IMPORT_ERROR_NAMES
-
-class _OptionalImportHandlerTypeVisitor(_OptionalImportErrorNameVisitor):
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        for handler_type in exception_types(node): self.visit(handler_type)
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if not node.elts: return
-        for element in node.elts:
-            check = _OptionalImportErrorNameVisitor()
-            check.visit(element)
-            if not check.valid: return
-        self.valid = True
-
 def _optional_import_branch_stmt_visitor(_root):
     permitted = False
     is_import = False
@@ -539,9 +524,10 @@ def _optional_import_try_visitor_fn(_target: ast.AST) -> ast.Try | None:
     return try_stmt
 
 def _catches_import_error_only(handler: ast.ExceptHandler) -> bool:
-    visitor = _OptionalImportHandlerTypeVisitor()
-    visitor.visit(handler)
-    return visitor.valid
+    for ht in exception_types(handler):
+        if isinstance(ht, ast.Name) and ht.id in _OPTIONAL_IMPORT_ERROR_NAMES: return True
+        if isinstance(ht, ast.Tuple) and ht.elts and all((isinstance(el, ast.Name) and el.id in _OPTIONAL_IMPORT_ERROR_NAMES for el in ht.elts)): return True
+    return False
 
 def _inspect_optional_import_branch_stmt(statement: ast.stmt) -> tuple[bool, bool]:
     _visitor_permitted, _visitor_is_import = _optional_import_branch_stmt_visitor(statement)

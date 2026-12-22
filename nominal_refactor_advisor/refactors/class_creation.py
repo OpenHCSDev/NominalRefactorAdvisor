@@ -1317,8 +1317,6 @@ class CreationReads:
                     return (filter_expr, tuple(extra_guards), if_body)
             break
         return (filter_expr, tuple(extra_guards), body) if filter_expr is not None else None
-    def _is_vars_call_on(self, node_parent: ast.AST, target_node: ast.AST) -> bool:
-        return isinstance(node_parent, ast.Call) and not node_parent.keywords and len(node_parent.args) == 1 and node_parent.args[0] is target_node and isinstance(node_parent.func, ast.Name) and self.is_builtin(node_parent.func, 'builtins.vars')
     def _collect_visited_attrs(self, nodes: Sequence[ast.AST], visited: str) -> frozenset[str] | None:
         read_attrs: set[str] = set()
         for root in nodes:
@@ -1334,7 +1332,7 @@ class CreationReads:
                     if attr in INTROSPECTION: return None
                     read_attrs.add(attr)
                     continue
-                if self._is_vars_call_on(node_parent, node): return None
+                if (isinstance(node_parent, ast.Call) and (not node_parent.keywords) and (len(node_parent.args) == 1) and (node_parent.args[0] is node) and isinstance(node_parent.func, ast.Name) and self.is_builtin(node_parent.func, 'builtins.vars')): return None
         return frozenset(read_attrs)
     def reversed_type_filtered_dict_walk(self, attribute: ast.Attribute) -> bool:
         match (rev_call := self.parents.get(attribute)):

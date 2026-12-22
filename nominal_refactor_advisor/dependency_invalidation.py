@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.cache_checkout import checkout_relative_path, checkout_relative_paths, inferred_checkout_roots
@@ -17,7 +16,6 @@ from nominal_refactor_advisor.semantic_algebra import DirectedGraph
 
 def _terminal_name(expr: ast.expr) -> str | None: return ExpressionReference.decoded(expr).terminal_name
 
-def _bound_target_name(target: ast.expr) -> str | None: return ExpressionReference.decoded(target).identifier
 
 def _loaded_names(node: ast.AST) -> frozenset[str]: return frozenset((name for child in ast.walk(node) if (name := ExpressionReference.decoded(child).terminal_name) is not None))
 
@@ -134,7 +132,7 @@ class ModuleDeclarationUnits:
             sig = type(node)(name=node.name, args=node.args, body=[ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
             bind_node((MemberUnit if owner else BindingUnit).key(qualified), sig)
         def record_targets(node: ast.stmt, targets: Sequence[ast.expr], unit_kind: type[DeclarationUnit], prefix: str) -> None:
-            names = [name for target in targets if (name := _bound_target_name(target)) is not None]
+            names = [name for target in targets if (name := ExpressionReference.decoded(target).identifier) is not None]
             if len(names) != len(targets): add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
             else:
                 for name in names: bind_node(unit_kind.key(f'{prefix}{name}'), node)

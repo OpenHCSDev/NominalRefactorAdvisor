@@ -942,8 +942,7 @@ def _unify_scopes_key_specs(scopes: Sequence[_ScopedDecodePlan]) -> tuple[_ReadO
     scope_count = len(scopes)
     for key in ordered_keys:
         if len((items := by_key[key])) < scope_count or any((item.conditional_required for item in items)): unified.append(_ReadOccurrence.conditional_subscript(key))
-        elif all((not item.is_get for item in items)): unified.append(_ReadOccurrence.required(key))
-        elif any((item.is_expr_default for item in items)): unified.append(_ReadOccurrence.required(key))
+        elif all((not item.is_get for item in items)) or any((item.is_expr_default for item in items)): unified.append(_ReadOccurrence.required(key))
         elif all((item.is_get for item in items)):
             if len((defaults := {(item.default_repr, item.mutable_empty_default) for item in items})) == 1:
                 default_repr, mutable_empty = next(iter(defaults))
@@ -1185,8 +1184,7 @@ def _unify_multi_site_schema(site_proofs: Sequence[_MappingReadSiteProof]) -> tu
         key = ks.key
         per_site = [next((item for item in proof.key_specs if item.key == key)) for proof in site_proofs]
         if any((item.conditional_required for item in per_site)): defaulted_specs.append(_ReadOccurrence.conditional_subscript(key))
-        elif all((not item.is_get for item in per_site)): no_default_specs.append(_ReadOccurrence.required(key))
-        elif any((item.is_expr_default for item in per_site)): no_default_specs.append(_ReadOccurrence.required(key))
+        elif all((not item.is_get for item in per_site)) or any((item.is_expr_default for item in per_site)): no_default_specs.append(_ReadOccurrence.required(key))
         elif all((item.is_get for item in per_site)):
             if len((defaults := {(item.default_repr, item.mutable_empty_default) for item in per_site})) == 1:
                 default_repr, mutable_empty = next(iter(defaults))

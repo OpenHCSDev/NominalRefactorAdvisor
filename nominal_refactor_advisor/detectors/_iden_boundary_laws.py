@@ -21,7 +21,6 @@ from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import package_of_module
 from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name, is_classvar_annotation as _is_classvar_annotation
-from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
 _MIN_RECORD_SCHEMA_FIELDS = 3

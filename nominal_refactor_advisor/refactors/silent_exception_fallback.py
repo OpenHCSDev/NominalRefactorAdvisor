@@ -47,9 +47,7 @@ def _scope_for_target(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarg
 
 def _single_attribute_read_hops(stmt: ast.stmt) -> tuple[tuple[ast.expr, str], ...] | None:
     attr_expr: ast.Attribute | None = None
-    if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Attribute): attr_expr = stmt.value
-    elif isinstance(stmt, ast.Assign) and stmt.targets and all((isinstance(target, ast.Name) for target in stmt.targets)) and isinstance(stmt.value, ast.Attribute): attr_expr = stmt.value
-    elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and isinstance(stmt.value, ast.Attribute): attr_expr = stmt.value
+    if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Attribute) or isinstance(stmt, ast.Assign) and stmt.targets and all((isinstance(target, ast.Name) for target in stmt.targets)) and isinstance(stmt.value, ast.Attribute) or isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and isinstance(stmt.value, ast.Attribute): attr_expr = stmt.value
     if attr_expr is None: return None
     hops_reversed: list[tuple[ast.expr, str]] = []
     current: ast.expr = attr_expr

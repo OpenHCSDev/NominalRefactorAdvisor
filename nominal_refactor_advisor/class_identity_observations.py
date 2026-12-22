@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ShallowAstNodeProbe, StatementValues, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, StatementValues
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -32,53 +32,6 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.semantic_match import is_ast
 DeclaredClass = declare_record('DeclaredClass', [('name', 'str'), ('line', 'int'), ('base_names', 'tuple[str, ...]'), ('keywords', 'tuple[tuple[str, str], ...]'), ('consumed_keywords', 'tuple[str, ...]'), ('slots', 'tuple[str, ...]'), ('constants', 'tuple[tuple[str, str], ...]'), ('instance_attributes', 'tuple[str, ...]'), ('lookups', 'tuple[str, ...]'), ('defines', 'tuple[str, ...]', ()), ('unnamed_keywords', 'tuple[str, ...]', ()), ('enumerators', 'tuple[str, ...]', ()), ('top_level', 'bool', False), ('decorators', 'tuple[str, ...]', ()), ('origins', 'tuple[str, ...]', ()), ('writes_name', 'bool', False), ('class_constants', 'tuple[tuple[str, str], ...]', ()), ('stored_keywords', 'tuple[str, ...]', ())], slots=True)
 
-class _NameBindingsNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    def __init__(self, qualified_names: QualifiedNames) -> None:
-        self._qualified_names = qualified_names
-        self.counts: Counter[str] = Counter()
-        self.from_targets: dict[str, set[str]] = defaultdict(set)
-        self.non_from_bound: set[str] = set()
-        self.named: set[str] = set()
-        self.typed: set[str] = set()
-        self.starred = False
-        self.stmt_from_counts: dict[int, Counter[str]] = {}
-        self.stmt_index: int = -1
-    def _record_non_from_bound(self, bound_name: str) -> None:
-        self.counts[bound_name] += 1
-        self.named.add(bound_name)
-        self.non_from_bound.add(bound_name)
-    def _record_annotation(self, annotation: ast.expr | None) -> None:
-        if (declared := self._qualified_names.declared_name(annotation)): self.typed.add(declared)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        projection = ImportBoundNameProjection(node)
-        is_direct_module = bool(node.level == 0 and node.module)
-        for alias in node.names:
-            if (is_star := (alias.name == DeclaredIdentityFamily.STAR)): self.starred = True
-            bound_name = projection.alias_bound_name(alias)
-            self.counts[bound_name] += 1
-            self.named.add(bound_name)
-            if is_direct_module and (not alias.asname):
-                if not is_star:
-                    self.from_targets[bound_name].add(f'{node.module}.{alias.name}')
-                    self.stmt_from_counts.setdefault(self.stmt_index, Counter())[bound_name] += 1
-                else: self.non_from_bound.add(bound_name)
-            else: self.non_from_bound.add(bound_name)
-    def visit_Import(self, node: ast.Import) -> None:
-        for bound_name in ModuleReferenceScope.bound_names(node): self._record_non_from_bound(bound_name)
-    def visit_Name(self, node: ast.Name) -> None:
-        self.named.add(node.id)
-        if not isinstance(node.ctx, ast.Load):
-            self.counts[node.id] += 1
-            self.non_from_bound.add(node.id)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._record_non_from_bound(node.name)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_non_from_bound(node.name)
-        self._record_annotation(node.returns)
-    def visit_arg(self, node: ast.arg) -> None:
-        self._record_non_from_bound(node.arg)
-        self._record_annotation(node.annotation)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self._record_annotation(node.annotation)
-
 def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
     match node:
         case ast.ImportFrom():
@@ -108,28 +61,44 @@ class NameBindings(ParsedModuleFact):
     direct_local_from_imports: tuple[tuple[int, str, int, str], ...] = ()
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> NameBindings:
-        probe = _NameBindingsNodeProbe(parsed_module.fact(QualifiedNames))
+        qnames = parsed_module.fact(QualifiedNames)
+        counts: Counter[str] = Counter()
+        from_targets: dict[str, set[str]] = defaultdict(set)
+        non_from_bound: set[str] = set()
+        named: set[str] = set()
+        typed: set[str] = set()
+        starred = False
+        stmt_from_counts: dict[int, Counter[str]] = {}
+        def rec_bound(bn: str) -> None: counts[bn] += 1; named.add(bn); non_from_bound.add(bn)
+        def rec_ann(ann: ast.expr | None) -> None:
+            if (dec := qnames.declared_name(ann)): typed.add(dec)
         for index, statement in enumerate(parsed_module.module.body):
-            probe.stmt_index = index
             stack: list[ast.AST] = [statement]
             while stack:
-                if isinstance((node := stack.pop()), ast.Name):
-                    probe.visit_Name(node)
+                node = stack.pop()
+                if isinstance(node, ast.Name):
+                    named.add(node.id)
+                    if not isinstance(node.ctx, ast.Load): counts[node.id] += 1; non_from_bound.add(node.id)
                     continue
-                if isinstance(node, ast.arg): probe.visit_arg(node)
-                else:
-                    if isinstance(node, ast.ImportFrom):
-                        probe.visit_ImportFrom(node)
-                        continue
-                    if isinstance(node, ast.Import):
-                        probe.visit_Import(node)
-                        continue
-                    if isinstance(node, ast.ClassDef): probe.visit_ClassDef(node)
-                    elif isinstance(node, ast.FunctionDef): probe.visit_FunctionDef(node)
-                    elif isinstance(node, ast.AsyncFunctionDef): probe.visit_AsyncFunctionDef(node)
-                    elif isinstance(node, ast.AnnAssign): probe.visit_AnnAssign(node)
+                if isinstance(node, ast.ImportFrom):
+                    proj = ImportBoundNameProjection(node)
+                    is_dir = bool(node.level == 0 and node.module)
+                    for alias in node.names:
+                        if (is_star := (alias.name == DeclaredIdentityFamily.STAR)): starred = True
+                        bn = proj.alias_bound_name(alias); counts[bn] += 1; named.add(bn)
+                        if is_dir and not alias.asname and not is_star:
+                            from_targets[bn].add(f'{node.module}.{alias.name}')
+                            stmt_from_counts.setdefault(index, Counter())[bn] += 1
+                        else: non_from_bound.add(bn)
+                    continue
+                if isinstance(node, ast.Import):
+                    for bn in ModuleReferenceScope.bound_names(node): rec_bound(bn)
+                    continue
+                if isinstance(node, ast.arg): rec_bound(node.arg); rec_ann(node.annotation)
+                elif isinstance(node, ast.ClassDef): rec_bound(node.name)
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): rec_bound(node.name); rec_ann(node.returns)
+                elif isinstance(node, ast.AnnAssign): rec_ann(node.annotation)
                 stack.extend(ast.iter_child_nodes(node))
-        counts = probe.counts
         imports = module_import_aliases(parsed_module)
         found: dict[str, tuple[int, str]] = {}
         for index, statement in enumerate(parsed_module.module.body):
@@ -139,20 +108,20 @@ class NameBindings(ParsedModuleFact):
                     projection = ImportBoundNameProjection(statement)
                     for alias in aliases:
                         if (bound := projection.alias_bound_name(alias)) in imports: found[bound] = (index, imports[bound])
-        uniform_map = {name: next(iter(targets)) for name, targets in probe.from_targets.items() if name not in probe.non_from_bound and len(targets) == 1 and (not hasattr(builtins, name))}
+        uniform_map = {name: next(iter(targets)) for name, targets in from_targets.items() if name not in non_from_bound and len(targets) == 1 and (not hasattr(builtins, name))}
         top_from: dict[str, tuple[int, str]] = {}
         bound_in_stmt: list[tuple[int, frozenset[str]]] = []
         direct_local: list[tuple[int, str, int, str]] = []
         if uniform_map:
             uniform_names = frozenset(uniform_map)
             for index, statement in enumerate(parsed_module.module.body):
-                if not _top_level_uniform_import_probe(statement, index, uniform_map, uniform_names, top_from, bound_in_stmt) and (stmt_counts := ({b: c for b, c in raw_stmt_counts.items() if b in uniform_names} if (raw_stmt_counts := probe.stmt_from_counts.get(index)) else {})):
+                if not _top_level_uniform_import_probe(statement, index, uniform_map, uniform_names, top_from, bound_in_stmt) and (stmt_counts := ({b: c for b, c in raw_stmt_counts.items() if b in uniform_names} if (raw_stmt_counts := stmt_from_counts.get(index)) else {})):
                     bound_in_stmt.append((index, frozenset(stmt_counts)))
                     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         for child in statement.body:
                             if isinstance(child, ast.ImportFrom) and child.level == 0 and child.module and (child.end_lineno is not None):
                                 direct_local.extend(((index, alias.name, child.end_lineno, f'{child.module}.{alias.name}') for alias in child.names if alias.asname is None and stmt_counts.get(alias.name, 0) == 1))
-        return cls(bound=tuple(((name, index, qualified) for name, (index, qualified) in sorted(found.items()) if counts[name] == 1)), named=frozenset(probe.named), starred=probe.starred, typed=frozenset(probe.typed), uniform_from_imports=tuple(sorted(uniform_map.items())), top_from_imports=tuple(((name, idx, qual) for name, (idx, qual) in sorted(top_from.items()))), bound_in_statement=tuple(bound_in_stmt), direct_local_from_imports=tuple(direct_local))
+        return cls(bound=tuple(((name, index, qualified) for name, (index, qualified) in sorted(found.items()) if counts[name] == 1)), named=frozenset(named), starred=starred, typed=frozenset(typed), uniform_from_imports=tuple(sorted(uniform_map.items())), top_from_imports=tuple(((name, idx, qual) for name, (idx, qual) in sorted(top_from.items()))), bound_in_statement=tuple(bound_in_stmt), direct_local_from_imports=tuple(direct_local))
     @cached_property
     def by_name(self) -> dict[str, tuple[int, str]]: return {name: (index, qualified) for name, index, qualified in self.bound}
     @cached_property

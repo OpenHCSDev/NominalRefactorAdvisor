@@ -9,7 +9,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
-from nominal_refactor_advisor.semantic_match import as_ast, attribute_name, collect_ast_nodes, constant_bool, constant_str, is_ast, is_none_constant, name_id, self_attr_name, statements_after_docstring
+from nominal_refactor_advisor.semantic_match import attribute_name, collect_ast_nodes, constant_bool, constant_str, is_none_constant, name_id, self_attr_name, statements_after_docstring
 
 _CAMEL_1 = re.compile('(.)([A-Z][a-z]+)')
 _CAMEL_2 = re.compile('([a-z0-9])([A-Z])')

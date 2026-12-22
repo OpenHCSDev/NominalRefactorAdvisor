@@ -22,7 +22,7 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOperation
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
-from nominal_refactor_advisor.refactors.target_deletion import DeleteSelectedTargetsOperation, _PrivateHelperReferenceProbe
+from nominal_refactor_advisor.refactors.target_deletion import DeleteSelectedTargetsOperation, _collect_private_helper_references
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.semantic_match import base_simple_name
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
@@ -83,10 +83,7 @@ class DeadPrivateMethodSiteFamily(ScanSiteFamily[RestatingSite, PrivateNameReads
         for qname, fn_node, direct_bases in _collect_private_methods(parsed_module.module.body):
             yield cls.site(parsed_module, cast(ast.stmt, fn_node), f'{qname}.{fn_node.name}', fn_node.name, (qname, fn_node.name, *direct_bases))
 
-def _referenced_in_snapshot(snapshot, names: frozenset[str]) -> set[str]:
-    probe = _PrivateHelperReferenceProbe(names)
-    for mod in snapshot.module_nodes_by_file_path.values(): probe.visit(mod)
-    return probe.referenced
+def _referenced_in_snapshot(snapshot, names: frozenset[str]) -> set[str]: return _collect_private_helper_references(snapshot.module_nodes_by_file_path.values(), names)
 
 class DeadPrivateFunctionDetector(ScanJoinedEscapeDetector[RestatingSite, PrivateNameReads, frozenset[str]], PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, RefactorConcept):
     supports_focused_report_scope = True

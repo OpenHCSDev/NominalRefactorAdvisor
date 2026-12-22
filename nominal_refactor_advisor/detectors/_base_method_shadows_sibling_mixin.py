@@ -10,7 +10,7 @@ from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProje
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.severed_cooperative_super import _MethodBodyDefaultProbe, _is_abstract_method
+from nominal_refactor_advisor.refactors.severed_cooperative_super import _classify_method_body_default, _is_abstract_method
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -27,7 +27,6 @@ class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassMethodStubSite]:
         if 'class ' not in parsed_module.source: return
-        probe = _MethodBodyDefaultProbe()
         def _walk(stmts: Sequence[ast.stmt], class_stack: list[str]) -> Iterator[ClassMethodStubSite]:
             for node in stmts:
                 if isinstance(node, ast.ClassDef):
@@ -36,7 +35,7 @@ class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]
                     class_stack.pop()
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and class_stack:
                     class_symbol = f"{parsed_module.module_name}.{'.'.join(class_stack)}"
-                    is_noop, is_raise, is_lit = probe.classify(node)
+                    is_noop, is_raise, is_lit = _classify_method_body_default(node)
                     yield ClassMethodStubSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=f'{class_symbol}.{node.name}', group=class_symbol, detail=(node.name,), class_symbol=class_symbol, method_name=node.name, is_abstract=_is_abstract_method(node), is_noop_stub=is_noop, is_raise_only=is_raise, is_property=any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in node.decorator_list)), is_default_literal_return=is_lit)
                 elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
                     for child in ast.iter_child_nodes(node):

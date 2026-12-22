@@ -13,7 +13,7 @@ from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarg
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
-from nominal_refactor_advisor.lexical_bindings import AsyncCompoundStatementVisitor, FunctionArgumentSource, ImportBoundNameProjection
+from nominal_refactor_advisor.lexical_bindings import FunctionArgumentSource, ImportBoundNameProjection
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import TypeArgumentResolver
@@ -28,78 +28,53 @@ _TOTAL_SINGLE_ARG_DECODERS: frozenset[str] = frozenset({'str', 'bool'})
 _ERASED_TYPE_NAMES: frozenset[str] = frozenset({'object', 'Any', 'None'})
 _CoercedFieldPlan = declare_record('_CoercedFieldPlan', [('field_name', 'str'), ('type_source', 'str'), ('decoder_name', 'str'), ('call_node', 'ast.Call'), ('attr_node', 'ast.Attribute'), ('or_default_source', 'str', '')], namespace={'wrap_raw_expression': lambda self, raw_source: f'{self.decoder_name}({raw_source} or {self.or_default_source})' if self.or_default_source else f'{self.decoder_name}({raw_source})'})
 
-class _RecordVariableAudit(AsyncCompoundStatementVisitor):
-    def __init__(self, var_name: str, assign_stmt: ast.Assign, field_names: frozenset[str]) -> None:
-        self._var_name = var_name
-        self._assign_stmt = assign_stmt
-        self._field_names = field_names
-        self._in_nested_scope = False
-        self.attr_reads_by_field: dict[str, list[ast.Attribute]] = {name: [] for name in field_names}
-        self.escape_reason: str = ''
+@dataclass
+class _RecordVariableAudit:
+    attr_reads_by_field: dict[str, list[ast.Attribute]]
+    escape_reason: str = ''
     @classmethod
     def audit(cls, fn: ast.FunctionDef | ast.AsyncFunctionDef, var_name: str, assign_stmt: ast.Assign, field_names: frozenset[str]) -> _RecordVariableAudit:
-        visitor = cls(var_name, assign_stmt, field_names)
-        for stmt in fn.body: visitor.visit(stmt)
-        return visitor
-    def _fail(self, reason: str) -> None:
-        if not self.escape_reason: self.escape_reason = reason
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if node is self._assign_stmt:
-            self.visit(node.value)
-            return
-        self.generic_visit(node)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        match node:
-            case ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()), attr=attr, ctx=ast.Load()) if name == self._var_name:
-                if self._in_nested_scope: self._fail(f'`{self._var_name}.{attr}` is captured by a nested scope')
-                elif attr not in self._field_names: self._fail(f'`{self._var_name}.{attr}` reads a non-field attribute')
-                else: self.attr_reads_by_field[attr].append(node)
-                return
-        self.generic_visit(node)
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id != self._var_name: return
-        if self._in_nested_scope: self._fail(f'`{self._var_name}` is referenced inside a nested scope')
-        elif isinstance(node.ctx, ast.Load): self._fail(f'`{self._var_name}` escapes as a whole record value')
-        else: self._fail(f'`{self._var_name}` is mutated or deleted after construction')
-    def _visit_nested(self, node: ast.AST) -> None:
-        previous = self._in_nested_scope
-        self._in_nested_scope = True
-        self.generic_visit(node)
-        self._in_nested_scope = previous
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for dec in node.decorator_list: self.visit(dec)
-        self._visit_nested(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for expr in (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)): self.visit(expr)
-        self._visit_nested(node)
-    def visit_Lambda(self, node: ast.Lambda) -> None: self._visit_nested(node)
+        reads: dict[str, list[ast.Attribute]] = {n: [] for n in field_names}
+        escape = ''
+        def fail(reason: str) -> None:
+            nonlocal escape
+            if not escape: escape = reason
+        def walk(node: ast.AST, nested: bool) -> None:
+            match node:
+                case ast.Assign() if node is assign_stmt: walk(node.value, nested)
+                case ast.Attribute(value=ast.Name(id=nm, ctx=ast.Load()), attr=attr, ctx=ast.Load()) if nm == var_name:
+                    if nested: fail(f'`{var_name}.{attr}` is captured by a nested scope')
+                    elif attr not in field_names: fail(f'`{var_name}.{attr}` reads a non-field attribute')
+                    else: reads[attr].append(node)
+                case ast.Name(id=nm) if nm == var_name:
+                    fail(f'`{var_name}` is referenced inside a nested scope' if nested else f'`{var_name}` escapes as a whole record value' if isinstance(node.ctx, ast.Load) else f'`{var_name}` is mutated or deleted after construction')
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    for dec in node.decorator_list: walk(dec, nested)
+                    for ch in ast.iter_child_nodes(node):
+                        if ch not in node.decorator_list: walk(ch, True)
+                case ast.ClassDef():
+                    hdr = (*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords))
+                    for e in hdr: walk(e, nested)
+                    for st in node.body: walk(st, True)
+                case ast.Lambda():
+                    for ch in ast.iter_child_nodes(node): walk(ch, True)
+                case _:
+                    for ch in ast.iter_child_nodes(node): walk(ch, nested)
+        for stmt in fn.body: walk(stmt, False)
+        return cls(reads, escape)
 
-class _PurePrefixExpressionVisitor(ast.NodeVisitor):
-    def __init__(self, folded_call_ids: frozenset[int], *, allow_outer_call_id: int=-1) -> None:
-        self._folded_call_ids = folded_call_ids
-        self._allow_outer_call_id = allow_outer_call_id
-        self.is_pure = True
-    @classmethod
-    def check(cls, expr: ast.expr, folded_call_ids: frozenset[int], *, allow_outer_call_id: int=-1) -> bool:
-        visitor = cls(folded_call_ids, allow_outer_call_id=allow_outer_call_id)
-        visitor.visit(expr)
-        return visitor.is_pure
-    def visit_Call(self, node: ast.Call) -> None:
-        if id(node) in self._folded_call_ids: return
-        if id(node) == self._allow_outer_call_id:
-            for arg in node.args: self.visit(arg)
-            for kw in node.keywords: self.visit(kw.value)
-            return
-        match node.func:
-            case ast.Name(id=name) if name in _PURE_BUILTIN_CALLS:
-                for arg in node.args: self.visit(arg)
-                for kw in node.keywords: self.visit(kw.value)
-                return
-        self.is_pure = False
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None: self.is_pure = False
-    def visit_Await(self, node: ast.Await) -> None: self.is_pure = False
-    def visit_Yield(self, node: ast.Yield) -> None: self.is_pure = False
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None: self.is_pure = False
+class _PurePrefixExpressionVisitor:
+    @staticmethod
+    def check(expr: ast.expr, folded_call_ids: frozenset[int], *, allow_outer_call_id: int=-1) -> bool:
+        def ok(node: ast.AST) -> bool:
+            if isinstance(node, (ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)): return False
+            if isinstance(node, ast.Call):
+                if id(node) in folded_call_ids: return True
+                if id(node) == allow_outer_call_id or (isinstance(node.func, ast.Name) and node.func.id in _PURE_BUILTIN_CALLS):
+                    return all(ok(a) for a in node.args) and all(ok(kw.value) for kw in node.keywords)
+                return False
+            return all(ok(ch) for ch in ast.iter_child_nodes(node))
+        return ok(expr)
 
 def _coercion_call_collector(expr: ast.AST, var_name: str, field_names: frozenset[str], decoder_types: Mapping[str, str]) -> tuple[_CoercedFieldPlan, ...]:
     (plans): list[_CoercedFieldPlan] = []

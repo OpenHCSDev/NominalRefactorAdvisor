@@ -30,13 +30,6 @@ def _self_attribute_writes(_roots: Iterable[ast.AST]):
 @lru_cache(maxsize=256)
 def _installed_module(file_path: str) -> ast.Module: return ast.parse(Path(file_path).read_text(encoding='utf-8'), filename=file_path)
 
-class _ClassAtLine(ast.NodeVisitor):
-    def __init__(self, name: str, line: int) -> None:
-        self.name, self.line = (name, line)
-        self.found: tuple[ast.ClassDef, ...] = ()
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name == self.name and node.lineno <= self.line <= (node.end_lineno or node.lineno): self.found = (node,)
-        self.generic_visit(node)
 InstalledClassSelfAttributes = declare_record('InstalledClassSelfAttributes', [('simple_name', 'str'), ('line', 'int'), ('end_line', 'int'), ('names', 'frozenset[str]')])
 InstalledClassSelfAttributesFamily = declare_member('InstalledClassSelfAttributesFamily', (CollectedFamily[InstalledClassSelfAttributes],), item_type=InstalledClassSelfAttributes, collect=classmethod(lambda cls, parsed_module: [InstalledClassSelfAttributes(simple_name=node.name, line=node.lineno, end_line=node.end_lineno or node.lineno, names=frozenset(_self_attribute_writes((node,)))) for node in iter_ast_nodes(parsed_module.module, ast.ClassDef)]))
 
@@ -48,9 +41,10 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
         return matched.names if matched is not None else frozenset()
     try: module = _installed_module(declaration.file_path)
     except (OSError, SyntaxError, UnicodeDecodeError, ValueError): return frozenset()
-    finder = _ClassAtLine(declaration.simple_name, declaration.line)
-    finder.visit(module)
-    return frozenset(_self_attribute_writes(finder.found))
+    found: tuple[ast.ClassDef, ...] = ()
+    for node in iter_ast_nodes(module, ast.ClassDef):
+        if node.name == declaration.simple_name and node.lineno <= declaration.line <= (node.end_lineno or node.lineno): found = (node,)
+    return frozenset(_self_attribute_writes(found))
 InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'frozenset[str]'), ('member_names', 'frozenset[str]'), ('proves_member_absence', 'ClassVar[bool]', True)], namespace={'may_declare': lambda self, member: member in self.member_names, 'self_attribute_contract': lambda self, dynamic_members: None if self.member_names & dynamic_members else self.member_names, 'dispatches': lambda self, method_name: any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))})
 PartialInstalledAncestry = declare_member('PartialInstalledAncestry', (InstalledAncestry,), proves_member_absence=False, may_declare=lambda self, member: True, self_attribute_contract=lambda self, dynamic_members: None)
 
@@ -104,11 +98,10 @@ def external_method_declares_plural_return(qualified_name: str, method_name: str
             try: module = _installed_module(current.file_path)
             except (OSError, SyntaxError, UnicodeDecodeError, ValueError): module = None
             if module is not None:
-                finder = _ClassAtLine(current.simple_name, current.line)
-                finder.visit(module)
-                for class_node in finder.found:
-                    for stmt in class_node.body:
-                        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name and _annotation_is_plural_collection(stmt.returns): return True
+                for class_node in iter_ast_nodes(module, ast.ClassDef):
+                    if class_node.name == current.simple_name and class_node.lineno <= current.line <= (class_node.end_lineno or class_node.lineno):
+                        for stmt in class_node.body:
+                            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name and _annotation_is_plural_collection(stmt.returns): return True
         for base_ref in current.base_references:
             if not (base_name := base_ref.qualified_name) or base_name in seen: continue
             seen.add(base_name)

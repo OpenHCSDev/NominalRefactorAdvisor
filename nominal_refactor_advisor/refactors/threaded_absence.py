@@ -796,11 +796,7 @@ def _collect_closed_call_args(snapshot: CodemodSourceSnapshot, source_path: str,
         for node in attr_nodes:
             parent = node_index.parents.get(node)
             parent_call = parent if isinstance(parent, ast.Call) and parent.func is node else None
-            if ((isinstance(node.value, ast.Name) and node.value.id in ('self', 'cls')) or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'super')) and any(lo <= node.lineno <= hi for lo, hi in reaching_class_ranges):
-                definite_hits.append((mod, node, parent_call))
-            elif isinstance(node.value, ast.Name) and node.value.id in local_owner_qualnames:
-                definite_hits.append((mod, node, parent_call))
-            elif (witness := bindings.reference_or_builtin_witness_at(mod, node.value, line=node.lineno)) is not None and witness.qualified_name in reaching_symbols:
+            if ((isinstance(node.value, ast.Name) and node.value.id in ('self', 'cls')) or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'super')) and any(lo <= node.lineno <= hi for lo, hi in reaching_class_ranges) or isinstance(node.value, ast.Name) and node.value.id in local_owner_qualnames or (witness := bindings.reference_or_builtin_witness_at(mod, node.value, line=node.lineno)) is not None and witness.qualified_name in reaching_symbols:
                 definite_hits.append((mod, node, parent_call))
             else:
                 deferred_checks.append((mod, node, parent_call, ReceiverSpan.of(mod.file_path, node.value)))

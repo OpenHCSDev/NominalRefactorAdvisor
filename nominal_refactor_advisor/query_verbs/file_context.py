@@ -55,20 +55,15 @@ class _MroAlert:
     def payload(self, index: RepositoryQueryIndex) -> dict[str, object]:
         return {'line': self.read.lineno, 'path': index.relpath(self.read.src_path), 'attr': self.read.attr_name, 'access': self.read.access, 'receiver_form': self.read.form.form_name, 'sibling_owners': [qualname for qualname, _ in self.defining_classes], 'defining_relations': [relation for _, relation in self.defining_classes]}
 
-class _MroAlertAccessHandler(ABC, metaclass=AutoRegisterMeta):
+class _MroAlertAccessHandler(metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_MroAlertAccessHandler]]]
     __registry_key__: ClassVar[str] = 'mode_name'
     mode_name: ClassVar[str]
     @classmethod
-    @abstractmethod
-    def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None: ...
-
-class _MroAlertWriteOrDeclareHandler(_MroAlertAccessHandler):
-    @classmethod
     def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv in mro_ancestors: writes_by_cls[recv].add(attr_name)
-_MroAlertWriteHandler = declare_member('_MroAlertWriteHandler', (_MroAlertWriteOrDeclareHandler,), mode_name=WriteAccess.label)
-_MroAlertDeclareHandler = declare_member('_MroAlertDeclareHandler', (_MroAlertWriteOrDeclareHandler,), mode_name=DeclareAccess.label)
+_MroAlertWriteHandler = declare_member('_MroAlertWriteHandler', (_MroAlertAccessHandler,), mode_name=WriteAccess.label)
+_MroAlertDeclareHandler = declare_member('_MroAlertDeclareHandler', (_MroAlertAccessHandler,), mode_name=DeclareAccess.label)
 
 def _injects_subclass_attrs(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
     if (owner := index.modules_by_name.get(cls_rec.owner_module)) is None: return False

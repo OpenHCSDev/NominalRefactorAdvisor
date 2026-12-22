@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields as dataclass_fields
 from functools import cached_property, lru_cache
 from contextvars import ContextVar
-from pathlib import Path, PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath, PurePosixPath
+from pathlib import Path, PosixPath, PurePath, PureWindowsPath, WindowsPath, PurePosixPath
 from typing import BinaryIO
 from nominal_refactor_advisor.scan_cache import ScanCache
 

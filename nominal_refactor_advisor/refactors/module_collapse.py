@@ -603,7 +603,7 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
             for stmt in _check_module_object_imports(parsed, sf.file_path, source_module):
                 if (unowned := tuple(a.name for a in stmt.names if a.name == '*' or a.name not in moved_name_set)):
                     raise ValueError(f'cannot inline {source_module!r}: {sf.file_path!r}:{stmt.lineno} imports {unowned!r} not declared in {source_module!r}')
-        return ModuleNameRedirect(source_path, {name: dest_path for name in moved_names}).consumer_edits(snapshot, excluded_paths=frozenset({source_path, dest_path}))
+        return ModuleNameRedirect(source_path, dict.fromkeys(moved_names, dest_path)).consumer_edits(snapshot, excluded_paths=frozenset({source_path, dest_path}))
 
 
 @dataclass(frozen=True, kw_only=True)

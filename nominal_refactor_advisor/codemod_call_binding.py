@@ -2,7 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
@@ -169,8 +169,6 @@ def _scan_nested_escapes(enclosing_node: ast.AST, leaf_name: str, nested_node: a
     scan(enclosing_node)
     return (escaped_attrs, escaped_targets, unbounded)
 
-def _nodes_mention_any(roots: Iterable[ast.AST], targets: frozenset[str]) -> bool:
-    return any((isinstance(n, ast.Name) and n.id in targets) or (isinstance(n, ast.Attribute) and n.attr in targets) for r in roots for n in ast.walk(r))
 
 def _is_unrelated_super_call_on_line(module: ParsedModule, owner_symbol: str, line: int, summary: _NestedEscapeSummary, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
     if (call_map := call_nodes_cache.get(module.file_path)) is None:
@@ -184,7 +182,7 @@ def _is_unrelated_super_call_on_line(module: ParsedModule, owner_symbol: str, li
         elif (super_method := _nested_super_call_method(call_node)) is not None:
             if super_method in summary.escaped_attr_names: return False
         elif (callee_names := _nested_direct_callee_names(call_node.func)) is None or bool(callee_names & forbidden_callees): return False
-        if _nodes_mention_any((*call_node.args, *(kw.value for kw in call_node.keywords)), forbidden_args): return False
+        if any((isinstance(n, ast.Name) and n.id in forbidden_args or (isinstance(n, ast.Attribute) and n.attr in forbidden_args) for r in (*call_node.args, *(kw.value for kw in call_node.keywords)) for n in ast.walk(r))): return False
     return True
 _CallableHeaderEntry = declare_record('_CallableHeaderEntry', [('owner_class_qualname', 'str | None'), ('raw_header', 'str'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef')], slots=True, namespace={'structural_key': lambda self: (self.owner_class_qualname, ast.dump(self.node.args), tuple((ast.dump(decorator) for decorator in self.node.decorator_list)), '' if self.node.returns is None else ast.dump(self.node.returns)), 'matches': lambda self, other: True if self.owner_class_qualname == other.owner_class_qualname and self.raw_header == other.raw_header else self.structural_key() == other.structural_key()})
 

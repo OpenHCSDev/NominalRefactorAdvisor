@@ -161,8 +161,7 @@ def _inspect_wrapper_body(cls_node: ast.ClassDef, wrapper_name: str) -> _Wrapper
             match sub:
                 case ast.Call():
                     callee = name_id(sub.func) or ''
-                    if callee == builtins.super.__name__ or callee == wrapper_name or (cls_name and callee == cls_name): has_blocking = True
-                    elif callee == builtins.type.__name__ and self_name and len(sub.args) == 1 and (name_id(sub.args[0]) or '') == self_name: has_blocking = True
+                    if callee == builtins.super.__name__ or callee == wrapper_name or (cls_name and callee == cls_name) or callee == builtins.type.__name__ and self_name and len(sub.args) == 1 and (name_id(sub.args[0]) or '') == self_name: has_blocking = True
                     if in_non_init and (fa := as_ast(sub.func, ast.Attribute)) is not None and fa.attr in _MUTATING_CONTAINER_METHODS and (root_a := _root_self_attr_name(fa.value, self_name)) is not None:
                         method_writes.add(root_a)
                 case ast.Subscript():

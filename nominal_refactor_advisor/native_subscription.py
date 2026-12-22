@@ -71,19 +71,15 @@ class ClassVariableSubscription(NativeSubscriptionAuthority):
 
 BuiltinGenericAliasCapture = declare_record('BuiltinGenericAliasCapture', [('authority', 'BuiltinGenericAliasSubscription'), ('native_type', 'ClassVar[type]', GenericAlias)], _bases=(NativeTypeCapture, OpaqueCapturedObjectOperations), eq=False, namespace={'violation': CapturedReferenceViolation.UNPROVED_ACCESS, 'origin': AliasProperty[CapturedReferenceResolution]('authority.receiver'), 'argument': AliasProperty[CapturedReferenceResolution]('authority.argument'), 'require_closed': lambda self: (self.authority.require_closed(), None)[1]})
 
-class NativeArgumentInspection(ast.NodeVisitor):
+class NativeArgumentInspection:
     def __init__(self, environment: NativeReferenceEnvironment) -> None: self.environment = environment
-    def generic_visit(self, node: ast.AST) -> object: raise ValueError("Native argument has unproved hashing or metadata effects")
-    def visit_Name(self, node: ast.Name | ast.Attribute) -> object: return self.environment.require_native(node, NATIVE_BUILTIN_DECLARATIONS).declaration
-    visit_Attribute = visit_Name
-    def visit_Constant(self, node: ast.Constant) -> object: return ast.literal_eval(node)
-    def visit_Lambda(self, node: ast.Lambda) -> object:
-        # Native function hashing/metadata and binding acceptance are inert.
-        # This representative proves no source identity or metadata contents.
-        # Original defaults/header execution remains a separate obligation.
-        return lambda: None
-    def visit_Tuple(self, node: ast.Tuple | ast.List) -> tuple[object, ...]: return tuple(self.visit(element) for element in node.elts)
-    def visit_List(self, node: ast.List) -> list[object]: return list(self.visit_Tuple(node))
-    def visit_Subscript(self, node: ast.Subscript) -> object:
-        operation = self.environment.source.node_operation(node, CompactSubscription)
-        return self.environment.subscription_authority(self.environment.context_for_owner(operation.owner), operation.event).require_inspected_result()
+    def visit(self, node: ast.AST) -> object:
+        if isinstance(node, (ast.Name, ast.Attribute)): return self.environment.require_native(node, NATIVE_BUILTIN_DECLARATIONS).declaration
+        if isinstance(node, ast.Constant): return ast.literal_eval(node)
+        if isinstance(node, ast.Lambda): return lambda: None
+        if isinstance(node, ast.Tuple): return tuple((self.visit(el) for el in node.elts))
+        if isinstance(node, ast.List): return [self.visit(el) for el in node.elts]
+        if isinstance(node, ast.Subscript):
+            op = self.environment.source.node_operation(node, CompactSubscription)
+            return self.environment.subscription_authority(self.environment.context_for_owner(op.owner), op.event).require_inspected_result()
+        raise ValueError("Native argument has unproved hashing or metadata effects")

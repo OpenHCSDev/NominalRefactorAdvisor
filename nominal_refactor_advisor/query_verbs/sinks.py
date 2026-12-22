@@ -34,9 +34,7 @@ class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
         if callee_dotted in cls.exact_dotted or callee_leaf in cls.leaf_names: return cls.category_name
         for prefix in cls.dotted_prefixes:
             if callee_dotted.startswith(prefix): return cls.category_name
-        return cls._match_contextual(callee_leaf, callee_dotted, call_expr)
-    @classmethod
-    def _match_contextual(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str: return ''
+        return ''
 
 class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
     __registry__: ClassVar[dict[str, type[_DiskContextualRule]]]

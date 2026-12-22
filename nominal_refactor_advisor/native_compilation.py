@@ -1286,10 +1286,10 @@ class NativeCodeEmission:
     @cached_property
     def source_span(self) -> SourceByteSpan | None: return NativeInstructionSite(self.containing_code, self.load).source_span
     def _advance_created(self, instruction, cls):
-        if self.source_span is None or self.application_prelude or NativeInstructionSite(self.containing_code, instruction).source_span != self.source_span: return None
+        if self.source_span is None or self.application_prelude or NativeInstructionSite(self.containing_code, instruction).source_span != self.source_span: return
         try: self.installation, = cls.operation.bindings(instruction)
-        except ValueError: return None
-        return None
+        except ValueError: return
+        return
 
 NativeGeneratedClassFrame = declare_record('NativeGeneratedClassFrame', [('owner', 'NativeCodeEmission'), ('activation', 'dis.Instruction'), ('bindings', 'tuple[NativeGeneratedFrameBinding, ...]')], slots=True)
 NativeGeneratedFrameBinding = declare_record('NativeGeneratedFrameBinding', [('value', 'NativeClassClosureValue'), ('declaration', 'NativeTypeDeclaration')], slots=True)
@@ -1665,8 +1665,6 @@ class CPythonCreationBackend(NativeCreationBackend):
         self.require_static_type_mro(declaration.declaration)
     def _require_running_backend(self, subject: str) -> None:
         if self.compiler_identity != CompilerIdentity.running(): raise ValueError(f"{subject} requires its actual interpreter backend")
-    @cached_property
-    def _type_dictionary_getter(self) -> Callable[[type], object]: return ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.py_object)(("PyType_GetDict", ctypes.pythonapi))
     def _type_storage_owner(self, declaration: NativeClassMroDeclaration) -> type:
         self._require_running_backend("Native type storage")
         if sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or not sys._is_gil_enabled(): raise ValueError("Native type storage extraction requires a GIL-enabled build")

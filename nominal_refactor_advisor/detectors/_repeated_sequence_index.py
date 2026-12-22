@@ -15,8 +15,6 @@ def _loaded_names(node: ast.AST) -> set[str]:
 def _target_names(node: ast.AST) -> set[str]:
     return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
 
-def _is_trivial_literal_receiver(node: ast.expr) -> bool:
-    return (isinstance(node, (ast.Tuple, ast.List, ast.Set)) and len(node.elts) <= _MAX_TRIVIAL_LITERAL_LEN) or (isinstance(node, ast.Constant) and isinstance(node.value, str))
 
 def _walk_generators(generators: Sequence[ast.comprehension], active: frozenset[str], out: list[_IndexHit]) -> frozenset[str]:
     cur = active
@@ -40,7 +38,7 @@ def _collect_loop_index_hits(node: ast.AST, active: frozenset[str], out: list[_I
             _collect_loop_index_hits(node.key, cur, out)
             _collect_loop_index_hits(node.value, cur, out)
         case ast.Call():
-            if active and node.args and isinstance(node.func, ast.Attribute) and node.func.attr == 'index' and not _is_trivial_literal_receiver(node.func.value) and not (_loaded_names(node.func.value) & active) and (matched := sorted(_loaded_names(node.args[0]) & active)):
+            if active and node.args and isinstance(node.func, ast.Attribute) and node.func.attr == 'index' and not (isinstance(node.func.value, (ast.Tuple, ast.List, ast.Set)) and len(node.func.value.elts) <= _MAX_TRIVIAL_LITERAL_LEN or (isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str))) and not (_loaded_names(node.func.value) & active) and (matched := sorted(_loaded_names(node.args[0]) & active)):
                 out.append((node.lineno, ast.unparse(node.func.value), ast.unparse(node.args[0]), tuple(matched)))
             for child in ast.iter_child_nodes(node): _collect_loop_index_hits(child, active, out)
         case _:

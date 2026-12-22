@@ -5,7 +5,7 @@ import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName, TypeQuery
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -18,48 +18,46 @@ class DeclaredTypeCheckModule:
     checks: tuple[DeclaredAttributeCheck, ...]
     @classmethod
     def collect(cls, module: ParsedModule, *, include_checks: bool=True) -> DeclaredTypeCheckModule:
-        collector = DeclaredAttributeCheckCollector(module)
-        if include_checks: collector.visit(module.module)
-        return cls(collector.module_bindings, tuple(collector.checks))
-
-class DeclaredAttributeCheckCollector(ClassFunctionStackNodeVisitor):
-    def __init__(self, module: ParsedModule) -> None:
-        super().__init__()
-        self.module = module
-        self.module_bindings = ModuleNominalBindingAuthority(module).snapshot_before(None)
-        self.subjects: list[dict[str, tuple[str, ...]]] = []
-        self.locals: list[frozenset[str]] = []
-        self.checks: list[DeclaredAttributeCheck] = []
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        assigned = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-        parameters = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-        subjects = {parameter.arg: parts for parameter in parameters if parameter.arg not in assigned for declared_annotation in declared_annotations(parameter) if (parts := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(declared_annotation)) is not None}
-        if self.class_stack and (not self.function_stack) and parameters and (parameters[0].arg == 'self') and ('self' not in assigned) and (not any((isinstance(d, ast.Name) and d.id in {'staticmethod', 'classmethod'} for d in node.decorator_list))):
-            subjects['self'] = (*self.class_stack,)
-        self.subjects.append(subjects)
-        self.locals.append(assigned | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node))
-        try: super().visit_FunctionDef(node)
-        finally:
-            self.subjects.pop()
-            self.locals.pop()
-    visit_AsyncFunctionDef = visit_FunctionDef
-    def visit_Lambda(self, node: ast.Lambda) -> None: pass
-    def visit_Call(self, node: ast.Call) -> None:
-        if (arguments := BuiltinCallName.isinstance_arguments(node)) is not None and BuiltinCallName.ISINSTANCE.resolves_unshadowed(node.func, self.module_bindings.resolves_unshadowed_builtin, self.locals):
-            self._record(node, *arguments)
-        self.generic_visit(node)
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
-            for call, expected in ((node.left, node.comparators[0]), (node.comparators[0], node.left)):
-                if isinstance(call, ast.Call) and isinstance((query := BuiltinCall.decoded(call)), TypeQuery) and query.builtin.resolves_unshadowed(call.func, self.module_bindings.resolves_unshadowed_builtin, self.locals) and (not call.keywords):
-                    self._record(node, query.queried, expected)
-        self.generic_visit(node)
-    def _record(self, node: ast.AST, value: ast.AST, expected: ast.AST) -> None:
-        if not self.subjects or not isinstance(value, ast.Attribute) or (not isinstance(value.value, ast.Name)): return
-        subject_type = self.subjects[-1].get(value.value.id)
-        expected_parts = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(expected)
-        if subject_type is None or expected_parts is None or any((expected_parts[0] in scope for scope in self.locals)): return
-        self.checks.append(DeclaredAttributeCheck(SourceLocation(self.module.file_path, node.lineno, self.qualname), subject_type, value.attr, self.module_bindings.reference_for(expected_parts), ast.unparse(node)))
+        bindings = ModuleNominalBindingAuthority(module).snapshot_before(None)
+        checks: list[DeclaredAttributeCheck] = []
+        if not include_checks: return cls(bindings, ())
+        cls_stack: list[str] = []
+        fn_stack: list[str] = []
+        subjects_stack: list[dict[str, tuple[str, ...]]] = []
+        locals_stack: list[frozenset[str]] = []
+        def record(node: ast.AST, value: ast.AST, expected: ast.AST) -> None:
+            if not subjects_stack or not isinstance(value, ast.Attribute) or not isinstance(value.value, ast.Name): return
+            if (subj := subjects_stack[-1].get(value.value.id)) is None or (exp := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(expected)) is None or any(exp[0] in sc for sc in locals_stack): return
+            checks.append(DeclaredAttributeCheck(SourceLocation(module.file_path, node.lineno, '.'.join((*cls_stack, *fn_stack)) or '<module>'), subj, value.attr, bindings.reference_for(exp), ast.unparse(node)))
+        def walk(node: ast.AST) -> None:
+            match node:
+                case ast.Lambda(): return
+                case ast.ClassDef(name=nm):
+                    cls_stack.append(nm)
+                    try:
+                        for ch in ast.iter_child_nodes(node): walk(ch)
+                    finally: cls_stack.pop()
+                case ast.FunctionDef() | ast.AsyncFunctionDef():
+                    assigned = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
+                    params = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+                    subjs = {p.arg: pts for p in params if p.arg not in assigned for ann in declared_annotations(p) if (pts := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(ann)) is not None}
+                    if cls_stack and not fn_stack and params and params[0].arg == 'self' and 'self' not in assigned and not any(isinstance(d, ast.Name) and d.id in {'staticmethod', 'classmethod'} for d in node.decorator_list):
+                        subjs['self'] = (*cls_stack,)
+                    fn_stack.append(node.name); subjects_stack.append(subjs); locals_stack.append(assigned | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node))
+                    try:
+                        for ch in ast.iter_child_nodes(node): walk(ch)
+                    finally: fn_stack.pop(); subjects_stack.pop(); locals_stack.pop()
+                case ast.Call():
+                    if (args := BuiltinCallName.isinstance_arguments(node)) is not None and BuiltinCallName.ISINSTANCE.resolves_unshadowed(node.func, bindings.resolves_unshadowed_builtin, locals_stack): record(node, *args)
+                    for ch in ast.iter_child_nodes(node): walk(ch)
+                case ast.Compare(ops=[ast.Is() | ast.IsNot() | ast.Eq() | ast.NotEq()]):
+                    for call, exp in ((node.left, node.comparators[0]), (node.comparators[0], node.left)):
+                        if isinstance(call, ast.Call) and isinstance((q := BuiltinCall.decoded(call)), TypeQuery) and q.builtin.resolves_unshadowed(call.func, bindings.resolves_unshadowed_builtin, locals_stack) and not call.keywords: record(node, q.queried, exp)
+                    for ch in ast.iter_child_nodes(node): walk(ch)
+                case _:
+                    for ch in ast.iter_child_nodes(node): walk(ch)
+        walk(module.module)
+        return cls(bindings, tuple(checks))
 
 @dataclass(frozen=True)
 class DeclaredAttributeContractResolver:

@@ -164,7 +164,7 @@ class _LocalBindingCollector:
             names.update(collect_scope_rebindings([gen.target]))
             for cond in gen.ifs: _scan_comp(cond)
         for payload in payloads: _scan_comp(payload)
-        bindings: dict[str, tuple[str, ...]] = {name: () for name in names}
+        bindings: dict[str, tuple[str, ...]] = dict.fromkeys(names, ())
         if scope_preserved and len(generators) == 1 and not generators[0].is_async:
             gen = generators[0]
             zip_args = tuple(gen.iter.args) if isinstance(gen.iter, ast.Call) and extract_pure_attr_chain(gen.iter.func) == ('zip',) and not gen.iter.keywords else None

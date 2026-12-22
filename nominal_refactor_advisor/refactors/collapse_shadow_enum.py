@@ -6,8 +6,8 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
-from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, optional_values, statement_start_line, vararg_parameters
-from nominal_refactor_advisor.semantic_match import as_ast, is_ast, is_load_context, name_id
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, statement_start_line, vararg_parameters
+from nominal_refactor_advisor.semantic_match import is_load_context, name_id
 from nominal_refactor_advisor.ast_projection import CallKeywords, visit_children
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -606,7 +606,7 @@ class CollapseShadowEnumStrategyOperation(RepositorySourceReprovedOperation):
         source_module = source_parsed.module_name
         for deleted_name in sorted(hierarchy_names):
             if (sr := _string_import_refusal_reason(snapshot, source_module, deleted_name)): raise ValueError(sr)
-        if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset(hierarchy_names)}, {name: source_path for name in hierarchy_names})): raise ValueError(non_direct)
+        if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset(hierarchy_names)}, dict.fromkeys(hierarchy_names, source_path))): raise ValueError(non_direct)
         aux_map_names: set[str] = set()
         aux_class_map_names: set[str] = set()
         aux_deleted_spans: list[tuple[int, int]] = []

@@ -4,7 +4,7 @@ import builtins
 import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import ClassVar, cast
@@ -22,7 +22,7 @@ from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgum
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin, RestatingSite
 from nominal_refactor_advisor.probe_owner import ProbeOwner, ProbeOwnerResolver, UnresolvedProbeOwner
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
-from nominal_refactor_advisor.semantic_match import as_ast, is_ast, iter_ast_nodes, name_id
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes, name_id
 
 _name_id_or_none = name_id
 
@@ -420,8 +420,7 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
                 for n in function_nodes(stmt):
                     match n:
                         case ast.Compare(ops=[ast.Is() | ast.IsNot()], comparators=[c]):
-                            if spells_none(c) and (a := _receiver_attr(n.left, receiver)) is not None: probed.add(a)
-                            elif spells_none(n.left) and (a := _receiver_attr(c, receiver)) is not None: probed.add(a)
+                            if spells_none(c) and (a := _receiver_attr(n.left, receiver)) is not None or spells_none(n.left) and (a := _receiver_attr(c, receiver)) is not None: probed.add(a)
                         case ast.Call():
                             if (cal := name_id(n.func)) is not None and cal in params: cb_calls.append((n, cal))
                             else:

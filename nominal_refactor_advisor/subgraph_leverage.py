@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, visit_children
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.models import RefactorFinding
@@ -174,44 +174,30 @@ def _is_owner_state_projection(node: ast.FunctionDef | ast.AsyncFunctionDef, cal
     _probe_reads_receiver_attr = _self_attr_read_probe((*call.args, *(kw.value for kw in call.keywords)), pos_args[0].arg)
     return _probe_reads_receiver_attr
 
-class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.class_seams: set[str] = set()
-        self.func_seams: set[str] = set()
-        self._class_stack: list[str] = []
-        self._non_forwarding_methods: set[str] = set()
-        self._candidate_method_seams: list[tuple[str, str]] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if {ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] for b in node.bases} & _SEAM_BASE_NAMES or node.name.endswith(_SEAM_SUFFIXES): self.class_seams.add(node.name)
-        self._class_stack.append(node.name)
-        for item in node.body: self.visit(item)
-        self._class_stack.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        is_method = bool(self._class_stack)
-        non_doc = [stmt for stmt in node.body if not (isinstance(stmt, ast.Expr) and _expr_kind_probe((stmt.value,))[1])]
-        calls: tuple[ast.Call, ...] = ()
-        if len(non_doc) == 1:
-            if isinstance((stmt := non_doc[0]), ast.Expr): calls = tuple(_expr_kind_probe((stmt.value,))[0])
-            elif isinstance(stmt, ast.Return): calls = tuple(_expr_kind_probe(optional_values(stmt))[0])
-        is_passthrough = bool(calls) and (not _is_owner_state_projection(node, calls[0], is_method=is_method))
-        if is_method:
-            if not is_passthrough: self._non_forwarding_methods.add(node.name)
-            elif not node.name.startswith('__'): self._candidate_method_seams.append((self._class_stack[-1], node.name))
-        elif is_passthrough: self.func_seams.add(node.name)
-    def finalized_seams(self) -> tuple[set[str], set[str]]:
-        # Polymorphic base defaults overridden by a non-forwarding subclass method
-        # in the same module are domain contracts, not indirection seams.
-        method_seams = {
-            f"{cls_name}.{method_name}"
-            for cls_name, method_name in self._candidate_method_seams
-            if method_name not in self._non_forwarding_methods
-        }
-        return set(self.class_seams), self.func_seams | method_seams
-
 def _collect_indirection_seams(tree: ast.Module) -> tuple[set[str], set[str]]:
-    collector = _SeamCollector()
-    for stmt in tree.body: collector.visit(stmt)
-    return collector.finalized_seams()
+    class_seams: set[str] = set()
+    func_seams: set[str] = set()
+    non_fwd: set[str] = set()
+    cand_methods: list[tuple[str, str]] = []
+    def walk(stmts: Sequence[ast.stmt], cls_name: str | None) -> None:
+        for node in stmts:
+            if isinstance(node, ast.ClassDef):
+                if {ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] for b in node.bases} & _SEAM_BASE_NAMES or node.name.endswith(_SEAM_SUFFIXES): class_seams.add(node.name)
+                walk(node.body, node.name)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                non_doc = [s for s in node.body if not (isinstance(s, ast.Expr) and _expr_kind_probe((s.value,))[1])]
+                calls = tuple(_expr_kind_probe((non_doc[0].value,))[0]) if len(non_doc) == 1 and isinstance(non_doc[0], ast.Expr) else tuple(_expr_kind_probe(optional_values(non_doc[0]))[0]) if len(non_doc) == 1 and isinstance(non_doc[0], ast.Return) else ()
+                is_pass = bool(calls) and not _is_owner_state_projection(node, calls[0], is_method=cls_name is not None)
+                if cls_name is not None:
+                    if not is_pass: non_fwd.add(node.name)
+                    elif not node.name.startswith('__'): cand_methods.append((cls_name, node.name))
+                elif is_pass: func_seams.add(node.name)
+            else:
+                for ch in ast.iter_child_nodes(node):
+                    if isinstance(ch, ast.stmt): walk((ch,), cls_name)
+                    elif isinstance(ch, (ast.ExceptHandler, ast.match_case)): walk(ch.body, cls_name)
+    walk(tree.body, None)
+    return class_seams, func_seams | {f'{cn}.{mn}' for cn, mn in cand_methods if mn not in non_fwd}
 
 SeamGrowthComparison = declare_record('SeamGrowthComparison', [('caller_path', 'str'), ('cut_edge_count', 'int'), ('cut_targets', 'tuple[str, ...]'), ('added_seam_count', 'int'), ('added_seam_names', 'tuple[str, ...]')], _bases=(DataclassJsonReport, HeadlineReport), namespace={'headline': lambda self: f"Cut {self.cut_edge_count} import edge(s) by adding {self.added_seam_count} indirection seam(s) ({', '.join(self.added_seam_names[:4])}{(f' (+{len(self.added_seam_names) - 4} more)' if len(self.added_seam_names) > 4 else '')}); relocating `{self.caller_path}` removes the edge(s) with 0 new seams."})
 

@@ -1013,7 +1013,6 @@ _REFUSAL_SINGLE_QUOTE_RE = re.compile("'[^']+'")
 _REFUSAL_PATH_LINE_RE = re.compile('\\b[\\w./-]+\\.py:\\d+\\b')
 _REFUSAL_LINE_REF_RE = re.compile(':\\d+\\b')
 
-def _normalize_refusal_reason(reason: str) -> str: return _REFUSAL_LINE_REF_RE.sub(':<line>', _REFUSAL_PATH_LINE_RE.sub('<file>:<line>', _REFUSAL_SINGLE_QUOTE_RE.sub("'<symbol>'", _REFUSAL_BACKTICK_RE.sub('`<symbol>`', ' '.join(reason.split())))))[:160]
 
 RefusalReasonBucket = declare_record('RefusalReasonBucket', [('reason_pattern', 'str'), ('count', 'int'), ('lost_loc', 'int'), ('detectors', 'tuple[str, ...]'), ('sample_reason', 'str')], _bases=(DataclassJsonReport,))
 
@@ -1069,7 +1068,7 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
         for record in self.records:
             if record.status.candidate or record.status.covered: continue
             reason = record.reason
-            pattern = _normalize_refusal_reason(reason)
+            pattern = _REFUSAL_LINE_REF_RE.sub(':<line>', _REFUSAL_PATH_LINE_RE.sub('<file>:<line>', _REFUSAL_SINGLE_QUOTE_RE.sub("'<symbol>'", _REFUSAL_BACKTICK_RE.sub('`<symbol>`', ' '.join(reason.split())))))[:160]
             loc = _finding_estimated_loc(record.finding)
             grouped_counts[pattern] += 1
             grouped_loc[pattern] += loc

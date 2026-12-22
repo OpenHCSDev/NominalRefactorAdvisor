@@ -143,7 +143,6 @@ def _carry_forward_formatting_hash_for_module(module: ParsedModule) -> str:
     _FORMATTING_HASH_BY_SIGNATURE[module.source_signature] = computed
     return computed
 
-def _have_same_carry_forward_formatting(source_module: ParsedModule, target_module: ParsedModule) -> bool: return False if not _non_comment_code_lines_might_match(source_module.source, target_module.source) else _carry_forward_formatting_hash_for_module(source_module) == _carry_forward_formatting_hash_for_module(target_module)
 
 def _pair_check_priority(family: type[CollectedFamily], pair: tuple[ParsedModule | None, ParsedModule | None]) -> tuple[int, int]:
     head_module, base_module = pair
@@ -207,7 +206,6 @@ def _family_items_match_status_across_diff(family: type[CollectedFamily], differ
             return _FAMILY_MATCH_DIFFER
     return status
 
-def _family_items_match_across_diff(family: type[CollectedFamily], differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]], *, skip_disk_cache_read: bool=False) -> bool: return _family_items_match_status_across_diff(family, differing_pairs, skip_disk_cache_read=skip_disk_cache_read).is_exact
 
 def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModuleSet, target_modules: ParsedModuleSet, source_findings_raw: Sequence[RefactorFinding], source_scope: AnalysisPathScope, target_scope: AnalysisPathScope, config: DetectorConfig, source_findings_repo_root: Path | None=None, exclude_detector_ids: frozenset[str]=frozenset()) -> Mapping[str, tuple[RefactorFinding, ...]]:
     if source_scope.analysis_roots != target_scope.analysis_roots or (not (same_report_roots := (source_scope.report_roots == target_scope.report_roots)) and (not all((source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots)))):
@@ -226,7 +224,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
             semantic_differing_list.append((source_module, target_module))
             continue
         if source_module.has_same_source_identity(target_module): continue
-        if source_module.has_same_known_semantic_hash(target_module) or _have_same_carry_forward_formatting(source_module, target_module):
+        if source_module.has_same_known_semantic_hash(target_module) or (False if not _non_comment_code_lines_might_match(source_module.source, target_module.source) else _carry_forward_formatting_hash_for_module(source_module) == _carry_forward_formatting_hash_for_module(target_module)):
             formatting_only_list.append((source_module, target_module))
             continue
         semantic_differing_list.append((source_module, target_module))
@@ -307,7 +305,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
         target_formatting_pairs = tuple((pair for pair in formatting_pairs_wide if any((module is not None and target_scope.includes_report_file_path(module.resolved_file_path) for module in pair))))
         if (families_to_verify := tuple(dict.fromkeys((family for detector_id in detectors_touching_formatting_only for family in semantic_unchanged_by_id[detector_id])))):
             CollectedFamilyCacheContext.preload_families_batches(tuple((module for pair in formatting_only_pairs for module in pair)), families_to_verify)
-        formatting_clean_families = frozenset((family for family in families_to_verify if _family_items_match_across_diff(family, target_formatting_pairs if family.focused_report_local_only else formatting_pairs_wide)))
+        formatting_clean_families = frozenset((family for family in families_to_verify if _family_items_match_status_across_diff(family, target_formatting_pairs if family.focused_report_local_only else formatting_pairs_wide, skip_disk_cache_read=False).is_exact))
         for detector_id in detectors_touching_formatting_only:
             if not all((family in formatting_clean_families for family in semantic_unchanged_by_id[detector_id])): unchanged_ids.discard(detector_id)
     return {detector_id: tuple(grouped.get(detector_id, ())) for detector_id in unchanged_ids}

@@ -42,38 +42,27 @@ class ModuleClassReferenceResolver:
     @cached_property
     def reference_resolution(self) -> ClassSymbolResolutionAuthority:
         return ClassSymbolResolutionAuthority(parsed_module=self.parsed_module, import_aliases=self.import_aliases, known_symbols=self.known_symbols, unique_symbols_by_name=self.unique_symbols_by_name, allow_unique_unqualified=False, import_aliases_by_module_name=self.class_index.import_aliases_by_module_name)
-    def symbols_for_node(self, node: ast.AST) -> tuple[str, ...]:
-        collector = ClassReferenceSymbolCollector(self)
-        collector.visit(node)
-        return sorted_tuple(collector.symbols)
-    def collection_symbols_for_node(self, node: ast.AST) -> tuple[str, ...]:
-        collector = _CollectionAttributeClassReferenceCollector(self)
-        collector.visit(node)
-        return sorted_tuple(collector.symbols)
+    def _collect_symbols(self, root: ast.AST, *, collection_attr_mode: bool) -> tuple[str, ...]:
+        symbols: set[str] = set()
+        stack: list[ast.AST] = [root]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, ast.Call):
+                if (symbol := self._direct_constructor_symbol(node)) is not None: symbols.add(symbol)
+                if not collection_attr_mode:
+                    stack.extend(node.args)
+                    stack.extend((kw.value for kw in node.keywords))
+            elif isinstance(node, ast.Attribute):
+                if (symbol := self.reference_resolution.symbol_for_node(node)) is not None: symbols.add(symbol)
+                elif collection_attr_mode: stack.append(node.value)
+            elif isinstance(node, ast.Name):
+                if (symbol := self.symbol_for_reference(node)) is not None: symbols.add(symbol)
+            else: stack.extend(ast.iter_child_nodes(node))
+        return sorted_tuple(symbols)
+    def symbols_for_node(self, node: ast.AST) -> tuple[str, ...]: return self._collect_symbols(node, collection_attr_mode=False)
+    def collection_symbols_for_node(self, node: ast.AST) -> tuple[str, ...]: return self._collect_symbols(node, collection_attr_mode=True)
     def symbol_for_reference(self, node: ast.AST) -> str | None: return self._direct_constructor_symbol(node) if isinstance(node, ast.Call) else constructor_symbol if isinstance(node, ast.Name) and (constructor_symbol := self.constructor_assignment_symbols.get(node.id)) is not None else self.reference_resolution.symbol_for_node(node)
     def _direct_constructor_symbol(self, node: ast.AST) -> str | None: return None if not isinstance(node, ast.Call) else self.reference_resolution.symbol_for_node(node.func)
-
-class ClassReferenceSymbolCollector(ast.NodeVisitor):
-    def __init__(self, resolver: ModuleClassReferenceResolver) -> None:
-        self.resolver = resolver
-        self.symbols: set[str] = set()
-    def visit_Call(self, node: ast.Call) -> None:
-        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None: self.symbols.add(symbol)
-        for argument in node.args: self.visit(argument)
-        for keyword in node.keywords: self.visit(keyword.value)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (symbol := self.resolver.reference_resolution.symbol_for_node(node)) is not None: self.symbols.add(symbol)
-    def visit_Name(self, node: ast.Name) -> None:
-        if (symbol := self.resolver.symbol_for_reference(node)) is not None: self.symbols.add(symbol)
-
-class _CollectionAttributeClassReferenceCollector(ClassReferenceSymbolCollector):
-    def visit_Call(self, node: ast.Call) -> None:
-        if (symbol := self.resolver._direct_constructor_symbol(node)) is not None: self.symbols.add(symbol)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (symbol := self.resolver.reference_resolution.symbol_for_node(node)) is not None:
-            self.symbols.add(symbol)
-            return
-        self.visit(node.value)
 
 @dataclass(frozen=True)
 class ModuleIndexedClasses(ParsedModuleFact):

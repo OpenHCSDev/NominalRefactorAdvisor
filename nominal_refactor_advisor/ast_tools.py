@@ -34,7 +34,7 @@ from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, de
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.interpreter import PythonVersion
-from nominal_refactor_advisor.ast_projection import CallKeywords, StatementValue, AstNameFamily, ExpressionReference, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import CallKeywords, AstNameFamily, ExpressionReference
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, default_parse_cache_dir, open_wal_sqlite
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore, ResidentWeightedValue
@@ -597,43 +597,44 @@ def retains_python_ast(value: object, seen_ids: set[int] | None=None) -> bool:
     seen.add(value_id)
     return any((retains_python_ast(getattr(value, name), seen) for name in names)) if (names := (None if isinstance(value, type) else dataclass_field_names(type(value)))) is not None else any((retains_python_ast(item, seen) for pair in value.items() for item in pair)) if isinstance(value, dict) else any((retains_python_ast(item, seen) for item in value)) if isinstance(value, (tuple, list, set, frozenset)) else False
 
-class VariableAnnotationVisitorABC(ABC):
-    @abstractmethod
-    def visit_eager_variable_annotation(self, node: ast.AnnAssign) -> None: raise NotImplementedError
-    @abstractmethod
-    def visit_stringized_variable_annotation(self, node: ast.AnnAssign) -> None: raise NotImplementedError
-
 ModuleAnnotationEvaluationMode = declare_member('ModuleAnnotationEvaluationMode', (Case,), _annotations={'native_features': 'tuple[NativeLanguageFeature, ...]', 'stores_variable_annotations_at_definition': 'bool', 'annotations_execute_at_declaration': 'bool'}, visit_variable_annotation=classmethod(lambda cls, visitor, node: (visitor.visit_eager_variable_annotation(node), None)[1]), dataclass_field_annotation=classmethod(lambda cls, annotation: annotation), new_module_prelude=classmethod(lambda cls: ''.join((feature.import_source for feature in cls.native_features))), runtime_default=classmethod(lambda cls: Lazy if sys.version_info >= (3, 14) else Eager), from_module=classmethod(lambda cls, module: next((mode for mode in ModuleAnnotationEvaluationMode.__subclasses__() if any((feature.imported_by(module) for feature in mode.native_features))), cls.runtime_default())), require_complete_eager_annotations=classmethod(lambda cls, prover: None))
 Eager = declare_member('Eager', (ModuleAnnotationEvaluationMode,), value='eager', native_features=(), stores_variable_annotations_at_definition=True, annotations_execute_at_declaration=True, require_complete_eager_annotations=classmethod(lambda cls, prover: prover.require_resolved_eager_annotation_references()))
 Lazy = declare_member('Lazy', (ModuleAnnotationEvaluationMode,), value='lazy', native_features=(), stores_variable_annotations_at_definition=False, annotations_execute_at_declaration=False, visit_variable_annotation=classmethod(lambda cls, visitor, node: None))
 Stringized = declare_member('Stringized', (ModuleAnnotationEvaluationMode,), value='stringized', native_features=(NativeLanguageFeature(__future__.annotations),), stores_variable_annotations_at_definition=True, annotations_execute_at_declaration=False, dataclass_field_annotation=classmethod(lambda cls, annotation: ast.Constant(value=ast.unparse(annotation))), visit_variable_annotation=classmethod(lambda cls, visitor, node: (visitor.visit_stringized_variable_annotation(node), None)[1]))
 EagerFunctionAnnotationVisitor = declare_member('EagerFunctionAnnotationVisitor', (FunctionAnnotationVisitor,), visit_function_annotations=lambda self, node: (NativeCreationBackend.current().annotation_order().visit_in(self, node), None)[1])
 
-class EagerNameLoadCollector(EagerFunctionAnnotationVisitor):
-    def __init__(self, name: str, annotation_mode: type[ModuleAnnotationEvaluationMode]) -> None:
-        self.name = name
-        self.annotation_mode = annotation_mode
-        self.loads: list[ast.Name] = []
+class EagerNameLoadCollector:
     @classmethod
     def collect(cls, module: ast.Module, name: str, statements: Iterable[ast.stmt] | None=None) -> tuple[ast.Name, ...]:
-        collector = cls(name, ModuleAnnotationEvaluationMode.from_module(module))
-        collector.visit(module if statements is None else ast.Module(body=list(statements), type_ignores=[]))
-        return tuple(collector.loads)
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.name and isinstance(node.ctx, ast.Load): self.loads.append(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self.visit_function_header(node)
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None: self.visit_function_header(node)
-    def visit_function_header(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for decorator in node.decorator_list: self.visit(decorator)
-        self.visit_argument_defaults(node.args)
-        if self.annotation_mode.annotations_execute_at_declaration: self.visit_function_annotations(node)
-        handled_children = (node.args, *node.decorator_list, *node.body, *declared_annotations(node))
-        for child in ast.iter_child_nodes(node):
-            if not any((child is handled for handled in handled_children)): self.visit(child)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.visit(node.target)
-        if self.annotation_mode.annotations_execute_at_declaration: self.visit(node.annotation)
-        StatementValue.of(node).visit_with(self)
+        eager_ann = ModuleAnnotationEvaluationMode.from_module(module).annotations_execute_at_declaration
+        loads: list[ast.Name] = []
+        def walk(node: ast.AST) -> None:
+            if isinstance(node, ast.Name):
+                if node.id == name and isinstance(node.ctx, ast.Load): loads.append(node)
+                return
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in node.decorator_list: walk(dec)
+                for default in (*node.args.defaults, *node.args.kw_defaults):
+                    if default is not None: walk(default)
+                if eager_ann:
+                    for expr in (*[a.annotation for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, node.args.vararg, node.args.kwarg) if a is not None and a.annotation is not None], *declared_annotations(node)):
+                        walk(expr)
+                handled = (node.args, *node.decorator_list, *node.body, *declared_annotations(node))
+                for child in ast.iter_child_nodes(node):
+                    if not any((child is h for h in handled)): walk(child)
+                return
+            if isinstance(node, ast.AnnAssign):
+                walk(node.target)
+                if eager_ann: walk(node.annotation)
+                if node.value is not None: walk(node.value)
+                return
+            if isinstance(node, ast.Lambda):
+                for default in (*node.args.defaults, *node.args.kw_defaults):
+                    if default is not None: walk(default)
+                return
+            for child in ast.iter_child_nodes(node): walk(child)
+        for stmt in (module.body if statements is None else statements): walk(stmt)
+        return tuple(loads)
 
 _BuilderCallContext = declare_record('_BuilderCallContext', [('call', 'ast.Call'), ('callee_name', 'str'), ('field_pairs', 'tuple[tuple[str, ast.AST], ...]')])
 AstScopedNode: TypeAlias = ast.AST
@@ -674,33 +675,6 @@ ModuleScopedAstObservation = declare_record('ModuleScopedAstObservation', _bases
 FunctionScopedAstObservation = declare_record('FunctionScopedAstObservation', _bases=(_NonClassScopedAstObservation,))
 ClassScopedAstObservation = declare_record('ClassScopedAstObservation', _bases=(ScopedAstObservation,), namespace={'emit_class_function': lambda self, spec, parsed_module, function: spec.build_scoped_function(parsed_module, function, self)})
 ClassAstObservation = declare_record('ClassAstObservation', [('node', 'ast.ClassDef'), ('is_dataclass_family', 'bool')])
-
-class ClassFunctionStackNodeVisitor(ast.NodeVisitor, ABC):
-    def __init__(self) -> None:
-        self.class_stack: list[str] = []
-        self.function_stack: list[str] = []
-    @property
-    def current_function_name(self) -> str | None: return self.function_stack[-1] if self.function_stack else None
-    @property
-    def qualname(self) -> str: return '.'.join((*self.class_stack, *self.function_stack)) or '<module>'
-    def before_visit_class(self, node: ast.ClassDef) -> None: del node
-    def before_visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None: pass
-    def traverse_statements(self, body: list[ast.stmt]) -> None:
-        for statement in body: self.visit(statement)
-    def traverse_node_body(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) -> None: self.generic_visit(node)
-    traverse_class_body = traverse_node_body
-    traverse_function_body = traverse_node_body
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.before_visit_class(node)
-        self.class_stack.append(node.name)
-        try: self.traverse_class_body(node)
-        finally: self.class_stack.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.before_visit_function(node)
-        self.function_stack.append(node.name)
-        try: self.traverse_function_body(node)
-        finally: self.function_stack.pop()
-    visit_AsyncFunctionDef = visit_FunctionDef
 
 _TRegistered = TypeVar('_TRegistered')
 _TRegisteredType = TypeVar('_TRegisteredType')
@@ -2478,22 +2452,22 @@ def root_agnostic_expression_fingerprint(node: ast.AST, *, preserve_constants: b
 class RootNameProjection:
     def root_names(self, node: ast.AST) -> set[str]:
         roots: set[str] = set()
-        class Visitor(ast.NodeVisitor):
-            def visit_Call(self, node: ast.Call) -> None:
-                if isinstance(node.func, ast.Attribute): self.visit(node.func.value)
-                for argument in node.args: self.visit(argument)
-                for keyword_node in node.keywords: self.visit(keyword_node.value)
-            def visit_Attribute(self, node: ast.Attribute) -> None:
-                current: ast.AST = node
-                while isinstance(current, ast.Attribute):
-                    current = current.value
-                if isinstance(current, ast.Name): roots.add(current.id)
-                self.generic_visit(node)
-            def visit_Name(self, node: ast.Name) -> None: roots.add(node.id)
-        Visitor().visit(node)
+        stack: list[ast.AST] = [node]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, ast.Call):
+                if isinstance(cur.func, ast.Attribute): stack.append(cur.func.value)
+                stack.extend(cur.args)
+                stack.extend((kw.value for kw in cur.keywords))
+            elif isinstance(cur, ast.Attribute):
+                base: ast.AST = cur
+                while isinstance(base, ast.Attribute): base = base.value
+                if isinstance(base, ast.Name): roots.add(base.id)
+                stack.extend(ast.iter_child_nodes(cur))
+            elif isinstance(cur, ast.Name): roots.add(cur.id)
+            else: stack.extend(ast.iter_child_nodes(cur))
         return roots
 
 ROOT_NAME_PROJECTION = RootNameProjection()
 def _registration_key_fingerprint(node: ast.AST) -> str | None: return None if not isinstance(node, ast.Subscript) else root_agnostic_expression_fingerprint(node.slice)
 def _class_name_from_expr(node: ast.AST, known_class_family: AstNameFamily) -> str | None: return terminal_name if (terminal_name := ExpressionReference.decoded(node).terminal_name) in known_class_family.names else None
-NonNestedScopeVisitor = declare_member('NonNestedScopeVisitor', (FunctionDefVisitorMixin, ast.NodeVisitor), visit_FunctionDef=lambda self, node: None, visit_ClassDef=lambda self, node: None)

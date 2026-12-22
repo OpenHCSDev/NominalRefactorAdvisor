@@ -833,8 +833,8 @@ ExceptionTypeDecoder = declare_member('ExceptionTypeDecoder', (ExceptHandlerDeco
 MatchGuardDecoder = declare_member('MatchGuardDecoder', (OptionalAstFieldDecoder,), fields={ast.match_case: 'guard'}, owners=(ast_field_decoders.match_guards,), collected_classes=classmethod(lambda cls: frozenset(('match_case',))), collects=classmethod(lambda cls, c, a: c.attr == 'cases' and bool((oc := a.classes_of(c.value, c))) and oc <= frozenset(('Match',))), single=classmethod(lambda cls, s: f'match_guards({s})'))
 MatchPatternDecoder = declare_member('MatchPatternDecoder', (OptionalAstFieldDecoder,), fields={ast.MatchAs: 'pattern'}, owners=(ast_field_decoders.match_patterns,), single=classmethod(lambda cls, s: f'match_patterns({s})'))
 _LOCATED_AST_BASES: tuple[type[ast.AST], ...] = (ast.stmt, ast.expr, ast.excepthandler, ast.arg, ast.keyword, ast.alias, ast.pattern, ast.type_param)
-EndLineDecoder = declare_member('EndLineDecoder', (OptionalAstFieldDecoder,), fields={base: 'end_lineno' for base in _LOCATED_AST_BASES}, owners=(ast_field_decoders.end_line_numbers,), single=classmethod(lambda cls, s: f'end_line_numbers({s})'))
-EndColumnDecoder = declare_member('EndColumnDecoder', (OptionalAstFieldDecoder,), fields={base: 'end_col_offset' for base in _LOCATED_AST_BASES}, owners=(ast_field_decoders.end_column_offsets,), single=classmethod(lambda cls, s: f'end_column_offsets({s})'))
+EndLineDecoder = declare_member('EndLineDecoder', (OptionalAstFieldDecoder,), fields=dict.fromkeys(_LOCATED_AST_BASES, 'end_lineno'), owners=(ast_field_decoders.end_line_numbers,), single=classmethod(lambda cls, s: f'end_line_numbers({s})'))
+EndColumnDecoder = declare_member('EndColumnDecoder', (OptionalAstFieldDecoder,), fields=dict.fromkeys(_LOCATED_AST_BASES, 'end_col_offset'), owners=(ast_field_decoders.end_column_offsets,), single=classmethod(lambda cls, s: f'end_column_offsets({s})'))
 
 @dataclass(frozen=True)
 class ProjectDecoderOwners:

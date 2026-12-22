@@ -4,7 +4,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from time import monotonic
@@ -14,7 +14,7 @@ from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionRefe
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
-from nominal_refactor_advisor.class_index import CompactIndexedClass, DataclassInitBinding
+from nominal_refactor_advisor.class_index import DataclassInitBinding
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -435,8 +435,6 @@ class AnsweredMethod:
         if parsed.fact(ModuleNodeIndex).bound_once(read):
             return True
         return read.id in parsed.fact(_ModuleSingleBoundNamesFact).names and not self._attribute_name_is_mutated(read.id) and _is_unshadowed_in_enclosing_scopes(parsed, read, include_module=False)
-    def _is_unbound_module_dunder(self, parsed: ParsedModule, read: ast.Name) -> bool:
-        return read.id in _MODULE_BUILTIN_DUNDERS and not self._attribute_name_is_mutated(read.id) and _is_unshadowed_in_enclosing_scopes(parsed, read, include_module=True)
     @staticmethod
     def _multi_bound_value_spans(parsed: ParsedModule, read: ast.AST, name: str) -> tuple[ReceiverSpan, ...] | None:
         parents = parsed.fact(ModuleNodeIndex).parents
@@ -709,7 +707,7 @@ class AnsweredMethod:
                     multi_undeclared.append((receiver, multi_spans, rebound_initial))
                     continue
                 raise NeedsInput(f'{receiver.where} needs a receiver type proof for `{ast.unparse(receiver.expression)}`: its function rebinds it, so cannot prove whether it is `{self.symbol}`', NeededInput.PROOF)
-            if isinstance(receiver.expression, ast.Name) and self._is_unbound_module_dunder(receiver.parsed, receiver.expression):
+            if isinstance(receiver.expression, ast.Name) and (receiver.expression.id in _MODULE_BUILTIN_DUNDERS and (not self._attribute_name_is_mutated(receiver.expression.id)) and _is_unshadowed_in_enclosing_scopes(receiver.parsed, receiver.expression, include_module=True)):
                 continue
             if (bound := self.bound_class(receiver.expression, receiver.parsed.file_path, _enclosing_class(snapshot, receiver.parsed.file_path, receiver.anchor, parents), _name_scopes(receiver.anchor, parents))) is not None:
                 bound.record_if_reaching(reached, receiver)

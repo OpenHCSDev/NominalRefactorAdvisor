@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference, SpelledReference, ast_line_span, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, CallKeywords, ExpressionReference, SpelledReference, ast_line_span
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from nominal_refactor_advisor.foreign_family import StatementBlock
@@ -25,7 +25,7 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.refactors.parameter_object import _ImportedTargetNameVisitor, _SymbolReferenceVisitor
+from nominal_refactor_advisor.refactors.parameter_object import _collect_symbol_references, _has_imported_target_name
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
@@ -156,54 +156,38 @@ def _forwards_to_classmethod(snapshot: CodemodSourceSnapshot, source_class: Reso
 
 def _forwarder_read_accepts(expression: ast.expr) -> bool: return isinstance(expression, (ast.Constant, ast.Name))
 
-def _forwarder_arg_expr_probe(expression: ast.expr) -> bool:
-    return not any(isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, ast.IfExp, ast.BoolOp)) for n in ast.walk(expression))
 
 def _nested_name_collector(_root, names: set[str]): names.update(n.id for n in ast.walk(_root) if isinstance(n, ast.Name))
 
-class _EnclosingPureLocals(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._locals: set[str] = set()
-        self._non_locals: set[str] = set()
-        self._captured: set[str] = set()
+class _EnclosingPureLocals:
     @classmethod
     def at_call(cls, call_site: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> frozenset[str]:
         node = parents.get(call_site)
         while node is not None:
-            pure_locals: frozenset[str] = frozenset()
-            stopped = False
-            match node:
-                case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    pure_locals = _EnclosingPureLocals._of_function(node)
-                    stopped = True
-                case ast.ClassDef(): stopped = True
-                case ast.Module(): stopped = True
-            _probe_pure_locals, _probe_stopped = (pure_locals, stopped)
-            if _probe_stopped: return _probe_pure_locals
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): return cls._of_function(node)
+            if isinstance(node, (ast.ClassDef, ast.Module)): return frozenset()
             node = parents.get(node)
         return frozenset()
-    @classmethod
-    def _of_function(cls, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
-        collector = cls()
-        collector.visit(fn.args)
-        for stmt in fn.body: collector.visit(stmt)
-        return frozenset(collector._locals - collector._non_locals - collector._captured)
-    def _record_nested(self, node: ast.AST) -> None: _nested_name_collector(node, self._captured)
-    def visit_arg(self, node: ast.arg) -> None: self._locals.add(node.arg)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._locals.add(node.name)
-        self._record_nested(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._locals.add(node.name)
-        self._record_nested(node)
-    def visit_Lambda(self, node: ast.Lambda) -> None: self._record_nested(node)
-    def visit_Global(self, node: ast.Global) -> None: self._non_locals.update(node.names)
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None: self._non_locals.update(node.names)
-    def visit_Name(self, node: ast.Name) -> None:
-        if is_ast(node.ctx, ast.Store): self._locals.add(node.id)
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        self._locals.update(filter(None, (node.name,)))
-        self.generic_visit(node)
+    @staticmethod
+    def _of_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+        local_names: set[str] = set()
+        non_locals: set[str] = set()
+        captured: set[str] = set()
+        def walk(node: ast.AST) -> None:
+            match node:
+                case ast.arg(arg=a): local_names.add(a)
+                case ast.FunctionDef(name=n) | ast.AsyncFunctionDef(name=n) | ast.ClassDef(name=n): local_names.add(n); _nested_name_collector(node, captured)
+                case ast.Lambda(): _nested_name_collector(node, captured)
+                case ast.Global(names=ns) | ast.Nonlocal(names=ns): non_locals.update(ns)
+                case ast.Name(id=n) if is_ast(node.ctx, ast.Store): local_names.add(n)
+                case ast.ExceptHandler(name=n):
+                    if n: local_names.add(n)
+                    for ch in ast.iter_child_nodes(node): walk(ch)
+                case _:
+                    for ch in ast.iter_child_nodes(node): walk(ch)
+        walk(fn.args)
+        for stmt in fn.body: walk(stmt)
+        return frozenset(local_names - non_locals - captured)
 
 def _require_awaited_call(fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.expr, parents: Mapping[ast.AST, ast.AST], file_path: str) -> None:
     if isinstance(fn, ast.AsyncFunctionDef) and (not isinstance(parents.get(call), ast.Await)): raise NeedsInput(f'{file_path}:{call.lineno} does not immediately await {fn.name!r}', NeededInput.PROOF)
@@ -228,7 +212,7 @@ def _extract_forwarder_body(fn: ast.FunctionDef | ast.AsyncFunctionDef, qualname
     NeedsInput.fail_if(not isinstance(ExpressionReference.decoded(call.func), SpelledReference), f'{qualname!r} needs callee-expression scope and effect proof', NeededInput.PROOF)
     defaults = (*fn.args.defaults, *(item for item in fn.args.kw_defaults if item is not None))
     NeedsInput.fail_if(imports or any((not _forwarder_read_accepts(item) for item in defaults)), f'{qualname!r} needs proof for import or default evaluation before its declaration is deleted', NeededInput.PROOF)
-    NeedsInput.fail_if(any((not _forwarder_arg_expr_probe(argument) for argument in (*call.args, *(keyword.value for keyword in call.keywords)))), f'{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments', NeededInput.PROOF)
+    NeedsInput.fail_if(any((bool(any(isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await, ast.IfExp, ast.BoolOp)) for n in ast.walk(argument))) for argument in (*call.args, *(keyword.value for keyword in call.keywords)))), f'{qualname!r} needs proof for effects or deferred bindings inside its forwarded arguments', NeededInput.PROOF)
     return (call, returns, imports)
 
 class _ForwarderSubstituter(ast.NodeTransformer):
@@ -240,8 +224,6 @@ def _forwarder_free_names(call: ast.Call, parameter_names: Sequence[str]) -> fro
 
 class _FixedForwarderBindings:
     call: ast.Call
-    @staticmethod
-    def _is_lookup_invariant_arg(argument: ast.expr, pure_local_names: frozenset[str]) -> bool: return True if _forwarder_read_accepts(argument) else (isinstance(argument, ast.Name) and argument.id in pure_local_names)
     def _inline_arguments(self, arguments: ast.arguments, call_site: ast.Call, file_path: str, leading: tuple[tuple[str, ast.expr], ...]=(), *, pure_local_names: frozenset[str]=frozenset()) -> str:
         if (keywords := CallKeywords.of(call_site.keywords)).splats or any((isinstance(arg, ast.Starred) for arg in call_site.args)):
             raise NeedsInput(f'{file_path}:{call_site.lineno} needs unpacked binding proof', NeededInput.PROOF)
@@ -266,7 +248,7 @@ class _FixedForwarderBindings:
         NeedsInput.fail_if(leading and reads[0] != leading[0][0], f'{file_path}:{call_site.lineno} needs receiver capture proof before callee lookup', NeededInput.PROOF)
         NeedsInput.fail_if(tuple(order) != tuple(bound), f'{file_path}:{call_site.lineno} changes bound argument evaluation order', NeededInput.PROOF)
         NeedsInput.fail_if(any((not _forwarder_read_accepts(argument) for argument in bound.values())), f'{file_path}:{call_site.lineno} needs argument-effect proof across the forwarded callee lookup', NeededInput.PROOF)
-        NeedsInput.fail_if((isinstance(self.call.func, ast.Attribute) or any((not _forwarder_read_accepts(argument) for argument in (*self.call.args, *(keyword.value for keyword in self.call.keywords))))) and any((not self._is_lookup_invariant_arg(argument, pure_local_names) for argument in tuple(bound.values())[len(leading):])), f'{file_path}:{call_site.lineno} needs proof that callee lookup cannot change argument reads', NeededInput.PROOF)
+        NeedsInput.fail_if((isinstance(self.call.func, ast.Attribute) or any((not _forwarder_read_accepts(argument) for argument in (*self.call.args, *(keyword.value for keyword in self.call.keywords))))) and any((not (True if _forwarder_read_accepts(argument) else isinstance(argument, ast.Name) and argument.id in pure_local_names) for argument in tuple(bound.values())[len(leading):])), f'{file_path}:{call_site.lineno} needs proof that callee lookup cannot change argument reads', NeededInput.PROOF)
         return ast.unparse(_ForwarderSubstituter(bound).visit(copy.deepcopy(self.call)))
 
 def _direct_param_name_probe(node: ast.AST, param_names: frozenset[str]) -> str | None:
@@ -454,15 +436,11 @@ class InlineForwarderOperation(RepositorySourceReprovedOperation):
             _replacements: dict[str, list[tuple[ast.AST, str]]] = {source_path: [(fn, '')]}
             imported_func_files: set[str] = set()
             for parsed in snapshot.parsed_modules:
-                if parsed.file_path != source_path:
-                    imp_visitor = _ImportedTargetNameVisitor(decl_module.module_name, qualname)
-                    imp_visitor.visit(parsed.module)
-                    if imp_visitor.found: imported_func_files.add(parsed.file_path)
-                ref_visitor = _SymbolReferenceVisitor(ModuleNominalBindingAuthority(parsed), target_symbol)
-                ref_visitor.visit(parsed.module)
+                if parsed.file_path != source_path and _has_imported_target_name(parsed.module, decl_module.module_name, qualname): imported_func_files.add(parsed.file_path)
+                name_refs, attr_refs = _collect_symbol_references(parsed.module, ModuleNominalBindingAuthority(parsed), target_symbol)
                 _geometry = SourceTextGeometry(snapshot.sources_by_file_path[parsed.file_path])
                 _parents = parsed.fact(ModuleNodeIndex).parents
-                for ref_node in (*ref_visitor.name_refs, *ref_visitor.attr_refs):
+                for ref_node in (*name_refs, *attr_refs):
                     ref_start, _ = _geometry.required_node_offsets(ref_node)
                     if parsed.file_path == source_path and fn_start_offset <= ref_start < fn_end_offset:
                         raise NeedsInput(f'{parsed.file_path}:{ref_node.lineno} recursively references `{qualname}` inside its own body', NeededInput.SOURCE_CHANGE)

@@ -849,8 +849,7 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         if absorbed_list:
             ins_line = keep.node.lineno
             for st in keep.node.body:
-                if isinstance(st, ast.Expr) and ins_line == keep.node.lineno and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str): ins_line = st.end_lineno or st.lineno
-                elif isinstance(st, ast.AnnAssign): ins_line = st.end_lineno or st.lineno
+                if isinstance(st, ast.Expr) and ins_line == keep.node.lineno and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str) or isinstance(st, ast.AnnAssign): ins_line = st.end_lineno or st.lineno
             anchor = keep_parsed.source.splitlines(keepends=True)[ins_line - 1]
             body_indent = ' ' * (keep.node.col_offset + 4)
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=keep.file_path, start_line=ins_line, end_line=ins_line, replacement_lines=(anchor if anchor.endswith('\n') else f'{anchor}\n', *(f'{body_indent}{f.field_line}\n' for f in absorbed_list)), rationale=rationale))

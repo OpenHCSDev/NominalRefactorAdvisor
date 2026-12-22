@@ -2,7 +2,7 @@ from __future__ import annotations
 from abc import abstractmethod
 import ast
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_families.declarative import declare_record

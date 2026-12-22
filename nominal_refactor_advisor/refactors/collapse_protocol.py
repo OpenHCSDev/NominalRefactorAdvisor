@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, kwarg_parameters, vararg_parameters
-from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
@@ -20,7 +19,7 @@ from nominal_refactor_advisor.refactors.collapse_mixin import _ScopedRefCollecto
 from nominal_refactor_advisor.refactors.expression_pattern import _ATOM_EXPR_TYPES
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.restated_bases import ClassHeaderSpanSourceAuthority
-from nominal_refactor_advisor.semantic_match import as_ast, constant_str, is_ast, iter_ast_nodes, name_id, self_attr_name as _self_attr_name, tuple_or_list_elts
+from nominal_refactor_advisor.semantic_match import as_ast, constant_str, iter_ast_nodes, name_id, self_attr_name as _self_attr_name, tuple_or_list_elts
 
 _PROTOCOL_BASE_NAME = 'Protocol'
 _PROTECTED_FILENAMES = frozenset({'__init__.py', '__main__.py'})
@@ -142,8 +141,7 @@ class _AllExportFinder:
         self.all_names: tuple[str, ...] = ()
     def visit(self, stmt: ast.AST) -> None:
         val: ast.expr | None = None
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and name_id(stmt.targets[0]) == '__all__': val = stmt.value
-        elif isinstance(stmt, ast.AnnAssign) and name_id(stmt.target) == '__all__' and stmt.value is not None: val = stmt.value
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and name_id(stmt.targets[0]) == '__all__' or isinstance(stmt, ast.AnnAssign) and name_id(stmt.target) == '__all__' and stmt.value is not None: val = stmt.value
         else: return
         self._all_node = stmt
         elts = val.elts if isinstance(val, (ast.List, ast.Tuple)) else ()

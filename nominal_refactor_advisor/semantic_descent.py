@@ -1607,86 +1607,32 @@ class MappingReadProjectionCollector:
             constructions.update((PositionalMappingReadArgument(parts, key, position) for position, argument in enumerate(ancestor.args) if argument is child))
         return constructions
     @classmethod
-    def by_function(
-        cls,
-        parsed_module: ParsedModule,
-    ) -> dict[
-        ast.FunctionDef | ast.AsyncFunctionDef,
-        dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
-    ]:
-        subscripts_by_function: dict[
-            ast.FunctionDef | ast.AsyncFunctionDef,
-            dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
-        ] = {}
-        calls_by_function: dict[
-            ast.FunctionDef | ast.AsyncFunctionDef,
-            dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
-        ] = {}
+    def by_function(cls, parsed_module: ParsedModule) -> dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]]:
+        subscripts_by_function: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]] = {}
+        calls_by_function: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]] = {}
         leaf_types = _PROJECTION_VISITOR_LEAF_TYPES
-        function_types = _MAPPING_READ_FUNCTION_TYPES
-        class_types = _MAPPING_READ_CLASS_TYPES
-        lambda_types = _MAPPING_READ_LAMBDA_TYPES
-        subscript_types = _MAPPING_READ_SUBSCRIPT_TYPES
-        call_types = _MAPPING_READ_CALL_TYPES
-        load_types = _MAPPING_READ_LOAD_TYPES
-        attr_types = _MAPPING_READ_ATTR_TYPES
-        def record_read(
-            target_map: dict[
-                ast.FunctionDef | ast.AsyncFunctionDef,
-                dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]],
-            ],
-            enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef,
-            chain: list[ast.AST],
-            node: ast.AST,
-            subject: ast.AST,
-            key_node: ast.AST,
-        ) -> None:
-            if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str): return
-            if not ExpressionReference.decoded(subject).attribute_chain: return
-            key = key_node.value
-            constructions = cls._constructions_for_ancestors(chain, key)
-            target_map.setdefault(enclosing_function, {}).setdefault(
-                ast.unparse(subject), []
-            ).append((node, key, constructions))
+        def record_read(target_map: dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]], enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST], node: ast.AST, subject: ast.AST, key_node: ast.AST) -> None:
+            if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str) or not ExpressionReference.decoded(subject).attribute_chain: return
+            target_map.setdefault(enclosing_function, {}).setdefault(ast.unparse(subject), []).append((node, key_node.value, cls._constructions_for_ancestors(chain, key_node.value)))
         def walk_function(function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
             chain: list[ast.AST] = []
             for stmt in function.body: walk_in_function(stmt, function, chain)
-        def walk_in_function(
-            node: ast.AST,
-            enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef,
-            chain: list[ast.AST],
-        ) -> None:
+        def walk_in_function(node: ast.AST, enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef, chain: list[ast.AST]) -> None:
             node_type = type(node)
-            if node_type in leaf_types or node_type in lambda_types: return
-            if node_type in function_types:
+            if node_type in leaf_types or node_type is ast.Lambda: return
+            if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
                 walk_function(node)  # type: ignore[arg-type]
                 return
-            if node_type in class_types:
+            if node_type is ast.ClassDef:
                 walk_outer_statements(node.body)  # type: ignore[attr-defined]
                 return
             chain.append(node)
-            if node_type in subscript_types:
-                if type(node.ctx) in load_types:  # type: ignore[attr-defined]
-                    record_read(
-                        subscripts_by_function,
-                        enclosing_function,
-                        chain,
-                        node,
-                        node.value,  # type: ignore[attr-defined]
-                        node.slice,  # type: ignore[attr-defined]
-                    )
-            elif node_type in call_types:
+            if node_type is ast.Subscript:
+                if type(node.ctx) is ast.Load: record_read(subscripts_by_function, enclosing_function, chain, node, node.value, node.slice)  # type: ignore[attr-defined]
+            elif node_type is ast.Call:
                 func = node.func  # type: ignore[attr-defined]
-                if type(func) in attr_types and func.attr == "get":
-                    if 1 <= len(node.args) <= 2 and not node.keywords:  # type: ignore[attr-defined]
-                        record_read(
-                            calls_by_function,
-                            enclosing_function,
-                            chain,
-                            node,
-                            func.value,
-                            node.args[0],  # type: ignore[attr-defined]
-                        )
+                if type(func) is ast.Attribute and func.attr == 'get' and 1 <= len(node.args) <= 2 and not node.keywords:  # type: ignore[attr-defined]
+                    record_read(calls_by_function, enclosing_function, chain, node, func.value, node.args[0])  # type: ignore[attr-defined]
             for child in ast.iter_child_nodes(node):
                 if type(child) not in leaf_types: walk_in_function(child, enclosing_function, chain)
             chain.pop()
@@ -1695,17 +1641,14 @@ class MappingReadProjectionCollector:
             while stack:
                 node = stack.pop()
                 node_type = type(node)
-                if node_type in leaf_types or node_type in lambda_types: continue
-                if node_type in function_types:
+                if node_type in leaf_types or node_type is ast.Lambda: continue
+                if node_type is ast.FunctionDef or node_type is ast.AsyncFunctionDef:
                     walk_function(node)  # type: ignore[arg-type]
                     continue
-                if node_type in class_types:
+                if node_type is ast.ClassDef:
                     stack.extend(reversed(node.body))  # type: ignore[attr-defined]
                     continue
-                children = [
-                    child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types
-                ]
-                if children: stack.extend(reversed(children))
+                if (children := [child for child in ast.iter_child_nodes(node) if type(child) not in leaf_types]): stack.extend(reversed(children))
         walk_outer_statements(parsed_module.module.body)
         reads_by_function = subscripts_by_function
         for enclosing_function, call_reads_by_subject in calls_by_function.items():
@@ -1808,13 +1751,6 @@ class ProjectionTypeScope:
         return sorted_tuple({type_name for name in frozenset((child.id for child in ast.walk(node) if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load))) for type_name in self.type_names_by_value.get(name, ())} | (set(self.return_type_names) if include_return else set()))
 
 CompactSemanticClassSupplementFrame = declare_record('CompactSemanticClassSupplementFrame', [('node', 'ast.ClassDef'), ('qualname', 'str'), ('direct_method_ids', 'frozenset[int]'), ('supplement_index', 'int'), ('constructed_type_names', 'set[str]', field(default_factory=set))], frozen=False)
-_MAPPING_READ_FUNCTION_TYPES: frozenset[type[ast.AST]] = frozenset({ast.FunctionDef, ast.AsyncFunctionDef})
-_MAPPING_READ_CLASS_TYPES: frozenset[type[ast.AST]] = frozenset({ast.ClassDef})
-_MAPPING_READ_LAMBDA_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Lambda})
-_MAPPING_READ_SUBSCRIPT_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Subscript})
-_MAPPING_READ_CALL_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Call})
-_MAPPING_READ_LOAD_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Load})
-_MAPPING_READ_ATTR_TYPES: frozenset[type[ast.AST]] = frozenset({ast.Attribute})
 _PROJECTION_VISITOR_LEAF_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.BitOr, ast.BitAnd, ast.BitXor, ast.LShift, ast.RShift, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.And, ast.Or, ast.Not, ast.USub, ast.UAdd, ast.Invert))
 
 class _ProjectionVisitor:
@@ -1931,7 +1867,7 @@ class _ProjectionVisitor:
         if self.include_presentations and node.value is not None and self._collect_assignment_projection(node, node.value, annotation=node.annotation): return
         self.generic_visit(node)
     def visit_Return(self, node: ast.Return) -> None:
-        if self.include_presentations and node.value is not None and self._collect_return_projection(node, node.value): return
+        if self.include_presentations and node.value is not None and self._collect_value_projection(node, node.value, label=PresentationProjectionSiteKind.RETURN.label_for(self.qualname), allow_call_projection=False, include_return_axis=True): return
         self.generic_visit(node)
     def visit_If(self, node: ast.If) -> None:
         if not self.include_presentations:
@@ -1957,7 +1893,6 @@ class _ProjectionVisitor:
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None: self._visit_for_loop(node)
     def _collect_assignment_projection(self, node: ast.stmt, value: ast.AST, *, annotation: ast.expr | None=None) -> bool:
         return False if (label := SingleAssignmentAndValueNameProjection.direct_name_for(node)) is None or ProjectionSuppressionPolicy(label).suppresses_semantic_projection() else self._collect_value_projection(node, value, label=label, allow_call_projection=self.current_function_name is None, annotation=annotation)
-    def _collect_return_projection(self, node: ast.Return, value: ast.AST) -> bool: return self._collect_value_projection(node, value, label=PresentationProjectionSiteKind.RETURN.label_for(self.qualname), allow_call_projection=False, include_return_axis=True)
     def _collect_value_projection(self, node: ast.stmt, value: ast.AST, *, label: str, allow_call_projection: bool, annotation: ast.expr | None=None, include_return_axis: bool=False) -> bool:
         if (projection_kind := (PresentationProjectionKind.MAPPING_LITERAL if isinstance(value, ast.Dict) else (PresentationProjectionKind.COLLECTION_LITERAL if len(value.elts) >= 2 else None) if isinstance(value, ast.List | ast.Tuple | ast.Set) else PresentationProjectionKind.CALL_LITERAL if isinstance(value, ast.Call) and allow_call_projection else None)) is None:
             return False
@@ -2429,10 +2364,8 @@ class MatchValuePresentationTokenProjector(PresentationTokenNodeProjector):
 
 MatchSequencePresentationTokenProjector = declare_member('MatchSequencePresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.MatchSequence)
 MatchOrPresentationTokenProjector = declare_member('MatchOrPresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.MatchOr)
-def constructions_for_projection(node: ast.AST) -> tuple[PresentationAuthorityConstruction, ...]: return _constructions_for_node(node, minimum_field_count=1)
+def constructions_for_projection(node: ast.AST) -> tuple[PresentationAuthorityConstruction, ...]: return sorted_tuple(frozenset([_item for child in ast.walk(node) if isinstance(child, ast.Call) for _item in _constructions_for_call(child, minimum_field_count=1)]), key=lambda item: (item.type_name, item.field_tokens))
 
-def _constructions_for_node(node: ast.AST, *, minimum_field_count: int) -> tuple[PresentationAuthorityConstruction, ...]:
-    return sorted_tuple(frozenset([_item for child in ast.walk(node) if isinstance(child, ast.Call) for _item in _constructions_for_call(child, minimum_field_count=minimum_field_count)]), key=lambda item: (item.type_name, item.field_tokens))
 
 def constructions_for_call(node: ast.Call) -> tuple[PresentationAuthorityConstruction, ...]: return _constructions_for_call(node, minimum_field_count=2)
 

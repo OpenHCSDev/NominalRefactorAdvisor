@@ -99,18 +99,21 @@ def family_walk_roots(modules: tuple[ParsedModule, ...], families: frozenset[str
 
 def _keyword_root(keyword: ClassKeyword, recursive: bool) -> FamilyWalkRoot: return keyword._keyword_root(recursive)
 
-class _TopLevelClassCollector(ast.NodeVisitor):
-    def __init__(self) -> None: self.classes: list[ast.ClassDef] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self.classes.append(node)
+def _top_level_classes(body: list[ast.stmt]) -> list[ast.ClassDef]:
+    classes: list[ast.ClassDef] = []
+    stack: list[ast.AST] = list(reversed(body))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.ClassDef): classes.append(node)
+        else: stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return classes
 
 def any_walk_root_may_leave(modules: tuple[ParsedModule, ...], source: str, destination: str) -> bool:
     walkers: dict[str, Walker] = {}
     keyword_walks: dict[str, KeywordWalk] = {}
     for module in modules:
         if 'discovery_package' in (src := module.source):
-            collector = _TopLevelClassCollector()
-            for stmt in module.module.body: collector.visit(stmt)
-            if any((registry_config_walk_root(module, cls_node).leaving_reason(source, destination) is not None for cls_node in collector.classes)): return True
+            if any((registry_config_walk_root(module, cls_node).leaving_reason(source, destination) is not None for cls_node in _top_level_classes(module.module.body))): return True
         if 'iter_modules' in src or 'walk_packages' in src or 'RegistryConfig' in src:
             walk = module.fact(ModuleWalks)
             walkers.update(walk.walkers)

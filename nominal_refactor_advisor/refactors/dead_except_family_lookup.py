@@ -16,15 +16,6 @@ LOOKUP_NAME = 'member_named'
 DEAD_CATCH_NAME = 'KeyError'
 DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
 
-class _RaisedClassNames(ast.NodeVisitor):
-    def __init__(self) -> None: self.names: set[str | None] = set()
-    def visit_Raise(self, node: ast.Raise) -> None:
-        self.names.add(ExpressionReference.decoded(node.exc).callee.terminal_name)
-        self.generic_visit(node)
-    def sole_live_name(self) -> str | None:
-        name, = self.names if len(self.names) == 1 else (None,)
-        return None if name == DEAD_CATCH_NAME else name
-
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     if (node := as_ast(node, ast.Attribute)) is None: return ()
     _result: tuple[ast.expr, ...] = ()
@@ -51,10 +42,10 @@ class RaisedLookupError:
         (owner, line), = reached
         module = cls.module_source(snapshot, owner)
         NeedsInput.fail_if(len((definitions := [node for node in iter_ast_nodes(module, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line])) != 1, f'`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}', NeededInput.PROOF)
-        raised = _RaisedClassNames()
-        raised.visit(definitions[0])
-        if (name := raised.sole_live_name()) is None:
-            raise NeedsInput(f'`{owner.qualname}.{LOOKUP_NAME}` does not raise exactly one error class other than {DEAD_CATCH_NAME}: {sorted(map(str, raised.names))}', NeededInput.SOURCE_CHANGE)
+        raised_names = {ExpressionReference.decoded(node.exc).callee.terminal_name for node in iter_ast_nodes(definitions[0], ast.Raise)}
+        sole = next(iter(raised_names)) if len(raised_names) == 1 else None
+        if (name := (None if sole == DEAD_CATCH_NAME else sole)) is None:
+            raise NeedsInput(f'`{owner.qualname}.{LOOKUP_NAME}` does not raise exactly one error class other than {DEAD_CATCH_NAME}: {sorted(map(str, raised_names))}', NeededInput.SOURCE_CHANGE)
         return cls.declared_in(snapshot, module, owner, name)
     @staticmethod
     def module_source(snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass) -> ast.Module:

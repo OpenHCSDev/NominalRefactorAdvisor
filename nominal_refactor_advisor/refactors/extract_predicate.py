@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -297,8 +297,6 @@ def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
             return _dotted_expr_parts(parsed.body)
     return None
 
-def _attribute_base_name_collector(root: ast.AST, allowed_free_names: frozenset[str]) -> list[str]:
-    return list(dict.fromkeys(n.value.id for n in iter_ast_preorder(root) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and isinstance(n.value.ctx, ast.Load) and n.value.id in allowed_free_names))
 
 _ModuleBindings = declare_record('_ModuleBindings', [('import_bindings', 'dict[str, tuple[str, str]]'), ('module_aliases', 'dict[str, str]'), ('local_classes', 'set[str]'), ('resolve_import_from', 'Callable[..., str | None] | None')], frozen=False)
 
@@ -458,7 +456,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
             if self.receiver_name not in free_set: raise ValueError(f'receiver {self.receiver_name!r} is not a free variable in predicate {self.predicate_expr!r}')
             if (error := self._prove_receiver_for_functions(self.receiver_name, owner, matched_funcs, resolver)) is not None: raise ValueError(error)
             return self.receiver_name
-        if not (candidates := _attribute_base_name_collector(predicate_ast, free_set - _BUILTIN_NAMES)): raise ValueError(f'cannot infer receiver for predicate {self.predicate_expr!r}; pass receiver_name explicitly')
+        if not (candidates := list(dict.fromkeys((n.value.id for n in iter_ast_preorder(predicate_ast) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and isinstance(n.value.ctx, ast.Load) and (n.value.id in free_set - _BUILTIN_NAMES))))): raise ValueError(f'cannot infer receiver for predicate {self.predicate_expr!r}; pass receiver_name explicitly')
         proved: list[str] = []
         errors: list[str] = []
         for candidate in candidates:

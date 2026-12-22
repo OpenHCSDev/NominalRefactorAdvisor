@@ -10,7 +10,6 @@ from nominal_refactor_advisor.query_ast import _collect_imports, _DeclarationFre
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex, _tarjan_sccs
 from nominal_refactor_advisor.query_records import ImportEdgeTuple
 from nominal_refactor_advisor.stratum_contract import StratumGraph, module_matches_prefix
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 SymbolNode = declare_record('SymbolNode', [('fqn', 'str'), ('module_name', 'str'), ('symbol_name', 'str'), ('file_path', 'str'), ('line', 'int'), ('decl_kind', 'str')], slots=True)
 SymbolEdge = declare_record('SymbolEdge', [('source', 'str'), ('target', 'str'), ('kind', 'str')], slots=True)
@@ -373,20 +372,16 @@ _EDGE_PRIORITY: dict[str, int] = {'same_module': 0, 'runtime': 1, 'local': 2, 't
 def _edge_priority(kind: str) -> int: return _EDGE_PRIORITY.get(kind, 3)
 
 def _top_level_stmt_symbols(stmt: ast.stmt) -> tuple[tuple[str, int, str], ...]:
-    class _Probe(FunctionDefVisitorMixin, ast.NodeVisitor):
-        def __init__(self) -> None: self.found: list[tuple[str, int, str]] = []
-        def visit_ClassDef(self, node: ast.ClassDef) -> None: self.found.append((node.name, node.lineno, 'class'))
-        def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self.found.append((node.name, node.lineno, 'function'))
-        def visit_Assign(self, node: ast.Assign) -> None:
-            for target in node.targets: _collect_target_name(target, node.lineno, 'binding', self.found)
-        def visit_AnnAssign(self, node: ast.AnnAssign) -> None: _collect_target_name(node.target, node.lineno, 'binding', self.found)
-        def visit_TypeAlias(self, node: ast.TypeAlias) -> None: self.found.append((node.name.id, node.lineno, 'type_alias'))
-    probe = _Probe()
-    probe.visit(stmt)
-    return tuple(probe.found)
-
-def _collect_target_name(target: ast.expr, lineno: int, decl_kind: str, out: list[tuple[str, int, str]]) -> None:
-    class _NameTarget(ast.NodeVisitor):
-        def visit_Name(self, node: ast.Name) -> None: out.append((node.id, lineno, decl_kind))
-    _NameTarget().visit(target)
+    found: list[tuple[str, int, str]] = []
+    def walk(node: ast.AST) -> None:
+        match node:
+            case ast.ClassDef(name=nm): found.append((nm, node.lineno, 'class'))
+            case ast.FunctionDef(name=nm) | ast.AsyncFunctionDef(name=nm): found.append((nm, node.lineno, 'function'))
+            case ast.Assign(targets=tgts): found.extend((n.id, node.lineno, 'binding') for t in tgts for n in ast.walk(t) if isinstance(n, ast.Name))
+            case ast.AnnAssign(target=t): found.extend((n.id, node.lineno, 'binding') for n in ast.walk(t) if isinstance(n, ast.Name))
+            case ast.TypeAlias(name=nm): found.append((nm.id, node.lineno, 'type_alias'))
+            case _:
+                for ch in ast.iter_child_nodes(node): walk(ch)
+    walk(stmt)
+    return tuple(found)
 __all__ = ('BoundaryPlan', 'CycleClassification', 'InversionSeam', 'ModuleBridgeSummary', 'SymbolDependencyGraph', 'SymbolEdge', 'SymbolNode', 'SymbolStratumBounds')

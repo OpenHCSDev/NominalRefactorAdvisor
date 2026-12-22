@@ -189,9 +189,7 @@ class _ReferenceAndFieldCollector:
     def _lookup_local_class_member_val(self, cls_fqn: str, attr: str) -> str:
         val = self._local_method_value_types(cls_fqn, attr)[0] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[0]
         return self._lookup_local_class_member_call_val((val := self._bind_self_type(val, cls_fqn)), '__get__') or val
-    def _lookup_local_class_member_elem(self, cls_fqn: str, attr: str) -> str: return self._bind_self_type(self._local_method_value_types(cls_fqn, attr)[1] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[1], cls_fqn)
     def _lookup_local_class_member_call_val(self, cls_fqn: str, attr: str) -> str: return self._bind_self_type(self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[0], cls_fqn)
-    def _lookup_local_class_member_call_elem(self, cls_fqn: str, attr: str) -> str: return self._bind_self_type(self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[1], cls_fqn)
     def _resolve_head(self, name: str) -> str:
         if name in self._local_imports: return self._local_imports[name]
         if any(name in frame for frame in self._local_bound_stack): return ''
@@ -263,7 +261,7 @@ class _ReferenceAndFieldCollector:
         match expr:
             case ast.Name():
                 if (bound := self._lookup_var_type(expr.id)): return bound
-                if self._is_receiver(expr.id): return self._current_class_fqn()
+                if (bool(self._receiver_stack) and self._receiver_stack[-1] == expr.id): return self._current_class_fqn()
                 return resolved if (resolved := self._resolve_head(expr.id)) and (expr.id in self._local_class_names or _looks_like_class_identifier(expr.id)) else ''
             case ast.Attribute():
                 if _bare_name_id(expr.value) == 'self': return self._lookup_local_class_member_val(cc, expr.attr) if (cc := self._current_class_fqn()) else ''
@@ -288,13 +286,13 @@ class _ReferenceAndFieldCollector:
     def _raw_elem_type(self, container: ast.expr) -> str:
         match container:
             case ast.Name(): return self._lookup_var_elem_type(container.id)
-            case ast.Attribute(): return self._lookup_local_class_member_elem(ot, container.attr) if (ot := self._infer_expr_type(container.value)) else ''
+            case ast.Attribute(): return self._bind_self_type(self._local_method_value_types(ot, container.attr)[1] if container.attr in self._class_method_declarations.get(ot, {}) else self._class_member_types.get(ot, {}).get(container.attr, ('', ''))[1], ot) if (ot := self._infer_expr_type(container.value)) else ''
             case ast.Call():
                 if (cn := _bare_name_id(container.func)) in _PASSTHROUGH_ITER_FUNCS and container.args: return self._infer_iter_elem_type(container.args[0])
                 if cn in self._local_return_types: return self._local_return_types[cn][1]
                 if isinstance(container.func, ast.Attribute):
                     owner, attr = container.func.value, container.func.attr
-                    if (ot := self._infer_expr_type(owner)) and (elem := self._lookup_local_class_member_call_elem(ot, attr)): return elem
+                    if (ot := self._infer_expr_type(owner)) and (elem := self._bind_self_type(self._class_member_types.get(ot, {}).get(attr, ('', ''))[1], ot)): return elem
                     if attr in _FAMILY_ITER_METHOD_NAMES: return self._family_element_type(ot, container)
                     if attr in _MAPPING_VALUE_VIEWS: return mapping_value_type(self._raw_elem_type(owner))
             case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts) if elts:
@@ -543,7 +541,6 @@ class _ReferenceAndFieldCollector:
         self._class_receiver_stack.pop(); self._receiver_stack.pop(); self._class_stack.pop(); self._scope_stack.pop()
         self._local_imports, self._loop_depth = saved_local_imports, saved_depth
     def _in_class_body(self) -> bool: return bool(self._class_stack) and self._scope_stack[-1:] == self._class_stack[-1:]
-    def _is_receiver(self, name: str) -> bool: return bool(self._receiver_stack) and self._receiver_stack[-1] == name
     def _record_class_relative_call(self, node: ast.Call) -> None:
         if not (enclosing := self._current_class_fqn()): return
         if (callee := (ExpressionReference.decoded(node.func).identifier or '')) and self._class_receiver_stack[-1:] == [callee]:
@@ -642,7 +639,7 @@ class _ReferenceAndFieldCollector:
             if kw_default: self.visit(kw_default)
         hint = self._lambda_arg_hints.pop(id(node), ('', ''))
         lambda_params = LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
-        var_types: dict[str, str] = {p: '' for p in lambda_params}
+        var_types: dict[str, str] = dict.fromkeys(lambda_params, '')
         var_chains: dict[str, str] = {}
         if (pos_args := (*node.args.posonlyargs, *node.args.args)) and (hint[0] or hint[1]):
             if hint[0]: var_types[pos_args[0].arg] = hint[0]

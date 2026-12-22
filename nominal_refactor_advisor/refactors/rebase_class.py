@@ -15,7 +15,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.adopt_mixin import MemberResolver, dataclass_mro_inheritance_violation
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.import_pruning import prune_unused_imports_for_removed_nodes
-from nominal_refactor_advisor.refactors.severed_cooperative_super import _find_method_on_class, _is_abstract_method, _MethodBodyDefaultProbe
+from nominal_refactor_advisor.refactors.severed_cooperative_super import _classify_method_body_default, _find_method_on_class, _is_abstract_method
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 
 @dataclass(frozen=True, kw_only=True)
@@ -83,7 +83,7 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         return (*import_edits, *header_edits, *prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={target_class.file_path: {bound_name or self.old_base.rpartition('.')[2]}}, removed_node_ids_by_file={target_class.file_path: {id(old_node)}}, rationale_for_name=lambda bound_name: self.rationale_text(f'Remove import {bound_name!r}: the rebased class no longer reads it.')))
 
 def _is_shadowing_default_member(snapshot: CodemodSourceSnapshot, owner_symbol: str, member_name: str) -> bool:
-    return False if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol else False if (func := _find_method_on_class(OverlapClass.for_symbol(snapshot, owner_symbol).node, member_name)) is None else True if _is_abstract_method(func) else any(_MethodBodyDefaultProbe().classify(func))
+    return False if owner_symbol not in snapshot.overlap_class_index.classes_by_symbol else False if (func := _find_method_on_class(OverlapClass.for_symbol(snapshot, owner_symbol).node, member_name)) is None else True if _is_abstract_method(func) else any(_classify_method_body_default(func))
 
 @dataclass(frozen=True, kw_only=True)
 class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
@@ -118,7 +118,7 @@ class ReorderShadowedBasesOperation(RepositorySourceReprovedOperation):
         NeedsInput.fail_if(len(base_indices) != 1 or len(mixin_indices) != 1, f'Reordering {target_symbol!r} needs distinct direct bases supplying {self.shadowing_base!r} and {self.shadowed_mixin!r}', NeededInput.PROOF)
         base_idx, mixin_idx = (base_indices[0], mixin_indices[0])
         NeedsInput.fail_if(mixin_idx < base_idx, f'{target_symbol!r} already places {self.shadowed_mixin!r} ahead of {self.shadowing_base!r}', NeededInput.SOURCE_CHANGE)
-        reordered_indices = (*range(0, base_idx), mixin_idx, *range(base_idx, mixin_idx), *range(mixin_idx + 1, len(direct_symbols)))
+        reordered_indices = (*range(base_idx), mixin_idx, *range(base_idx, mixin_idx), *range(mixin_idx + 1, len(direct_symbols)))
         reordered_bases = tuple((direct_symbols[i] for i in reordered_indices))
         _verdicts = snapshot.class_overlap_verdicts
         overrides = {target_symbol: reordered_bases}

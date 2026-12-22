@@ -1,7 +1,7 @@
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
-from nominal_refactor_advisor.ast_field_decoders import exception_types, optional_values
+from nominal_refactor_advisor.ast_field_decoders import exception_types
 from nominal_refactor_advisor.ast_projection import ExpressionReference, visit_children
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe

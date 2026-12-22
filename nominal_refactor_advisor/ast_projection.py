@@ -4,7 +4,7 @@ import ast
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Final, Generic, Self, TypeVar, cast
+from typing import Final, Generic, Self, TypeVar, cast
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.value_expression import CompactValueExpression, UnassignedValueExpression
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection, ConstantProperty
@@ -26,7 +26,6 @@ def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
         yield node
         if (children := list(ast.iter_child_nodes(node))): stack.extend(reversed(children))
-FunctionDefVisitorMixin = declare_member('FunctionDefVisitorMixin', (ast.NodeVisitor,), visit_FunctionDef=lambda self, node: (self.generic_visit(node), None)[1], visit_AsyncFunctionDef=lambda self, node: (self.visit_FunctionDef(node), None)[1])
 
 
 EXIT_STATEMENT_NODES: Final = (ast.Return, ast.Raise)
@@ -46,26 +45,6 @@ def ast_line_span(node: ast.AST) -> tuple[int, int] | None:
     return None
 
 def ast_node_covers_line(node: ast.AST, line: int) -> bool: return (span := ast_line_span(node)) is not None and span[0] <= line <= span[1]
-
-class AstNodeVisitor(ast.NodeVisitor):
-    _node_handlers: ClassVar[dict[type[ast.AST], Callable[..., object]]] = {}
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        cls._node_handlers = {}
-    def visit(self, node: ast.AST) -> object:
-        if (handler := self._node_handlers.get((node_type := type(node)))) is None:
-            handler = getattr(type(self), 'visit_' + node_type.__name__, type(self).generic_visit)
-            self._node_handlers[node_type] = handler
-        return handler(self, node)
-
-class ShallowAstNodeProbe(AstNodeVisitor):
-    def generic_visit(self, node: ast.AST) -> None: del node
-
-class CallNodeCollector(ast.NodeVisitor):
-    def __init__(self) -> None: self.calls: list[ast.Call] = []
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-        self.generic_visit(node)
 
 _BODY_AST_TYPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.For, ast.AsyncFor, ast.While, ast.If, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.ExceptHandler, ast.match_case)
 

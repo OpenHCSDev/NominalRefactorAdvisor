@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import ExpressionReference, iter_ast_preorder
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 import ast
@@ -18,7 +18,6 @@ from typing import cast
 from nominal_refactor_advisor.query_stale_references import DeletedMemberRead, StaleReferences
 from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
-from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.heavy_run_messages import detector_suite_semantic_identity, type_checker_semantic_identity
@@ -541,8 +540,6 @@ class StructuralCouplingDelta(CodeSizeDelta):
             out.append('Proxy check: ' + '; '.join(relocation_signals) + ' — verify this couples real shared states at their owning type/mixin instead of relocating checks into wrappers or coupling unrelated packages.')
         return tuple(out)
 
-def _declaration_span_collector(root: ast.AST) -> list[tuple[int, int]]:
-    return [(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(root) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
 
 def _line_overlaps_changed(start: int, stop: int, changed_lines: frozenset[int], whole_file: bool) -> bool: return True if whole_file else any((start <= line <= stop for line in changed_lines))
 
@@ -565,7 +562,7 @@ def _touched_symbol_existing_findings(unchanged_findings: Sequence[RefactorFindi
                 continue
             if rel_path not in needed_span_files: continue
             changed_lines = changed_lines_by_file[rel_path]
-            touched_spans_by_file[rel_path] = tuple(((start, stop) for start, stop in _declaration_span_collector(parsed.module) if _line_overlaps_changed(start, stop, changed_lines, False)))
+            touched_spans_by_file[rel_path] = tuple(((start, stop) for start, stop in ([(n.lineno, n.end_lineno or n.lineno) for n in ast.walk(parsed.module) if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]) if _line_overlaps_changed(start, stop, changed_lines, False)))
     matched: list[RefactorFinding] = []
     for finding in unchanged_findings:
         if (loc := finding.primary_evidence) is None: continue

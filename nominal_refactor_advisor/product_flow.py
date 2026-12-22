@@ -14,13 +14,13 @@ from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_
 from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
 from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, fast_portable_cache_digest, CompactModuleIdentity, EagerFunctionAnnotationVisitor, ModuleAnnotationEvaluationMode, ParsedModule, VariableAnnotationVisitorABC, is_docstring_statement
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, fast_portable_cache_digest, CompactModuleIdentity, EagerFunctionAnnotationVisitor, ModuleAnnotationEvaluationMode, ParsedModule, is_docstring_statement
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.call_binding import CallValueT, CompactBoundCallArgument as CompactBoundCallArgument, CompactCallArgument as CompactCallArgument, CompactCallBinding as CompactCallBinding, CompactCallBindingViolation as CompactCallBindingViolation, CompactFunctionParameter as CompactFunctionParameter, CompactFunctionSignature as CompactFunctionSignature, CompactKeywordArgument as CompactKeywordArgument, ExactCompactCallBinding as ExactCompactCallBinding, ViolatedCompactCallBinding as ViolatedCompactCallBinding
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-from nominal_refactor_advisor.lexical_bindings import AsyncCompoundStatementVisitor, CompactParameterKind as CompactParameterKind, DictionaryEvaluationVisitor, ImportBoundNameProjection, ImportedNameOrigin
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind as CompactParameterKind, ImportBoundNameProjection, ImportedNameOrigin
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -81,7 +81,7 @@ class CompactFlowOwnerKind(Case):
     @classmethod
     def documentation_statement(cls, statements: list[ast.stmt]) -> ast.Expr | None: return cast(ast.Expr, statements[0]) if statements and is_docstring_statement(statements[0]) else None
     @classmethod
-    def visit_assignment_annotation(cls, visitor: VariableAnnotationVisitorABC, node: ast.AnnAssign, mode: type[ModuleAnnotationEvaluationMode]) -> None: mode.visit_variable_annotation(visitor, node)
+    def visit_assignment_annotation(cls, visitor: object, node: ast.AnnAssign, mode: type[ModuleAnnotationEvaluationMode]) -> None: mode.visit_variable_annotation(visitor, node)
     @classmethod
     def deferred_binding_resolution(cls, bindings: tuple[CompactBindingSource, ...]) -> CompactBindingSource: return bindings[-1]
     @classmethod
@@ -956,7 +956,7 @@ _FunctionContext = declare_record('_FunctionContext', [('node', 'ast.FunctionDef
 _ClassContext = declare_record('_ClassContext', [('node', 'ast.ClassDef'), ('declaration', 'CompactClassDeclaration'), ('lexical_scope_qualnames', 'tuple[str, ...]')], slots=True, namespace={'current_class_qualname': AliasProperty[str]('declaration.qualname')})
 _DECLARATION_LEAF_STATEMENTS: frozenset[type[ast.AST]] = frozenset((ast.Return, ast.Delete, ast.Assign, ast.TypeAlias, ast.AugAssign, ast.AnnAssign, ast.Raise, ast.Assert, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Expr, ast.Pass, ast.Break, ast.Continue))
 
-class _DeclarationCollector(ast.NodeVisitor):
+class _DeclarationCollector:
     @cached_property
     def owners_by_node(self) -> dict[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, CompactDefinitionFlowOwner]: return {context.node: context.declaration for context in chain(self.function_contexts, self.class_contexts)}
     def __init__(self, module: ParsedModule) -> None:
@@ -969,46 +969,27 @@ class _DeclarationCollector(ast.NodeVisitor):
         self.class_contexts: list[_ClassContext] = []
     @cached_property
     def native_outcome(self) -> NativeCompilationOutcome: return self.module.native_compilation.execution_outcome
-    def generic_visit(self, node: ast.AST) -> None:
-        if type(node) in _DECLARATION_LEAF_STATEMENTS: return
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.stmt): self.visit(child)
-            elif isinstance(child, (ast.ExceptHandler, ast.match_case)): self.generic_visit(child)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        qualname = '.'.join((*self.scope_names, node.name))
-        lexical_scopes = _unique_strings((qualname, *reversed(self.function_qualnames), ''))
-        self.class_contexts.append(_ClassContext(node, CompactClassDeclaration(qualname, self.native_outcome.class_capture_for(SourceByteSpan.require_node(node))), lexical_scopes))
-        self.scope_names.append(node.name)
-        self.scope_kinds.append(ClassBody)
-        self.class_qualnames.append(qualname)
-        self.generic_visit(node)
-        self.class_qualnames.pop()
-        self.scope_kinds.pop()
-        self.scope_names.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_function(node)
-    visit_AsyncFunctionDef = visit_FunctionDef
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        qualname = '.'.join((*self.scope_names, node.name))
-        direct_class_owner = bool(self.scope_kinds and self.scope_kinds[-1].is_class_body_scope)
-        decorators = tuple((reference if (reference := LexicalValueReference.from_expression(decorator)) is not None else OpaqueValueExpression() for decorator in node.decorator_list))
-        declaration = CompactFunctionDeclaration(identity=CompactFunctionIdentity(self.module.module_name, qualname), execution=self.native_outcome.execution_for(SourceByteSpan.require_node(node)), owner_class=OwnerClass(self.class_qualnames[-1]) if direct_class_owner else NoOwnerClass(), signature=CompactFunctionSignature.from_arguments(node.args), decorators=decorators, return_annotation_expression=next((ast.unparse(declared_annotation) for declared_annotation in declared_annotations(node)), None))
-        lexical_scopes = _unique_strings((qualname, *reversed(self.function_qualnames), ''))
-        self.function_contexts.append(_FunctionContext(node=node, declaration=declaration, lexical_scope_qualnames=lexical_scopes, current_class_qualname=self.class_qualnames[-1] if self.class_qualnames else None))
-        self.scope_names.append(node.name)
-        self.scope_kinds.append(Function)
-        self.function_qualnames.append(qualname)
-        self.generic_visit(node)
-        self.function_qualnames.pop()
-        self.scope_kinds.pop()
-        self.scope_names.pop()
-
-@dataclass(slots=True)
-class _CompactMutationTargetCollector(ast.NodeVisitor):
-    flow: _CompactFlowCollector
-    def generic_visit(self, node: ast.AST) -> CompactAssignmentTargetABC: raise ValueError('Expected a binding, attribute or item assignment target')
-    def visit_Name(self, node: ast.Name) -> CompactLexicalBindingTargetABC: return CompactBindingTarget(node.id)
-    def visit_Attribute(self, node: ast.Attribute) -> CompactAttributeTarget: return CompactAttributeTarget(self.flow._capture_value(node.value), node.attr)
-    def visit_Subscript(self, node: ast.Subscript) -> CompactItemTarget: return CompactItemTarget(self.flow._capture_value(node.value), self.flow._capture_value(node.slice))
+    def visit(self, node: ast.AST) -> None:
+        if isinstance(node, ast.ClassDef):
+            qualname = '.'.join((*self.scope_names, node.name))
+            self.class_contexts.append(_ClassContext(node, CompactClassDeclaration(qualname, self.native_outcome.class_capture_for(SourceByteSpan.require_node(node))), _unique_strings((qualname, *reversed(self.function_qualnames), ''))))
+            self.scope_names.append(node.name); self.scope_kinds.append(ClassBody); self.class_qualnames.append(qualname)
+            for stmt in node.body: self.visit(stmt)
+            self.class_qualnames.pop(); self.scope_kinds.pop(); self.scope_names.pop()
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qualname = '.'.join((*self.scope_names, node.name))
+            direct_class_owner = bool(self.scope_kinds and self.scope_kinds[-1].is_class_body_scope)
+            decorators = tuple((reference if (reference := LexicalValueReference.from_expression(decorator)) is not None else OpaqueValueExpression() for decorator in node.decorator_list))
+            declaration = CompactFunctionDeclaration(identity=CompactFunctionIdentity(self.module.module_name, qualname), execution=self.native_outcome.execution_for(SourceByteSpan.require_node(node)), owner_class=OwnerClass(self.class_qualnames[-1]) if direct_class_owner else NoOwnerClass(), signature=CompactFunctionSignature.from_arguments(node.args), decorators=decorators, return_annotation_expression=next((ast.unparse(declared_annotation) for declared_annotation in declared_annotations(node)), None))
+            self.function_contexts.append(_FunctionContext(node=node, declaration=declaration, lexical_scope_qualnames=_unique_strings((qualname, *reversed(self.function_qualnames), '')), current_class_qualname=self.class_qualnames[-1] if self.class_qualnames else None))
+            self.scope_names.append(node.name); self.scope_kinds.append(Function); self.function_qualnames.append(qualname)
+            for stmt in node.body: self.visit(stmt)
+            self.function_qualnames.pop(); self.scope_kinds.pop(); self.scope_names.pop()
+        elif type(node) not in _DECLARATION_LEAF_STATEMENTS:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.stmt): self.visit(child)
+                elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                    for stmt in child.body: self.visit(stmt)
 
 SourceFlowEvent: TypeAlias = CompactSubscription | CompactFunctionCall | CompactMutation | CompactCallableReferenceUse | CompactEvaluatedResult | CompactValueUse | CompactNativeCapture
 SourceFlowEvaluation = declare_record('SourceFlowEvaluation', [('node', 'ast.AST'), ('owner', 'CompactFlowOwner'), ('entry', 'CompactFlowPosition'), ('exit', 'CompactFlowPosition')], slots=True)
@@ -1127,18 +1108,17 @@ class _AnnotatedAssignmentFlow(StatementValueQuestion[None]):
         self.collector._record_exact_value_aliases((target,), result.lexical_reference, mutations)
     def bare(self, value: NoStatementValue) -> None:
         target = self.statement.target
-        self.collector.mutation_targets.visit(target)
+        self.collector._mutation_target(target)
         if isinstance(target, ast.Name) and self.collector.owner.kind.is_function_scope:
             mutations = self.collector._visit_assignment_targets((target,), None)
             self.collector._record_exact_value_aliases((target,), None, mutations)
 
 _CompactDeclarationCollector = declare_member('_CompactDeclarationCollector', (_DeclarationCollector,), native_outcome=cached_property(lambda self: self.module.native_compilation.project_declarations()))
 
-class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStatementVisitor, DictionaryEvaluationVisitor[CompactMappingLiteralValue], VariableAnnotationVisitorABC):
+class _CompactFlowCollector(EagerFunctionAnnotationVisitor):
     __slots__ = ()
     event_index: int
     evaluation_path: tuple[CompactEvaluationBranch, ...]
-    mutation_targets: _CompactMutationTargetCollector
     declaration_collector_type: ClassVar[type[_DeclarationCollector]] = _DeclarationCollector
     _visit_dispatch_cache: ClassVar[dict[type[ast.AST], Callable[[_CompactFlowCollector, ast.AST], CompactResolvableValue | None]]] = {}
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -1150,9 +1130,11 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
             cache[node_type] = resolved
             return resolved(self, node)
         return method(self, node)
-    event_index: int
-    evaluation_path: tuple[CompactEvaluationBranch, ...]
-    mutation_targets: _CompactMutationTargetCollector
+    def _mutation_target(self, node: ast.AST) -> CompactAssignmentTargetABC:
+        if isinstance(node, ast.Name): return CompactBindingTarget(node.id)
+        if isinstance(node, ast.Attribute): return CompactAttributeTarget(self._capture_value(node.value), node.attr)
+        if isinstance(node, ast.Subscript): return CompactItemTarget(self._capture_value(node.value), self._capture_value(node.slice))
+        raise ValueError('Expected a binding, attribute or item assignment target')
     def visit_Dict(self, node: ast.Dict) -> CompactMappingLiteralValue:
         keys: list[CompactValueUse] = []
         for key, value in zip(node.keys, node.values):
@@ -1203,7 +1185,7 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
         self.subscriptions.append(invocation)
         self._record_operation(node, invocation)
         return SubscriptionResultValue(invocation)
-    def _record_target_mutation(self, node: ast.expr, kind: CompactMutationKind | None=None) -> None: self._record_mutation(self.mutation_targets.visit(node), node, kind, result=self.assignment_result[1] if self.assignment_result is not None and self.assignment_result[0] is node else None)
+    def _record_target_mutation(self, node: ast.expr, kind: CompactMutationKind | None=None) -> None: self._record_mutation(self._mutation_target(node), node, kind, result=self.assignment_result[1] if self.assignment_result is not None and self.assignment_result[0] is node else None)
     def _capture_definition_input(self, expression: ast.expr) -> None: self.definition_input_uses.append(self._capture_value(expression))
     visit_annotation = _capture_definition_input
     def _capture_evaluated_value(self, expression: ValueExpressionNode, value: CompactValueExpression | CompactResolvableValue) -> CompactValueUse:
@@ -1236,7 +1218,6 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
         self.evaluation_path = ()
         self.call_results: dict[int, CompactValueDestination] = {}
         self.mutation_kind = CompactMutationKind.ASSIGNMENT
-        self.mutation_targets = _CompactMutationTargetCollector(self)
         self.assignment_result: tuple[ast.expr, CompactEvaluatedResult] | None = None
     def collect(self, statements: list[ast.stmt]) -> CompactFunctionFlow:
         self.documentation_statement = self.owner.kind.documentation_statement(statements)
@@ -1312,7 +1293,7 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
     def visit_stringized_variable_annotation(self, node: ast.AnnAssign) -> None:
         if node.simple: self._store_variable_annotation(node, self._record_evaluated_result(self._capture_compiler_operand(node, NativeItemStoreOperand.VALUE), _EMBEDDED_VALUE_DESTINATION, node.annotation))
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        target = self.mutation_targets.visit(node.target)
+        target = self._mutation_target(node.target)
         self.callable_reference_uses.append(self._callable_reference_use(node.target))
         self.visit(node.value)
         self._record_mutation(target, node.target, CompactMutationKind.AUGMENTED_ASSIGNMENT)
@@ -1349,6 +1330,7 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
     def _bind_definition(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, decorator_uses: tuple[CompactValueUse, ...], input_start: int) -> None:
         self._record_mutation(CompactDefinitionTarget(self.definition_owners[node], decorator_uses, tuple(self.definition_input_uses[input_start:]), self._position()), node, CompactMutationKind.DEFINITION)
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._bind_definition(node, self._visit_definition_expressions(node), len(self.definition_input_uses))
+    visit_AsyncFunctionDef = visit_FunctionDef
     def _visit_definition_expressions(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[CompactValueUse, ...]:
         decorator_uses = self._capture_decorators(node)
         for default in self.default_roots(node.args): self._capture_definition_input(default)
@@ -1374,6 +1356,7 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
         self._visit_mutation_targets((node.target,), CompactMutationKind.ITERATION_BINDING)
         self._collect_branch(node.body, CompactControlBranchKind.LOOP_BODY)
         self._collect_branch(node.orelse, CompactControlBranchKind.LOOP_ELSE)
+    visit_AsyncFor = visit_For
     def visit_While(self, node: ast.While) -> None:
         self.visit(node.test)
         self._collect_branch(node.body, CompactControlBranchKind.LOOP_BODY)
@@ -1386,11 +1369,13 @@ class _CompactFlowCollector(EagerFunctionAnnotationVisitor, AsyncCompoundStateme
             self._collect_branch(handler.body, CompactControlBranchKind.TRY_HANDLER, index)
         self._collect_branch(node.orelse, CompactControlBranchKind.TRY_ELSE)
         self._collect_branch(node.finalbody, CompactControlBranchKind.TRY_FINALLY)
+    visit_TryStar = visit_Try
     def visit_With(self, node: ast.With) -> None:
         for item in node.items:
             self.visit(item.context_expr)
             if item.optional_vars is not None: self._visit_mutation_targets((item.optional_vars,), CompactMutationKind.CONTEXT_BINDING)
         self._collect_branch(node.body, CompactControlBranchKind.WITH_BODY)
+    visit_AsyncWith = visit_With
     def visit_Match(self, node: ast.Match) -> None:
         self.visit(node.subject)
         for index, case in enumerate(node.cases):
