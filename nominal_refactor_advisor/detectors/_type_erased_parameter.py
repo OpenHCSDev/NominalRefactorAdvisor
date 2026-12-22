@@ -1,58 +1,53 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjection, CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, IssueDetector, ShallowMethodVisitor, finding_spec_template
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.type_erased_parameter import _function_erased_parameters, _is_dunder_name, _leading_narrowing_asserts, TightenTypeErasedParameterOperation, TightenTypeErasedParameterProof
+from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.type_erased_parameter import TightenTypeErasedParameterOperation, TightenTypeErasedParameterProof, _function_erased_parameters, _is_dunder_name, _leading_narrowing_asserts
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from nominal_refactor_advisor.semantic_match import as_ast
-from typing import ClassVar
 CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
-
-class _TypeErasedParamCollector(ShallowMethodVisitor):
-    def __init__(self, parsed_module: ParsedModule) -> None:
-        self._module = parsed_module
-        self._prefix_stack: list[str] = []
-        self.sites: list[CompactTypeErasedParamSite] = []
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._prefix_stack.append(node.name)
-        for stmt in node.body: self.visit(stmt)
-        self._prefix_stack.pop()
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        func_symbol = f"{''.join((f'{part}.' for part in self._prefix_stack))}{node.name}"
-        if not _is_dunder_name(node.name) and (erased := _function_erased_parameters(node)):
-            for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(node, erased):
-                if (ann := param_arg.annotation) is None: continue
-                _node = ann
-                probe = 'object' if (_node := as_ast(_node, ast.Name)) is None else _node.id
-                expr_source = ast.unparse(class_expr)
-                self.sites.append(CompactTypeErasedParamSite(file_path=self._module.file_path, lineno=ann.lineno, symbol=f'{func_symbol}.{param_arg.arg}', group=func_symbol, detail=(param_arg.arg, expr_source), module_name=self._module.module_name, param_name=param_arg.arg, annotation_name=probe, assert_line=assert_stmt.lineno, asserted_type_source=expr_source))
-        self._prefix_stack.append(node.name)
-        for stmt in node.body: self.visit(stmt)
-        self._prefix_stack.pop()
 
 class TypeErasedParameterProjectionFamily(RestatingSiteFamily[CompactTypeErasedParamModule]):
     item_type = CompactTypeErasedParamModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactTypeErasedParamSite]:
         if 'assert' not in (source := parsed_module.source) or 'isinstance' not in source: return
-        collector = _TypeErasedParamCollector(parsed_module)
-        collector.visit(parsed_module.module)
-        yield from collector.sites
+        def _walk(stmts: Sequence[ast.stmt], prefix: list[str]) -> Iterator[CompactTypeErasedParamSite]:
+            for node in stmts:
+                if isinstance(node, ast.ClassDef):
+                    prefix.append(node.name)
+                    yield from _walk(node.body, prefix)
+                    prefix.pop()
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    func_symbol = f"{''.join((f'{p}.' for p in prefix))}{node.name}"
+                    if not _is_dunder_name(node.name) and (erased := _function_erased_parameters(node)):
+                        for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(node, erased):
+                            if (ann := param_arg.annotation) is None: continue
+                            expr_source = ast.unparse(class_expr)
+                            yield CompactTypeErasedParamSite(file_path=parsed_module.file_path, lineno=ann.lineno, symbol=f'{func_symbol}.{param_arg.arg}', group=func_symbol, detail=(param_arg.arg, expr_source), module_name=parsed_module.module_name, param_name=param_arg.arg, annotation_name=ann.id if isinstance(ann, ast.Name) else 'object', assert_line=assert_stmt.lineno, asserted_type_source=expr_source)
+                    prefix.append(node.name)
+                    yield from _walk(node.body, prefix)
+                    prefix.pop()
+                elif isinstance(node, (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.Match)):
+                    for child in ast.iter_child_nodes(node):
+                        if isinstance(child, ast.stmt): yield from _walk((child,), prefix)
+                        elif isinstance(child, (ast.ExceptHandler, ast.match_case)): yield from _walk(child.body, prefix)
+        yield from _walk(parsed_module.module.body, [])
 
 class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, CompactClassIndexMultiProjectionDetector, IssueDetector):
     supports_focused_report_scope = True
@@ -61,7 +56,7 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
     def _findings_from_param_modules(self, param_modules: Sequence[CompactTypeErasedParamModule], class_projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
         if not any((mod.sites for mod in param_modules)): return []
         class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
-        return [self.build_finding(f'`{site.group}` erases parameter `{site.param_name}: {site.annotation_name}` and narrows it with `assert isinstance(..., {site.asserted_type_source})` (`{resolved}`, BOUND-1); declare the nominal type on the signature.', (SourceLocation(site.file_path, site.lineno, site.symbol), SourceLocation(site.file_path, site.assert_line, site.group))) for mod in param_modules for site in mod.sites if not (not (resolved := class_resolver.symbol_for(module_name=site.module_name, reference_parts=tuple(site.asserted_type_source.split('.')))) or resolved not in class_index.classes_by_symbol)]
+        return [self.build_finding(f'`{site.group}` erases parameter `{site.param_name}: {site.annotation_name}` and narrows it with `assert isinstance(..., {site.asserted_type_source})` (`{resolved}`, BOUND-1); declare the nominal type on the signature.', (SourceLocation(site.file_path, site.lineno, site.symbol), SourceLocation(site.file_path, site.assert_line, site.group))) for mod in param_modules for site in mod.sites if (resolved := class_resolver.symbol_for(module_name=site.module_name, reference_parts=tuple(site.asserted_type_source.split('.')))) and resolved in class_index.classes_by_symbol]
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         param_modules = TypeErasedParameterProjectionFamily.modules_in(projections_by_family)
         return [] if not any((mod.sites for mod in param_modules)) else self._findings_from_param_modules(param_modules, CompactModuleClassProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
@@ -73,10 +68,8 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
     min_evidence_count = 2
     missing_evidence_reason = 'type-erased parameter synthesis needs source context and signature/assert locations'
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
-        param_loc = finding.evidence[0]
-        assert_loc = finding.evidence[1]
-        file_path = param_loc.file_path
-        param_name = param_loc.symbol.rsplit('.', 1)[-1]
+        param_loc, assert_loc = (finding.evidence[0], finding.evidence[1])
+        file_path, param_name = (param_loc.file_path, param_loc.symbol.rsplit('.', 1)[-1])
         snapshot = context.execution_snapshot()
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, param_loc.line, assert_loc.line)
         target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)

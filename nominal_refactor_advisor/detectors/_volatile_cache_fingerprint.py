@@ -14,44 +14,32 @@ _MTIME_ATTRS = frozenset({'st_mtime', 'st_mtime_ns', 'st_ctime', 'st_ctime_ns'})
 _MTIME_FINGERPRINT_NAME_TOKENS = ('fingerprint', 'checksum', 'cache_key', 'stat_token')
 _MTIME_SAFE_NAME_TOKENS = ('manifest', 'evict', 'prune', 'gc', 'stat_index', 'digest_index', 'digest_resolver', 'file_size_and_digest', 'source_mtimes', 'mtimes')
 
-class _VolatileKeyProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.mtime_nodes: list[tuple[ast.Attribute, str]] = []
-        self.called_names: list[tuple[ast.Call, str]] = []
-    def visit_Call(self, node: ast.Call) -> None:
-        if (ref := ExpressionReference.decoded(node.func)).identifier: self.called_names.append((node, ref.identifier))
-        self.generic_visit(node)
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in _MTIME_ATTRS: self.mtime_nodes.append((node, f'.{node.attr}'))
-        self.generic_visit(node)
-
 def _name_has_any(name: str, tokens: tuple[str, ...]) -> bool:
     lowered = name.lower()
-    return any((token in lowered for token in tokens))
+    return any((tok in lowered for tok in tokens))
 
 class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or ('st_mtime' not in (source := parsed_module.source) and 'st_ctime' not in source): return
-        definitions = scoped_definitions(parsed_module)
-        probes: list[tuple[str, str, _VolatileKeyProbe]] = []
+        probes: list[tuple[str, str, list[tuple[ast.Attribute, str]], list[tuple[ast.Call, str]]]] = []
         mtime_helpers: dict[str, str] = {}
-        for definition in definitions:
+        for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith('test_'): continue
-            probe = _VolatileKeyProbe()
-            for stmt in definition.node.body: probe.visit(stmt)
-            probes.append((definition.qualname, definition.node.name, probe))
-            if probe.mtime_nodes and (not _name_has_any(definition.qualname, _MTIME_SAFE_NAME_TOKENS)): mtime_helpers[definition.node.name] = probe.mtime_nodes[0][1]
-        for symbol, fn_name, probe in probes:
+            mtime_nodes: list[tuple[ast.Attribute, str]] = []
+            called_names: list[tuple[ast.Call, str]] = []
+            for stmt in definition.node.body:
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Attribute) and node.attr in _MTIME_ATTRS: mtime_nodes.append((node, f'.{node.attr}'))
+                    elif isinstance(node, ast.Call) and (ident := ExpressionReference.decoded(node.func).identifier): called_names.append((node, ident))
+            probes.append((definition.qualname, definition.node.name, mtime_nodes, called_names))
+            if mtime_nodes and not _name_has_any(definition.qualname, _MTIME_SAFE_NAME_TOKENS): mtime_helpers[definition.node.name] = mtime_nodes[0][1]
+        for symbol, fn_name, mtime_nodes, called_names in probes:
             if not _name_has_any(symbol, _MTIME_SAFE_NAME_TOKENS) and _name_has_any(fn_name, _MTIME_FINGERPRINT_NAME_TOKENS):
-                if probe.mtime_nodes:
-                    node, label = probe.mtime_nodes[0]
-                    yield cls.site(parsed_module, node, symbol, fn_name, (label,))
-                    continue
-                for call_node, callee in probe.called_names:
-                    if callee in mtime_helpers:
-                        yield cls.site(parsed_module, call_node, symbol, fn_name, (f'{callee}() reading {mtime_helpers[callee]}',))
-                        break
+                if mtime_nodes:
+                    yield cls.site(parsed_module, mtime_nodes[0][0], symbol, fn_name, (mtime_nodes[0][1],))
+                elif (hit := next(((cn, callee) for cn, callee in called_names if callee in mtime_helpers), None)) is not None:
+                    yield cls.site(parsed_module, hit[0], symbol, fn_name, (f'{hit[1]}() reading {mtime_helpers[hit[1]]}',))
 
 class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
     module_projection_family = VolatileCacheFingerprintSiteFamily
