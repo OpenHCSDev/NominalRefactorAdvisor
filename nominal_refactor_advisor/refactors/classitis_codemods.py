@@ -18,7 +18,7 @@ from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _string_import_refusal_reason
-from nominal_refactor_advisor.refactors.hollow_enum_collapse import _class_keyword_refusal_reason, _derive_member_names, _extract_affix_keyword, _extract_class_body_attrs
+from nominal_refactor_advisor.refactors.hollow_enum_collapse import CollapseHollowHierarchyToEnumOperation, _class_keyword_refusal_reason, _derive_member_names, _extract_affix_keyword, _extract_class_body_attrs
 from nominal_refactor_advisor.refactors.horizontal_collapse import _active_targets_in_module, _all_mro_non_init_method_names, _annotation_is_classvar_or_initvar, _coalesce_line_span_edits, _CollapsedClassTarget, _dataclass_field_is_kw_only, _dataclass_params_for_class, _dataclass_rhs_flags, _extra_imports_for_expr_sources, _find_declared_family_usage_hit, _has_dataclass_decorator, _node_accesses_subclasses_dunder, _normalize_type_expr, _ParamSpec, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _source_segment_single_line, _TextSpanEdit
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, name_id
@@ -357,11 +357,12 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         base_parsed = parsed_by_path[base.file_path]
         index = snapshot.overlap_class_index
-        uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base.node.bases)
+        linearized_mro = snapshot.class_overlap_verdicts.linearized(base.symbol)
+        uses_df = any(ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base.node.bases) or any(sym.rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') or ((af := index.classes_by_symbol.get(sym)) is not None and any(rb.rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for rb in af.declared_base_names)) for sym in linearized_mro)
         if (kw_refusal := _class_keyword_refusal_reason(base.node, allow_standard_metaclass=True, allow_declared_name=uses_df)):
             raise NeedsInput(f'`{base.qualname}` {kw_refusal}', NeededInput.PROOF)
         for reason in (_registered_family_refusal_reason(snapshot, base, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
-        for anc_sym in snapshot.class_overlap_verdicts.linearized(base.symbol):
+        for anc_sym in linearized_mro:
             if (anc_facts := index.classes_by_symbol.get(anc_sym)) is None:
                 if anc_sym in ('builtins.object', 'abc.ABC', 'typing.Generic'): continue
                 if anc_sym.rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember'):
@@ -377,17 +378,22 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             anc_cls = OverlapClass.for_symbol(snapshot, anc_sym)
             NeedsInput.fail_if(_node_accesses_subclasses_dunder(anc_cls.node), f'`{anc_cls.qualname}` calls `.__subclasses__()`; collapsing leaves would break discovery.', NeededInput.PROOF)
             NeedsInput.fail_if(any(isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in ast.walk(anc_cls.node)), f'`{anc_cls.qualname}` defines `__init_subclass__`; collapsing leaves would break registration.', NeededInput.PROOF)
-        if uses_df and (df_hit := _find_declared_family_usage_hit(snapshot, frozenset({base.facts.simple_name}))) is not None:
-            raise NeedsInput(f'`{df_hit[0]}:{df_hit[1]}` calls/reads `DeclaredFamily` API `{df_hit[2]}`; collapsing leaves of `{base.qualname}` would break `DeclaredFamily` registration.', NeededInput.PROOF)
         all_direct_syms = sorted((sym for sym in index.children_by_symbol.get(base.symbol, ()) if sym != base.symbol and sym in index.classes_by_symbol), key=lambda s: (index.classes_by_symbol[s].file_path, index.classes_by_symbol[s].line))
         leaf_objs = tuple(OverlapClass.require(snapshot, tgt) for tgt in self.subclasses) if self.subclasses else tuple(OverlapClass.for_symbol(snapshot, sym) for sym in all_direct_syms)
         is_subset = bool(self.subclasses) and frozenset(leaf.symbol for leaf in leaf_objs) < frozenset(all_direct_syms)
         if len(leaf_objs) < 2: raise NeedsInput(f'`{base.qualname}` needs at least 2 thin leaf subclasses (found {len(leaf_objs)}).', NeededInput.PROOF)
         base_params = _dataclass_params_for_class(snapshot, base) if _has_dataclass_decorator(base.node) else ()
         base_param_names = frozenset(p.name for p in base_params)
+        if not is_subset and not base_params and all(not _has_dataclass_decorator(leaf.node) for leaf in leaf_objs):
+            try: return CollapseHollowHierarchyToEnumOperation(target=self.target, rationale=self.rationale).source_edits_from_snapshot(snapshot)
+            except NeedsInput: pass
+        if uses_df and (df_hit := _find_declared_family_usage_hit(snapshot, frozenset({base.facts.simple_name}), allow_enum_compat_apis=False)) is not None:
+            raise NeedsInput(f'`{df_hit[0]}:{df_hit[1]}` {df_hit[2]}; collapsing leaves of `{base.qualname}` would break `DeclaredFamily` registration.', NeededInput.PROOF)
         raw_leaf_info: list[tuple[OverlapClass, ParsedModule, tuple[_DataclassFieldDecl, ...], tuple[_ParamSpec, ...], Mapping[str, str], Mapping[str, str], bool, Mapping[str, _TrivialTagMethodDecl]]] = []
         class_attr_order: list[str] = []
         class_attr_types: dict[str, str] = {}
+        all_non_dc_class_attr = True
+        base_attr_ext = _extract_class_body_attrs(base.node, base_parsed.source)
         for leaf in leaf_objs:
             NeedsInput.fail_if(index.descendant_symbols(leaf.symbol), f'Leaf `{leaf.qualname}` has subclasses; collapse or flatten them first.', NeededInput.PROOF)
             NeedsInput.fail_if(len(leaf.node.bases) != 1, f'Leaf `{leaf.qualname}` has multiple bases; cannot collapse into single owner.', NeededInput.PROOF)
@@ -399,13 +405,21 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             fields, methods, trivial_decls, unsupported = _extract_dataclass_body_parts(leaf.node, leaf_parsed.source)
             NeedsInput.fail_if(unsupported, f'Leaf `{leaf.qualname}` has {unsupported}.', NeededInput.PROOF)
             if methods: raise NeedsInput(f"Leaf `{leaf.qualname}` defines method(s) {', '.join(methods)}; lift shared behavior to base before collapsing.", NeededInput.PROOF)
-            NeedsInput.fail_if((overridden := tuple(f.name for f in fields if f.name in base_param_names)), f'Leaf `{leaf.qualname}` overrides inherited fields {overridden}; the renderer retains the base declarations, so their variant-specific descriptor/default contracts need a preservation proof.', NeededInput.PROOF)
-            if len((extra_fields := tuple(f for f in fields if f.name not in base_param_names))) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
-                raise NeedsInput(f'Leaf `{leaf.qualname}` declares {len(extra_fields)} extra fields (max {_MAX_STATEFUL_LEAF_EXTRA_FIELDS}).', NeededInput.PROOF)
+            leaf_is_dc = _has_dataclass_decorator(leaf.node)
+            if leaf_is_dc:
+                all_non_dc_class_attr = False
+                NeedsInput.fail_if((overridden := tuple(f.name for f in fields if f.name in base_param_names)), f'Leaf `{leaf.qualname}` overrides inherited fields {overridden}; the renderer retains the base declarations, so their variant-specific descriptor/default contracts need a preservation proof.', NeededInput.PROOF)
+                if len((extra_fields := tuple(f for f in fields if f.name not in base_param_names))) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
+                    raise NeedsInput(f'Leaf `{leaf.qualname}` declares {len(extra_fields)} extra fields (max {_MAX_STATEFUL_LEAF_EXTRA_FIELDS}).', NeededInput.PROOF)
+                dc_field_names = {f.name for f in fields}
+            else:
+                unconstructed = tuple(f for f in fields if not f.has_default)
+                NeedsInput.fail_if(bool(unconstructed), f'Leaf `{leaf.qualname}` needs its actual dataclass constructor, equality and mutability metadata before tagging; annotations alone do not declare instance fields or generated methods.', NeededInput.PROOF)
+                extra_fields = ()
+                dc_field_names = set()
             attr_ext = _extract_class_body_attrs(leaf.node, leaf_parsed.source)
             leaf_class_attrs: dict[str, str] = {}
             leaf_class_attr_types: dict[str, str] = {}
-            dc_field_names = {f.name for f in fields}
             for attr_name in attr_ext.attr_order:
                 if attr_name in dc_field_names: continue
                 NeedsInput.fail_if(attr_name not in attr_ext.attr_values or not attr_ext.attr_is_pure.get(attr_name, False), f'Leaf `{leaf.qualname}` has non-constant class attribute `{attr_name}`.', NeededInput.SOURCE_CHANGE)
@@ -414,10 +428,21 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                     leaf_class_attr_types[attr_name] = ann_t
                     class_attr_types.setdefault(attr_name, ann_t)
                 if attr_name not in class_attr_order: class_attr_order.append(attr_name)
-            NeedsInput.fail_if(not _has_dataclass_decorator(leaf.node), f'Leaf `{leaf.qualname}` needs its actual dataclass constructor, equality and mutability metadata before tagging; annotations alone do not declare instance fields or generated methods.', NeededInput.PROOF)
-            raw_leaf_info.append((leaf, leaf_parsed, extra_fields, _dataclass_params_for_class(snapshot, leaf), leaf_class_attrs, leaf_class_attr_types, _class_is_frozen_dataclass(leaf.node), {d.name: d for d in trivial_decls}))
+            ctor_params = _dataclass_params_for_class(snapshot, leaf) if leaf_is_dc else ()
+            is_frz = _class_is_frozen_dataclass(leaf.node) if leaf_is_dc else True
+            raw_leaf_info.append((leaf, leaf_parsed, extra_fields, ctor_params, leaf_class_attrs, leaf_class_attr_types, is_frz, {d.name: d for d in trivial_decls}))
+        if not all_non_dc_class_attr and any(not _has_dataclass_decorator(info[0].node) for info in raw_leaf_info):
+            non_dc = next(info[0] for info in raw_leaf_info if not _has_dataclass_decorator(info[0].node))
+            raise NeedsInput(f'Leaf `{non_dc.qualname}` mixes non-dataclass class-attribute leaves with `@dataclass` leaves.', NeededInput.PROOF)
         for attr_name in class_attr_order:
-            NeedsInput.fail_if(not all(attr_name in info[4] for info in raw_leaf_info), f'Class attribute `{attr_name}` is not defined on all collapsed leaves of `{base.qualname}`.', NeededInput.PROOF)
+            for info in raw_leaf_info:
+                if attr_name not in info[4]:
+                    if attr_name in base_attr_ext.attr_values and base_attr_ext.attr_is_pure.get(attr_name, False):
+                        info[4][attr_name] = base_attr_ext.attr_values[attr_name]  # type: ignore[index]
+                        if attr_name not in class_attr_types and (bann := base_attr_ext.attr_annotations.get(attr_name, '')):
+                            class_attr_types[attr_name] = bann
+                    else:
+                        raise NeedsInput(f'Class attribute `{attr_name}` is not defined on all collapsed leaves of `{base.qualname}`.', NeededInput.PROOF)
         if len((member_name_map := _derive_member_names(tuple(info[0].facts.simple_name for info in raw_leaf_info), base.facts.simple_name, _extract_affix_keyword(base.node) if uses_df else ''))) != len(raw_leaf_info):
             raise NeedsInput(f'Could not derive unique Enum member names for leaves of `{base.qualname}`.', NeededInput.PROOF)
         specs = tuple(_StatefulLeafSpec(cls_obj=leaf, module_name=lp.module_name, enum_member=(mn := member_name_map[leaf.facts.simple_name]), tag_value=mn.lower(), extra_fields=ef, constructor_params=cp, class_attrs=ca, class_attr_types=ct, is_frozen=frz, trivial_methods=tm) for leaf, lp, ef, cp, ca, ct, frz, tm in raw_leaf_info)
@@ -448,7 +473,6 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 if first_type != receiver_types.member_read(other_spec.cls_obj.symbol, fname, DeclaredInstance((other_spec.cls_obj.symbol,))):
                     raise NeedsInput(f'Field `{fname}` has different or unprojected declared type identities on `{first_spec.simple_name}` and `{other_spec.simple_name}`; equal annotation spelling does not prove one field contract.', NeededInput.PROOF)
                 NeedsInput.fail_if(other_decl.constructor_contract() != first_decl.constructor_contract(), f'Field `{fname}` has different default or keyword-only contracts on `{first_spec.simple_name}` and `{other_spec.simple_name}`; one owner cannot replace those constructor obligations.', NeededInput.SOURCE_CHANGE)
-            NeedsInput.fail_if(first_decl.kw_only, f'Field `{first_spec.simple_name}.{fname}` is keyword-only; this owner renderer does not preserve that constructor protocol.', NeededInput.SOURCE_CHANGE)
             expr_nodes = next(((s.annotation, *optional_values(s)) for s in ast.walk(first_spec.cls_obj.node) if isinstance(s, ast.AnnAssign) and name_id(s.target) == fname), ())
             unified_fields.append(replace(first_decl, source_module_path=first_spec.cls_obj.file_path, source_expr_nodes=expr_nodes))
         base_member_names = _all_mro_non_init_method_names(snapshot, base)
@@ -496,33 +520,71 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         out.extend(_render_tag_enum_lines(base_indent=base_indent, kind_enum_name=kind_enum_name, docstring=enum_doc, specs=specs, class_attr_order=class_attr_order, class_attr_types=class_attr_types, trivial_method_order=trivial_method_order, trivial_method_meta=trivial_method_meta))
         out.extend(['', ''])
         all_frozen = all(s.is_frozen for s in specs)
+        has_kw_only_unified = any(u.kw_only for u in unified_fields)
+        pos_unified = [u for u in unified_fields if not u.kw_only]
+        kw_unified = [u for u in unified_fields if u.kw_only]
+        needs_kw_only_import = False
         if is_subset:
-            dc_args = [*(['frozen=True'] if all_frozen else []), *(['kw_only=True'] if any(p.has_default for p in base_params) else [])]
+            dc_args = [*(['frozen=True'] if all_frozen else []), *(['kw_only=True'] if any(p.has_default for p in base_params) or (has_kw_only_unified and not pos_unified) else [])]
             out.extend([f"{base_indent}{f'@dataclass({', '.join(dc_args)})' if dc_args else '@dataclass'}", f'{base_indent}class {owner_name}({base_name}):', f'{body_indent}"""Parameterized thin-leaf subclass of `{base_name}`."""', '', f'{body_indent}{kind_field_name}: {kind_enum_name}'])
-            out.extend(f'{body_indent}{u.name}: {u.annotation_src}' for u in unified_fields if not u.has_default)
-            out.extend(f'{body_indent}{u.name}: {u.annotation_src} = {u.default_src}' for u in unified_fields if u.has_default)
+            out.extend(f'{body_indent}{u.name}: {u.annotation_src}' for u in pos_unified if not u.has_default)
+            out.extend(f'{body_indent}{u.name}: {u.annotation_src} = {u.default_src}' for u in pos_unified if u.has_default)
+            if kw_unified:
+                if 'kw_only=True' not in dc_args:
+                    out.append(f'{body_indent}_: KW_ONLY')
+                    needs_kw_only_import = True
+                out.extend(f'{body_indent}{u.name}: {u.annotation_src}' for u in kw_unified if not u.has_default)
+                out.extend(f'{body_indent}{u.name}: {u.annotation_src} = {u.default_src}' for u in kw_unified if u.has_default)
             out.extend(_render_owner_forwarding_lines(body_indent=body_indent, kind_field_name=kind_field_name, kind_enum_name=kind_enum_name, specs=specs, class_attr_order=class_attr_order, class_attr_types=class_attr_types, trivial_method_order=trivial_method_order, trivial_method_meta=trivial_method_meta, include_partial=True))
             added_dataclass = True
         else:
             added_dataclass = not _has_dataclass_decorator(base.node)
+            base_is_kw_only = _dataclass_field_is_kw_only(base.node)
             for dec in base.node.decorator_list: out.extend(src_lines[dec.lineno - 1:dec.end_lineno or dec.lineno])
-            if added_dataclass: out.append(f"{base_indent}{'@dataclass(frozen=True)' if all_frozen else '@dataclass'}")
-            kept_bases = [seg for b in base.node.bases if not (uses_df and (name_id(b) or '').rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember')) and (seg := _source_segment_single_line(base_parsed.source, b))]
+            if added_dataclass:
+                dc_args = [*(['frozen=True'] if all_frozen else []), *(['kw_only=True'] if has_kw_only_unified and not pos_unified else [])]
+                out.append(f"{base_indent}{f'@dataclass({', '.join(dc_args)})' if dc_args else '@dataclass'}")
+                base_is_kw_only = 'kw_only=True' in dc_args
+            kept_bases = [seg for b in base.node.bases if not (uses_df and ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember')) and (seg := _source_segment_single_line(base_parsed.source, b))]
             kept_kws = [f'{kw.arg}={seg}' if kw.arg else f'**{seg}' for kw in base.node.keywords if not (uses_df and kw.arg in _DECLARED_FAMILY_STRIPPED_KEYWORDS) and (seg := _source_segment_single_line(base_parsed.source, kw.value))]
             header_parts = [*kept_bases, *kept_kws]
             out.append(f"{base_indent}class {base_name}({', '.join(header_parts)}):" if header_parts else f'{base_indent}class {base_name}:')
             doc_lines, other_body_lines, req_lines, opt_lines = _partition_base_body(base.node.body, src_lines, _dataclass_field_is_kw_only(base.node))
             if doc_lines: out.extend([*doc_lines, ''])
             out.extend([*req_lines, f'{body_indent}{kind_field_name}: {kind_enum_name}'])
-            out.extend(f'{body_indent}{u.name}: {u.annotation_src}' for u in unified_fields if not u.has_default)
+            out.extend(f'{body_indent}{u.name}: {u.annotation_src}' for u in pos_unified if not u.has_default)
             out.extend(opt_lines)
-            out.extend(f'{body_indent}{u.name}: {u.annotation_src} = {u.default_src}' for u in unified_fields if u.has_default)
+            out.extend(f'{body_indent}{u.name}: {u.annotation_src} = {u.default_src}' for u in pos_unified if u.has_default)
+            if kw_unified:
+                if not base_is_kw_only:
+                    out.append(f'{body_indent}_: KW_ONLY')
+                    needs_kw_only_import = True
+                out.extend(f'{body_indent}{u.name}: {u.annotation_src}' for u in kw_unified if not u.has_default)
+                out.extend(f'{body_indent}{u.name}: {u.annotation_src} = {u.default_src}' for u in kw_unified if u.has_default)
             out.extend(_render_owner_forwarding_lines(body_indent=body_indent, kind_field_name=kind_field_name, kind_enum_name=kind_enum_name, specs=specs, class_attr_order=class_attr_order, class_attr_types=class_attr_types, trivial_method_order=trivial_method_order, trivial_method_meta=trivial_method_meta, include_partial=False))
-            if other_body_lines: out.extend(['', *other_body_lines])
+            if other_body_lines:
+                b_src_lines = list(src_lines)
+                base_body_spans: list[_TextSpanEdit] = []
+                for stmt in base.node.body:
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        bu, bspans, _, _ = _stateful_leaf_ref_rewriter(stmt, specs_by_leaf=specs_by_leaf, all_collapsed_leaves=frozenset(specs_by_leaf), excluded_class_ids=frozenset(), source=base_parsed.source, base_name=owner_name, kind_enum_name=kind_enum_name, kind_field_name=kind_field_name)
+                        NeedsInput.fail_if(bu, f'`{base.file_path}`: {bu}', NeededInput.SOURCE_CHANGE)
+                        base_body_spans.extend(bspans)
+                if base_body_spans:
+                    by_ln: dict[int, list[_TextSpanEdit]] = defaultdict(list)
+                    for sp in base_body_spans: by_ln[sp.lineno].append(sp)
+                    for ln, sps in by_ln.items():
+                        lt = b_src_lines[ln - 1]
+                        for sp in sorted(sps, key=lambda e: (e.col_offset, e.end_col_offset), reverse=True):
+                            lt = lt[:sp.col_offset] + sp.replacement + lt[sp.end_col_offset:]
+                        b_src_lines[ln - 1] = lt
+                    _, other_body_lines, _, _ = _partition_base_body(base.node.body, b_src_lines, _dataclass_field_is_kw_only(base.node))
+                out.extend(['', *other_body_lines])
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=base.file_path, start_line=base_start, end_line=base_end, replacement_lines=tuple(f'{ln}\n' for ln in out), rationale=rationale))
         base_extra_imports: list[str] = []
         if 'Enum' not in base_bindings.all_bound: base_extra_imports.append('from enum import Enum')
         if added_dataclass and 'dataclass' not in base_bindings.all_bound: base_extra_imports.append('from dataclasses import dataclass')
+        if needs_kw_only_import and 'KW_ONLY' not in base_bindings.all_bound: base_extra_imports.append('from dataclasses import KW_ONLY')
         for ufield in unified_fields:
             if ufield.source_module_path != base.file_path and ufield.source_expr_nodes and (src_tree := as_ast((src_parsed := parsed_by_path[ufield.source_module_path]).module, ast.Module)) is not None:
                 src_bindings = _bindings_for_parsed_module(src_parsed, src_parsed.module_name, src_parsed.file_path)
@@ -554,23 +616,38 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             edits.append(_append_import_lines_edit(base.file_path, base_parsed.source, base_tree, base_bindings.import_nodes, tuple(base_extra_imports), frozenset(deleted_lines_by_file.get(base.file_path, ())), rationale))
         return tuple(edits)
 
-def partition_stateful_thin_leaf_candidates_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> tuple[tuple[int, ...], bool]:
-    uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base_node.bases)
-    if len(leaf_nodes_and_sources) < 2 or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df): return ((), False)
+def partition_all_stateful_thin_leaf_groups_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> tuple[tuple[tuple[int, ...], bool], ...]:
+    uses_df = any(ast.unparse(b).split('[', 1)[0].rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base_node.bases)
+    if len(leaf_nodes_and_sources) < 2 or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df): return ()
     base_fields = _extract_dataclass_body_parts(base_node, base_source)[0]
     base_field_names = {f.name for f in base_fields}
-    schema_groups: dict[tuple[tuple[tuple[str, str, bool, str, bool], ...], bool], list[tuple[int, bool]]] = defaultdict(list)
+    base_attr_ext = _extract_class_body_attrs(base_node, base_source)
+    base_default_attrs = frozenset(a for a in base_attr_ext.attr_order if a in base_attr_ext.attr_values and base_attr_ext.attr_is_pure.get(a, False))
+    schema_groups: dict[tuple[bool, tuple[tuple[str, str, bool, str, bool], ...], bool, tuple[str, ...]], list[tuple[int, bool]]] = defaultdict(list)
     for idx, (leaf_node, leaf_source) in enumerate(leaf_nodes_and_sources):
-        if len(leaf_node.bases) != 1 or not _has_dataclass_decorator(leaf_node) or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): continue
+        if len(leaf_node.bases) != 1 or _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df): continue
         fields, methods, trivial_decls, unsupported = _extract_dataclass_body_parts(leaf_node, leaf_source)
-        if unsupported or methods or any(f.name in base_field_names for f in fields): continue
-        extra = tuple(f for f in fields if f.name not in base_field_names)
-        if len(extra) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS or any(f.kw_only for f in extra): continue
-        sig = (tuple((f.name, f.normalized_type, f.has_default, f.default_src, f.kw_only) for f in extra), _class_is_frozen_dataclass(leaf_node))
-        schema_groups[sig].append((idx, bool(trivial_decls)))
-    best_group = max((grp for grp in schema_groups.values() if len(grp) >= 2), key=lambda grp: (len(grp), sum(1 for _, t in grp if t)), default=None)
-    if best_group is None: return ((), False)
-    return (tuple(i for i, _ in best_group), any(t for _, t in best_group))
+        if unsupported or methods: continue
+        if _has_dataclass_decorator(leaf_node):
+            if any(f.name in base_field_names for f in fields): continue
+            extra = tuple(f for f in fields if f.name not in base_field_names)
+            if len(extra) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS: continue
+            sig = (True, tuple((f.name, f.normalized_type, f.has_default, f.default_src, f.kw_only) for f in extra), _class_is_frozen_dataclass(leaf_node), ())
+            schema_groups[sig].append((idx, bool(trivial_decls)))
+        elif not base_fields:
+            if any(not f.has_default for f in fields): continue
+            attr_ext = _extract_class_body_attrs(leaf_node, leaf_source)
+            if attr_ext.unsupported_reason: continue
+            if any(a not in attr_ext.attr_values or not attr_ext.attr_is_pure.get(a, False) for a in attr_ext.attr_order): continue
+            eff_attrs = tuple(sorted(set(attr_ext.attr_order) | base_default_attrs))
+            sig = (False, (), True, eff_attrs)
+            schema_groups[sig].append((idx, bool(trivial_decls)))
+    groups = sorted((grp for grp in schema_groups.values() if len(grp) >= 2), key=lambda grp: (-len(grp), -sum(1 for _, t in grp if t)))
+    return tuple((tuple(i for i, _ in grp), any(t for _, t in grp)) for grp in groups)
+
+def partition_stateful_thin_leaf_candidates_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> tuple[tuple[int, ...], bool]:
+    groups = partition_all_stateful_thin_leaf_groups_ast(base_node, base_source, leaf_nodes_and_sources)
+    return groups[0] if groups else ((), False)
 
 def is_stateful_thin_leaf_enum_candidate_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> bool:
     qualifying, has_trivial = partition_stateful_thin_leaf_candidates_ast(base_node, base_source, leaf_nodes_and_sources)
@@ -598,4 +675,4 @@ def select_schema_superset_dto_pairs(*, index: RepositoryQueryIndex, recs: Seque
 def collapse_stateful_leaves_to_enum_operation(file_path: str, base_class: str, *, subclasses: Sequence[tuple[str, str]]=(), rationale: str='') -> CollapseStatefulLeavesToEnumOperation:
     return CollapseStatefulLeavesToEnumOperation(target=SourceRewriteTarget(file_path=file_path, qualname=base_class), subclasses=tuple(SourceRewriteTarget(file_path=p, qualname=q) for p, q in subclasses), rationale=rationale)
 
-__all__ = ['CollapseStatefulLeavesToEnumOperation', 'SchemaSupersetDtoPair', 'collapse_stateful_leaves_to_enum_operation', 'is_schema_superset_dto_merge_compatible', 'is_stateful_thin_leaf_enum_candidate_ast', 'partition_stateful_thin_leaf_candidates_ast', 'select_schema_superset_dto_pairs']
+__all__ = ['CollapseStatefulLeavesToEnumOperation', 'SchemaSupersetDtoPair', 'collapse_stateful_leaves_to_enum_operation', 'is_schema_superset_dto_merge_compatible', 'is_stateful_thin_leaf_enum_candidate_ast', 'partition_all_stateful_thin_leaf_groups_ast', 'partition_stateful_thin_leaf_candidates_ast', 'select_schema_superset_dto_pairs']

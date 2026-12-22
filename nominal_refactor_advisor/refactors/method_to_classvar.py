@@ -1,5 +1,6 @@
 from __future__ import annotations
 import ast
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 from nominal_refactor_advisor.ast_projection import ExpressionReference
@@ -82,14 +83,55 @@ class _ConstantMethod:
         last = self.method.end_lineno or self.method.lineno
         return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:last])))
 
+def _infer_constant_return_type(members: Sequence[_ConstantMethod]) -> str:
+    scalar_types: set[str] = set()
+    has_none = False
+    tuple_elem_types: set[str] | None = None
+    saw_value = False
+    for m in members:
+        if m.value is None: continue
+        saw_value = True
+        v = m.value
+        if isinstance(v, ast.Constant):
+            if v.value is None: has_none = True
+            elif isinstance(v.value, bool): scalar_types.add('bool')
+            elif isinstance(v.value, int): scalar_types.add('int')
+            elif isinstance(v.value, float): scalar_types.add('float')
+            elif isinstance(v.value, str): scalar_types.add('str')
+            else: return ''
+        elif isinstance(v, ast.Tuple):
+            if tuple_elem_types is None: tuple_elem_types = set()
+            for elt in v.elts:
+                if not isinstance(elt, ast.Constant) or elt.value is None: return ''
+                if isinstance(elt.value, bool): tuple_elem_types.add('bool')
+                elif isinstance(elt.value, int): tuple_elem_types.add('int')
+                elif isinstance(elt.value, float): tuple_elem_types.add('float')
+                elif isinstance(elt.value, str): tuple_elem_types.add('str')
+                else: return ''
+        else:
+            return ''
+    if not saw_value: return ''
+    if tuple_elem_types is not None:
+        if scalar_types: return ''
+        base_t = f"tuple[{next(iter(tuple_elem_types))}, ...]" if len(tuple_elem_types) == 1 else 'tuple[object, ...]'
+        return f'{base_t} | None' if has_none else base_t
+    if len(scalar_types) == 1:
+        t = next(iter(scalar_types))
+        return f'{t} | None' if has_none else t
+    if scalar_types == {'int', 'float'}:
+        return 'float | None' if has_none else 'float'
+    return ''
+
+
 @dataclass(frozen=True, kw_only=True)
 class MethodToClassVarOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         NeedsInput.fail_if((qualname := self.target.qualname) is None or '.' not in qualname, 'method_to_classvar needs a Class.method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, name = qualname.rsplit('.', 1)
-        if (declared_type := (base_method := self._declared((base := ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))).node, name, f'{source_path}:{base.node.lineno}')).returns) is None:
-            raise NeedsInput(f'{source_path}:{base_method.lineno} `{qualname}` needs a return annotation to type the class attribute', NeededInput.SOURCE_CHANGE)
+        base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
+        base_method = self._declared(base.node, name, f'{source_path}:{base.node.lineno}')
+        declared_type = base_method.returns
         base_definition = _ConstantMethod.of(snapshot, source_path, base.node, base_method)
         members = [base_definition]
         answered_family = AnsweredMethod(snapshot, base, base_method)
@@ -103,10 +145,13 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
             members.append(definition)
         NeedsInput.fail_if(len({definition.accessor for definition in members}) != 1, f'`{qualname}` is a method in some members and a property in others', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(len(members) < 2, f'`{qualname}` has no member that overrides it', NeededInput.SOURCE_CHANGE)
+        if declared_type is not None:
+            type_text = ast.get_source_segment(snapshot.sources_by_file_path[source_path], declared_type) or ast.unparse(declared_type)
+        elif not (type_text := _infer_constant_return_type(members)):
+            raise NeedsInput(f'{source_path}:{base_method.lineno} `{qualname}` needs a return annotation to type the class attribute', NeededInput.SOURCE_CHANGE)
         answered = (AnsweredProperty if 'property' in base_definition.accessor else AnsweredMethod)(snapshot, base, base_method)
         require_none(answered)
         replacements: dict[str, list[tuple[tuple[int, int], str]]] = {}
-        type_text = ast.get_source_segment(snapshot.sources_by_file_path[source_path], declared_type) or ast.unparse(declared_type)
         for definition in members:
             source = snapshot.sources_by_file_path[definition.file_path]
             replacements.setdefault(definition.file_path, []).append((definition.span(SourceTextGeometry(source)), definition.declaration(source, type_text) if definition is base_definition else definition.assignment(source)))

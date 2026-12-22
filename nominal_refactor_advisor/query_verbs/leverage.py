@@ -37,7 +37,7 @@ from nominal_refactor_advisor.query_verbs.mro import MroQueryVerb
 from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, MethodKind, SharedDeclarations
 from nominal_refactor_advisor.query_verbs.slice import ModuleDeclarationGraph, SliceQueryVerb
 from nominal_refactor_advisor.query_verbs.state_shapes import ConverterChainRow, DtoOverlapCluster, converter_chain_step, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, index_has_project_dataclass
-from nominal_refactor_advisor.refactors.classitis_codemods import partition_stateful_thin_leaf_candidates_ast, select_schema_superset_dto_pairs
+from nominal_refactor_advisor.refactors.classitis_codemods import partition_all_stateful_thin_leaf_groups_ast, partition_stateful_thin_leaf_candidates_ast, select_schema_superset_dto_pairs
 from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES
 from nominal_refactor_advisor.refactors.collapse_namespace_class import collect_module_namespace_class_bindings, inspect_namespace_class_node, namespace_class_refs_are_safe, top_level_class_defs_by_line
 from nominal_refactor_advisor.refactors.collapse_protocol import _ContractBodyInspector, _has_dataclass_decorator
@@ -64,8 +64,8 @@ _PRIVATE_METHOD_MEMBER_KINDS = frozenset({'method', *_METHOD_DECORATORS})
 _ENUM_PUSH_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _SHADOW_ENUM_BASE_NAMES = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag'})
 _SHADOW_ENUM_ALLOWED_ROOT_BASES = frozenset({'ABC', 'Generic', 'EnumKeyedStrategyMixin', 'KeyedAutoRegistry', 'object'})
-_HOLLOW_ENUM_EXCLUDED_BASES = _NON_COLLAPSIBLE_BASE_NAMES - {DeclaredFamily.__name__}
-_DECLARED_FAMILY_BLOCKING_CALLS = frozenset({'member_named', 'members', 'members_with', 'declared_name', 'declared_names', 'decode', 'encode', 'lookup', 'by_name'})
+_HOLLOW_ENUM_EXCLUDED_BASES = _NON_COLLAPSIBLE_BASE_NAMES - {DeclaredFamily.__name__, 'FamilyMember'}
+_DECLARED_FAMILY_BLOCKING_CALLS = frozenset({'encode', 'decoded', 'lookup', 'by_name', 'concrete_families', 'adapters', 'within'})
 _SAFE_EXTERNAL_MARKER_BASES = frozenset({'object', 'ABC', 'Generic', 'Protocol'})
 _PARALLEL_CONCEPT_SUFFIXES = ('CliCommand', 'Command', 'Options', 'Result', 'Tool', 'Wire', 'Payload', 'Record', 'Request', 'Response', 'Member', 'Args', 'Event', 'Spec', 'Config', 'State', 'Entry', 'Row', 'Model')
 _SUBSYSTEM_ROLLUP_KINDS = frozenset({'dto_overlap', 'converter_chain', 'motif', 'unrooted_contract', 'shared_members', 'collapse_hollow_to_enum', 'collapse_stateful_leaves_to_enum', 'collapse_hollow_subclasses', 'collapse_mixin', 'collapse_phantom_abc', 'collapse_wrapper_tower', 'collapse_shadow_enum_strategy'})
@@ -945,9 +945,12 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
     ast_cache: dict[str, tuple[str, dict[int, ast.ClassDef]]] = {}
     rows: list[_CollapseRow] = []
     for base in index.classes_by_fqn.values():
-        if base.is_dynamic_factory or base.is_dataclass_class or _class_has_non_collapsible_ancestor(index, base) or any(m[0] in ('__init__', '__init_subclass__') and m[5] for m in base.members) or ((bc := [m for m in base.members if m[5]]) and all(m[1] in ('classmethod', 'staticmethod') for m in bc)): continue
+        if base.is_dynamic_factory or base.is_dataclass_class: continue
         bmro = index.c3_mro(base.fqn)
-        if any((a := index.classes_by_fqn.get(af)) is not None and (any(m[0] == '__init_subclass__' and m[5] for m in a.members) or a.short_name in ctx.subclasses_dunder_receivers or a.fqn in ctx.subclasses_dunder_receivers) for af in bmro): continue
+        uses_df, blocked = _inspect_enum_collapse_base_mro(ctx, bmro, check_anc_subclasses=True)
+        if blocked or (not uses_df and _class_has_non_collapsible_ancestor(index, base)) or any(m[0] in ('__init__', '__init_subclass__') and m[5] for m in base.members) or (not uses_df and (bc := [m for m in base.members if m[5]]) and all(m[1] in ('classmethod', 'staticmethod') for m in bc)): continue
+        if uses_df and (base.short_name in ctx.df_api_receivers or base.fqn in ctx.df_api_receivers): continue
+        if any((a := index.classes_by_fqn.get(af)) is not None and ((not uses_df and any(m[0] == '__init_subclass__' and m[5] for m in a.members)) or a.short_name in ctx.subclasses_dunder_receivers or a.fqn in ctx.subclasses_dunder_receivers) for af in bmro): continue
         base_abs = str(index.module_source_path(base.owner_module))
         base_rel = index.relpath(base_abs)
         if subtrees and not matches_subtrees(base_rel, subtrees): continue
@@ -966,7 +969,7 @@ def _find_hollow_subclass_collapses(ctx: _LeverageContext, subtrees: Sequence[st
                 else: keys.append(mn)
             if not ok or not keys: continue
             src, by_line = _load_class_nodes_by_line(index.module_source_path(sub.owner_module), ast_cache)
-            if (cn := by_line.get(sub.start_line)) is None or not is_hollow_subclass_ast_compatible(cn, src): continue
+            if (cn := by_line.get(sub.start_line)) is None or not is_hollow_subclass_ast_compatible(cn, src, allow_declared_name_kw=uses_df): continue
             by_sig.setdefault(tuple(sorted(keys)), []).append(sub)
         if not any(len(s) >= 2 for s in by_sig.values()): continue
         if any((a := index.classes_by_fqn.get(af)) is not None and (acn := _load_class_nodes_by_line(index.module_source_path(a.owner_module), ast_cache)[1].get(a.start_line)) is not None and _node_accesses_subclasses_dunder(acn) for af in bmro): continue
@@ -1018,17 +1021,18 @@ def _find_enum_leaf_collapses(ctx: _LeverageContext, subtrees: Sequence[str], *,
             bsrc, bnodes = _load_class_nodes_by_line(base_abs, ast_cache)
             if (bnode := bnodes.get(base.start_line)) is None: continue
             loaded = [(s, sn, ssrc) for s in cands for ssrc, snodes in (_load_class_nodes_by_line(str(index.module_source_path(s.owner_module)), ast_cache),) if (sn := snodes.get(s.start_line)) is not None]
-            q_idx, _ = partition_stateful_thin_leaf_candidates_ast(bnode, bsrc, [(sn, ssrc) for _, sn, ssrc in loaded])
-            if len(q_idx) < 2: continue
-            lrecs = [loaded[i][0] for i in q_idx]
-            full = len(lrecs) == len(dsubs)
+            groups = partition_all_stateful_thin_leaf_groups_ast(bnode, bsrc, [(sn, ssrc) for _, sn, ssrc in loaded])
+            if not groups: continue
             exec_ok = not (uses_df and (base.short_name in ctx.df_api_receivers or base.fqn in ctx.df_api_receivers or any(s.short_name in ctx.df_api_receivers for s in cands)))
-            tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in lrecs)
-            rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in lrecs)
-            cmd = (f'nra codemod collapse-stateful-leaves-to-enum --root {index.root} {base_rel} {base.local_qualname}' if full else f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} {base_rel} {base.local_qualname} --targets {' '.join(rel_t)}") if exec_ok else f"# [needs design] collapse {len(lrecs)}/{len(dsubs)} thin leaves under {base.local_qualname} into Enum-tagged owner{(f' (retaining {len(dsubs) - len(lrecs)} rich/external subclass(es))' if not full else '')}"
-            step = () if not exec_ok else ('collapse-stateful-leaves-to-enum', base_abs, base.local_qualname, '--targets', *tspecs) if not full and tspecs else ('collapse-stateful-leaves-to-enum', base_abs, base.local_qualname)
-            est = sum(max(s.stop_line - s.start_line + 1, 2) for s in lrecs)
-            stateful_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -max(est - (4 if full else 8), 2), -(len(lrecs) - (0 if full else 1)), base_abs, cmd, step, base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(lrecs), 'total_subclass_count': len(dsubs), 'executable': exec_ok}))
+            for q_idx, _ in groups:
+                lrecs = [loaded[i][0] for i in q_idx]
+                full = len(lrecs) == len(dsubs)
+                tspecs = tuple(f'{index.module_source_path(s.owner_module)}:{s.local_qualname}' for s in lrecs)
+                rel_t = tuple(f'{index.relpath(index.module_source_path(s.owner_module))}:{s.local_qualname}' for s in lrecs)
+                cmd = (f'nra codemod collapse-stateful-leaves-to-enum --root {index.root} {base_rel} {base.local_qualname}' if full else f"nra codemod collapse-stateful-leaves-to-enum --root {index.root} {base_rel} {base.local_qualname} --targets {' '.join(rel_t)}") if exec_ok else f"# [needs design] collapse {len(lrecs)}/{len(dsubs)} thin leaves under {base.local_qualname} into Enum-tagged owner{(f' (retaining {len(dsubs) - len(lrecs)} rich/external subclass(es))' if not full else '')}"
+                step = () if not exec_ok else ('collapse-stateful-leaves-to-enum', base_abs, base.local_qualname, '--targets', *tspecs) if not full and tspecs else ('collapse-stateful-leaves-to-enum', base_abs, base.local_qualname)
+                est = sum(max(s.stop_line - s.start_line + 1, 2) for s in lrecs)
+                stateful_rows.append(_CollapseRow(f'{base_rel}:{base.start_line}', -max(est - (4 if full else 8), 2), -(len(lrecs) - (0 if full else 1)), base_abs, cmd, step, base.fqn, base.local_qualname, extra={'target_specs': tspecs, 'subclass_count': len(lrecs), 'total_subclass_count': len(dsubs), 'executable': exec_ok, 'is_full': full}))
         stateful_rows.sort(key=lambda r: (r.net_classes, r.estimated_net_loc, r.cls_fqn))
     return (hollow_rows, stateful_rows)
 
@@ -1723,8 +1727,13 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
             if f'{he.file_path}:{he.local_qualname}' in dropped: continue
             _add(1, he.step, 'collapse-hollow-to-enum', he.estimated_net_loc, he.net_classes, 14); dropped.add(f'{he.file_path}:{he.local_qualname}'); dropped.update(he.extra['target_specs'])  # type: ignore[arg-type]
         for sl in stateful_enums:
-            if not sl.extra['executable'] or f'{sl.file_path}:{sl.local_qualname}' in dropped or not sl.step: continue
-            _add(1, sl.step, 'collapse-stateful-leaves-to-enum', sl.estimated_net_loc, sl.net_classes, 13); dropped.add(f'{sl.file_path}:{sl.local_qualname}'); dropped.update(sl.extra['target_specs'])  # type: ignore[arg-type]
+            base_spec = f'{sl.file_path}:{sl.local_qualname}'
+            if not sl.extra['executable'] or base_spec in dropped or not sl.step: continue
+            t_specs = sl.extra['target_specs']
+            if any(ts in dropped for ts in t_specs): continue  # type: ignore[union-attr]
+            _add(1, sl.step, 'collapse-stateful-leaves-to-enum', sl.estimated_net_loc, sl.net_classes, 13)
+            if sl.extra.get('is_full', True): dropped.add(base_spec)
+            dropped.update(t_specs)  # type: ignore[arg-type]
         for hc in (_find_hollow_subclass_collapses(ctx, norm_sub) if 'collapse-hollow-subclasses' in allowed else ()):
             if f'{hc.file_path}:{hc.local_qualname}' in dropped: continue
             _add(1, hc.step, 'collapse-hollow-subclasses', hc.estimated_net_loc, hc.net_classes, 12); dropped.update(hc.extra['target_specs'])  # type: ignore[arg-type]
