@@ -389,7 +389,9 @@ def find_dto_overlap_clusters(index: RepositoryQueryIndex, subtrees: Sequence[st
         if (inherited_common := (_common_ancestor_field_names(index, common_ancestors, anc_field_cache) if (common_ancestors := ((mro_a & mro_b) - {fqn_a, fqn_b})) else set())):
             pair_fields_a = frozenset(((n, t) for n, t in fields_a if n not in inherited_common))
             pair_fields_b = frozenset(((n, t) for n, t in fields_b if n not in inherited_common))
-            if (pair_shared_name_count := len(name_sets[idx_a] - inherited_common & name_sets[idx_b] - inherited_common)) < min_shared: continue
+            pair_names_a = name_sets[idx_a] - inherited_common
+            pair_names_b = name_sets[idx_b] - inherited_common
+            if (pair_shared_name_count := len(pair_names_a & pair_names_b)) < min_shared: continue
         else:
             pair_fields_a = fields_a
             pair_fields_b = fields_b
