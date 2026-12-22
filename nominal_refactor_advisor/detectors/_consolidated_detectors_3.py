@@ -101,9 +101,7 @@ class LayeringViolationDetector(PrimaryEvidenceActionKeysMixin, SourceContextFin
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Moving {len(closure.qualnames)} declaration(s) to `{destination}` puts `{evidence.symbol}` in the layer of the {len(reads)} read(s) of it.').with_proved_operation(operation, context)
         return self.executable_evaluation(recipe)
 DottedClassRosterSite = declare_record('DottedClassRosterSite', [('roster_name', 'str'), ('entries', 'tuple[str, ...]'), ('compared_with_dotted_name', 'bool')], _bases=(RestatingSite,))
-DottedClassRosterModule = declare_record('DottedClassRosterModule', [('sites', 'tuple[DottedClassRosterSite, ...]')], _bases=(RestatingSiteModule,))
-class DottedClassRosterProjectionFamily(RestatingSiteFamily[DottedClassRosterModule]):
-    item_type = DottedClassRosterModule
+class DottedClassRosterProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[DottedClassRosterSite]:
         if not (rosters := extract_dotted_class_rosters(parsed_module)): return
@@ -118,12 +116,12 @@ class DottedClassRosterDetector(CompactMultiProjectionCandidateDetector[DottedCl
     finding_spec = finding_spec_template(PatternId.DOTTED_CLASS_ROSTER, 'Dotted class-name string roster restates capability membership (MEMB-2)', "A hand-typed collection of `'pkg.mod.ClassName'` strings compared against `f'{cls.__module__}.{cls.__name__}'` duplicates class membership outside the declarations and drifts whenever subclasses are added or renamed.", 'a capability mixin inherited by the minimal ancestor cover and queried via `issubclass` / `Family.members_with(Mixin)` (`roster_to_capability_mixin`)', 'literal collection of `>= 2` dotted class-path strings resolving to classes in the repository class index', (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.CLASS_LEVEL_REGISTRATION), (ObservationTag.CAPABILITY_MARKER, ObservationTag.CLASS_FAMILY))
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_modules := tuple((module for module in modules if includes_path(module.path)))): return []
-        roster_modules = tuple((DottedClassRosterModule(module_name=mod.module_name, sites=tuple(DottedClassRosterProjectionFamily.sites(mod))) for mod in target_modules))
+        roster_modules = tuple((RestatingSiteModule(module_name=mod.module_name, sites=tuple(DottedClassRosterProjectionFamily.sites(mod))) for mod in target_modules))
         return [] if not any((mod.sites for mod in roster_modules)) else [self._finding_for_candidate(candidate) for candidate in self._candidates_from_rosters(roster_modules, CompactClassFamilyIndex.from_modules(modules))]
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[DottedClassRosterCandidate]:
         return self._candidates_from_rosters(DottedClassRosterProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
     @staticmethod
-    def _candidates_from_rosters(roster_modules: Sequence[DottedClassRosterModule], index: CompactClassFamilyIndex) -> tuple[DottedClassRosterCandidate, ...]:
+    def _candidates_from_rosters(roster_modules: Sequence[RestatingSiteModule], index: CompactClassFamilyIndex) -> tuple[DottedClassRosterCandidate, ...]:
         candidates: list[DottedClassRosterCandidate] = []
         for mod in roster_modules:
             for site in mod.sites:
@@ -578,9 +576,7 @@ class ForgottenCapabilityMixinDetector(CompactClassRepositoryCandidateDetector[F
         op = HoistForgottenCapabilityOperation(target=source_rewrite_target(cand.base), mixin_target=source_rewrite_target(cand.mixin), covered_targets=tuple((source_rewrite_target(l) for l in cand.covered)))
         return self.prove_operation_for_finding(finding, context, op, f"`{cand.base.qualname}` inherits `{cand.mixin.qualname}` once, so {', '.join((f'`{l.qualname}`' for l in cand.forgetters))} get it and no future member can forget it.", recipe_id=f'{finding.stable_id}-{op.operation_key()}')
 SubclassImportSuitcaseSite = declare_record('SubclassImportSuitcaseSite', [('module_name', 'str'), ('reference_chains', 'tuple[tuple[str, ...], ...]')], _bases=(RestatingSite,))
-SubclassImportSuitcaseModule = declare_record('SubclassImportSuitcaseModule', [('sites', 'tuple[SubclassImportSuitcaseSite, ...]')], _bases=(RestatingSiteModule,))
-class SubclassImportSuitcaseSiteFamily(RestatingSiteFamily[SubclassImportSuitcaseModule]):
-    item_type = SubclassImportSuitcaseModule
+class SubclassImportSuitcaseSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[SubclassImportSuitcaseSite]:
         if PythonSourcePathPolicy.is_test_path(parsed_module.path): return
@@ -668,7 +664,6 @@ class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, 
     @classmethod
     def trajectory_depth(cls, target_count: int, declared: int) -> int: return max(declared, 2 * target_count)
 CompactMethodSuperSite = declare_record('CompactMethodSuperSite', [('class_qualname', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_multi_parent', 'bool'), ('super_called_methods', 'frozenset[str]'), ('direct_class_calls', 'tuple[tuple[str, str], ...]'), ('called_own_helpers', 'frozenset[str]')], _bases=(RestatingSite,))
-CompactMethodSuperModule = declare_record('CompactMethodSuperModule', [('sites', 'tuple[CompactMethodSuperSite, ...]')], _bases=(RestatingSiteModule,))
 _SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.alias, ast.arg))
 def _scan_method_super_calls(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
     receiver = _receiver_name(func)
@@ -688,8 +683,7 @@ def _scan_method_super_calls(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tu
             if receiver and node.attr != func_name and type((value := node.value)) is ast.Name and value.id == receiver and type(node.ctx) is ast.Load: called_own_helpers.add(node.attr)
         stack.extend(ast.iter_child_nodes(node))
     return (frozenset(super_methods), tuple(sorted(direct_calls)), frozenset(called_own_helpers))
-class SeveredCooperativeSuperProjectionFamily(RestatingSiteFamily[CompactMethodSuperModule]):
-    item_type = CompactMethodSuperModule
+class SeveredCooperativeSuperProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactMethodSuperSite]:
@@ -719,7 +713,7 @@ def _compact_method_calls_super_or_mixin(methods: dict[str, CompactMethodSuperSi
         if methods.get(current) is method_site and target_method_name in method_site.super_called_methods or any((owner_name in mixin_names and attr_name == target_method_name for owner_name, attr_name in method_site.direct_class_calls)): return True
         stack.extend((helper for helper in method_site.called_own_helpers if helper in resolvable and helper not in visited))
     return False
-def _find_severed_supers_from_compact(class_index: CompactClassFamilyIndex, method_modules: Sequence[CompactMethodSuperModule], candidate_symbols: frozenset[str] | None=None) -> tuple[SeveredCooperativeSuperSite, ...]:
+def _find_severed_supers_from_compact(class_index: CompactClassFamilyIndex, method_modules: Sequence[RestatingSiteModule], candidate_symbols: frozenset[str] | None=None) -> tuple[SeveredCooperativeSuperSite, ...]:
     methods_by_symbol: dict[str, dict[str, CompactMethodSuperSite]] = defaultdict(dict)
     multi_parent_by_symbol: dict[str, bool] = {}
     for mod in method_modules:
@@ -788,9 +782,7 @@ class SeveredCooperativeSuperDetector(SourceContextFindingRecipeSynthesizer, Nom
         operation = RestoreCooperativeSuperOperation(target=mixin_target, site=SeveredCooperativeSuperSpec(file_path=next(iter(sub_resolved)), line=sub_loc.line, subclass_qualname=subclass_qualname, method_name=method_name, mixin_qualname=mixin_qualname))
         return self.prove_operation_for_finding(finding, snapshot, operation, f'Restore cooperative `super().{method_name}()` in `{subclass_qualname}` to preserve `{mixin_qualname}` in C3 MRO.', authority_claim=ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, mixin_target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY))
 CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
-CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
-class TypeErasedParameterProjectionFamily(RestatingSiteFamily[CompactTypeErasedParamModule]):
-    item_type = CompactTypeErasedParamModule
+class TypeErasedParameterProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactTypeErasedParamSite]:
         if 'assert' not in (source := parsed_module.source) or 'isinstance' not in source: return
@@ -819,7 +811,7 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
     supports_focused_report_scope = True
     module_projection_families = (TypeErasedParameterProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.TYPE_ERASED_PARAMETER, 'Parameter erases its nominal type to object/Any then narrows with assert isinstance (BOUND-1)', 'Declaring a parameter as `object` or `Any` and immediately asserting `isinstance(param, OwnClass)` hides the real contract from callers and static analysis.', 'a parameter annotated directly with its declared nominal class and no narrowing assert', 'non-dunder, non-override function parameter annotated `object`/`Any` narrowed at entry by `assert isinstance(..., OwnClass)`', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.BRANCH_DISPATCH,))
-    def _findings_from_param_modules(self, param_modules: Sequence[CompactTypeErasedParamModule], class_projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
+    def _findings_from_param_modules(self, param_modules: Sequence[RestatingSiteModule], class_projections: Sequence[CompactModuleClassProjection], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
         if not any((mod.sites for mod in param_modules)): return []
         class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
         return [self.build_finding(f'`{site.group}` erases parameter `{site.param_name}: {site.annotation_name}` and narrows it with `assert isinstance(..., {site.asserted_type_source})` (`{resolved}`, BOUND-1); declare the nominal type on the signature.', (SourceLocation(site.file_path, site.lineno, site.symbol), SourceLocation(site.file_path, site.assert_line, site.group))) for mod in param_modules for site in mod.sites if (resolved := class_resolver.symbol_for(module_name=site.module_name, reference_parts=tuple(site.asserted_type_source.split('.')))) and resolved in class_index.classes_by_symbol]

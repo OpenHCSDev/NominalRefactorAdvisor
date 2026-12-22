@@ -94,7 +94,7 @@ class _StdlibAstModuleContext:
                 return False
         return False if (target := self._resolves_target(resolved)) is None or not target.startswith('ast.') else target.partition('.')[2] in _AST_CLASS_NAMES
     def is_ast_sequence_annotation(self, expr: ast.expr) -> bool:
-        match (resolved := _parse_annotation_expr(expr)):
+        match _parse_annotation_expr(expr):
             case ast.Subscript(value=base, slice=inner):
                 if (_dotted_name(base) or '').rpartition('.')[2] in _AST_SEQUENCE_TYPES:
                     match inner:
@@ -135,7 +135,7 @@ class _StdlibAstModuleContext:
         found: set[str] = set()
         stack = [test]
         while stack:
-            match (item := stack.pop()):
+            match stack.pop():
                 case ast.BoolOp(op=ast.And(), values=values): stack.extend(values)
                 case ast.Call(func=ast.Name(id='isinstance'), args=[ast.Name(id=var_name), type_expr], keywords=[]) if self.is_ast_class_expr(type_expr): found.add(var_name)
         return frozenset(found)
@@ -620,9 +620,7 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
         return f'`{vname} = {cname}(...)` inline-maps {kcnt} raw key(s) ({kind}) outside a boundary decoder.'
 CompactLiteralKwargCall = declare_record('CompactLiteralKwargCall', [('enclosing_classes', 'tuple[str, ...]'), ('col_offset', 'int'), ('func_parts', 'tuple[str, ...]'), ('literal_kwargs', 'tuple[tuple[str, int | float | bool, str], ...]')], _bases=(RestatingSite,))
 OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('module_name', 'str'), ('owner_defaults', 'tuple[OwnerDefaultConstant, ...]'), ('literal_calls', 'tuple[CompactLiteralKwargCall, ...]')], _bases=(RestatingSite,))
-OwnerDefaultProjectionModule = declare_record('OwnerDefaultProjectionModule', [('sites', 'tuple[OwnerDefaultProjectionSite, ...]')], _bases=(RestatingSiteModule,))
-class OwnerDefaultLiteralOverrideProjectionFamily(RestatingSiteFamily[OwnerDefaultProjectionModule]):
-    item_type = OwnerDefaultProjectionModule
+class OwnerDefaultLiteralOverrideProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnerDefaultProjectionSite]:

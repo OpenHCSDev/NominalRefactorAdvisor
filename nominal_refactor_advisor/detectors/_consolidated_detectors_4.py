@@ -44,7 +44,6 @@ from pathlib import Path
 _DESCRIPTOR_DECORATORS = frozenset({'property', 'abstractmethod', 'setter', 'getter', 'deleter'})
 _CLASS_LEVEL_ANNOTATIONS = frozenset({'ClassVar', 'InitVar'})
 ClassBindingSite = declare_record('ClassBindingSite', [('class_symbol', 'str'), ('unbound_field', 'bool'), ('descriptor', 'bool')], _bases=(DetailNamedSite, RestatingSite))
-ClassBindingModule = declare_record('ClassBindingModule', [('sites', 'tuple[ClassBindingSite, ...]')], _bases=(RestatingSiteModule,))
 ShadowedFieldSite = declare_record('ShadowedFieldSite', [('field', 'ClassBindingSite'), ('descriptor', 'ClassBindingSite')])
 def _decorator_called_name(dec: ast.expr) -> str:
     match dec:
@@ -56,8 +55,7 @@ def _annotation_leaf(node: ast.expr) -> str:
         case ast.Name(id=n) | ast.Attribute(attr=n): return n
         case ast.Constant(value=str(text)): return text.partition('[')[0].rpartition('.')[2]
     return ExpressionReference.decoded(node).called_name
-class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
-    item_type = ClassBindingModule
+class ClassBindingProjectionFamily(NestedClassSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def class_sites(cls, parsed_module: ParsedModule, node: ast.ClassDef, qualname: tuple[str, ...]) -> Iterator[ClassBindingSite]:
@@ -75,7 +73,7 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                         if isinstance(t, ast.Name): yield _site(t.id, stmt.lineno)
                 case ast.FunctionDef(name=name, decorator_list=sdecs) | ast.AsyncFunctionDef(name=name, decorator_list=sdecs):
                     yield _site(name, stmt.lineno, desc=bool(sdecs) and any((_decorator_called_name(d) in _DESCRIPTOR_DECORATORS for d in sdecs)))
-def _shadowed_fields(class_index: CompactClassFamilyIndex, binding_modules: Sequence[ClassBindingModule]) -> Iterator[ShadowedFieldSite]:
+def _shadowed_fields(class_index: CompactClassFamilyIndex, binding_modules: Sequence[RestatingSiteModule]) -> Iterator[ShadowedFieldSite]:
     bindings: dict[tuple[str, str], ClassBindingSite] = {}
     for m in binding_modules:
         for s in m.sites: bindings.setdefault((s.class_symbol, s.name), s)
@@ -131,7 +129,6 @@ _PARSE_ARG_KEYWORDS = frozenset({'text', 'raw', 'spec', 'source', 'program', 'ex
 _FACTORY_PREFIXES = ('sample_', 'from_', 'build_', 'create_', 'make_', 'default_')
 _CALL_ASSEMBLY_LABELS: dict[str, str] = {'join': 'str.join', 'format': 'str.format'}
 FormatThenParseSite = declare_record('FormatThenParseSite', [('module_name', 'str'), ('enclosing_class_symbol', 'str'), ('receiver_parts', 'tuple[str, ...]'), ('parse_method', 'str'), ('assembly_kind', 'str')], _bases=(RestatingSite,))
-FormatThenParseModule = declare_record('FormatThenParseModule', [('sites', 'tuple[FormatThenParseSite, ...]')], _bases=(RestatingSiteModule,))
 def _is_str_const(node: ast.AST) -> bool: return isinstance(node, ast.Constant) and isinstance(node.value, str)
 def _string_assembly_kind(node: ast.AST, assembled_locals: frozenset[str]) -> str:
     match node:
@@ -166,8 +163,7 @@ def _scan_function_body(body: Sequence[ast.stmt], *, parsed_module: ParsedModule
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
             case _: visit_children(node, _visit)
     for stmt in body: _visit(stmt)
-class FormatThenParseProjectionFamily(RestatingSiteFamily[FormatThenParseModule]):
-    item_type = FormatThenParseModule
+class FormatThenParseProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[FormatThenParseSite]:
@@ -194,7 +190,7 @@ class FormatThenParseDetector(CompactClassIndexMultiProjectionDetector, IssueDet
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        has_target_sites = any((isinstance(item, FormatThenParseModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(FormatThenParseProjectionFamily, ())))
+        has_target_sites = any((isinstance(item, RestatingSiteModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(FormatThenParseProjectionFamily, ())))
         has_target_parse_class = any((indexed.file_path in scope_context.target_file_paths and any((m in _PARSE_METHOD_NAMES for m in indexed.method_names)) for indexed in scope_context.class_index.classes_by_symbol.values()))
         return {} if not has_target_sites and not has_target_parse_class else {FormatThenParseProjectionFamily: scope_context.target_module_names} if not has_target_parse_class else {FormatThenParseProjectionFamily: scope_context.target_module_names | frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if any((tok in src for tok in _PARSE_CALL_TOKENS))))}
     module_projection_families = (FormatThenParseProjectionFamily, CompactModuleClassProjectionFamily)
@@ -393,7 +389,6 @@ _MIN_CONSUMER_FUNCTIONS = 3
 _MIN_CONSUMER_MODULES = 2
 _MIN_SCHEMA_KEYS = 2
 ConsumerDictAssemblySite = declare_record('ConsumerDictAssemblySite', [('enclosing_class_symbol', 'str'), ('owners', 'tuple[ProbeOwner, ...]'), ('target_key', 'str')], _bases=(RestatingSite,))
-ConsumerDictAssemblyModule = declare_record('ConsumerDictAssemblyModule', [('sites', 'tuple[ConsumerDictAssemblySite, ...]')], _bases=(RestatingSiteModule,))
 def _simple_receiver_chain(target: ast.AST) -> tuple[str, int] | None:
     steps = 0
     while isinstance(target, ast.Attribute):
@@ -509,8 +504,7 @@ def _collect_module_dict_assembly(root: ast.AST, parsed_module: ParsedModule) ->
             case _: visit_children(node, _visit)
     _visit(root)
     return sites
-class ConsumerDictAssemblyFamily(RestatingSiteFamily[ConsumerDictAssemblyModule]):
-    item_type = ConsumerDictAssemblyModule
+class ConsumerDictAssemblyFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ConsumerDictAssemblySite]:
@@ -522,7 +516,7 @@ class RepeatedConsumerDictAssemblyDetector(CompactClassIndexMultiProjectionDetec
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple((site for item in scope_context.target_items_by_family.get(ConsumerDictAssemblyFamily, ()) if isinstance(item, ConsumerDictAssemblyModule) for site in item.sites))
+        target_sites = tuple((site for item in scope_context.target_items_by_family.get(ConsumerDictAssemblyFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))
         class_index, classes, target_paths = (scope_context.class_index, scope_context.class_index.classes_by_symbol, scope_context.target_file_paths)
         target_roots = {sym for sym, indexed in classes.items() if indexed.file_path in target_paths and _owning_family_root(sym, class_index) == sym}
         if not target_sites and not target_roots: return {}
@@ -574,9 +568,7 @@ class RepeatedConsumerDictAssemblyDetector(CompactClassIndexMultiProjectionDetec
         return findings
 CompactChainedBlockSummary = declare_record('CompactChainedBlockSummary', [('ordered_params', 'tuple[str, ...]'), ('key_dump', 'tuple[str, str]')], _bases=(RestatingSite,))
 CompactMethodBlocksSite = declare_record('CompactMethodBlocksSite', [('class_qualname', 'str'), ('method_name', 'str'), ('blocks', 'tuple[CompactChainedBlockSummary, ...]')], _bases=(RestatingSite,))
-CompactMethodBlocksModule = declare_record('CompactMethodBlocksModule', [('sites', 'tuple[CompactMethodBlocksSite, ...]')], _bases=(RestatingSiteModule,))
-class SiblingOverrideBlockProjectionFamily(RestatingSiteFamily[CompactMethodBlocksModule]):
-    item_type = CompactMethodBlocksModule
+class SiblingOverrideBlockProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[CompactMethodBlocksSite]:
@@ -608,7 +600,7 @@ class SiblingOverrideBlockDetector(FindingRecipeSynthesizer, NominalBoundaryConc
         descendants_by_symbol: dict[str, list[str]] = defaultdict(list)
         for sym in classes:
             for anc in class_index.ancestor_symbols(sym): descendants_by_symbol[anc].append(sym)
-        target_syms_with_blocks = {site_sym for mod in scope_context.target_items_by_family.get(SiblingOverrideBlockProjectionFamily, ()) if isinstance(mod, CompactMethodBlocksModule) for site in mod.sites if site.blocks and (site_sym := class_index.symbol_for(file_path=site.file_path, qualname=site.class_qualname))}
+        target_syms_with_blocks = {site_sym for mod in scope_context.target_items_by_family.get(SiblingOverrideBlockProjectionFamily, ()) if isinstance(mod, RestatingSiteModule) for site in mod.sites if site.blocks and (site_sym := class_index.symbol_for(file_path=site.file_path, qualname=site.class_qualname))}
         relevant_ancestors = {sym for sym in target_symbols if len(descendants_by_symbol.get(sym, ())) >= 2} | {anc for sym in target_syms_with_blocks for anc in class_index.ancestor_symbols(sym)}
         if not relevant_ancestors: return {}
         needed_symbols = set(relevant_ancestors)

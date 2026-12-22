@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import cast
-from nominal_refactor_advisor.ast_tools import ParsedModule, statements_without_docstring
+from nominal_refactor_advisor.ast_tools import rewrite_ast, ParsedModule, statements_without_docstring
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver
 from nominal_refactor_advisor.class_index import ClassLineBindingSnapshots, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority, build_compact_class_family_index
@@ -34,9 +34,6 @@ from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, 
 from nominal_refactor_advisor.type_keyed_behavior import TypeKeyedBehaviorProjectionComponent, TypeKeyedBehaviorProjectionComponentBuilder
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
-class _TypeKeyedBehaviorSubjectRenamer(ast.NodeTransformer):
-    def __init__(self, subject_name: str) -> None: self.subject_name = subject_name
-    def visit_Name(self, node: ast.Name) -> ast.Name: return node if node.id != self.subject_name else ast.copy_location(ast.Name(id='self', ctx=node.ctx), node)
 
 @dataclass(frozen=True)
 class _TypeKeyedBehaviorMethodDescent:
@@ -62,7 +59,7 @@ class _TypeKeyedBehaviorMethodDescent:
         subject_parameter.arg = 'self'
         subject_parameter.annotation = None
         method.body, removed_guard = self._body_without_redundant_type_guard(method.body, subject_name=subject_name)
-        method.body = [_TypeKeyedBehaviorSubjectRenamer(subject_name).visit(statement) for statement in method.body]
+        method.body = [cast(ast.stmt, rewrite_ast(statement, lambda n: ast.copy_location(ast.Name(id='self', ctx=n.ctx), n) if isinstance(n, ast.Name) and n.id == subject_name else None)) for statement in method.body]
         ast.fix_missing_locations(method)
         DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(self.source_module, self.projection_class.node), destination=DeclarationModuleBindingEnvironment(self.target_module, self.target_class.node)).require_preserved(method)
         source = self.source_module.source
@@ -241,7 +238,7 @@ class _TypeKeyedBehaviorSourceDerivation:
             allowed_spans = allowed_spans_by_path.get(module.file_path, ())
             for node in ast.walk(module.module):
                 if isinstance(node, ast.Name | ast.Attribute):
-                    if (symbol := resolver.symbol_for_reference(node)) not in family_symbols: continue
+                    if resolver.symbol_for_reference(node) not in family_symbols: continue
                     if not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans): raise ValueError(f'projection family reference remains at {module.file_path}:{node.lineno}')
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in family_names) and (not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans)):
                     raise ValueError(f'string reference to projection family remains at {module.file_path}:{node.lineno}')

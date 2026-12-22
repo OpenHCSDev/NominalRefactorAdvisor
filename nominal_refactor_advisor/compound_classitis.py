@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 import re
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.class_overlap import ClassUseIndex
-from nominal_refactor_advisor.declared_c3 import DeclaredC3, InconsistentDeclaredC3
+from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts, InconsistentDeclaredC3
 _CAMEL_TOKEN_RE = re.compile('[A-Z]+(?=[A-Z][a-z]|\\d|\\b)|[A-Z]?[a-z]+|\\d+')
 _MIN_TOWER_LAYERS = 2
 _MIN_MODIFIER_CHARS = 3
@@ -83,7 +83,7 @@ def _providers_are_orthogonal(providers: Sequence[CompactIndexedClass]) -> bool:
 
 def _estimated_class_loc(record: CompactIndexedClass) -> int: return end_line - record.line + 1 if (end_line := (record.end_line or 0)) >= record.line else max(len(record.method_names) * 3 + 2, 3)
 
-def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class_uses: ClassUseIndex, declared_c3: DeclaredC3, min_layers: int=_MIN_TOWER_LAYERS) -> tuple[WrapperTowerCandidate, ...]:
+def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class_uses: ClassUseIndex, declared_c3: ClassOverlapVerdicts, min_layers: int=_MIN_TOWER_LAYERS) -> tuple[WrapperTowerCandidate, ...]:
     name_index = CompoundNameIndex.from_class_index(class_index)
     children_map = class_index.children_by_symbol
     forwarding_map: dict[str, frozenset[str]] = {}

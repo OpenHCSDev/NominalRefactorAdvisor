@@ -53,7 +53,7 @@ class RuntimeDependencySources:
     ref: RuntimeRef
     def declarations(self) -> tuple[DeclaredGitDependency, ...]:
         path = self.ref.build_source / 'pyproject.toml'
-        match (document := tomllib.loads(path.read_text(encoding='utf-8'))):
+        match tomllib.loads(path.read_text(encoding='utf-8')):
             case {'tool': {'uv': {'sources': dict(sources)}}}: return tuple((DeclaredGitDependency.decode(name, value) for name, value in sources.items()))
             case _: raise ValueError(f'{path}: missing declared runtime dependency sources')
     def check(self) -> None:

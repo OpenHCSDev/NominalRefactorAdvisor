@@ -3,6 +3,7 @@ import ast
 import copy
 import re
 from dataclasses import dataclass
+from nominal_refactor_advisor.ast_tools import rewrite_ast
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -32,9 +33,7 @@ class CapabilityGuard:
         raise ValueError(f'`{function.name}` has no capability guard that raises at its top level')
     def raised_on(self, receiver: str) -> str:
         subject = ast.dump(self.subject)
-        class Receiver(ast.NodeTransformer):
-            def visit(self, node: ast.AST) -> ast.AST: return ast.Name(id=receiver, ctx=ast.Load()) if isinstance(node, ast.expr) and ast.dump(node) == subject else super().visit(node)
-        return ast.unparse(Receiver().visit(copy.deepcopy(self.raised)))
+        return ast.unparse(rewrite_ast(copy.deepcopy(self.raised), lambda n: ast.Name(id=receiver, ctx=ast.Load()) if isinstance(n, ast.expr) and ast.dump(n) == subject else None))
 
 @dataclass(frozen=True, kw_only=True)
 class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):

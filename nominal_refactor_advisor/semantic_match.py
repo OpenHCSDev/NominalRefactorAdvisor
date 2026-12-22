@@ -121,10 +121,6 @@ class Maybe(ABC, Generic[T]):
     def combine(self, projector: Callable[[T], U | None], combiner: Callable[[T, U], V]) -> Maybe[V]: raise NotImplementedError
     @abstractmethod
     def unwrap_or_none(self) -> T | None: raise NotImplementedError
-    def bind_all(self, steps: Sequence[EffectStep[Any, Any]]) -> Maybe[Any]:
-        result: Maybe[Any] = cast(Maybe[Any], self)
-        for step in steps: result = result.bind_step(step)
-        return result
     def bind(self, step: EffectStep[T, U]) -> Maybe[U]: return self.bind_step(step)
 Just = declare_record('Just', [('value', 'T')], _bases=(Maybe[T],), namespace={'bind_step': lambda self, step: Maybe.of(step.apply(self.value)), 'project': lambda self, projector: Maybe.of(projector(self.value)), 'map': lambda self, projector: Maybe.of(projector(self.value)), 'filter': lambda self, predicate: self if predicate(self.value) else cast(Maybe[T], _NOTHING), 'with_projection': lambda self, projector: cast(Maybe[tuple[T, U]], _NOTHING) if (projected := projector(self.value)) is None else Just((self.value, projected)), 'combine': lambda self, projector, combiner: cast(Maybe[V], _NOTHING) if (projected := projector(self.value)) is None else Maybe.of(combiner(self.value, projected)), 'unwrap_or_none': lambda self: self.value})
 _Nothing = declare_record('_Nothing', _bases=(Maybe[Never],), namespace={'bind_step': lambda self, step: cast(Maybe[U], self), 'project': lambda self, projector: cast(Maybe[U], self), 'map': lambda self, projector: cast(Maybe[U], self), 'filter': lambda self, predicate: self, 'with_projection': lambda self, projector: cast(Maybe[tuple[Never, U]], self), 'combine': lambda self, projector, combiner: cast(Maybe[V], self), 'unwrap_or_none': lambda self: None})

@@ -716,7 +716,7 @@ class EnumUseKind(StrEnum):
     OTHER = 'other'
     @classmethod
     def of(cls, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> EnumUseKind:
-        match (parent := parents.get(node)):
+        match parents.get(node):
             case ast.Attribute(value=owner) if owner is node: return cls.MEMBER
             case ast.arg(annotation=annotation) | ast.AnnAssign(annotation=annotation) if annotation is node: return cls.TYPE
             case ast.FunctionDef(returns=returned) | ast.AsyncFunctionDef(returns=returned) if returned is node: return cls.TYPE

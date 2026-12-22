@@ -20,11 +20,7 @@ def _self_attribute_writes(_roots: Iterable[ast.AST]):
     names: set[str] = set()
     for _root in _roots:
         for _node in iter_ast_preorder(_root):
-            if isinstance(_node, ast.Attribute):
-                _s_stores = False
-                match _node.ctx:
-                    case ast.Store() as node: _s_stores = True
-                if (_context_stores := _s_stores) and ExpressionReference.decoded(_node.value).identifier == 'self': names.add(_node.attr)
+            if isinstance(_node, ast.Attribute) and isinstance(_node.ctx, ast.Store) and ExpressionReference.decoded(_node.value).identifier == 'self': names.add(_node.attr)
     return names
 
 @lru_cache(maxsize=256)

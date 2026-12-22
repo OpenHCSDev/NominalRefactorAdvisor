@@ -19,7 +19,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import ClassVar, Self, cast
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
-from nominal_refactor_advisor.declared_c3 import BASES_READ_AT_CREATION
+from nominal_refactor_advisor.class_overlap import BASES_READ_AT_CREATION
 from nominal_refactor_advisor.declared_receivers import TYPED_DECODE_METHODS
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.expression_span import ReceiverSpan
@@ -790,10 +790,10 @@ def _external_import_source_for_name(source_module: ParsedModule, name: str, bef
         match stmt:
             case ast.Import(names=aliases):
                 for alias in aliases:
-                    if (bound := (alias.asname or alias.name)) == name and alias.name == expected_qualified_name: found = f'import {alias.name} as {alias.asname}\n' if alias.asname else f'import {alias.name}\n'
+                    if (alias.asname or alias.name) == name and alias.name == expected_qualified_name: found = f'import {alias.name} as {alias.asname}\n' if alias.asname else f'import {alias.name}\n'
             case ast.ImportFrom(module=str(mod), names=aliases, level=0):
                 for alias in aliases:
-                    if (bound := (alias.asname or alias.name)) == name and f'{mod}.{alias.name}' == expected_qualified_name:
+                    if (alias.asname or alias.name) == name and f'{mod}.{alias.name}' == expected_qualified_name:
                         found = f'from {mod} import {alias.name} as {alias.asname}\n' if alias.asname else f'from {mod} import {alias.name}\n'
     return found
 

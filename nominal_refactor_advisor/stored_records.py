@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from nominal_refactor_advisor.ast_tools import rewrite_ast
 from nominal_refactor_advisor.class_index import CompactClassReferenceResolver
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -41,14 +42,13 @@ class StoredRecords:
                 case ast.AnnAssign(target=ast.Name(id=field), annotation=annotation) if not self.is_class_variable(annotation): yield (field, annotation)
     @classmethod
     def held_values(cls, annotation: ast.expr) -> ast.expr:
-        class WithoutClassObjects(ast.NodeTransformer):
-            def visit_Subscript(self, node: ast.Subscript) -> ast.AST: return ast.Constant(value=None) if StoredRecords.chain(node.value) in (('type',), ('Type',), ('typing', 'Type')) else self.generic_visit(node)
-            def visit_Constant(self, node: ast.Constant) -> ast.AST:
-                if not isinstance(node.value, str): return node
-                try: parsed = ast.parse(node.value, mode='eval').body
+        def _strip(node: ast.AST) -> ast.AST | None:
+            if isinstance(node, ast.Subscript) and StoredRecords.chain(node.value) in (('type',), ('Type',), ('typing', 'Type')): return ast.Constant(value=None)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                try: return rewrite_ast(ast.parse(node.value, mode='eval').body, _strip, preorder=True)
                 except SyntaxError: return node
-                return self.visit(parsed)
-        return WithoutClassObjects().visit(copy.deepcopy(annotation))
+            return None
+        return rewrite_ast(copy.deepcopy(annotation), _strip, preorder=True)  # type: ignore[return-value]
     @classmethod
     def is_class_variable(cls, annotation: ast.expr) -> bool:
         match annotation:

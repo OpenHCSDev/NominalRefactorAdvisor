@@ -158,12 +158,6 @@ def _analyze_arm_control_flow(statements: Iterable[ast.stmt], *, allow_tail_retu
             case _: return all(_check(c, in_nested_loop) for c in ast.iter_child_nodes(node))
     return (all(_check(stmt, False) for stmt in statements), has_continue, has_break)
 
-def _rewrite_ast_nodes(node: ast.AST, transform: Callable[[ast.AST], ast.AST | None]) -> ast.AST:
-    if (replaced := transform(node)) is not None: return replaced
-    for field_name, value in ast.iter_fields(node):
-        if isinstance(value, list): setattr(node, field_name, [_rewrite_ast_nodes(item, transform) if isinstance(item, ast.AST) else item for item in value])
-        elif isinstance(value, ast.AST): setattr(node, field_name, _rewrite_ast_nodes(value, transform))
-    return node
 
 def _rewrite_loop_exits(statements: tuple[ast.stmt, ...], *, continue_return: ast.Return, break_return: ast.Return) -> tuple[ast.stmt, ...]:
     def _walk(node: ast.AST, depth: int) -> ast.AST:

@@ -43,11 +43,11 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         self._shed_requested = False
         self._shed_caches(recycle_if_fragmented=recycle_if_fragmented)
     def _enforce_rss_ceiling(self) -> None:
-        if (rss_kib := NraHostProcesses.current_footprint_kib()) <= self._POST_JOB_TRIM_RSS_KIB: return
+        if NraHostProcesses.current_footprint_kib() <= self._POST_JOB_TRIM_RSS_KIB: return
         if ResidentRepoStore.trim_post_job() > 0:
             gc.collect()
             release_process_heap_pages()
-        if (rss_kib := NraHostProcesses.current_footprint_kib()) <= self._SHED_RSS_KIB: return
+        if NraHostProcesses.current_footprint_kib() <= self._SHED_RSS_KIB: return
         self._shed_caches()
         if NraHostProcesses.current_footprint_kib() > self._RECYCLE_RSS_KIB: self._recycle_requested = True
     def _send_reply(self, reply: object) -> None:

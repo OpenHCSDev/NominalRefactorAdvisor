@@ -80,7 +80,7 @@ class SemanticAuthorityKind(AttributedStrEnum):
             matched_proj_tokens = tuple((t for t in proj.tokens if t.value in matched_tokens))
             all_matched_dict_keys = bool(matched_proj_tokens) and all((t.role.is_dict_key for t in matched_proj_tokens))
             has_class_ref = _has_matched_class_reference(proj, candidate.matched_facts)
-            has_affinity = _has_projection_affinity(proj, auth)
+            has_affinity = len(token_set(auth.name) & token_set(f'{proj.label} {proj.owner_symbol} {proj.location.symbol}')) >= 2
             has_qualified = _has_qualified_authority_reference(proj, auth)
             if len(m.tokens) < m.fact_count and (not (has_class_ref or has_qualified)): return False
             cross_file = proj.location.file_path != auth.location.file_path
@@ -751,11 +751,6 @@ def is_specific_name(name: str) -> bool:
 class SemanticDescentGraphCacheLookup:
     graph: SemanticDescentGraph | None = None
     identity: SemanticDescentGraphCacheIdentity | None = None
-    def resolve_or_store(self, request, identity, cache):
-        if self.graph is not None: return self.graph
-        graph = request.graph
-        cache.store(identity, graph)
-        return graph
     def predecessor_graph(self, current_identity: SemanticDescentGraphCacheIdentity, loaded_graphs: dict[str, SemanticDescentGraph]) -> SemanticDescentGraph | None: return None
     def overlay_for_modules(self, modules: ParsedModuleSet, roots: tuple[Path, ...], current_identity: SemanticDescentGraphCacheIdentity, cache: SemanticDescentGraphCache, loaded_graphs: dict[str, SemanticDescentGraph]) -> SemanticDescentGraph | None: return None
     def or_nearest_predecessor(self, cache: SemanticDescentGraphCache, identity: SemanticDescentGraphCacheIdentity) -> SemanticDescentGraphCacheLookup: return cache.load_nearest_predecessor(identity, fallback=self)
@@ -1728,7 +1723,6 @@ _PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Callable[[_ProjectionVisitor, 
     ast.AsyncFor: _ProjectionVisitor.visit_AsyncFor,  # type: ignore[dict-item]
 }
 
-def _has_projection_affinity(projection: PresentationProjection, authority: SemanticAuthority) -> bool: return len(token_set(authority.name) & token_set(f'{projection.label} {projection.owner_symbol} {projection.location.symbol}')) >= 2
 def _names_authority(projection: PresentationProjection, authority: SemanticAuthority) -> bool:
     projection_names = tuple((normalize(name) for name in (projection.label, projection.owner_symbol, projection.location.symbol)))
     return any((f'_{authority_name}_' in f'_{projection_name}_' for authority_name in normalized_name_variants(authority.name) for projection_name in projection_names if authority_name and projection_name))

@@ -1153,7 +1153,7 @@ class DissolveModuleOperation(RetainedCallOperation):
                 for name in bound:
                     if name not in parsed.fact(ModuleNodeIndex).attribute_bases: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} binds {source_module_name!r} for its import side effect')
                 if not bound: continue
-                if (scope := scoped.get(id(statement))) is None: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} binds {source_module_name!r} inside a function')
+                if scoped.get(id(statement)) is None: raise ValueError(f'{source_file.file_path!r}:{statement.lineno} binds {source_module_name!r} inside a function')
             if (run_only := _RunOnlyImports.of(parsed, source_file.file_path, source_module_name)).statements:
                 edits.append(run_only.edit(context.sources_by_file_path[source_file.file_path], source_module_name, run_modules))
         return tuple(edits)

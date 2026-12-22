@@ -28,7 +28,6 @@ def _base_restated_override_slot() -> list[tuple[tuple[CompactModuleClassProject
 
 RestatedOverrideCandidate = declare_record('RestatedOverrideCandidate', _bases=(RestatedBaseCandidate,))
 OwnDictKeyReadSite = declare_record('OwnDictKeyReadSite', _bases=(RestatingSite,))
-OwnDictKeyReadModule = declare_record('OwnDictKeyReadModule', [('sites', 'tuple[OwnDictKeyReadSite, ...]')], _bases=(RestatingSiteModule,))
 def _is_own_namespace_expr(expr: ast.expr) -> bool: return expr.attr == '__dict__' if isinstance(expr, ast.Attribute) else isinstance(expr.func, ast.Name) and expr.func.id == 'vars' if isinstance(expr, ast.Call) else False
 
 def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
@@ -46,8 +45,7 @@ def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
                 if len(_node.ops) == 1 and len(_node.comparators) == 1 and isinstance(_node.ops[0], (ast.In, ast.NotIn)) and _is_own_namespace_expr(_node.comparators[0]): _record_key_expr(_node.left, _node.lineno)
     return keys
 
-class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
-    item_type = OwnDictKeyReadModule
+class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnDictKeyReadSite]:
@@ -133,4 +131,4 @@ class RestatedOverrideDetector(
         operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
         return self.prove_operation_for_finding(finding, context, operation, 'The class inherits the same declaration: every lookup reaches an identical copy.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
-__all__ = ('OwnDictKeyReadModule', 'OwnDictKeyReadProjectionFamily', 'OwnDictKeyReadSite', 'RestatedOverrideCandidate', 'RestatedOverrideDetector')
+__all__ = ('RestatingSiteModule', 'OwnDictKeyReadProjectionFamily', 'OwnDictKeyReadSite', 'RestatedOverrideCandidate', 'RestatedOverrideDetector')

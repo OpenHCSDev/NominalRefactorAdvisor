@@ -26,7 +26,10 @@ from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource, NamePosition, OccurrenceMeasure, OncePerSite, PerFileMeasure, PerFileModuleMeasure, PerFileOccurrenceMeasure, RosterPosition
 from nominal_refactor_advisor.audit.repository import ChangedSource
 from nominal_refactor_advisor.ast_projection import visit_children
-MetadataKeys = declare_member('MetadataKeys', (ast.NodeVisitor,), generic_visit=lambda self, node: 1, visit_Dict=lambda self, node: sum((typing.cast(int, self.visit(key)) if key else 1 for key in node.keys)), visit_Constant=lambda self, node: int(isinstance(node.value, str)))
+def _metadata_key_count(node: ast.AST) -> int:
+    if isinstance(node, ast.Dict): return sum((_metadata_key_count(key) if key else 1 for key in node.keys))
+    if isinstance(node, ast.Constant): return int(isinstance(node.value, str))
+    return 1
 
 class StringFieldMetadata(PerFileOccurrenceMeasure):
     @staticmethod
@@ -37,7 +40,7 @@ class StringFieldMetadata(PerFileOccurrenceMeasure):
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         metadata = inspect.getattr_static(dataclasses.Field, 'metadata').__name__
-        return sum((typing.cast(int, MetadataKeys().visit(keyword.value)) for keyword in typing.cast(ast.Call, node).keywords if keyword.arg == metadata))
+        return sum((_metadata_key_count(keyword.value) for keyword in typing.cast(ast.Call, node).keywords if keyword.arg == metadata))
 
 class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
     @staticmethod
@@ -352,32 +355,29 @@ class FamilyFlattened(PerFileModuleMeasure):
     def module_occurrences(cls, module: ast.Module) -> int:
         # The projection rewrites the module it reads, and the census and the syntax passes
         # share one parsed tree, so it reads a copy.
-        projection = FlatteningProjection()
-        return len(cls.flattened(projection.visit(copy.deepcopy(module)))) + projection.round_trips
-
-class FlatteningProjection(ast.NodeTransformer):
-    def __init__(self) -> None:
-        self.owners: list[str] = []
-        self.round_trips = 0
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
-        self.owners.append(node.name)
-        try: return self.generic_visit(node)
-        finally: self.owners.pop()
-    def visit_Attribute(self, node: ast.Attribute) -> ast.AST: return ast.copy_location(ast.Constant(value=None), node) if node.attr in FamilyFlattened.names and isinstance(node.value, ast.Name) and (node.value.id in {'cls', 'self', *self.owners[-1:]}) else self.generic_visit(node)
-    def visit_Module(self, node: ast.Module) -> ast.AST:
-        # `python -m` runs a module through this guard; it names the interpreter, not a family.
-        for statement in node.body:
+        copied, owners, round_trips = copy.deepcopy(module), [], 0
+        for statement in copied.body:
             match statement:
-                case ast.If(test=ast.Compare(left=ast.Name(id="__name__"), ops=[ast.Eq()],
-                                             comparators=[ast.Constant(value="__main__")])):
+                case ast.If(test=ast.Compare(left=ast.Name(id='__name__'), ops=[ast.Eq()], comparators=[ast.Constant(value='__main__')])):
                     statement.test = ast.copy_location(ast.Constant(value=None), statement.test)
-        return self.generic_visit(node)
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id=decoder), attr='decode'), args=[ast.Name(id='str'), ast.Call(func=ast.Attribute(value=ast.Name(id=encoder), attr='encode'), args=[_], keywords=[])], keywords=[]) if decoder == encoder:
-                self.round_trips += 1
+        def _project(node: ast.AST) -> ast.AST:
+            nonlocal round_trips
+            if isinstance(node, ast.Attribute) and node.attr in FamilyFlattened.names and isinstance(node.value, ast.Name) and node.value.id in {'cls', 'self', *owners[-1:]}:
                 return ast.copy_location(ast.Constant(value=None), node)
-        return self.generic_visit(node)
+            match node:
+                case ast.Call(func=ast.Attribute(value=ast.Name(id=decoder), attr='decode'), args=[ast.Name(id='str'), ast.Call(func=ast.Attribute(value=ast.Name(id=encoder), attr='encode'), args=[_], keywords=[])], keywords=[]) if decoder == encoder:
+                    round_trips += 1
+                    return ast.copy_location(ast.Constant(value=None), node)
+            pushed = isinstance(node, ast.ClassDef)
+            if pushed: owners.append(node.name)
+            try:
+                for field, old in ast.iter_fields(node):
+                    if isinstance(old, list): old[:] = [_project(it) if isinstance(it, ast.AST) else it for it in old]
+                    elif isinstance(old, ast.AST): setattr(node, field, _project(old))
+                return node
+            finally:
+                if pushed: owners.pop()
+        return len(cls.flattened(_project(copied))) + round_trips
 
 class TypeIdentity(OccurrenceMeasure, Headline):
     weight = 3

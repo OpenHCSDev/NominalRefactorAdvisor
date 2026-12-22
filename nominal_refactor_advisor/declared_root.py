@@ -122,13 +122,13 @@ class DeclaredRoot:
     @classmethod
     def forbidden_imports_for(cls, path: Path) -> tuple[ForbiddenImportEdge, ...]:
         if (pyproject := cls.nearest_pyproject(path)) is None: return ()
-        match (table_data := (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))):
+        match (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text())):
             case {'tool': {'nominal-refactor-advisor': {'forbidden-imports': list(entries)}}}: return tuple((edge for entry in entries for edge in ForbiddenImportEdge.from_table_entry(pyproject, entry)))
         return ()
     @classmethod
     def declared_names_for(cls, path: Path, key: str) -> frozenset[str]:
         if (pyproject := cls.nearest_pyproject(path)) is None: return frozenset()
-        match (table_data := (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))):
+        match (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text())):
             case {'tool': {'nominal-refactor-advisor': dict(table)}}:
                 if isinstance((names := table.get(key)), list): return frozenset((str(name).replace(':', '.') for name in names))
         return frozenset()

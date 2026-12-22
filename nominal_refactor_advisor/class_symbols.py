@@ -172,7 +172,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
                 case ast.Constant(value=str() as s) if s.isidentifier(): cls_name = s
         if not cls_name: return None
         if (bases_expr := (kw_by_name.get('bases') or (call.args[1] if len(call.args) >= 2 else None))) is not None: bases = _expr_tuple(bases_expr)
-        match (exec_body := (kw_by_name.get('exec_body') or (call.args[3] if len(call.args) >= 4 else None))):
+        match (kw_by_name.get('exec_body') or (call.args[3] if len(call.args) >= 4 else None)):
             case ast.Lambda(body=ast.Call(func=ast.Attribute(attr='update'), args=[dict_expr])): body.extend(_dict_literal_assigns(dict_expr, statement))
     elif callee == 'type' and len(call.args) == 3 and (not call.keywords):
         match call.args[0]:
@@ -203,7 +203,7 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
         if '_annotations' in kw_by_name and isinstance(kw_by_name['_annotations'], ast.Dict):
             body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=k.value, ctx=ast.Store()), annotation=v, value=None, simple=1), statement) for k, v in zip(kw_by_name['_annotations'].keys, kw_by_name['_annotations'].values) if isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and (v is not None)))
-        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', '_namespace', 'module', '_module', '_kwds', '_annotations', 'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order', 'repr', '_repr', 'init', '_init', 'match_args', '_match_args', 'unsafe_hash', '_unsafe_hash', 'weakref_slot', '_weakref_slot', 'doc', '_doc', 'declared_name', '_declared_name', 'affix', '_affix', 'abstract', '_abstract'})
+        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', '_namespace', 'module', '_module', '_kwds', '_class_kw', '_annotations', '_ann', 'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only', 'eq', '_eq', 'order', '_order', 'repr', '_repr', 'init', '_init', 'match_args', '_match_args', 'unsafe_hash', '_unsafe_hash', 'weakref_slot', '_weakref_slot', 'doc', '_doc', 'declared_name', '_declared_name', 'affix', '_affix', 'abstract', '_abstract'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
                 if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None: body.append(mdef)
@@ -224,40 +224,62 @@ def _synthetic_dynamic_class_defs(statement: ast.stmt) -> tuple[ast.ClassDef, ..
     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.decorator_list:
         out: list[ast.ClassDef] = []
         for dec in statement.decorator_list:
-            if not isinstance(dec, ast.Call) or _factory_callee_name(dec.func) != 'register_member' or len(dec.args) < 2: continue
+            if not isinstance(dec, ast.Call) or (reg_callee := _factory_callee_name(dec.func)) not in {'register_member', 'register_record', 'register_dataclass_member'} or len(dec.args) < 2: continue
             if not (isinstance(dec.args[1], ast.Constant) and isinstance(dec.args[1].value, str) and dec.args[1].value.isidentifier()): continue
             kw_by_name = {kw.arg: kw.value for kw in dec.keywords if kw.arg is not None}
             bases = _expr_tuple(kw_by_name['_bases']) if '_bases' in kw_by_name else _expr_tuple(kw_by_name['bases']) if 'bases' in kw_by_name else [dec.args[0]]
             body: list[ast.stmt] = []
             if len(dec.args) >= 3 and isinstance(dec.args[2], ast.Constant) and isinstance(dec.args[2].value, str) and dec.args[2].value.isidentifier():
                 body.append(ast.copy_location(ast.FunctionDef(name=dec.args[2].value, args=statement.args, body=[ast.copy_location(ast.Pass(), statement)], decorator_list=[]), statement))
+            if (fields_expr := (kw_by_name.get('fields') or kw_by_name.get('_fields'))) is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
             for kw in dec.keywords:
-                if kw.arg is not None and kw.arg not in {'_bases', 'bases', '_kwds', '_class_kw', '_ann', '_annotations'} and kw.arg.isidentifier():
+                if kw.arg is not None and kw.arg not in {'_bases', 'bases', 'fields', '_fields', '_kwds', '_class_kw', '_ann', '_annotations', 'frozen', '_frozen', 'slots', '_slots', 'kw_only', '_kw_only'} and kw.arg.isidentifier():
                     body.append(mdef if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None else ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
             if not body: body = [ast.copy_location(ast.Pass(), statement)]
-            out.append(ast.copy_location(SyntheticClassDef(name=dec.args[1].value, bases=bases, keywords=[], body=body, decorator_list=[]), statement))
+            decs: list[ast.expr] = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)] if ('record' in reg_callee or 'dataclass' in reg_callee) else []
+            out.append(ast.copy_location(SyntheticClassDef(name=dec.args[1].value, bases=bases, keywords=[], body=body, decorator_list=decs), statement))
         if out: return tuple(out)
     call: ast.Call | None = None
     match statement:
         case ast.Assign(targets=[ast.Tuple() | ast.List()], value=ast.Call() as c): call = c
         case ast.Expr(value=ast.Call() as c): call = c
-    if call is not None and (callee := _factory_callee_name(call.func)) is not None and callee.startswith('declare_') and callee.endswith('s') and len(call.args) >= 3 and isinstance(call.args[2], ast.Dict):
-        default_base = call.args[0]
-        multi: list[ast.ClassDef] = []
-        for k, v in zip(call.args[2].keys, call.args[2].values):
-            if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and isinstance(v, ast.Dict)): continue
-            spec = {sk.value: sv for sk, sv in zip(v.keys, v.values) if isinstance(sk, ast.Constant) and isinstance(sk.value, str) and sv is not None}
-            bases = _expr_tuple(spec['_bases']) if '_bases' in spec else _expr_tuple(spec['bases']) if 'bases' in spec else [default_base]
-            body = []
-            for mk, mv in spec.items():
-                if mk in {'_bases', 'bases', '_class_kw', '_kwds', '_ann', '_annotations'} or not mk.isidentifier(): continue
-                body.append(mdef if (mdef := _lambda_to_method_def(mk, mv, statement)) is not None else ast.copy_location(ast.Assign(targets=[ast.Name(id=mk, ctx=ast.Store())], value=mv), statement))
-            ann_dict = spec.get('_ann') or spec.get('_annotations')
-            if isinstance(ann_dict, ast.Dict):
-                body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=ak.value, ctx=ast.Store()), annotation=av, value=None, simple=1), statement) for ak, av in zip(ann_dict.keys, ann_dict.values) if isinstance(ak, ast.Constant) and isinstance(ak.value, str) and ak.value.isidentifier() and av is not None))
-            if not body: body = [ast.copy_location(ast.Pass(), statement)]
-            multi.append(ast.copy_location(SyntheticClassDef(name=k.value, bases=bases, keywords=[], body=body, decorator_list=[]), statement))
-        if multi: return tuple(multi)
+    if call is not None and (callee := _factory_callee_name(call.func)) is not None and callee.startswith('declare_') and callee.endswith('s'):
+        if len(call.args) >= 3 and isinstance(call.args[2], ast.Dict):
+            default_base = call.args[0]
+            multi: list[ast.ClassDef] = []
+            for k, v in zip(call.args[2].keys, call.args[2].values):
+                if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier() and isinstance(v, ast.Dict)): continue
+                spec = {sk.value: sv for sk, sv in zip(v.keys, v.values) if isinstance(sk, ast.Constant) and isinstance(sk.value, str) and sv is not None}
+                bases = _expr_tuple(spec['_bases']) if '_bases' in spec else _expr_tuple(spec['bases']) if 'bases' in spec else [default_base]
+                body = []
+                for mk, mv in spec.items():
+                    if mk in {'_bases', 'bases', '_class_kw', '_kwds', '_ann', '_annotations'} or not mk.isidentifier(): continue
+                    body.append(mdef if (mdef := _lambda_to_method_def(mk, mv, statement)) is not None else ast.copy_location(ast.Assign(targets=[ast.Name(id=mk, ctx=ast.Store())], value=mv), statement))
+                ann_dict = spec.get('_ann') or spec.get('_annotations')
+                if isinstance(ann_dict, ast.Dict):
+                    body.extend((ast.copy_location(ast.AnnAssign(target=ast.Name(id=ak.value, ctx=ast.Store()), annotation=av, value=None, simple=1), statement) for ak, av in zip(ann_dict.keys, ann_dict.values) if isinstance(ak, ast.Constant) and isinstance(ak.value, str) and ak.value.isidentifier() and av is not None))
+                if not body: body = [ast.copy_location(ast.Pass(), statement)]
+                multi.append(ast.copy_location(SyntheticClassDef(name=k.value, bases=bases, keywords=[], body=body, decorator_list=[]), statement))
+            if multi: return tuple(multi)
+        elif 'record' in callee and len(call.args) >= 2 and isinstance(call.args[1], ast.Dict):
+            multi_rec: list[ast.ClassDef] = []
+            for k, v in zip(call.args[1].keys, call.args[1].values):
+                if not (isinstance(k, ast.Constant) and isinstance(k.value, str) and k.value.isidentifier()): continue
+                fields_expr: ast.expr | None = v
+                opts_dict: ast.Dict | None = None
+                if isinstance(v, ast.Tuple) and len(v.elts) == 2 and isinstance(v.elts[1], ast.Dict):
+                    fields_expr, opts_dict = (v.elts[0], v.elts[1])
+                spec = {sk.value: sv for sk, sv in zip(opts_dict.keys, opts_dict.values) if isinstance(sk, ast.Constant) and isinstance(sk.value, str) and sv is not None} if opts_dict is not None else {}
+                bases = _expr_tuple(spec['_bases']) if '_bases' in spec else _expr_tuple(spec['bases']) if 'bases' in spec else []
+                body = list(_make_dataclass_field_stmts(fields_expr, statement)) if fields_expr is not None else []
+                for mk, mv in spec.items():
+                    if mk in {'_bases', 'bases', '_class_kw', '_kwds', '_ann', '_annotations', '_doc', '_kw_only', '_frozen', '_slots', 'kw_only', 'frozen', 'slots'} or not mk.isidentifier(): continue
+                    body.append(mdef if (mdef := _lambda_to_method_def(mk, mv, statement)) is not None else ast.copy_location(ast.Assign(targets=[ast.Name(id=mk, ctx=ast.Store())], value=mv), statement))
+                if not body: body = [ast.copy_location(ast.Pass(), statement)]
+                dc_kws = [ast.keyword(arg=opt, value=val) for opt in ('kw_only', 'frozen', 'slots') if (val := (spec.get(opt) or spec.get(f'_{opt}'))) is not None]
+                decs: list[ast.expr] = [ast.copy_location(ast.Call(func=ast.Name(id='dataclass', ctx=ast.Load()), args=[], keywords=dc_kws) if dc_kws else ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+                multi_rec.append(ast.copy_location(SyntheticClassDef(name=k.value, bases=bases, keywords=[], body=body, decorator_list=decs), statement))
+            if multi_rec: return tuple(multi_rec)
     return (synth,) if (synth := _synthetic_dynamic_class_def(statement)) is not None else ()
 
 def iter_class_definitions(statements: list[ast.stmt], *, parent_qualname: str | None=None) -> tuple[tuple[str, ast.ClassDef], ...]:

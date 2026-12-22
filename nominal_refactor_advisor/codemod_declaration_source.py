@@ -150,16 +150,6 @@ class ClassBodySourceAuthority(ClassSourceAuthority):
         return (body_line := self.geometry.lines[self.node.body[0].lineno - 1])[:len(body_line) - len(body_line.lstrip())]
     @property
     def declaration_insert_line(self) -> int: return self.node.body[0].end_lineno or self.node.body[0].lineno if self.node.body and is_docstring_statement(self.node.body[0]) else self.header_span.end_line
-    @property
-    def before_first_method_offset(self) -> int:
-        if (first_method := next((statement for statement in FunctionDefinition.within(self.node.body)), None)) is None: return self.body_end_offset
-        insertion_line = self.geometry.node_start_line(SourceNodeSpan(first_method, Include))
-        source_lines = self.geometry.lines
-        method_indent = self.indentation
-        while insertion_line > self.node.lineno + 1:
-            if not ((preceding_line := source_lines[insertion_line - 2]).startswith(method_indent) and preceding_line.removeprefix(method_indent).startswith('#')): break
-            insertion_line -= 1
-        return self.geometry.line_offsets[insertion_line - 1]
     def member_source(self, members: tuple[str, ...]) -> str:
         insertion_offset = self.member_insertion_offset
         prefix = self.source[:insertion_offset]

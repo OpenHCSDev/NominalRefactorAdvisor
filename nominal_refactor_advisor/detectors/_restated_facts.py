@@ -49,7 +49,7 @@ from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFie
 from nominal_refactor_advisor.refactors.restated_fact_recipes import ForwarderInlineFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.target_deletion import EraseDeadCompatibilityOperation
 from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer, PushTypeTestDispatchOperation
-from nominal_refactor_advisor.restated_fact_observations import DeadModuleSiteFamily, ErasedRecordSite, ErasedRecordSiteFamily, ExactKeySetSiteFamily, ForeignAbsenceSite, ForeignAbsenceSiteFamily, ForeignAbsenceSiteModule, ForwardingFacadeSiteFamily, LegacyMarkerSiteFamily, ModuleReferenceFacts, ModuleReferenceFamily, NamedAttributeSite, NamedAttributeSiteFamily, ReceiverMethodCallModule, ReceiverMethodCallSite, ReceiverMethodCallSiteFamily, ReferenceIndex, RestatingSiteFamily, RestatingSiteModule, StringDispatchSiteFamily, UnreachedModules, is_dunder
+from nominal_refactor_advisor.restated_fact_observations import DeadModuleSiteFamily, ErasedRecordSite, ErasedRecordSiteFamily, ExactKeySetSiteFamily, ForeignAbsenceSite, ForeignAbsenceSiteFamily, ForwardingFacadeSiteFamily, LegacyMarkerSiteFamily, ModuleReferenceFacts, ModuleReferenceFamily, NamedAttributeSite, NamedAttributeSiteFamily, ReceiverMethodCallModule, ReceiverMethodCallSite, ReceiverMethodCallSiteFamily, ReferenceIndex, RestatingSiteFamily, RestatingSiteModule, StringDispatchSiteFamily, UnreachedModules, is_dunder
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
@@ -515,7 +515,7 @@ class ForeignAbsenceProbeDetector(ImpureFocusedCompactProjectionMixin, JoinedRes
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        return {} if not any((isinstance(i, ForeignAbsenceSiteModule) and bool(i.sites) for i in scope_context.target_items_by_family.get(ForeignAbsenceSiteFamily, ()))) else {ForeignAbsenceSiteFamily: scope_context.target_module_names, ModuleReferenceFamily: None}
+        return {} if not any((isinstance(i, RestatingSiteModule) and bool(i.sites) for i in scope_context.target_items_by_family.get(ForeignAbsenceSiteFamily, ()))) else {ForeignAbsenceSiteFamily: scope_context.target_module_names, ModuleReferenceFamily: None}
 
     @classmethod
     def prefers_in_process_execution(cls) -> bool:

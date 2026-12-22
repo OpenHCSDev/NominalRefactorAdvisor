@@ -620,7 +620,7 @@ class ModuleLoggerDeclaration:
     @staticmethod
     def _call_shape(statements: tuple[ast.stmt, ...]) -> tuple[str, str, bool] | None:
         if len(statements) != 1: return None
-        match (statement := statements[0]):
+        match statements[0]:
             case ast.Assign(targets=[ast.Name(id=name)], value=value): pass
             case ast.AnnAssign(target=ast.Name(id=name), value=value) if value is not None: pass
             case _: return None

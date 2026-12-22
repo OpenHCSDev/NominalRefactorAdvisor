@@ -31,6 +31,7 @@ from nominal_refactor_advisor.codemod_authority_claims import ast_target_authori
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.ast_tools import rewrite_ast
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -682,21 +683,20 @@ def _stmt_guards_subject(stmt: ast.stmt, prefixes: frozenset[str]) -> bool:
 def _node_span_key(node: ast.expr) -> tuple[int, int, int | None, int | None]: return (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
 
 def _replace_ast_read_nodes(root: ast.AST, span_to_occ: dict[tuple[int, int, int, int], _ReadOccurrence], read_access: _DirectReadAccess, decoded_var: str) -> ast.AST:
-    class _ReadRewriter(ast.NodeTransformer):
-        def visit_Subscript(self, node: ast.Subscript) -> ast.AST: return read_access.render_ast(decoded_var, occ) if (occ := span_to_occ.get(_node_span_key(node))) is not None else self.generic_visit(node)
-        def visit_Call(self, node: ast.Call) -> ast.AST:
-            if (occ := span_to_occ.get(_node_span_key(node))) is not None:
-                default_ast: ast.expr = _NONE_CONST_AST
-                if len(node.args) >= 2:
-                    if isinstance((visited := self.visit(copy.deepcopy(node.args[1]))), ast.expr): default_ast = visited
-                else:
-                    for kw in node.keywords:
-                        if kw.arg == 'default':
-                            if isinstance((visited := self.visit(copy.deepcopy(kw.value))), ast.expr): default_ast = visited
-                            break
-                return read_access.render_ast(decoded_var, occ, default_ast=default_ast)
-            return self.generic_visit(node)
-    return _ReadRewriter().visit(root)
+    def _replace(node: ast.AST) -> ast.AST | None:
+        if isinstance(node, ast.Subscript) and (occ := span_to_occ.get(_node_span_key(node))) is not None: return read_access.render_ast(decoded_var, occ)
+        if isinstance(node, ast.Call) and (occ := span_to_occ.get(_node_span_key(node))) is not None:
+            default_ast: ast.expr = _NONE_CONST_AST
+            if len(node.args) >= 2:
+                if isinstance((visited := rewrite_ast(copy.deepcopy(node.args[1]), _replace, preorder=True)), ast.expr): default_ast = visited
+            else:
+                for kw in node.keywords:
+                    if kw.arg == 'default':
+                        if isinstance((visited := rewrite_ast(copy.deepcopy(kw.value), _replace, preorder=True)), ast.expr): default_ast = visited
+                        break
+            return read_access.render_ast(decoded_var, occ, default_ast=default_ast)
+        return None
+    return rewrite_ast(root, _replace, preorder=True)
 
 def _unconditional_node_ids_in_expr(expr: ast.AST, out: set[int]) -> None:
     out.add(id(expr))
@@ -1099,7 +1099,7 @@ def _annotated_allows_none(inner: ast.expr) -> bool:
 _NULLABLE_SUBSCRIPT_CHECKERS: dict[str, Callable[[ast.expr], bool]] = {'Optional': lambda _inner: True, 'Union': _union_allows_none, 'Annotated': _annotated_allows_none}
 
 def _annotation_allows_none(annotation: ast.expr) -> bool:
-    match (resolved := _parse_annotation_expr(annotation)):
+    match _parse_annotation_expr(annotation):
         case ast.Constant(value=None): return True
         case ast.Name(id='None' | 'object' | 'Any'): return True
         case ast.Attribute(attr='Any'): return True

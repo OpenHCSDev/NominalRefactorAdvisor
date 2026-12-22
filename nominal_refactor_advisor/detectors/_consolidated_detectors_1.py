@@ -60,10 +60,8 @@ ShadowedSiblingMixinSite = declare_record('ShadowedSiblingMixinSite', [('subclas
 FieldShadowedSiblingMixinSite = declare_record('FieldShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f'`{self.subclass_qualname}.{self.method_name}` inherits dataclass field `{self.base_qualname}.{self.method_name}` which shadows sibling mixin method `{self.mixin_qualname}.{self.method_name}` at runtime (instance attribute hides callable); rename the field or the method.'})
 AbstractMethodShadowedSiblingMixinSite = declare_record('AbstractMethodShadowedSiblingMixinSite', _bases=(ShadowedSiblingMixinSite,), namespace={'describe': lambda self: f"`{self.subclass_qualname}.{self.method_name}` resolves in C3 MRO to `@abstractmethod` `{self.base_qualname}.{self.method_name}` BEFORE concrete sibling provider `{self.mixin_qualname}.{self.method_name}`, leaving `{self.method_name}` abstract at runtime (`TypeError: Can't instantiate`); place `{self.mixin_qualname}` (or its owning base) ahead of `{self.base_qualname}` in `{self.subclass_qualname}`'s base list."})
 ClassMethodStubSite = declare_record('ClassMethodStubSite', [('class_symbol', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_noop_stub', 'bool'), ('is_raise_only', 'bool'), ('is_property', 'bool', False), ('is_default_literal_return', 'bool', False)], _bases=(RestatingSite,), namespace={'is_concrete_implementation': lambda self: not self.is_abstract and not self.is_raise_only, 'is_shadowing_base_default': lambda self: self.is_noop_stub or self.is_raise_only or self.is_default_literal_return, 'is_shadowed_by_base_default': lambda self, winner: not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()})
-ClassMethodStubModule = declare_record('ClassMethodStubModule', [('sites', 'tuple[ClassMethodStubSite, ...]')], _bases=(RestatingSiteModule,))
 _PROPERTY_DECORATOR_NAMES = frozenset({'property', 'cached_property'})
-class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]):
-    item_type = ClassMethodStubModule
+class ClassMethodStubProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassMethodStubSite]:
@@ -100,7 +98,7 @@ def _overridden_in_subclasses(class_index: CompactClassFamilyIndex, c3_mros: dic
             for ancestor in mro[1:]:
                 if (anc_cls := classes.get(ancestor)) is not None and anc_cls.method_names: overridden.update(((ancestor, m) for m in concrete_methods.intersection(anc_cls.method_names)))
     return overridden
-def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub_modules: Sequence[ClassMethodStubModule], *, candidate_symbols: Sequence[str] | None=None, precomputed_mros: Mapping[str, tuple[str, ...]] | None=None) -> tuple[ShadowedSiblingMixinSite, ...]:
+def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub_modules: Sequence[RestatingSiteModule], *, candidate_symbols: Sequence[str] | None=None, precomputed_mros: Mapping[str, tuple[str, ...]] | None=None) -> tuple[ShadowedSiblingMixinSite, ...]:
     classes = class_index.classes_by_symbol
     methods_by_symbol: dict[str, dict[str, ClassMethodStubSite]] = defaultdict(dict)
     for mod in stub_modules:
@@ -680,9 +678,7 @@ class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandida
     def describe(self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]) -> str: return f"{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: {_listed((f'`{site.symbol}` -> `{site.target_module}`' for site in sites))}."
 CompactOptionalArgCall = declare_record('CompactOptionalArgCall', [('enclosing_class_symbol', 'str'), ('has_self', 'bool'), ('has_cls', 'bool'), ('in_init', 'bool'), ('receiver_parts', 'tuple[str, ...]'), ('method_name', 'str'), ('passed_keywords', 'frozenset[str]'), ('bound_locals', 'frozenset[str]'), ('bound_init_self_attrs', 'frozenset[str]'), ('excluded_self_attrs', 'frozenset[str]'), ('assigned_locals', 'frozenset[str]'), ('assigned_self_attrs', 'frozenset[str]')], _bases=(RestatingSite,), namespace={'targets_enclosing_class': lambda self: bool(self.enclosing_class_symbol) and len(self.receiver_parts) == 1 and ((self.receiver_parts[0] == 'self' and self.has_self) or (self.receiver_parts[0] == 'cls' and self.has_cls))})
 OmittedOptionalArgProjectionSite = declare_record('OmittedOptionalArgProjectionSite', [('module_name', 'str'), ('methods', 'tuple[_OptionalKwargMethod, ...]'), ('direct_self_attrs', 'tuple[tuple[str, frozenset[str]], ...]'), ('calls', 'tuple[CompactOptionalArgCall, ...]')], _bases=(RestatingSite,))
-OmittedOptionalArgProjectionModule = declare_record('OmittedOptionalArgProjectionModule', [('sites', 'tuple[OmittedOptionalArgProjectionSite, ...]')], _bases=(RestatingSiteModule,))
 OptionalKwargMethodCatalogSite = declare_record('OptionalKwargMethodCatalogSite', [('methods', 'tuple[_OptionalKwargMethod, ...]')], _bases=(RestatingSite,))
-OptionalKwargMethodCatalogModule = declare_record('OptionalKwargMethodCatalogModule', [('sites', 'tuple[OptionalKwargMethodCatalogSite, ...]')], _bases=(RestatingSiteModule,))
 _COMPOUND_STMT_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match)
 def _walk_omitted_arg_block(statements: Sequence[ast.stmt], *, file_path: str, function_name: str, caller_symbol: str, enclosing_class_symbol: str, has_self: bool, has_cls: bool, in_init: bool, bound_locals: frozenset[str], bound_init_self_attrs: frozenset[str], excluded_self_attrs: frozenset[str], out: list[CompactOptionalArgCall]) -> None:
     cur_locals, cur_init_self, cur_excluded_self = (set(bound_locals), set(bound_init_self_attrs), set(excluded_self_attrs))
@@ -737,8 +733,7 @@ def _collect_module_optional_kwarg_methods(parsed_module: ParsedModule) -> list[
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.decorator_list and item.args.kwonlyargs and not item.name.startswith('_') and _is_class_or_static_method(item) and (kw_names := _optional_none_kwonly_names(item)):
                 methods.append(_OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=parsed_module.file_path, owner_line=item.lineno, method_name=item.name, optional_kwonly_names=kw_names))
     return methods
-class OmittedOptionalArgProjectionFamily(RestatingSiteFamily[OmittedOptionalArgProjectionModule]):
-    item_type = OmittedOptionalArgProjectionModule
+class OmittedOptionalArgProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     cache_payload_max_bytes = 500000
     @classmethod
@@ -772,8 +767,7 @@ class OmittedOptionalArgProjectionFamily(RestatingSiteFamily[OmittedOptionalArgP
         _walk(parsed_module.module.body, [], [])
         if methods or direct_self_attrs or calls:
             yield OmittedOptionalArgProjectionSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, methods=tuple(methods), direct_self_attrs=tuple(direct_self_attrs), calls=tuple(calls))
-class OptionalKwargMethodCatalogFamily(RestatingSiteFamily[OptionalKwargMethodCatalogModule]):
-    item_type = OptionalKwargMethodCatalogModule
+class OptionalKwargMethodCatalogFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OptionalKwargMethodCatalogSite]:
@@ -783,7 +777,7 @@ class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer
     supports_focused_report_scope = True
     module_projection_families = (OmittedOptionalArgProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.OMITTED_OPTIONAL_CAPABILITY_ARG, 'Class capability call omits optional kwarg already bound in caller scope (IMPL-12)', 'Calling a class/static capability helper without forwarding an optional `= None` keyword argument that is already bound locally or on `self` silently degrades behavior to the fallback path.', 'either pass the already-bound argument explicitly or derive the capability on the receiver base class', 'class-resolved `@classmethod`/`@staticmethod` call omitting a keyword-only `= None` parameter already definitely bound in the caller', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.METHOD_ROLE,))
-    def _findings_from_calls(self, *, caller_modules: Sequence[OmittedOptionalArgProjectionModule], methods_map: dict[tuple[str, str], _OptionalKwargMethod], direct_self_map: dict[str, frozenset[str]], class_projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex, includes_path: Callable[[Path], bool] | None=None) -> list[RefactorFinding]:
+    def _findings_from_calls(self, *, caller_modules: Sequence[RestatingSiteModule], methods_map: dict[tuple[str, str], _OptionalKwargMethod], direct_self_map: dict[str, frozenset[str]], class_projections: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex, includes_path: Callable[[Path], bool] | None=None) -> list[RefactorFinding]:
         if not methods_map: return []
         method_names = frozenset((name for _, name in methods_map))
         class_resolver = CompactClassReferenceResolver.from_index(class_projections, class_index)
@@ -864,7 +858,6 @@ class OmittedOptionalCapabilityArgDetector(SourceContextFindingRecipeSynthesizer
         return self.prove_operation_for_finding(finding, snapshot, op, proof.rationale())
 _DISPATCH_DECORATOR_NAMES = frozenset({'singledispatch', 'singledispatchmethod'})
 OwnedSingleDispatchSite = declare_record('OwnedSingleDispatchSite', [('module_name', 'str'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('registered_targets', 'tuple[tuple[tuple[str, ...], int], ...]')], _bases=(RestatingSite,))
-OwnedSingleDispatchModule = declare_record('OwnedSingleDispatchModule', [('sites', 'tuple[OwnedSingleDispatchSite, ...]')], _bases=(RestatingSiteModule,))
 OwnedSingleDispatchCandidate = declare_record('OwnedSingleDispatchCandidate', [('file_path', 'str'), ('line', 'int'), ('dispatcher_name', 'str'), ('decorator_name', 'str'), ('owned_target_symbols', 'tuple[str, ...]'), ('registration_lines', 'tuple[int, ...]')])
 def _decorator_simple_name(decorator: ast.expr) -> str | None: return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 def _extract_registered_type_chains(expr: ast.expr) -> tuple[tuple[str, ...], ...]:
@@ -899,8 +892,7 @@ def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSin
                         for chain in _extract_registered_type_chains(ann): registered_by_dispatcher[target_name].append((chain, stmt.lineno))
     _visit_block(module.module.body)
     return tuple((OwnedSingleDispatchSite(file_path=module.file_path, lineno=line, symbol=dispatcher_name, group=dispatcher_name, detail=tuple(('.'.join(chain) for chain, _ln in regs)), module_name=module.module_name, dispatcher_name=dispatcher_name, decorator_name=decorator_name, registered_targets=tuple(regs)) for dispatcher_name, (line, decorator_name, _is_method) in sorted(dispatchers.items(), key=lambda item: (item[1][0], item[0])) if (regs := registered_by_dispatcher.get(dispatcher_name, ()))))
-class OwnedSingleDispatchProjectionFamily(RestatingSiteFamily[OwnedSingleDispatchModule]):
-    item_type = OwnedSingleDispatchModule
+class OwnedSingleDispatchProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[OwnedSingleDispatchSite]: yield from _collect_module_singledispatch_sites(parsed_module)
 class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedSingleDispatchCandidate], OwnedSingleDispatchFindingRecipeSynthesizer):
@@ -910,14 +902,14 @@ class OwnedSingleDispatchDetector(CompactMultiProjectionCandidateDetector[OwnedS
     finding_spec = finding_spec_template(PatternId.OWNED_SINGLEDISPATCH, 'Owned classes dispatched via `@singledispatch` instead of methods (IMPL-3 / IMPL-4)', 'Registering repository-owned classes on an external `@singledispatch` function duplicates class dispatch outside the family (the same slop as an `isinstance` chain), forcing every new subclass to add a registration in another function.', 'a default method on the family base and overrides on the registered subclasses', '`@singledispatch` or `@singledispatchmethod` whose `.register(...)` targets resolve to classes declared in this repository', (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.MRO_ORDERING), (ObservationTag.BRANCH_DISPATCH, ObservationTag.CLASS_FAMILY))
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_modules := tuple((module for module in modules if includes_path(module.path) and 'singledispatch' in module.source))): return []
-        site_modules = tuple((OwnedSingleDispatchModule(module_name=mod.module_name, sites=_collect_module_singledispatch_sites(mod)) for mod in target_modules))
+        site_modules = tuple((RestatingSiteModule(module_name=mod.module_name, sites=_collect_module_singledispatch_sites(mod)) for mod in target_modules))
         if not any((mod.sites for mod in site_modules)): return []
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
         return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_sites(site_modules, class_index, CompactClassReferenceResolver.from_index(CompactModuleClassHeader.from_modules(target_modules), class_index))]
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[OwnedSingleDispatchCandidate]:
         return self._candidates_from_sites(OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family), (index := CompactClassFamilyIndex.require(context)), CompactClassReferenceResolver.from_index(CompactModuleClassProjectionFamily.modules_in(projections_by_family), index))
     @staticmethod
-    def _candidates_from_sites(site_modules: Sequence[OwnedSingleDispatchModule], index: CompactClassFamilyIndex, resolver: CompactClassReferenceResolver) -> tuple[OwnedSingleDispatchCandidate, ...]:
+    def _candidates_from_sites(site_modules: Sequence[RestatingSiteModule], index: CompactClassFamilyIndex, resolver: CompactClassReferenceResolver) -> tuple[OwnedSingleDispatchCandidate, ...]:
         candidates: list[OwnedSingleDispatchCandidate] = []
         for mod in site_modules:
             for site in mod.sites:

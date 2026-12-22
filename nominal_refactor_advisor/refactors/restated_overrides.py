@@ -11,7 +11,7 @@ from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import SCOPE_DECLARATION_NODES
-from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, ParsedModuleSetFact
+from nominal_refactor_advisor.ast_tools import rewrite_ast, ParsedModule, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, CompactIndexedClass
 from nominal_refactor_advisor.class_mro import native_root_type
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
@@ -110,7 +110,7 @@ class NamespaceReads(ParsedModuleSetFact):
         return bool(annotations) and all((annotation is not None and NamespaceReads.instance_annotation(annotation) for annotation in annotations))
     @staticmethod
     def instance_annotation(annotation: ast.expr) -> bool:
-        match (outer := (annotation.value if isinstance(annotation, ast.Subscript) else annotation)):
+        match (annotation.value if isinstance(annotation, ast.Subscript) else annotation):
             case ast.Name(id='type' | 'Type' | 'object' | 'Any') | ast.Attribute(attr='type' | 'Type' | 'Any') | ast.Constant(): return False
         return True
     @staticmethod
@@ -928,7 +928,7 @@ class NamespaceReaders(ClassAttributeReaders):
         match (parent, around):
             case [ast.Attribute(value=target, attr='items'), ast.Call(func=func, args=[], keywords=[])] if target is read and func is parent: pass
             case _: return False
-        match (loop := module.syntax_index.parent_index.get(around)):
+        match module.syntax_index.parent_index.get(around):
             case ast.For(target=ast.Tuple(elts=[ast.Name(), ast.Name()]), iter=iterated, body=body, orelse=[]) if iterated is around:
                 ok, saw_assert = self._is_pure_type_hints_assert_body(body)
                 return ok and saw_assert
@@ -1236,9 +1236,7 @@ def _substitute_type_params(annotation: str, subst: dict[str, str]) -> str:
     if not subst: return annotation
     try: tree = ast.parse(annotation, mode='eval')
     except SyntaxError: return annotation
-    class _Subst(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name) -> ast.AST: return node if (replacement := subst.get(node.id)) is None else ast.parse(replacement, mode='eval').body
-    return ast.unparse(_Subst().visit(tree.body))
+    return ast.unparse(rewrite_ast(tree.body, lambda n: ast.parse(r, mode='eval').body if isinstance(n, ast.Name) and (r := subst.get(n.id)) is not None else None))
 
 def _annotation_preserved_by_inherited(slot: HeaderAnnotationSlot, child_value: str, inherited_value: str | None, *, child_class_name: str, generic_subst: dict[str, str]) -> bool:
     return False if inherited_value is None else True if inherited_value == child_value or slot.preserves_self_return_for(inherited_value, child_value, child_class_name) else bool(generic_subst and _substitute_type_params(inherited_value, generic_subst) == child_value)

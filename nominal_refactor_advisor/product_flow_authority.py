@@ -865,52 +865,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
     @classmethod
     def from_projection_groups(cls, projections_by_family: dict[type[CollectedFamily], Sequence[object]]) -> Self: return cls(product_projections=CompactProductFlowModuleProjectionFamily.modules_in(projections_by_family), class_projections=CompactModuleClassProjectionFamily.modules_in(projections_by_family))
 
-_LAZY_COMPACT_STREAM_CHUNK_SIZES: tuple[int | None, ...] = (1, 4, 16, None)
 
-@dataclass(frozen=True, slots=True)
-class LazyCompactProductFlowRepository(ProductFlowRepository):
-    focused_modules: tuple[ParsedModule, ...]
-    class_projections: Sequence[CompactModuleClassHeader]
-    _projections_by_module: dict[ParsedModule, tuple[CompactProductFlowModuleProjection, ...]] = field(default_factory=dict, init=False, repr=False, compare=False, hash=False)
-    @cached_property
-    def _modules_by_name(self) -> dict[str, tuple[ParsedModule, ...]]:
-        grouped: dict[str, list[ParsedModule]] = defaultdict(list)
-        for module in self.focused_modules: grouped[module.module_name].append(module)
-        return {name: tuple(mods) for name, mods in grouped.items()}
-    def _load_modules(self, modules: Sequence[ParsedModule]) -> None:
-        if not (missing := tuple((module for module in modules if module not in self._projections_by_module))): return
-        if (to_preload := tuple((module for module in missing if not module.has_family_batch(CompactProductFlowModuleProjectionFamily)))):
-            with suspend_cyclic_gc(): CollectedFamilyCacheContext.preload_family_batches(to_preload, CompactProductFlowModuleProjectionFamily)
-        for module in missing: self._projections_by_module[module] = tuple(collect_family_items(module, CompactProductFlowModuleProjectionFamily))
-    def iter_product_projections(self, *, file_paths: frozenset[str] | None=None) -> Iterator[CompactProductFlowModuleProjection]:
-        if file_paths is not None:
-            selected = tuple((module for module in self.focused_modules if module.file_path in file_paths))
-            self._load_modules(selected)
-            for module in selected: yield from self._projections_by_module[module]
-            return
-        if len(self._projections_by_module) == len(self.focused_modules):
-            for module in self.focused_modules: yield from self._projections_by_module[module]
-            return
-        ordered = sorted(self.focused_modules, key=lambda module: (0 if module in self._projections_by_module or module.has_family_batch(CompactProductFlowModuleProjectionFamily) else 1, len(module.source)))
-        cursor = 0
-        total = len(ordered)
-        for chunk_size in _LAZY_COMPACT_STREAM_CHUNK_SIZES:
-            if cursor >= total: break
-            end = total if chunk_size is None else min(total, cursor + chunk_size)
-            chunk = ordered[cursor:end]
-            cursor = end
-            self._load_modules(chunk)
-            for module in chunk: yield from self._projections_by_module[module]
-    def product_projection_for_module(self, module_name: str) -> CompactProductFlowModuleProjection | None:
-        if (modules := self._modules_by_name.get(module_name)) is None or len(modules) != 1: return None
-        module = modules[0]
-        self._load_modules((module,))
-        return items[0] if len((items := self._projections_by_module[module])) == 1 else None
-    def module_flow_context_for_name(self, module_name: str) -> CompactFlowContext | None: return None if (projection := self.product_projection_for_module(module_name)) is None else matches[0] if len((matches := [context for context in projection.flow_contexts if context.owner_symbol == module_name])) == 1 else None
-    @cached_property
-    def product_projections(self) -> tuple[CompactProductFlowModuleProjection, ...]:
-        self._load_modules(self.focused_modules)
-        return tuple((item for module in self.focused_modules for item in self._projections_by_module[module]))
 
 @dataclass(frozen=True)
 class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepository):
@@ -926,7 +881,7 @@ class SourceProductFlowRepository(RepositoryModuleBindingProof, ProductFlowRepos
         if (compilation := NativePythonCompilation.from_native_declaration(declaration)) is None or not (candidates := tuple((module for module in self.modules if source_path_text(module.file_path) == source_path_text(compilation.file_path)))):
             return
         if len(candidates) != 1: raise ValueError('Native source dependency has ambiguous projected owners')
-        if (module := candidates[0]).source != compilation.source: raise ValueError('Native source dependency differs from the projected source state')
+        if candidates[0].source != compilation.source: raise ValueError('Native source dependency differs from the projected source state')
     def projected_with_source_projection(self, projection: ParsedModuleSourceProjection) -> Self:
         self.require_module_owners(projection.modules)
         projected = type(self).from_modules(projection.projected_modules)

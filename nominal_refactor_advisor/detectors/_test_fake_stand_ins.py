@@ -62,7 +62,6 @@ _UNION_NAMES = frozenset((f'{m}.Union' for m in TYPING_MODULES))
 FakeUse = declare_record('FakeUse', [('line', 'int'), ('role', 'str')])
 FakeStandInCandidate = declare_record('FakeStandInCandidate', [('file_path', 'str'), ('line', 'int'), ('symbol', 'str'), ('fake', 'str'), ('uses', 'tuple[FakeUse, ...]')], _bases=(LineSymbolObservationMixin,))
 FakeStandInModuleSite = declare_record('FakeStandInModuleSite', [('module_name', 'str'), ('is_test', 'bool')], _bases=(RestatingSite,))
-FakeStandInModuleProjection = declare_record('FakeStandInModuleProjection', [('sites', 'tuple[FakeStandInModuleSite, ...]')], _bases=(RestatingSiteModule,))
 _Callee = tuple[str, CompactFunctionSignature | None, ParsedModule, str | None, dict[str, ParsedModule] | None]
 
 def _declared_class_member_names(decl: ast.ClassDef, *, include_init_attributes: bool) -> frozenset[str]:
@@ -168,6 +167,10 @@ class _ProductionScope:
     modules_by_name: Mapping[str, ParsedModule]
     all_modules_by_name: Mapping[str, ParsedModule]
     import_aliases_by_module_name: Mapping[str, Mapping[str, str]]
+    _member_cache: dict[tuple[str, str], tuple[ClassDeclaration, FunctionDefinition | None] | None] = field(default_factory=dict, repr=False, compare=False)
+    _init_cache: dict[str, str | None] = field(default_factory=dict, repr=False, compare=False)
+    _fn_cache: dict[str, _Callee | None] = field(default_factory=dict, repr=False, compare=False)
+    _dc_sig_cache: dict[str, tuple[CompactFunctionSignature | None, dict[str, ParsedModule] | None]] = field(default_factory=dict, repr=False, compare=False)
     @classmethod
     def of(cls, modules: ParsedModuleSet) -> _ProductionScope:
         ci = build_class_family_index(modules)
@@ -182,28 +185,42 @@ class _ProductionScope:
     def declares(self, sym: str) -> bool: return (r := self.index.classes_by_symbol.get(sym)) is not None and r.module_name in self.modules_by_name
     def typed(self, sym: str) -> bool: return self.declares(sym) or any((self.declares(a) for a in self.index.ancestor_symbols(sym)))
     def member(self, sym: str, name: str) -> tuple[ClassDeclaration, FunctionDefinition | None] | None:
+        if (key := (sym, name)) in self._member_cache: return self._member_cache[key]
+        res: tuple[ClassDeclaration, FunctionDefinition | None] | None = None
         for osym in (sym, *self.index.ancestor_symbols(sym)):
             if (rec := self.index.classes_by_symbol.get(osym)) is None or name not in rec.member_binding_names: continue
             rnode = self.class_node(rec)
             defs = tuple((d for d in FunctionDefinition.within(rnode.body) if d.name == name)) if rnode is not None else ()
-            return (rec, defs[-1] if defs else None)
-        return None
+            res = (rec, defs[-1] if defs else None)
+            break
+        self._member_cache[key] = res
+        return res
     def initializer(self, sym: str) -> str | None:
-        return next((r.qualname for osym in (sym, *self.index.ancestor_symbols(sym)) if (r := self.index.classes_by_symbol.get(osym)) is not None and r.module_name in self.modules_by_name and ('__init__' in r.member_binding_names or r.dataclass_declaration.generates_construction)), None)
+        if sym in self._init_cache: return self._init_cache[sym]
+        res = next((r.qualname for osym in (sym, *self.index.ancestor_symbols(sym)) if (r := self.index.classes_by_symbol.get(osym)) is not None and r.module_name in self.modules_by_name and ('__init__' in r.member_binding_names or r.dataclass_declaration.generates_construction)), None)
+        self._init_cache[sym] = res
+        return res
     def function(self, qname: str) -> _Callee | None:
+        if qname in self._fn_cache: return self._fn_cache[qname]
+        cur, res = qname, None
         for _ in range(4):
-            mod_name, _, name = qname.rpartition('.')
-            if (mod := self.modules_by_name.get(mod_name)) is None: return None
-            if (defn := mod.fact(ModuleTopLevelFunctions).functions.get(name)) is not None: return (qname, CompactFunctionSignature.from_arguments(defn.args), mod, None, None)
-            if (reexp := mod.fact(QualifiedNames).imports.get(name)) is None: return None
-            qname = reexp
-        return None
+            mod_name, _, name = cur.rpartition('.')
+            if (mod := self.modules_by_name.get(mod_name)) is None: break
+            if (defn := mod.fact(ModuleTopLevelFunctions).functions.get(name)) is not None:
+                res = (cur, CompactFunctionSignature.from_arguments(defn.args), mod, None, None)
+                break
+            if (reexp := mod.fact(QualifiedNames).imports.get(name)) is None: break
+            cur = reexp
+        self._fn_cache[qname] = res
+        return res
 
 @dataclass
 class _TestModuleFakeFlow:
     module: ParsedModule
     scope: _ProductionScope
     uses: dict[ast.Call, list[FakeUse]] = field(default_factory=lambda: defaultdict(list))
+    _carried_cache: dict[tuple[int, bool], frozenset[ast.Call]] = field(default_factory=dict, repr=False, compare=False)
+    _binding_carried_cache: dict[tuple[int, str], frozenset[ast.Call]] = field(default_factory=dict, repr=False, compare=False)
     @cached_property
     def references(self) -> ClassSymbolResolutionAuthority:
         return ClassSymbolResolutionAuthority(parsed_module=self.module, import_aliases=module_import_aliases(self.module), known_symbols=self.scope.index.known_symbols, unique_symbols_by_name=self.scope.index.unique_symbols_by_name, allow_unique_unqualified=False, import_aliases_by_module_name=self.scope.import_aliases_by_module_name)
@@ -245,17 +262,26 @@ class _TestModuleFakeFlow:
     def fake_constructions(self) -> frozenset[ast.Call]:
         return frozenset((call for _, call in self.module.syntax_index.indexed_nodes_of_type(ast.Call) if self.references.imported_name_for_node(call.func) in _FAKE_CONSTRUCTORS or self.class_is_fake(call.func)))
     def carried(self, expr: ast.AST, visiting: frozenset[tuple[int, str]]=frozenset(), *, held: bool=False) -> frozenset[ast.Call]:
+        if not self.fake_constructions: return frozenset()
+        if not visiting and (cached := self._carried_cache.get((id(expr), held))) is not None: return cached
+        res: frozenset[ast.Call] = frozenset()
         match expr:
             case ast.Call(args=args, keywords=kws) if expr in self.fake_constructions:
                 inner = self._carried_all((*args, *(kw.value for kw in kws)), visiting, held=True)
-                return inner if held else inner | {expr}
-            case ast.Call(func=fn, args=[*_, val]) if self.references.imported_name_for_node(fn) in _TYPE_CASTS: return self.carried(val, visiting, held=held)
-            case ast.Call(func=fn, args=args, keywords=kws) if self.qualified_names.qualified(fn) in _BUILTIN_COLLECTIONS: return self._carried_all((*args, *(kw.value for kw in kws)), visiting, held=held)
-            case ast.Name(ctx=ast.Load()): return frozenset() if (k := self.binding_key(expr)) is None or k in visiting else self._carried_all(self.bound_values.get(k, ()), visiting | {k}, held=False)
-            case ast.Lambda(body=it) | ast.Starred(value=it) | ast.NamedExpr(value=it) | ast.GeneratorExp(elt=it) | ast.ListComp(elt=it) | ast.SetComp(elt=it) | ast.DictComp(value=it): return self.carried(it, visiting, held=held)
-            case ast.Tuple(elts=its) | ast.List(elts=its) | ast.Set(elts=its) | ast.Dict(values=its) | ast.BoolOp(values=its): return self._carried_all(its, visiting, held=held)
-            case ast.IfExp(body=b, orelse=o): return self._carried_all((b, o), visiting, held=held)
-        return frozenset()
+                res = inner if held else inner | {expr}
+            case ast.Call(func=fn, args=[*_, val]) if self.references.imported_name_for_node(fn) in _TYPE_CASTS: res = self.carried(val, visiting, held=held)
+            case ast.Call(func=fn, args=args, keywords=kws) if self.qualified_names.qualified(fn) in _BUILTIN_COLLECTIONS: res = self._carried_all((*args, *(kw.value for kw in kws)), visiting, held=held)
+            case ast.Name(ctx=ast.Load()):
+                if (k := self.binding_key(expr)) is not None and k not in visiting:
+                    if not visiting and (bc := self._binding_carried_cache.get(k)) is not None: res = bc
+                    else:
+                        res = self._carried_all(self.bound_values.get(k, ()), visiting | {k}, held=False)
+                        if not visiting: self._binding_carried_cache[k] = res
+            case ast.Lambda(body=it) | ast.Starred(value=it) | ast.NamedExpr(value=it) | ast.GeneratorExp(elt=it) | ast.ListComp(elt=it) | ast.SetComp(elt=it) | ast.DictComp(value=it): res = self.carried(it, visiting, held=held)
+            case ast.Tuple(elts=its) | ast.List(elts=its) | ast.Set(elts=its) | ast.Dict(values=its) | ast.BoolOp(values=its): res = self._carried_all(its, visiting, held=held)
+            case ast.IfExp(body=b, orelse=o): res = self._carried_all((b, o), visiting, held=held)
+        if not visiting: self._carried_cache[id(expr), held] = res
+        return res
     def _carried_all(self, exprs: Sequence[ast.AST | None], visiting: frozenset[tuple[int, str]], *, held: bool) -> frozenset[ast.Call]:
         return frozenset().union(*(self.carried(e, visiting, held=held) for e in exprs if e is not None))
     def instance_symbol(self, ref: ast.expr) -> str | None:
@@ -282,7 +308,10 @@ class _TestModuleFakeFlow:
         sig, powners = self._dataclass_signature(sym)
         return (rec.qualname, sig, self.scope.modules_by_name[rec.module_name], None, powners)
     def _dataclass_signature(self, sym: str) -> tuple[CompactFunctionSignature | None, dict[str, ParsedModule] | None]:
-        if (rec := self.scope.index.classes_by_symbol.get(sym)) is None or not rec.dataclass_declaration.generates_construction: return (None, None)
+        if sym in self.scope._dc_sig_cache: return self.scope._dc_sig_cache[sym]
+        if (rec := self.scope.index.classes_by_symbol.get(sym)) is None or not rec.dataclass_declaration.generates_construction:
+            self.scope._dc_sig_cache[sym] = (None, None)
+            return (None, None)
         ordered: dict[str, tuple[ast.arg, bool, bool, ParsedModule]] = {}
         for asym in reversed((sym, *self.scope.index.ancestor_symbols(sym))):
             if (anc := self.scope.index.classes_by_symbol.get(asym)) is None or not anc.dataclass_declaration.generates_construction or (amod := self.scope.all_modules_by_name.get(anc.module_name)) is None or (anode := self.scope.class_node(anc)) is None: continue
@@ -299,7 +328,9 @@ class _TestModuleFakeFlow:
                 fkw = kw_sec or (isinstance(stmt.value, ast.Call) and any((kw.arg == 'kw_only' and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in stmt.value.keywords)))
                 fdef = any((any((kw.arg in {'default', 'default_factory'} for kw in v.keywords)) if isinstance(v, ast.Call) and isinstance(v.func, (ast.Name, ast.Attribute)) and (v.func.id if isinstance(v.func, ast.Name) else v.func.attr) == 'field' else True for v in optional_values(stmt)))
                 ordered[stmt.target.id] = (ast.arg(arg=stmt.target.id, annotation=stmt.annotation), fkw, fdef, amod)
-        if not ordered: return (None, None)
+        if not ordered:
+            self.scope._dc_sig_cache[sym] = (None, None)
+            return (None, None)
         pos_args, pos_defs, kw_args, kw_defs, powners, seen_def = ([], [], [], [], {}, False)
         for name, (anode, is_kw, is_def, omod) in ordered.items():
             powners[name] = omod
@@ -307,12 +338,16 @@ class _TestModuleFakeFlow:
                 kw_args.append(anode)
                 kw_defs.append(ast.Constant(value=None) if is_def else None)
             else:
-                if seen_def and not is_def: return (None, None)
+                if seen_def and not is_def:
+                    self.scope._dc_sig_cache[sym] = (None, None)
+                    return (None, None)
                 pos_args.append(anode)
                 if is_def:
                     seen_def = True
                     pos_defs.append(ast.Constant(value=None))
-        return (CompactFunctionSignature.from_arguments(ast.arguments(posonlyargs=[], args=pos_args, vararg=None, kwonlyargs=kw_args, kw_defaults=kw_defs, kwarg=None, defaults=pos_defs)), powners)
+        res = (CompactFunctionSignature.from_arguments(ast.arguments(posonlyargs=[], args=pos_args, vararg=None, kwonlyargs=kw_args, kw_defaults=kw_defs, kwarg=None, defaults=pos_defs)), powners)
+        self.scope._dc_sig_cache[sym] = res
+        return res
     def method(self, sym: str, name: str, *, through_class: bool) -> _Callee | None:
         if (found := self.scope.member(sym, name)) is None: return None
         rec, defn = found
@@ -471,28 +506,28 @@ class _TestModuleFakeFlow:
         return not any((r not in _RECORDING_MOCK_INTERFACE for r in reads)) and bool(kws or reads)
     def candidates(self) -> Iterator[FakeStandInCandidate]:
         idx = self.module.syntax_index
-        for node in idx.depth_first_nodes:
-            if isinstance(node, ast.Call):
-                if node not in self.fake_constructions and (callee := self.callee(node.func)) is not None:
-                    for param, val in _bind_call_arguments(callee[1], node):
-                        if not (fakes := self.carried(val)) or (param is not None and (ann := self._param_ann(callee, param)) is not None and _is_callable_annotation(self._param_owner(callee, param).fact(QualifiedNames), ast.parse(ann, mode='eval').body)): continue
-                        role = f'passed as self to `{callee[0]}`' if param is not None and param == callee[3] else f'passed as `{param}` to `{callee[0]}`' if param is not None else f'passed to `{callee[0]}`'
-                        for fake in fakes:
-                            if not (param is not None and self.satisfies_declared_contract(fake, val, callee, param)): self.uses[fake].append(FakeUse(node.lineno, role))
-            elif (stmt := AssignmentStatement.decoded(node)) is not None and stmt.value is not None:
-                for tgt in stmt.targets:
-                    if isinstance(tgt, ast.Attribute) and (((s := (self.instance_symbol(tgt.value) or self.class_symbol(tgt.value))) is not None and self.scope.typed(s)) or self.references.imported_name_for_node(tgt.value) in self.scope.modules_by_name):
-                        for fake in self.carried(stmt.value): self.uses[fake].append(FakeUse(tgt.lineno, f'stored as `{tgt.attr}` on production `{ast.unparse(tgt.value)}`'))
-        for fake, uses in self.uses.items():
-            if not self.is_callback_mock(fake): yield FakeStandInCandidate(file_path=self.module.file_path, line=fake.lineno, symbol=idx.lexical_symbol(self.node_indices[fake]), fake=f'{ast.unparse(fake.func)}()', uses=tuple(dict.fromkeys(uses)))
+        if self.fake_constructions:
+            for node in idx.depth_first_nodes:
+                if isinstance(node, ast.Call):
+                    if node not in self.fake_constructions and (callee := self.callee(node.func)) is not None:
+                        for param, val in _bind_call_arguments(callee[1], node):
+                            if not (fakes := self.carried(val)) or (param is not None and (ann := self._param_ann(callee, param)) is not None and _is_callable_annotation(self._param_owner(callee, param).fact(QualifiedNames), ast.parse(ann, mode='eval').body)): continue
+                            role = f'passed as self to `{callee[0]}`' if param is not None and param == callee[3] else f'passed as `{param}` to `{callee[0]}`' if param is not None else f'passed to `{callee[0]}`'
+                            for fake in fakes:
+                                if not (param is not None and self.satisfies_declared_contract(fake, val, callee, param)): self.uses[fake].append(FakeUse(node.lineno, role))
+                elif (stmt := AssignmentStatement.decoded(node)) is not None and stmt.value is not None:
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Attribute) and (((s := (self.instance_symbol(tgt.value) or self.class_symbol(tgt.value))) is not None and self.scope.typed(s)) or self.references.imported_name_for_node(tgt.value) in self.scope.modules_by_name):
+                            for fake in self.carried(stmt.value): self.uses[fake].append(FakeUse(tgt.lineno, f'stored as `{tgt.attr}` on production `{ast.unparse(tgt.value)}`'))
+            for fake, uses in self.uses.items():
+                if not self.is_callback_mock(fake): yield FakeStandInCandidate(file_path=self.module.file_path, line=fake.lineno, symbol=idx.lexical_symbol(self.node_indices[fake]), fake=f'{ast.unparse(fake.func)}()', uses=tuple(dict.fromkeys(uses)))
         for node in self.local_classes.values():
             skipped = next((init for b in node.bases if (s := self.class_symbol(b)) is not None and (init := self.scope.initializer(s)) is not None), None)
             if skipped is None or _class_calls_inherited_init(node): continue
             inits = tuple((d for d in FunctionDefinition.within(node.body) if d.name == '__init__'))
             yield FakeStandInCandidate(file_path=self.module.file_path, line=node.lineno, symbol=idx.lexical_symbol(self.node_indices[node]), fake=f"class {node.name}({', '.join(map(ast.unparse, node.bases))})", uses=(FakeUse(inits[-1].lineno, f'its `__init__` skips `{skipped}.__init__`'),))
 
-class FakeStandInProjectionFamily(RestatingSiteFamily[FakeStandInModuleProjection]):
-    item_type = FakeStandInModuleProjection
+class FakeStandInProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[FakeStandInModuleSite]: yield FakeStandInModuleSite(file_path=parsed_module.file_path, lineno=1, symbol=parsed_module.module_name, group=parsed_module.module_name, detail=(), module_name=parsed_module.module_name, is_test=SiblingTestModules.repository_test(parsed_module))
 

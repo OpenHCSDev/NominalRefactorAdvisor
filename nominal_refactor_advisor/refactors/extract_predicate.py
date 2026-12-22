@@ -336,14 +336,14 @@ class _ModuleTypeResolver:
         if head in self._local_classes: return (self._module_name, '.'.join(parts))
         if head in self._import_bindings:
             target_mod, target_name = self._import_bindings[head]
-            return self._follow_reexport(candidate_mod, tail[0], hops=hops + 1) if len(tail) == 1 and (provider := self._snapshot.module_import_graph.unique_source_file_for_module_name((candidate_mod := f'{target_mod}.{target_name}'))) is not None else (target_mod, '.'.join((target_name, *tail)))
+            return self._follow_reexport(candidate_mod, tail[0], hops=hops + 1) if len(tail) == 1 and self._snapshot.module_import_graph.unique_source_file_for_module_name((candidate_mod := f'{target_mod}.{target_name}')) is not None else (target_mod, '.'.join((target_name, *tail)))
         if head in self._module_aliases:
             prefix = self._module_aliases[head]
             full_dotted = '.'.join((prefix, *tail))
             for split_idx in range(len(tail), 0, -1):
                 mod_candidate = '.'.join((prefix, *tail[:split_idx - 1]))
                 cls_candidate = '.'.join(tail[split_idx - 1:])
-                if (provider := self._snapshot.module_import_graph.unique_source_file_for_module_name(mod_candidate)) is not None: return self._follow_reexport(mod_candidate, cls_candidate, hops=hops + 1)
+                if self._snapshot.module_import_graph.unique_source_file_for_module_name(mod_candidate) is not None: return self._follow_reexport(mod_candidate, cls_candidate, hops=hops + 1)
             mod_part, _, cls_part = full_dotted.rpartition('.')
             return (mod_part, cls_part) if mod_part else None
         return None

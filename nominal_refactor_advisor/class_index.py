@@ -30,11 +30,11 @@ from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, Ty
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.ast_projection import CallKeyword, ExpressionReference, CallKeywords, KeyT, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, single_name_targets
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
-from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamilyCacheContext, CompactModuleIdentity, CollectedFamily, suspend_cyclic_gc, CollectedFamilyDemand, LexicalSyntaxScope, ModuleAnnotationEvaluationMode, ParsedModule, ParsedModuleFact, SourceModule, collect_family_items, fast_ast_dump, statements_without_docstring
+from nominal_refactor_advisor.ast_tools import rewrite_ast, AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamilyCacheContext, CompactModuleIdentity, CollectedFamily, suspend_cyclic_gc, CollectedFamilyDemand, LexicalSyntaxScope, ModuleAnnotationEvaluationMode, ParsedModule, ParsedModuleFact, SourceModule, collect_family_items, fast_ast_dump, statements_without_docstring
 from nominal_refactor_advisor.class_method_facets import CompactClassMethod, DecoratorBindings, _compact_class_methods, _is_classmethod
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary
 from nominal_refactor_advisor.class_references import ClassReferenceRole, CompactClassReference, CompactScriptScope, reads_as_type, subclass_test_subject
-from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _UniqueKnownSymbolSuffixIndex, referenced_bases, _terminal_reference_name, _unique_known_symbol_by_suffix, followed_reexports, iter_class_definitions
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _UniqueKnownSymbolSuffixIndex, _synthetic_dynamic_class_defs, referenced_bases, _terminal_reference_name, _unique_known_symbol_by_suffix, followed_reexports, iter_class_definitions
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration, CompactClassSyntaxFacets, CompactKeyedTableAxis, CompactClosedAxisBranchFunction, CompactNamedProjectionSurface, CompactSortedKeyCall, CompactSourceLocation, ModuleClassSyntaxFacets, ModuleClassSyntaxFacetsWithoutAutoregister, _class_nominal_reference_root_names, _class_reference_root_names, _compact_base_argument_sources, _compact_base_key_type_names, _compact_class_member_declarations, _compact_keyed_table_axes, _compact_named_projection_surfaces, _compact_sorted_key_calls, _trim_leading_docstring
 from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, SequenceViews, UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.class_mro import ClassMroAuthority, NativeMroBase, DeclarationMroType, DeclaredBases, ProvedCreationBases
@@ -1359,7 +1359,7 @@ class ModuleNominalBindingSnapshot(DecoratorBindings):
     def decorators_bound_to(self, definition: ast.FunctionDef | ast.AsyncFunctionDef, identities: frozenset[str]) -> tuple[bool, ...]: return tuple((any((reference.has_bound_name(identity) for identity in identities)) for reference in self.decorator_references(definition)))
     def decorated_by(self, node: DecoratedDefinition, identities: Collection[str]) -> bool: return any((reference.has_bound_name(identity) for reference in self.decorator_references(node) for identity in identities))
     def _decorator_reference(self, decorator: ast.expr) -> CompactNominalReference:
-        match ExpressionReference.decoded((callee := (decorator.func if isinstance(decorator, ast.Call) else decorator))).attribute_chain:
+        match ExpressionReference.decoded((decorator.func if isinstance(decorator, ast.Call) else decorator)).attribute_chain:
             case [str(), *_] as parts: return self.reference_for(parts)
         return UnboundNominalReference((ast.unparse(decorator),))
     def resolves_unshadowed_builtin(self, name: str, *, preceding_class_bound_names: frozenset[str]=frozenset()) -> bool: return self.binds_nothing_to(name, preceding_class_bound_names=preceding_class_bound_names) and name in vars(builtins)
@@ -1387,7 +1387,13 @@ class ModuleNominalBindingAuthority:
             kind = CompactNominalBindingKind.MODULE_IMPORT if isinstance(statement, ast.Import) else CompactNominalBindingKind.NAME_IMPORT
             return {bound_name: CompactNominalBinding(qualified_name=qualified_name, kind=kind) for bound_name, qualified_name in ImportBoundNameProjection(statement).qualified_origins(namespace)}
         if isinstance(statement, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            return {statement.name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{statement.name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
+            bindings = {statement.name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{statement.name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
+            if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.decorator_list:
+                for synth in _synthetic_dynamic_class_defs(statement):
+                    bindings[synth.name] = CompactNominalBinding(qualified_name=f'{namespace.import_name}.{synth.name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)
+            return bindings
+        if (synths := _synthetic_dynamic_class_defs(statement)):
+            return {synth.name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{synth.name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION) for synth in synths}
         if not isinstance(statement, ast.Assign | ast.AnnAssign) or (local_name := _single_assignment_target_name(statement)) is None or (value := statement.value) is None: return {}
         if local_name in declared_assignment_authority_names: return {local_name: CompactNominalBinding(qualified_name=f'{namespace.import_name}.{local_name}', kind=CompactNominalBindingKind.LOCAL_DECLARATION)}
         return {} if (parts := ExpressionReference.decoded(ClassSymbolResolutionAuthority.reference_node(value)).attribute_chain) is None or (root_binding := preceding_bindings.get(parts[0])) is None else {local_name: CompactNominalBinding(qualified_name='.'.join((root_binding.qualified_name, *parts[1:])), kind=root_binding.kind)}
@@ -1443,14 +1449,12 @@ class ClassBodyDeclarationKind(AttributedStrEnum):
 
 AnnotatedDeclarationKind = declare_member('AnnotatedDeclarationKind', (StatementValueQuestion[ClassBodyDeclarationKind],), supplied=lambda self, value: ClassBodyDeclarationKind.DEFAULTED_FIELD, bare=lambda self, value: ClassBodyDeclarationKind.FIELD)
 
-class _ReceiverAliasSubstitution(ast.NodeTransformer):
-    def __init__(self, alias_name: str, receiver_name: str) -> None:
-        self.alias_name = alias_name
-        self.receiver_name = receiver_name
-    def visit_Name(self, node: ast.Name) -> ast.AST:
-        if node.id != self.alias_name: return node
-        if not isinstance(node.ctx, ast.Load): raise ValueError('Receiver alias is rebound after its declaration')
-        return ast.copy_location(ast.Name(id=self.receiver_name, ctx=node.ctx), node)
+def _substitute_receiver_alias(node: ast.AST, alias_name: str, receiver_name: str) -> ast.AST:
+    def _rep(n: ast.AST) -> ast.AST | None:
+        if not isinstance(n, ast.Name) or n.id != alias_name: return None
+        if not isinstance(n.ctx, ast.Load): raise ValueError('Receiver alias is rebound after its declaration')
+        return ast.copy_location(ast.Name(id=receiver_name, ctx=n.ctx), n)
+    return rewrite_ast(node, _rep)
 
 class StarDeferredName(NamedTuple):
     name: str
@@ -1628,7 +1632,7 @@ class ClassBodyNormalForm:
         alias_name = alias_declaration.target.id
         if not (alias_references := tuple((node for node in ast.walk(remaining_statement) if isinstance(node, ast.Name) and node.id == alias_name))) or any((not isinstance(reference.ctx, ast.Load) for reference in alias_references)):
             return normalized
-        normalized.body = [_ReceiverAliasSubstitution(alias_name, receiver_name).visit(copy.deepcopy(remaining_statement))]
+        normalized.body = [cast(ast.stmt, _substitute_receiver_alias(copy.deepcopy(remaining_statement), alias_name, receiver_name))]
         return ast.fix_missing_locations(normalized)
 
 NamedImportModuleBindingProjection = declare_record('NamedImportModuleBindingProjection', _bases=(ModuleNominalBindingView,), namespace={'unshadowed_builtin_witness': lambda self, module, name, *, line, preceding_class_bound_names: ModuleNominalBindingWitness(f'builtins.{name}', name) if ModuleNominalBindingAuthority(module).snapshot_before(line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).resolves_unshadowed_builtin(name, preceding_class_bound_names=preceding_class_bound_names) else None, 'reference_witness_at': lambda self, module, reference, *, line: None if (root_name := nominal_reference_root_name(reference)) is None else None if (qualified_name := ModuleNominalBindingAuthority(module).qualified_name_at(reference, line=line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION)) is None else ModuleNominalBindingWitness(qualified_name, root_name)})
@@ -1812,7 +1816,7 @@ def _native_class_header_module(source_module: SourceModule, syntax_index: Nativ
     public_export_name = PYTHON_PUBLIC_EXPORT_ASSIGNMENT.encode('utf-8')
     has_public_export_syntax = any((syntax_index.source_for(node) == public_export_name for node in syntax_index.captures('(identifier) @identifier').get('identifier', ())))
     has_star_import = any((isinstance((statement := syntax_index.statement_for(node)), ast.ImportFrom) and any((alias.name == '*' for alias in statement.names)) for node in syntax_index.captures('(import_from_statement) @statement').get('statement', ())))
-    if has_public_export_syntax or has_star_import or any((token in source_module.source for token in ('make_dataclass', 'new_class', 'declare_', 'type('))): return source_module.parse()
+    if has_public_export_syntax or has_star_import or any((token in source_module.source for token in ('make_dataclass', 'new_class', 'declare_', 'register_', 'type('))): return source_module.parse()
     body: list[ast.stmt] = []
     for child in syntax_index.tree.root_node.named_children:
         if (class_node := _native_definition_child(child, 'class_definition')) is not None: body.append(_native_sparse_class_header(syntax_index, class_node))

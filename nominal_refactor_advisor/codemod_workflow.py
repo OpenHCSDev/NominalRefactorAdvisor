@@ -163,8 +163,6 @@ class CodemodFindingDelta(CodemodFindingIdTransition, DataclassJsonReport):
     def from_findings(cls, before_findings: Iterable[RefactorFinding], after_findings: Iterable[RefactorFinding], *, expected_removed_finding_ids: tuple[str, ...]=()) -> Self:
         return cls(before_ids=(transition := CodemodFindingIdTransition.from_findings(before_findings, after_findings)).before_ids, after_ids=transition.after_ids, expected_removed_finding_ids=expected_removed_finding_ids)
     @json_report_property()
-    def expected_removed_finding_count(self) -> int: return len(self.expected_removed_finding_ids)
-    @json_report_property()
     def surviving_expected_removed_finding_ids(self) -> tuple[str, ...]:
         after_ids = frozenset(self.after_ids)
         return tuple((finding_id for finding_id in self.expected_removed_finding_ids if finding_id in after_ids))

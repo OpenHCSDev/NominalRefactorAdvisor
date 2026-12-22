@@ -24,7 +24,7 @@ def concrete_descendants_of(class_index: CompactClassFamilyIndex, indexed_class:
     return tuple((descendant for symbol in class_index.descendant_symbols(indexed_class.symbol) if (descendant := class_index.class_for(symbol)) is not None if not is_effectively_abstract_class(class_index, descendant)))
 
 def _single_return_roster_value(fn: ast.FunctionDef) -> ast.expr | None:
-    match (body := statements_without_docstring(fn.body)):
+    match statements_without_docstring(fn.body):
         case [ast.Return(value=ast.expr() as value)]: return value
     return None
 

@@ -12,7 +12,7 @@ from typing import Self, TypeVar, cast
 from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, YIELD_EXPRESSION_NODES, CallKeywords, ExpressionReference
-from nominal_refactor_advisor.ast_tools import ROOT_NAME_PROJECTION, root_agnostic_expression_fingerprint, statements_without_docstring, walk_function_body_nodes
+from nominal_refactor_advisor.ast_tools import rewrite_ast, ROOT_NAME_PROJECTION, root_agnostic_expression_fingerprint, statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.class_index import ClassBodyModuleScope, reads_class_cell_or_private_name
 from nominal_refactor_advisor.class_method_facets import ClassMethodReceiverRequirements
@@ -423,9 +423,7 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         return None if any((values_by_field is None for values_by_field in values_by_call)) else next((field_name for field_name in field_names if all((len(ROOT_NAME_PROJECTION.root_names(value)) == 1 for value in tuple((values_by_field[field_name] for values_by_field in values_by_call if values_by_field is not None))))), None)
     @staticmethod
     def source_value_with_root_name(value: ast.expr, old_root_name: str, new_root_name: str) -> ast.expr:
-        class RootNameRewriter(ast.NodeTransformer):
-            def visit_Name(self, node: ast.Name) -> ast.AST: return ast.copy_location(ast.Name(id=new_root_name, ctx=copy.deepcopy(node.ctx)), node) if node.id == old_root_name else node
-        if not isinstance((rewritten := RootNameRewriter().visit(copy.deepcopy(value))), ast.expr): raise TypeError(f'Expected expression rewrite, got {type(rewritten)!r}')
+        if not isinstance((rewritten := rewrite_ast(copy.deepcopy(value), lambda n: ast.copy_location(ast.Name(id=new_root_name, ctx=copy.deepcopy(n.ctx)), n) if isinstance(n, ast.Name) and n.id == old_root_name else None)), ast.expr): raise TypeError(f'Expected expression rewrite, got {type(rewritten)!r}')
         return ast.fix_missing_locations(rewritten)
     @classmethod
     def invariant_selector_authority_method_or_none(cls, context: CodemodSelectorContext, field_names: tuple[str, ...], field_annotations: tuple[tuple[str, str], ...], matching_call_sites: tuple[RepeatedBuilderCallSite, ...]) -> RepeatedBuilderAuthorityMethod | None:
@@ -574,8 +572,6 @@ class DeclaringReceiptPlacement(ABC):
     @abstractmethod
     def signature_method(self) -> FunctionNode: raise NotImplementedError
     @abstractmethod
-    def signature_lines(self, declaring_source: str) -> list[str]: raise NotImplementedError
-    @abstractmethod
     def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
         raise NotImplementedError
 
@@ -583,7 +579,6 @@ class DeclaringReceiptPlacement(ABC):
 class ReplacingDeclaringReceiptMethod(DeclaringReceiptPlacement):
     declaring_method: FunctionNode
     signature_method = AliasProperty[FunctionNode]('declaring_method')
-    def signature_lines(self, declaring_source: str) -> list[str]: return declaring_source.splitlines(keepends=True)
     def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
         declaring_source = snapshot.sources_by_file_path[declaring.file_path]
         declaring_lines = declaring_source.splitlines(keepends=True)
@@ -607,7 +602,6 @@ class AppendingDeclaringReceiptMethod(DeclaringReceiptPlacement):
     exemplar_method: FunctionNode
     exemplar_source: str
     signature_method = AliasProperty[FunctionNode]('exemplar_method')
-    def signature_lines(self, declaring_source: str) -> list[str]: return self.exemplar_source.splitlines(keepends=True)
     def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
         exemplar_lines = self.exemplar_source.splitlines(keepends=True)
         body = ClassBodySourceAuthority(declaring.node, snapshot.sources_by_file_path[declaring.file_path])

@@ -38,7 +38,6 @@ _MIN_EVICTION_ROOT_SUBCLASSES = 2
 CacheDeleteOperation = declare_record('CacheDeleteOperation', [('method_name', 'str'), ('lineno', 'int'), ('op_label', 'str')])
 CacheMethodParameters = declare_record('CacheMethodParameters', [('method_name', 'str'), ('lineno', 'int'), ('params', 'tuple[str, ...]')])
 ClassCacheFactSite = declare_record('ClassCacheFactSite', [('class_symbol', 'str'), ('simple_name', 'str'), ('disk_io_ops', 'tuple[str, ...]'), ('delete_ops', 'tuple[CacheDeleteOperation, ...]'), ('key_methods', 'tuple[CacheMethodParameters, ...]'), ('build_methods', 'tuple[CacheMethodParameters, ...]')], _bases=(RestatingSite,))
-DiskCacheSafetyModule = declare_record('DiskCacheSafetyModule', [('sites', 'tuple[ClassCacheFactSite, ...]')], _bases=(RestatingSiteModule,))
 
 def _has_cache_class_suffix(name: str) -> bool: return name.endswith(_CACHE_CLASS_SUFFIXES)
 
@@ -68,8 +67,7 @@ def _scan_method_cache_body(fn: ast.FunctionDef | ast.AsyncFunctionDef, disk_io:
                             deletes.append(CacheDeleteOperation(mname, node.lineno, 'SQL DELETE FROM'))
                     elif (terminal := ref.terminal_name or '') in _DISK_IO_CALL_NAMES: disk_io.add(terminal)
 
-class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[DiskCacheSafetyModule]):
-    item_type = DiskCacheSafetyModule
+class DiskCacheSafetyProjectionFamily(RestatingSiteFamily[RestatingSiteModule]):
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[ClassCacheFactSite]:
@@ -123,7 +121,7 @@ class _RepoDiskCacheHierarchy:
         eligible = {root for root in self.disk_persistence_roots if len(self.concrete_subclasses_by_base.get(root, ())) >= min_subclasses}
         return tuple(sorted((root for root in eligible if not any((anc in eligible for anc in self.class_index.ancestor_symbols(root))))))
     def inherits_any_root(self, symbol: str, roots: Sequence[str]) -> bool:
-        return bool(roots) and any((anc in (root_set := frozenset(roots)) for anc in self.class_index.ancestor_symbols(symbol)))
+        return bool(roots) and any((anc in frozenset(roots) for anc in self.class_index.ancestor_symbols(symbol)))
     def inherits_cache_base(self, symbol: str) -> bool:
         classes = self.class_index.classes_by_symbol
         return (indexed := classes.get(symbol)) is not None and (any((_has_cache_class_suffix(base.rsplit('.', 1)[-1]) for base in indexed.declared_base_names)) or any((_has_cache_class_suffix(classes[anc].simple_name) for anc in self.class_index.ancestor_symbols(symbol) if anc in classes)))
@@ -141,7 +139,7 @@ class _DiskCacheSafetyDetectorBase(CompactClassIndexMultiProjectionDetector, Iss
     def _focused_disk_cache_modules(cls, scope_context: FocusedCompactScopeContext, target_sites: tuple[ClassCacheFactSite, ...], candidate_roots: tuple[str, ...], orphan_candidate_roots: tuple[str, ...], root_probe_mods: frozenset[str], concrete_subs: Mapping[str, list[str]]) -> frozenset[str] | None: return None
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple((site for item in scope_context.target_items_by_family.get(DiskCacheSafetyProjectionFamily, ()) if isinstance(item, DiskCacheSafetyModule) for site in item.sites))
+        target_sites = tuple((site for item in scope_context.target_items_by_family.get(DiskCacheSafetyProjectionFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))
         classes = scope_context.class_index.classes_by_symbol
         concrete_subs = _concrete_subs_by_base(scope_context.class_index)
         candidate_roots_list: list[str] = []
@@ -210,4 +208,4 @@ class CacheKeyInputDriftDetector(_DiskCacheSafetyDetectorBase):
                         break
                 if inherits_root and key_method.method_name not in emitted_key_methods and len(key_method.params) >= _MIN_BESPOKE_FINGERPRINT_PARAMS:
                     yield (f"`{fact.symbol}.{key_method.method_name}` hand-maintains {len(key_method.params)} bespoke key parameters ({', '.join(key_method.params[:5])}, ...), leaving cache-key preservation uncertified against build inputs (Paper4 Thm 2.6; IDEN-5). Template: collapse into one frozen `{fact.simple_name}Inputs` dataclass and derive `fingerprint(inputs)` once on the cache base.", (SourceLocation(fact.file_path, key_method.lineno, f'{fact.symbol}.{key_method.method_name}'),), 1)
-__all__ = ['CacheDeleteOperation', 'CacheKeyInputDriftDetector', 'CacheMethodParameters', 'ClassCacheFactSite', 'DiskCacheSafetyModule', 'DiskCacheSafetyProjectionFamily', 'OrphanDiskCacheDetector', 'SecondaryCacheEvictionDetector']
+__all__ = ['CacheDeleteOperation', 'CacheKeyInputDriftDetector', 'CacheMethodParameters', 'ClassCacheFactSite', 'RestatingSiteModule', 'DiskCacheSafetyProjectionFamily', 'OrphanDiskCacheDetector', 'SecondaryCacheEvictionDetector']

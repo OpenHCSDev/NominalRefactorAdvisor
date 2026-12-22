@@ -132,7 +132,7 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         supersession_mixins: set[str] = {sym for sym in in_scope_syms if _mixin_is_hoistable(sym)}
         for base_symbol in sorted(touching_bases):
             seen_bases.add(base_symbol)
-            if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base((base_cls := classes[base_symbol])) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
+            if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(classes[base_symbol]) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
                 continue
             if (found := _candidates_for_base(base_symbol, members, frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols)))):
                 touching_results.extend(found)
@@ -143,7 +143,7 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         extra_bases: set[str] = {anc for m_sym in supersession_mixins for desc_sym in class_index.descendant_symbols(m_sym) for anc in class_index.ancestor_symbols(desc_sym) if anc not in seen_bases and anc in classes}
         extra_results: list[ForgottenCapabilityCandidate] = []
         for base_symbol in sorted(extra_bases):
-            if not (len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base((base_cls := classes[base_symbol])) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS) and (candidate_mixins := (frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols)) & supersession_mixins)):
+            if not (len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(classes[base_symbol]) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS) and (candidate_mixins := (frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols)) & supersession_mixins)):
                 extra_results.extend(_candidates_for_base(base_symbol, members, candidate_mixins))
         if not extra_results:
             yield from touching_results
@@ -152,7 +152,7 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         yield from combined
         return
     for base_symbol in sorted(classes):
-        if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base((base_cls := classes[base_symbol])) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
+        if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(classes[base_symbol]) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
             continue
         listed = frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols))
         yield from _candidates_for_base(base_symbol, members, listed)

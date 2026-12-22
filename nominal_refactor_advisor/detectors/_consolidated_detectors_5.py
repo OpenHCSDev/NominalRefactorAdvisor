@@ -607,7 +607,7 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
             return sat_box[0]
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj, proto, psym in candidate_pairs:
-            if (pcls := class_index.classes_by_symbol.get(psym)) is None or any(((a := class_index.classes_by_symbol.get(s)) is not None and _declares_open_extension_attr(a) for s in (psym, *class_index.ancestor_symbols(psym)))): continue
+            if class_index.classes_by_symbol.get(psym) is None or any(((a := class_index.classes_by_symbol.get(s)) is not None and _declares_open_extension_attr(a) for s in (psym, *class_index.ancestor_symbols(psym)))): continue
             ref_all = set(importers_all.get((proj.module_name, proto.simple_name), ()))
             ref_all.update((bm for bm in bare_importers.get(proj.module_name, ()) if (bp := proj_by_mod.get(bm)) is not None and proto.simple_name in bp.referenced_names))
             if proto.has_same_module_ref: ref_all.add(proj.module_name)

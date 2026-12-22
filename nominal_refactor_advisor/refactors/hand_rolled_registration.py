@@ -62,7 +62,7 @@ def _class_has_abstract_method(class_node: ast.ClassDef) -> bool:
 
 def _is_mutating_attr_access(node: ast.Attribute, parents: dict[int, ast.AST]) -> bool:
     if isinstance(node.ctx, (ast.Store, ast.Del)): return True
-    match (parent := parents.get(id(node))):
+    match parents.get(id(node)):
         case ast.Subscript(value=val, ctx=ast.Store() | ast.Del()) if val is node: return True
         case ast.Attribute(value=val, attr=method_name) if val is node and method_name in _MUTATING_COLLECTION_METHODS: return True
         case ast.AugAssign(target=tgt) if tgt is node: return True
@@ -89,7 +89,7 @@ class _AttrDictToAutoRegisterStrategy(_HandRolledRegistryStrategy):
     @classmethod
     def _match_attr_store(cls, remaining_body: list[ast.stmt], root_name: str) -> tuple[str, str] | None:
         if len(remaining_body) != 1: return None
-        match (stmt := remaining_body[0]):
+        match remaining_body[0]:
             case ast.Assign(targets=[ast.Subscript(value=ast.Attribute(value=ast.Name(id=owner), attr=dict_attr), slice=ast.Attribute(value=ast.Name(id='cls'), attr=key_attr))], value=ast.Name(id='cls')) if owner in (root_name, 'cls'):
                 return (dict_attr, key_attr)
             case ast.If(test=ast.Compare(left=ast.Constant(value=str() as guarded_key), ops=[ast.In()], comparators=[ast.Attribute(value=ast.Name(id='cls'), attr='__dict__')]), body=[ast.Assign(targets=[ast.Subscript(value=ast.Attribute(value=ast.Name(id=owner), attr=dict_attr), slice=ast.Attribute(value=ast.Name(id='cls'), attr=key_attr))], value=ast.Name(id='cls'))], orelse=[]) if owner in (root_name, 'cls') and guarded_key == key_attr:

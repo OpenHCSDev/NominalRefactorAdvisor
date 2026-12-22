@@ -255,12 +255,12 @@ class SymbolDependencyGraph:
             lower_touched_upper_mods.update((dep_mod for dep in self.transitive_dependencies(sym) if (dep_mod := self.nodes[dep].module_name) in upper_mods))
             lower_touched_upper_mods.update((dep_mod for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ()) if dep_mod in upper_mods))
         for mod in sorted(upper_mods):
-            if (syms := self.symbols_by_module.get(mod, ())):
+            if self.symbols_by_module.get(mod, ()):
                 if not (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods if not forbid_externals else False, forbid_externals=forbid_externals)).bridge_symbols:
                     pure_hoists.append(summary)
                 elif summary.clean_symbols: mixed_splits.append(summary)
         for mod in sorted(lower_mods):
-            if (syms := self.symbols_by_module.get(mod, ())) and (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_syms_all or s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods, forbid_externals=forbid_externals)).bridge_symbols:
+            if (self.symbols_by_module.get(mod, ())) and (summary := self.module_bridge_summary(mod, is_upper_symbol=lambda s: s in upper_syms_all or s in upper_bound_syms, is_upper_module=lambda m: m in upper_mods, forbid_externals=forbid_externals)).bridge_symbols:
                 bridge_in_lower.append(summary)
                 if summary.clean_symbols: mixed_splits.append(summary)
         def _is_direct_sink(sym: str) -> bool: return True if sym in upper_syms_all or self.direct_external_roots.get(sym, frozenset()) & forbid_externals else True if any((e.target in upper_syms_all for e in self.outgoing_edges.get(sym, ()))) else any((dep_mod in upper_mods for dep_mod, _k in self.module_deps_by_symbol.get(sym, ())))

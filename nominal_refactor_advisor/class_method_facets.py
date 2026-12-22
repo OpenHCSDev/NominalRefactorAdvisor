@@ -10,7 +10,7 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Callable, TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line, ParameterAnnotations, declared_annotations, variadic_parameters
-from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_dump
+from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_dump, rewrite_ast
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _terminal_reference_name
@@ -220,9 +220,14 @@ class CompactClassMethod:
         if len((statements := tuple(ast.parse('\n'.join(statement_sources)).body))) != len(statement_sources): raise ValueError('Method-family statement source lost its AST boundary')
         statements = statements
         coordinates = tuple((coordinate for statement_index, statement in enumerate(statements) for coordinate in _compact_class_method_coordinates(statement, ('body', statement_index))))
-        return CompactClassMethodSemanticProfile(skeleton=tuple((fast_ast_dump(_CompactClassMethodSemanticSkeletonNormalizer().visit(statement)) for statement in statements)), coordinates=coordinates)
+        return CompactClassMethodSemanticProfile(skeleton=tuple((fast_ast_dump(rewrite_ast(statement, _normalize_skeleton_node)) for statement in statements)), coordinates=coordinates)
 
-_CompactClassMethodSemanticSkeletonNormalizer = declare_member('_CompactClassMethodSemanticSkeletonNormalizer', (ast.NodeTransformer,), visit_arg=lambda self, node: ast.arg(arg='ARG', annotation=None, type_comment=None), visit_Name=lambda self, node: ast.copy_location(ast.Name(id='VAR', ctx=node.ctx), node), visit_Attribute=lambda self, node: ast.copy_location(ast.Attribute(value=self.visit(node.value), attr='ATTR', ctx=node.ctx), node), visit_Constant=lambda self, node: ast.copy_location(ast.Constant(value='CONST'), node))
+def _normalize_skeleton_node(node: ast.AST) -> ast.AST | None:
+    if isinstance(node, ast.arg): return ast.arg(arg='ARG', annotation=None, type_comment=None)
+    if isinstance(node, ast.Name): return ast.copy_location(ast.Name(id='VAR', ctx=node.ctx), node)
+    if isinstance(node, ast.Attribute): return ast.copy_location(ast.Attribute(value=node.value, attr='ATTR', ctx=node.ctx), node)
+    if isinstance(node, ast.Constant): return ast.copy_location(ast.Constant(value='CONST'), node)
+    return None
 
 def _compact_class_method_coordinates(node: ast.AST, path: tuple[object, ...]=()) -> tuple[CompactMethodSemanticCoordinate, ...]:
     coordinates: list[CompactMethodSemanticCoordinate] = []
