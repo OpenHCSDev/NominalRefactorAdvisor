@@ -28,7 +28,8 @@ from nominal_refactor_advisor.semantic_match import as_ast, name_id
 
 _ENUM_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'})
 _EXCEPTION_BASE_NAMES: frozenset[str] = frozenset({'Exception', 'BaseException'})
-_NON_DECLARED_FAMILY_REGISTERING_BASES: frozenset[str] = _REGISTERING_FAMILY_BASE_NAMES - {DeclaredFamily.__name__}
+_DECLARED_FAMILY_BASE_NAMES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'FamilyMember'})
+_NON_DECLARED_FAMILY_REGISTERING_BASES: frozenset[str] = _REGISTERING_FAMILY_BASE_NAMES - _DECLARED_FAMILY_BASE_NAMES
 _REGISTRY_CLASS_KEYWORDS: frozenset[str] = frozenset({'registry_key', 'registry_config', 'declared_name'})
 _STANDARD_METACLASS_NAMES: frozenset[str] = frozenset({'ABCMeta', 'type'})
 _REGISTRATION_MEMBER_NAMES: frozenset[str] = frozenset({'__registry_config__', '__registry_key__', '__registry_family__', '__registry__'})
@@ -260,26 +261,26 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
         for reason in (_registered_family_refusal_reason(snapshot, base, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
         try: lineage = [base.symbol, *(sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol)]
         except (ValueError, NeedsInput) as error: raise NeedsInput(f'`{base.qualname}` has no proved MRO: {error}', NeededInput.PROOF) from error
-        uses_df = any(sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__ or ((anc_f := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None and any(raw_b.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for raw_b in anc_f.declared_base_names)) for sym in lineage)
+        uses_df = any(sym.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES or ((anc_f := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None and any(raw_b.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for raw_b in anc_f.declared_base_names)) for sym in lineage)
         lineage_names: set[str] = {base.facts.simple_name}
         for sym in lineage:
             if sym == 'builtins.object': continue
             leaf = sym.rsplit('.', 1)[-1]
+            if leaf in _DECLARED_FAMILY_BASE_NAMES:
+                uses_df = True
+                continue
             NeedsInput.fail_if(leaf in _ENUM_BASE_NAMES, f'`{base.qualname}` is already an `Enum` (`{leaf}`).', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(leaf in _EXCEPTION_BASE_NAMES, f'`{base.qualname}` is an exception hierarchy (`{leaf}`).', NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(sym != base.symbol, f'`{base.qualname}` inherits nominal provider `{sym}`; replacing its bases with `Enum` would erase that ancestry and its inherited contract.', NeededInput.SOURCE_CHANGE)
-            if leaf == DeclaredFamily.__name__:
-                uses_df = True
-                continue
             NeedsInput.fail_if(leaf in _NON_DECLARED_FAMILY_REGISTERING_BASES, f'`{base.qualname}` inherits registering family `{leaf}`; cannot collapse to `Enum`.', NeededInput.PROOF)
             if (facts := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None:
                 lineage_names.add(facts.simple_name)
-                NeedsInput.fail_if((facts.declares_autoregister_meta or facts.is_registration_authority) and not any(b.rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in facts.declared_base_names), f'`{facts.qualname}` uses custom registration authority; cannot collapse to `Enum`.', NeededInput.PROOF)
+                NeedsInput.fail_if((facts.declares_autoregister_meta or facts.is_registration_authority) and not any(b.rsplit('.', 1)[-1] in _DECLARED_FAMILY_BASE_NAMES for b in facts.declared_base_names), f'`{facts.qualname}` uses custom registration authority; cannot collapse to `Enum`.', NeededInput.PROOF)
                 for raw_base in facts.declared_base_names:
                     bleaf = raw_base.rsplit('.', 1)[-1]
                     NeedsInput.fail_if(bleaf in _ENUM_BASE_NAMES, f'`{base.qualname}` is already an `Enum`.', NeededInput.SOURCE_CHANGE)
                     NeedsInput.fail_if(bleaf in _EXCEPTION_BASE_NAMES, f'`{base.qualname}` is an exception hierarchy.', NeededInput.SOURCE_CHANGE)
-                    if bleaf == DeclaredFamily.__name__: uses_df = True
+                    if bleaf in _DECLARED_FAMILY_BASE_NAMES: uses_df = True
                     else: NeedsInput.fail_if(bleaf in _NON_DECLARED_FAMILY_REGISTERING_BASES, f'`{facts.qualname}` inherits registering family `{bleaf}`.', NeededInput.PROOF)
                 NeedsInput.fail_if('__init_subclass__' in facts.method_names and not uses_df, f'`{facts.qualname}` defines `__init_subclass__`; cannot collapse to `Enum`.', NeededInput.PROOF)
             if sym in index.classes_by_symbol:

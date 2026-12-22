@@ -357,20 +357,20 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         base_parsed = parsed_by_path[base.file_path]
         index = snapshot.overlap_class_index
-        uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in base.node.bases)
+        uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base.node.bases)
         if (kw_refusal := _class_keyword_refusal_reason(base.node, allow_standard_metaclass=True, allow_declared_name=uses_df)):
             raise NeedsInput(f'`{base.qualname}` {kw_refusal}', NeededInput.PROOF)
         for reason in (_registered_family_refusal_reason(snapshot, base, allow_declared_family=True), _open_extension_ancestor_refusal_reason(snapshot, base)): NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
         for anc_sym in snapshot.class_overlap_verdicts.linearized(base.symbol):
             if (anc_facts := index.classes_by_symbol.get(anc_sym)) is None:
                 if anc_sym in ('builtins.object', 'abc.ABC', 'typing.Generic'): continue
-                if anc_sym.rsplit('.', 1)[-1] == DeclaredFamily.__name__:
+                if anc_sym.rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember'):
                     uses_df = True
                     continue
                 raise NeedsInput(f'Inherited provider `{anc_sym}` needs its complete constructor and record protocol before adding a tag.', NeededInput.PROOF)
             for hook in ('__init__', '__new__', '__post_init__'):
                 NeedsInput.fail_if(hook in anc_facts.method_names, f'`{anc_facts.qualname}.{hook}` needs its complete constructor binding proof before adding a tag.', NeededInput.PROOF)
-            if (anc_leaf := anc_facts.simple_name) == DeclaredFamily.__name__:
+            if (anc_leaf := anc_facts.simple_name) in ('DeclaredFamily', 'FamilyMember'):
                 uses_df = True
                 continue
             NeedsInput.fail_if(anc_leaf in _ENUM_BASES, f'`{base.qualname}` already inherits from `{anc_leaf}`.', NeededInput.PROOF)
@@ -434,8 +434,9 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 if fdecl.name not in decls_by_field: field_order.append(fdecl.name)
                 decls_by_field[fdecl.name].append((sp, fdecl))
         unified_fields: list[_DataclassFieldDecl] = []
-        receiver_types = DeclaredReceiverTyping.from_modules(ParsedModuleSet.of(snapshot.parsed_modules)).scanned_instance_typing(allowed_stub_roots=frozenset({'builtins'}))
+        receiver_types = snapshot.retained_operation_derivation((DeclaredReceiverTyping, 'builtins'), lambda: DeclaredReceiverTyping.from_modules(ParsedModuleSet.of(snapshot.parsed_modules)).scanned_instance_typing(allowed_stub_roots=frozenset({'builtins'}))) if field_order else None
         for fname in field_order:
+            assert receiver_types is not None
             entries = decls_by_field[fname]
             first_spec, first_decl = entries[0]
             for _, declaration in entries: declaration.require_initializer_identity()
@@ -506,7 +507,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             added_dataclass = not _has_dataclass_decorator(base.node)
             for dec in base.node.decorator_list: out.extend(src_lines[dec.lineno - 1:dec.end_lineno or dec.lineno])
             if added_dataclass: out.append(f"{base_indent}{'@dataclass(frozen=True)' if all_frozen else '@dataclass'}")
-            kept_bases = [seg for b in base.node.bases if not (uses_df and (name_id(b) or '').rsplit('.', 1)[-1] == DeclaredFamily.__name__) and (seg := _source_segment_single_line(base_parsed.source, b))]
+            kept_bases = [seg for b in base.node.bases if not (uses_df and (name_id(b) or '').rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember')) and (seg := _source_segment_single_line(base_parsed.source, b))]
             kept_kws = [f'{kw.arg}={seg}' if kw.arg else f'**{seg}' for kw in base.node.keywords if not (uses_df and kw.arg in _DECLARED_FAMILY_STRIPPED_KEYWORDS) and (seg := _source_segment_single_line(base_parsed.source, kw.value))]
             header_parts = [*kept_bases, *kept_kws]
             out.append(f"{base_indent}class {base_name}({', '.join(header_parts)}):" if header_parts else f'{base_indent}class {base_name}:')
@@ -554,7 +555,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 def partition_stateful_thin_leaf_candidates_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> tuple[tuple[int, ...], bool]:
-    uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in base_node.bases)
+    uses_df = any((name_id(b) or '').rsplit('.', 1)[-1] in ('DeclaredFamily', 'FamilyMember') for b in base_node.bases)
     if len(leaf_nodes_and_sources) < 2 or _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df): return ((), False)
     base_fields = _extract_dataclass_body_parts(base_node, base_source)[0]
     base_field_names = {f.name for f in base_fields}
