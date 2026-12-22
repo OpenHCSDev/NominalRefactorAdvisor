@@ -243,6 +243,8 @@ def _extract_class_body_attrs(cls_node: ast.ClassDef, source: str) -> _ClassBody
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'non-name assignment target at line {stmt.lineno}', attr_nodes)
                 if name.startswith('__') and name.endswith('__'):
                     return _ClassBodyAttrs(docstring, tuple(attr_order), attr_annotations, attr_values, attr_is_pure, attr_is_tuple, tuple(methods), f'declares dunder attribute `{name}`', attr_nodes)
+                if isinstance(val, ast.Call) and ((name_id(val.func) or '').rsplit('.', 1)[-1] == 'abstractmethod' or (isinstance(val.func, ast.Attribute) and val.func.attr == 'abstractmethod')):
+                    continue
                 if name not in attr_order: attr_order.append(name)
                 _record_value(name, val)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -495,6 +497,10 @@ def _render_enum_class_lines(*, base: OverlapClass, base_source: str, specs: Seq
             else:
                 params_str = f'self, {meta.sig_params_src}' if meta.sig_params_src else 'self'
                 lines.append(f'{_INDENT}def {mname}({params_str}){ret_ann}: return self._m_{mname}' if all_const else f'{_INDENT}def {mname}({params_str}){ret_ann}: {prefix}self._m_{mname}({meta.call_args_src})')
+    if uses_df:
+        existing_meths = {m.name for m in base_body.methods}
+        if '__call__' not in existing_meths:
+            lines.append(f'{_INDENT}def __call__(self): return self')
     if uses_df and used_df_apis:
         existing_meths = {m.name for m in base_body.methods}
         if 'members' in used_df_apis and 'members' not in existing_meths:
@@ -628,6 +634,9 @@ class CollapseHollowHierarchyToEnumOperation(RepositorySourceReprovedOperation):
             elif any_recv and not first_d.uses_recv:
                 first_d = replace(first_d, uses_recv=True, call_args_src=f'self, {first_d.call_args_src}' if first_d.call_args_src else 'self')
             trivial_method_meta[mname] = first_d
+        if trivial_method_order:
+            triv_set = frozenset(trivial_method_order)
+            schema_order = [a for a in schema_order if a not in triv_set]
         for attr in schema_order:
             NeedsInput.fail_if(attr in vars(Enum) or re.fullmatch('_[^_](?:.*[^_])?_', attr), f"`{base.qualname}` requires attribute `{attr}` in Enum's reserved namespace; the generated initializer cannot preserve that attribute contract.", NeededInput.SOURCE_CHANGE)
             NeedsInput.fail_if(attr in base_body.attr_values and not base_body.attr_is_pure.get(attr, False), f'base `{base.qualname}` default for `{attr}` is not a pure constant.', NeededInput.PROOF)

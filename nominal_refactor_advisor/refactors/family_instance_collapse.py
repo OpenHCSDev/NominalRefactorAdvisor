@@ -141,21 +141,49 @@ def is_family_instance_leaf_ast_compatible(
     return _is_callable_leaf_body_ok(cls_node, source, base_simple_name_str, uses_df=uses_df, allow_extra_caps=allow_extra_caps) is not None
 
 
-def _base_has_classmethod_reading_attrs(
+def _base_classmethods_reading_attrs(
     base_node: ast.ClassDef,
     collapsed_names: frozenset[str],
-) -> str:
+) -> list[tuple[str, ast.FunctionDef | ast.Assign]]:
+    hits: list[tuple[str, ast.FunctionDef | ast.Assign]] = []
     for st in base_node.body:
-        if not isinstance(st, ast.FunctionDef) or st.name in _DF_API_NAMES or st.name.startswith('__'):
+        if isinstance(st, ast.FunctionDef):
+            if st.name in _DF_API_NAMES or st.name.startswith('__'):
+                continue
+            if not any(_decorator_leaf_name(d) == 'classmethod' for d in st.decorator_list) or not st.args.args:
+                continue
+            cls_param = st.args.args[0].arg
+            if any(isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == cls_param and node.attr in collapsed_names for node in ast.walk(st)):
+                hits.append((st.name, st))
+        elif isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            aname = st.targets[0].id
+            if aname in _DF_API_NAMES or aname.startswith('__'):
+                continue
+            if isinstance(st.value, ast.Call) and name_id(st.value.func) == 'classmethod' and len(st.value.args) == 1 and isinstance(st.value.args[0], ast.Lambda) and st.value.args[0].args.args:
+                lam = st.value.args[0]
+                cls_param = lam.args.args[0].arg
+                if any(isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == cls_param and node.attr in collapsed_names for node in ast.walk(lam)):
+                    hits.append((aname, st))
+    return hits
+
+
+def _base_direct_classmethod_call_hit(
+    snapshot: CodemodSourceSnapshot,
+    base_name: str,
+    base_file_path: str,
+    base_node_id: int,
+    cm_names: frozenset[str],
+) -> tuple[str, int, str] | None:
+    if not cm_names:
+        return None
+    for parsed in snapshot.parsed_modules:
+        if parsed.file_path != base_file_path and base_name not in parsed.source:
             continue
-        is_cm = any(_decorator_leaf_name(d) == 'classmethod' for d in st.decorator_list)
-        if not is_cm or not st.args.args:
-            continue
-        cls_param = st.args.args[0].arg
-        for node in ast.walk(st):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == cls_param and node.attr in collapsed_names:
-                return st.name
-    return ''
+        tree = parsed.syntax_index.module
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == base_name and node.attr in cm_names:
+                return (parsed.file_path, node.lineno, node.attr)
+    return None
 
 
 def _scan_and_rewrite_instance_leaf_refs(
@@ -289,6 +317,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         has_existing_call = False
         has_dc_in_mro = False
 
+        subclasses_dunder_ancs: list[str] = []
         for sym in linearized_mro:
             leaf = sym.rsplit('.', 1)[-1]
             if sym in ('builtins.object', 'abc.ABC', 'typing.Generic', 'typing_extensions.Generic'):
@@ -316,9 +345,10 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 for hook in ('__init__', '__new__'):
                     if hook in anc_facts.method_names:
                         raise NeedsInput(f'`{anc_facts.qualname}.{hook}` defines a custom constructor; cannot convert `{base.qualname}` leaves to dataclass instances.', NeededInput.PROOF)
-                NeedsInput.fail_if(_node_accesses_subclasses_dunder(anc_cls.node), f'`{anc_cls.qualname}` calls `.__subclasses__()`; collapsing leaves to instances would break discovery.', NeededInput.PROOF)
+                if _node_accesses_subclasses_dunder(anc_cls.node):
+                    subclasses_dunder_ancs.append(anc_cls.qualname)
                 if any(isinstance(s, ast.FunctionDef) and s.name == '__init_subclass__' for s in anc_cls.node.body):
-                    if not (leaf in _DECLARED_FAMILY_NAMES or _ancestor_init_subclass_is_non_enumerating(snapshot, sym)):
+                    if not (leaf in _DECLARED_FAMILY_NAMES or leaf == 'ValueFamily' or _ancestor_init_subclass_is_non_enumerating(snapshot, sym)):
                         raise NeedsInput(f'`{anc_cls.qualname}` defines enumerating `__init_subclass__`; cannot collapse leaves to instances.', NeededInput.PROOF)
                 for rb in anc_facts.declared_base_names:
                     rleaf = rb.rsplit('.', 1)[-1]
@@ -326,17 +356,23 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                         uses_df = True
                     elif rleaf in ('WireValue', 'ValueFamily'):
                         has_wire_value = True
+                        if rleaf == 'ValueFamily':
+                            has_existing_register = True
+                            has_existing_call = True
             else:
                 if (anc_ext := verdicts.ancestor(sym)) is not None:
                     for rb in anc_ext.declared_base_names:
                         if rb.rsplit('.', 1)[-1] in _DECLARED_FAMILY_NAMES:
                             uses_df = True
 
-        for reason in (
-            _registered_family_refusal_reason(snapshot, base, allow_declared_family=True),
-            _open_extension_ancestor_refusal_reason(snapshot, base),
-        ):
-            NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
+        if subclasses_dunder_ancs and not has_register_kind:
+            raise NeedsInput(f'`{subclasses_dunder_ancs[0]}` calls `.__subclasses__()`; collapsing leaves to instances would break discovery.', NeededInput.PROOF)
+
+        if not (uses_df or has_existing_register):
+            if (reg_ref := _registered_family_refusal_reason(snapshot, base, allow_declared_family=True, allow_value_family=True)):
+                raise NeedsInput(reg_ref, NeededInput.SOURCE_CHANGE)
+        if (open_ref := _open_extension_ancestor_refusal_reason(snapshot, base)):
+            raise NeedsInput(open_ref, NeededInput.SOURCE_CHANGE)
         if (kw_ref := _class_keyword_refusal_reason(base.node, allow_standard_metaclass=True, allow_declared_name=uses_df)):
             raise NeedsInput(f'`{base.qualname}` {kw_ref}', NeededInput.PROOF)
 
@@ -361,17 +397,18 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         attr_types: dict[str, str] = {}
         triv_order: list[str] = []
         allow_extra_caps = has_register_kind or (uses_df and not has_existing_register)
+        is_full_collapse = len(leaf_objs) == len(all_direct_syms)
         for leaf in leaf_objs:
             NeedsInput.fail_if(index.descendant_symbols(leaf.symbol), f'Leaf `{leaf.qualname}` has subclasses.', NeededInput.PROOF)
             NeedsInput.fail_if(leaf.facts.is_abstract, f'Leaf `{leaf.qualname}` is abstract.', NeededInput.PROOF)
             for reason in (
-                _registered_family_refusal_reason(snapshot, leaf, allow_declared_family=True),
+                _registered_family_refusal_reason(snapshot, leaf, allow_declared_family=True, allow_value_family=has_existing_register),
                 _open_extension_ancestor_refusal_reason(snapshot, leaf),
             ):
                 NeedsInput.fail_if(reason, reason, NeededInput.SOURCE_CHANGE)
             leaf_parsed = parsed_by_path[leaf.file_path]
             NeedsInput.fail_if((sr := _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)), sr, NeededInput.PROOF)
-            extracted = _is_callable_leaf_body_ok(leaf.node, leaf_parsed.source, base.facts.simple_name, uses_df=uses_df, allow_extra_caps=allow_extra_caps)
+            extracted = _is_callable_leaf_body_ok(leaf.node, leaf_parsed.source, base.facts.simple_name, uses_df=uses_df or has_existing_register, allow_extra_caps=allow_extra_caps)
             NeedsInput.fail_if(extracted is None, f'Leaf `{leaf.qualname}` is not a pure-data / trivial-method leaf.', NeededInput.PROOF)
             assert extracted is not None
             lattrs, ltypes, ltriv, lextras = extracted
@@ -395,19 +432,28 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
 
         base_fn_by_name = {st.name: st for st in base.node.body if isinstance(st, ast.FunctionDef)}
         collapsed_names = frozenset((*attr_order, *triv_order))
-        if (cm_conflict := _base_has_classmethod_reading_attrs(base.node, collapsed_names)):
-            raise NeedsInput(f'`{base.qualname}.{cm_conflict}` is a `@classmethod` reading collapsed attribute(s); convert it to an instance method first.', NeededInput.PROOF)
-
+        cm_reading_hits = _base_classmethods_reading_attrs(base.node, collapsed_names)
+        cm_triv_names: list[str] = []
         triv_meta: dict[str, tuple[TrivialReturnMethodDecl, bool, bool]] = {}
         for mname in triv_order:
             defining = [sp.trivial_methods[mname] for sp in specs if mname in sp.trivial_methods]
             first_d = defining[0]
             NeedsInput.fail_if(any(d.sig_shape() != first_d.sig_shape() for d in defining), f'Trivial method `{mname}` has inconsistent signatures across leaves of `{base.qualname}`.', NeededInput.PROOF)
             bfn = base_fn_by_name.get(mname)
-            NeedsInput.fail_if(bfn is not None and any(_decorator_leaf_name(d) == 'classmethod' for d in bfn.decorator_list), f'`{base.qualname}.{mname}` is a `@classmethod`; cannot collapse to instance field callback without changing call binding.', NeededInput.PROOF)
+            if bfn is not None and any(_decorator_leaf_name(d) == 'classmethod' for d in bfn.decorator_list):
+                cm_triv_names.append(mname)
             any_recv = any(d.uses_recv for d in defining)
             rep = merge_base_method_signature(bfn, first_d, base_parsed.source, force_uses_recv=any_recv) if bfn is not None else replace(first_d, uses_recv=any_recv)
             triv_meta[mname] = (rep, len(defining) == len(specs), all(d.is_constant_value for d in defining))
+
+        cm_to_demote: list[tuple[str, ast.FunctionDef | ast.Assign]] = [h for h in cm_reading_hits if h[0] not in triv_meta]
+        all_demoted_cm_names = frozenset((*(n for n, _ in cm_to_demote), *cm_triv_names))
+        if all_demoted_cm_names:
+            if not is_full_collapse:
+                first_cm = next(iter(sorted(all_demoted_cm_names)))
+                raise NeedsInput(f'`{base.qualname}.{first_cm}` is a `@classmethod` reading collapsed attribute(s) with uncollapsed subclasses remaining; convert it to an instance method first.', NeededInput.PROOF)
+            if (direct_hit := _base_direct_classmethod_call_hit(snapshot, base.facts.simple_name, base.file_path, id(base.node), all_demoted_cm_names)) is not None:
+                raise NeedsInput(f'`{direct_hit[0]}:{direct_hit[1]}` calls `{base.facts.simple_name}.{direct_hit[2]}` on the base class directly; cannot demote `@classmethod` to instance method.', NeededInput.PROOF)
 
         used_df_apis: frozenset[str] = frozenset()
         if uses_df:
@@ -452,10 +498,50 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         needs_dataclass_imp = not base_is_dc
         needs_kw_only_imp = False
         needs_classvar_imp = False
+        base_bindings = _bindings_for_parsed_module(base_parsed, base_parsed.module_name, base.file_path)
+        base_bindings.collect_module(base_parsed.syntax_index.module)
+        base_extra_imports: list[str] = []
+        leaf_bindings_cache: dict[str, object] = {}
+
+        def _safe_field_ann(raw_ann: str, aname: str) -> str:
+            if not raw_ann:
+                return 'object'
+            try:
+                ann_ast = ast.parse(raw_ann, mode='eval')
+            except SyntaxError:
+                return 'object'
+            builtins_ok = frozenset({'int', 'str', 'float', 'bool', 'bytes', 'object', 'tuple', 'list', 'dict', 'set', 'frozenset', 'type', 'None', 'complex', 'slice', 'bytearray', 'memoryview'})
+            needed = sorted({n.id for n in ast.walk(ann_ast) if isinstance(n, ast.Name) and n.id not in builtins_ok and n.id not in base_bindings.all_bound and n.id != base.facts.simple_name})
+            if not needed:
+                return raw_ann
+            harvested: list[str] = []
+            for nm in needed:
+                imp_line = ''
+                for sp in specs:
+                    if aname not in sp.class_attr_types:
+                        continue
+                    fp = sp.cls_obj.file_path
+                    lb = leaf_bindings_cache.get(fp)
+                    if lb is None:
+                        lp = parsed_by_path[fp]
+                        lb = _bindings_for_parsed_module(lp, lp.module_name, fp)
+                        lb.collect_module(lp.syntax_index.module)
+                        leaf_bindings_cache[fp] = lb
+                    if nm in lb.import_stmt_by_name:
+                        imp_line = lb.import_stmt_by_name[nm]
+                        break
+                if imp_line:
+                    harvested.append(imp_line)
+                else:
+                    return 'object'
+            for imp_line in harvested:
+                if imp_line not in base_extra_imports:
+                    base_extra_imports.append(imp_line)
+            return raw_ann
 
         base_raw_spans: list[tuple[int, int, tuple[str, ...]]] = []
         added_fields: list[str] = []
-        if uses_df and 'declared_name' not in existing_param_names:
+        if (uses_df or has_existing_register) and 'declared_name' not in existing_param_names:
             _, _, cv_dn = _base_attr_annotation_and_default(base.node, 'declared_name')
             dn_line = f"{body_indent}declared_name: str = ''\n"
             if cv_dn is not None:
@@ -467,7 +553,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             if aname in existing_param_names:
                 continue
             b_ann, b_def, cv_st = _base_attr_annotation_and_default(base.node, aname)
-            ann = b_ann or attr_types.get(aname, '') or 'object'
+            ann = _safe_field_ann(b_ann or attr_types.get(aname, ''), aname)
             f_line = f'{body_indent}{aname}: {ann} = {b_def}\n' if b_def else f'{body_indent}{aname}: {ann} | None = None\n'
             if cv_st is not None:
                 base_raw_spans.append((cv_st.lineno, cv_st.end_lineno or cv_st.lineno, (f_line,)))
@@ -497,6 +583,17 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                 base_raw_spans.append((s_l, bfn.end_lineno or bfn.lineno, mlines))
             else:
                 added_methods.extend(mlines)
+
+        for _cm_name, cm_st in cm_to_demote:
+            if isinstance(cm_st, ast.FunctionDef):
+                for dec in cm_st.decorator_list:
+                    if _decorator_leaf_name(dec) == 'classmethod':
+                        base_raw_spans.append((dec.lineno, dec.end_lineno or dec.lineno, ()))
+                        break
+            elif isinstance(cm_st, ast.Assign) and isinstance(cm_st.value, ast.Call) and cm_st.value.args:
+                inner_src = ast.get_source_segment(base_parsed.source, cm_st.value.args[0]) or ast.unparse(cm_st.value.args[0])
+                lhs_indent = ' ' * cm_st.col_offset
+                base_raw_spans.append((cm_st.lineno, cm_st.end_lineno or cm_st.lineno, (f'{lhs_indent}{_cm_name} = {inner_src}\n',)))
 
         if not has_existing_call:
             added_methods.append(f'{body_indent}def __call__(self): return self\n')
@@ -537,7 +634,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
         for sp in specs:
             leaf_indent = ' ' * sp.cls_obj.node.col_offset
             kw_parts: list[str] = []
-            if uses_df and not has_register_kind:
+            if (uses_df or has_existing_register) and not has_register_kind:
                 kw_parts.append(f'declared_name={sp.declared_name!r}')
             for aname in attr_order:
                 if aname in sp.class_attrs:
@@ -568,7 +665,7 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
                     rk_args.append(f'capabilities={caps_src}')
                 rhs = f"{base_name}.register_kind({', '.join(rk_args)})"
             else:
-                rhs = f'{base_name}.{reg_method}({ctor_expr})' if uses_df else ctor_expr
+                rhs = f'{base_name}.{reg_method}({ctor_expr})' if (uses_df or has_existing_register) else ctor_expr
             repl_line = f'{leaf_indent}{sp.simple_name} = {rhs}\n'
             s_ln, raw_e = _class_line_bounds(sp.cls_obj.node)
             e_ln = _class_deletion_end_line(parsed_by_path[sp.cls_obj.file_path].source.splitlines(), s_ln, raw_e)
@@ -578,9 +675,6 @@ class CollapseFamilyToInstancesOperation(RepositorySourceReprovedOperation):
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=sp.cls_obj.file_path, start_line=s_ln, end_line=e_ln, replacement_lines=(repl_line,), rationale=rationale))
 
         # Apply base edits cleanly
-        base_bindings = _bindings_for_parsed_module(base_parsed, base_parsed.module_name, base.file_path)
-        base_bindings.collect_module(base_parsed.syntax_index.module)
-        base_extra_imports: list[str] = []
         if needs_dataclass_imp and 'dataclass' not in base_bindings.all_bound:
             base_extra_imports.append('from dataclasses import dataclass')
         if base_is_dc and not base_is_kw and added_fields:
