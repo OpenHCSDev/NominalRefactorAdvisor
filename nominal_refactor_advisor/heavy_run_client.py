@@ -19,7 +19,7 @@ from typing import ClassVar, Self
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionWaitResult
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
-from zmqruntime.messages import CancelRequest, CancelResponse, ControlErrorResponse, EndpointAudience, EndpointLaunch, EndpointLaunchMismatchError, ExecuteResponse, MessageFields, ProcessIdentity, ResponseType, TaskProgress
+from zmqruntime.messages import CancelRequest, CancelResponse, ControlErrorResponse, EndpointAudience, EndpointLaunch, EndpointLaunchMismatchError, ExecuteRequest, ExecuteResponse, MessageFields, ProcessIdentity, ResponseType, TaskProgress
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.deadline import ScanDeadlineExceeded, resume_active_scan_deadline_from_queue, suspend_active_scan_deadline_for_queue
@@ -70,6 +70,8 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     @classmethod
     def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self: return cls(request=request, endpoint_root=code_root)
     def launch(self) -> EndpointLaunch: return EndpointLaunch.by_this_process(str(self.endpoint_root), EndpointAudience.of_persistent(self.persistent))
+    def serialize_task(self, task: HeavyRequest, config: None) -> ExecuteRequest: return ExecuteRequest(subject_id=task.operation.hex, pipeline_code=task.source(), config_params={})
+    def send_data(self, data: object) -> None: pass
     @staticmethod
     def log_path() -> Path: return advisor_cache_layout.host_cache_home() / 'heavy-run-server.log'
     def _spawn_server_process(self) -> subprocess.Popen[bytes]:
@@ -146,6 +148,16 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
             if on_main and prev_term is not None and hasattr(signal, 'SIGTERM'): signal.signal(signal.SIGTERM, prev_term)
 
 @dataclass(frozen=True)
+class ExternalCommandBudget(AdmissionBudget):
+    consumer_limit_kib: int
+    launcher_overhead_kib: int
+    def __post_init__(self) -> None:
+        if self.consumer_limit_kib <= 0: raise ValueError('The aggregate consumer ceiling must be positive')
+        if self.launcher_overhead_kib <= 0: raise ValueError('The launcher overhead must be positive')
+    @property
+    def required_kib(self) -> int: return self.consumer_limit_kib + self.launcher_overhead_kib
+
+@dataclass(frozen=True)
 class HostAdmissionLease:
     reservations: HostMemoryReservations
     execution_id: str
@@ -162,6 +174,10 @@ class HostAdmissionLease:
         lane = request.admission_lane
         memory_identity = request.memory_workload_identity(lambda: receipt_inputs)
         return cls(reservations=reservations, execution_id=request.operation.hex, repository=repository, directory=directory, lane=lane, required_kib=(WorkloadMemoryCost.for_workload(repository, memory_identity, lane=lane, module_count=receipt_inputs.module_count) if memory_identity else HeavyJobMemoryCost.at(repository)).forecast_kib(0))
+    @classmethod
+    def for_external_command(cls, directory: Path, budget: ExternalCommandBudget, *, lane: AdmissionLane) -> Self:
+        resource_directory = str(directory.resolve())
+        return cls(reservations=HostMemoryReservations.here(), execution_id=OperationIdentity.new().hex, repository=repository_of(resource_directory), directory=resource_directory, lane=lane, required_kib=budget.required_kib, admission_budget=budget)
     @contextmanager
     def held(self, *, operation: OperationIdentity | None=None) -> Iterator[None]:
         announced = False
