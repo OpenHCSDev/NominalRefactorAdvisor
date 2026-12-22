@@ -51,8 +51,7 @@ class CompactClassMemberDeclaration(NamedTuple):
     def for_member_public_boolean_class_member(self, node, module, caller) -> bool | None:
         if self.annotation_expression is None or (annotation := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(ast.parse(self.annotation_expression, mode='eval').body)) is None: return False
         class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
-        wrapper = caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)
-        return None if wrapper is None else False if wrapper.qualified_name != 'typing.ClassVar' else caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
+        return None if (wrapper := caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)) is None else False if wrapper.qualified_name != 'typing.ClassVar' else caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
 
 def _is_lambda_source(expression_source: str) -> bool:
     try: node = ast.parse(expression_source, mode='eval').body

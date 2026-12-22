@@ -151,8 +151,7 @@ def _relocation_index(projections_by_family: CompactProjectionGroups) -> Relocat
         for call in module.lambda_calls: calls[call.member].append(call)
     if HiddenImportModuleFamily in projections_by_family:
         for hidden_mod in HiddenImportModuleFamily.modules_in(projections_by_family): imported[hidden_mod.module_name] = hidden_mod.top_level_imported_modules
-    class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family)
-    return RelocationIndex(MemberFamilies(class_index, {shape.symbol: shape for module in ClassShapeFamily.modules_in(projections_by_family) for shape in module.classes}), dict(reads), dict(calls), DeclaredReceiverTyping.from_projections(CompactModuleClassProjectionFamily.modules_in(projections_by_family), class_index), imported)
+    return RelocationIndex(MemberFamilies((class_index := CompactClassFamilyIndex.from_projection_groups(projections_by_family)), {shape.symbol: shape for module in ClassShapeFamily.modules_in(projections_by_family) for shape in module.classes}), dict(reads), dict(calls), DeclaredReceiverTyping.from_projections(CompactModuleClassProjectionFamily.modules_in(projections_by_family), class_index), imported)
 
 @ScanCache.cached
 def _class_symbols_by_member_name(modules: ParsedModuleSet) -> dict[str, tuple[str, ...]]:
@@ -245,8 +244,7 @@ class OwnStateBranchAnswerDetector(RelocationDetector, FindingEvidenceActionKeys
     restated = RestatedFact(fact='The record is frozen, so the bool is fixed when the record is built; each branch on it restates a state of the record (an optional field present or absent, a kind) that its type does not declare.', owner="The owner is the record's type: its states as subtypes decided once at construction (present/absent subtypes for an optional field, one subtype per kind).", factoring="Decide the state where the record is built and build a subtype; move each caller's branch body onto the subtypes as a method named for the caller's work; delete the bool.", operations=(OwnStateBranchAnswerOperation,))
     finding_spec = restated.spec(PatternId.OWN_STATE_BRANCH_ANSWER, "A frozen record's derived bool selects its callers' branches", "the record's states declared as subtypes, with each caller's branch body as a method on them", "a `-> bool` property or zero-argument method of a frozen dataclass or NamedTuple whose single return probes one of the record's own fields for absence or a kind and calls only pure builtins, read by name in a branch test", (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE))
     def metrics_for(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> FindingMetrics:
-        site = sites[0]
-        return OwnStateBranchAnswerMetrics(record_symbol=site.detail[0], record_qualname=site.symbol.rpartition('.')[0], member_name=site.group, accessed_as=site.detail[1], consumer_locations=tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in self.consumers(sites, context).counted)))
+        return OwnStateBranchAnswerMetrics(record_symbol=(site := sites[0]).detail[0], record_qualname=site.symbol.rpartition('.')[0], member_name=site.group, accessed_as=site.detail[1], consumer_locations=tuple((SourceLocation(use.file_path, use.lineno, use.symbol) for use in self.consumers(sites, context).counted)))
     def group_of(self, site: RestatingSite, context: RelocationIndex) -> tuple[str, str, str]: return (site.file_path, site.symbol, site.group)
     def consumers(self, sites: Sequence[RestatingSite], context: RelocationIndex) -> ReachingUses[BranchRead]:
         called = sites[0].detail[1] == 'method'

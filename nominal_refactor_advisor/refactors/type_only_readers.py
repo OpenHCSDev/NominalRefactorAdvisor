@@ -240,22 +240,21 @@ class ContractBaseCandidate:
                 if item.file_path not in seen_readers:
                     seen_readers.add(item.file_path)
                     deduped.append(item)
-            try: return cls._build_candidate(snapshot, imports, hub, owner_module, class_name, tuple(deduped), contract_name=contract_name)
+            try:
+                items = tuple(deduped)
+                owner_source = NeedsInput.require_some(snapshot.module_import_graph.unique_source_file_for_module_name(owner_module), f'`{owner_module}.{class_name}` has no scanned declaring module', NeededInput.SOURCE_CHANGE)
+                _require_abc_compatible_class(snapshot, owner_module, class_name)
+                readers = tuple((_item.file_path for _item in items))
+                reader_modules = tuple((_item.reader for _item in items))
+                read_hubs = tuple((_item.hub for _item in items))
+                accessed = _accessed_members_across_readers(snapshot, readers, class_name)
+                importers = (owner_module, *reader_modules)
+                members = _extract_contract_members(snapshot, imports, f'{owner_module}.{class_name}', accessed, dest_module=_probe_destination_module(snapshot, imports, owner_module, reader_modules, contract_name=contract_name) or '', forbidden_modules=frozenset(importers))
+                return cls(hub=hub, owner_module=owner_module, owner_file_path=owner_source.file_path, class_name=class_name, readers=readers, reader_modules=reader_modules, read_hubs=read_hubs, accessed_members=accessed, destination_module=_choose_destination_module(snapshot, imports, owner_module, reader_modules, frozenset().union(*(member.read_modules for member in members)), contract_name=contract_name))
             except NeedsInput as error:
                 if first_error is None: first_error = error
         if first_error is not None: raise first_error
         return None
-    @classmethod
-    def _build_candidate(cls, snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, hub: str, owner_module: str, class_name: str, items: tuple[NoLowerBase | BaseIsImplementationMixin, ...], *, contract_name: str | None=None) -> ContractBaseCandidate:
-        owner_source = NeedsInput.require_some(snapshot.module_import_graph.unique_source_file_for_module_name(owner_module), f'`{owner_module}.{class_name}` has no scanned declaring module', NeededInput.SOURCE_CHANGE)
-        _require_abc_compatible_class(snapshot, owner_module, class_name)
-        readers = tuple((item.file_path for item in items))
-        reader_modules = tuple((item.reader for item in items))
-        read_hubs = tuple((item.hub for item in items))
-        accessed = _accessed_members_across_readers(snapshot, readers, class_name)
-        importers = (owner_module, *reader_modules)
-        members = _extract_contract_members(snapshot, imports, f'{owner_module}.{class_name}', accessed, dest_module=_probe_destination_module(snapshot, imports, owner_module, reader_modules, contract_name=contract_name) or '', forbidden_modules=frozenset(importers))
-        return cls(hub=hub, owner_module=owner_module, owner_file_path=owner_source.file_path, class_name=class_name, readers=readers, reader_modules=reader_modules, read_hubs=read_hubs, accessed_members=accessed, destination_module=_choose_destination_module(snapshot, imports, owner_module, reader_modules, frozenset().union(*(member.read_modules for member in members)), contract_name=contract_name))
 
 def _is_abc_compatible_metaclass(snapshot: CodemodSourceSnapshot, metaclass_name: str | None, *, decl: CompactIndexedClass | None=None) -> bool:
     if metaclass_name is None or metaclass_name in COMPATIBLE_ABC_METACLASSES: return True
@@ -282,8 +281,7 @@ def _require_abc_compatible_class(snapshot: CodemodSourceSnapshot, owner_module:
     symbol = f'{owner_module}.{class_name}'
     index = snapshot.compact_class_index
     exposure = CompactRepositoryPublicExposureIndex(())
-    root = NeedsInput.require_some(index.class_for(symbol), f'`{symbol}` is not indexed as a scanned class', NeededInput.PROOF)
-    pending = [root]
+    pending = [NeedsInput.require_some(index.class_for(symbol), f'`{symbol}` is not indexed as a scanned class', NeededInput.PROOF)]
     seen: set[str] = set()
     while pending:
         if (current := pending.pop()).symbol in seen: continue
@@ -291,7 +289,7 @@ def _require_abc_compatible_class(snapshot: CodemodSourceSnapshot, owner_module:
         for metaclass_name in current.metaclass_names:
             NeedsInput.fail_if(not _is_abc_compatible_metaclass(snapshot, metaclass_name, decl=current), f'`{symbol}` has metaclass `{metaclass_name}`, not proved compatible with `abc.ABC`', NeededInput.PROOF)
         for base_ref in current.base_references:
-            if (base_name := base_ref.qualified_name) in INCOMPATIBLE_ABC_BASES: raise NeedsInput(f'`{symbol}` inherits `{base_name}`, which cannot add an `abc.ABC` contract base mechanically', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if((base_name := base_ref.qualified_name) in INCOMPATIBLE_ABC_BASES, f'`{symbol}` inherits `{base_name}`, which cannot add an `abc.ABC` contract base mechanically', NeededInput.SOURCE_CHANGE)
             if base_name in ('builtins.object', 'abc.ABC', 'typing.Generic', 'typing_extensions.Generic'): continue
             if (ancestor := (index.class_for(base_name) or installed_class_declarations_declaration(base_name, exposure))) is not None: pending.append(ancestor)
     return class_node
@@ -487,8 +485,7 @@ def _probe_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleIm
     if len(reader_modules) == 1 and reader_modules[0] != owner_module and imports.reaches(owner_module, reader_modules[0]) and (not imports.reaches(reader_modules[0], owner_module)) and (contract_name is None or not _name_bound_in_module(snapshot, reader_modules[0], contract_name)):
         return reader_modules[0]
     importers = (owner_module, *reader_modules)
-    lower = imports.shared_lower_module(importers, frozenset(), above=importers, modes=annotation_modes(snapshot), source=owner_module)
-    return lower.module if lower is not None and lower.module != owner_module and (contract_name is None or not _name_bound_in_module(snapshot, lower.module, contract_name)) else None
+    return lower.module if (lower := imports.shared_lower_module(importers, frozenset(), above=importers, modes=annotation_modes(snapshot), source=owner_module)) is not None and lower.module != owner_module and (contract_name is None or not _name_bound_in_module(snapshot, lower.module, contract_name)) else None
 
 def _choose_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, owner_module: str, reader_modules: tuple[str, ...], member_reads: frozenset[str], *, contract_name: str | None=None) -> str | None:
     importers = (owner_module, *reader_modules)
@@ -496,12 +493,11 @@ def _choose_destination_module(snapshot: CodemodSourceSnapshot, imports: ModuleI
         return reader_modules[0]
     if (lower := imports.shared_lower_module(importers, member_reads, above=importers, modes=annotation_modes(snapshot), source=owner_module)) is not None and lower.module != owner_module and (contract_name is None or not _name_bound_in_module(snapshot, lower.module, contract_name)):
         return lower.module
-    if (pkg_file := (snapshot.module_import_graph.unique_source_file_for_module_name(pkg) if (pkg := (common_package(importers) or common_package((owner_module,)))) else None)) is None or Path(pkg_file.file_path).name != '__init__.py':
-        raise NeedsInput(f'no module or package below `{owner_module}` and its readers can host a contract base', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if((pkg_file := (snapshot.module_import_graph.unique_source_file_for_module_name(pkg) if (pkg := (common_package(importers) or common_package((owner_module,)))) else None)) is None or Path(pkg_file.file_path).name != '__init__.py', f'no module or package below `{owner_module}` and its readers can host a contract base', NeededInput.SOURCE_CHANGE)
     NeedsInput.fail_if(_package_chain_reaches_any(imports, f'{pkg}.__probe__', importers), f'package `{pkg}` reaches `{owner_module}` or its readers, so a new contract module inside it would cycle', NeededInput.SOURCE_CHANGE)
     NeedsInput.fail_if(any((read in importers or any((imports.reaches(read, imp) for imp in importers)) for read in member_reads)), f'contract member annotations read a module that reaches `{owner_module}` or its readers', NeededInput.SOURCE_CHANGE)
     if contract_name is None: return None
-    if (home := f'{pkg}.{snake_case(contract_name)}') in imports.imports: raise NeedsInput(f'module `{home}` already exists; pick another contract base name', NeededInput.OWNER_PICK)
+    NeedsInput.fail_if((home := f'{pkg}.{snake_case(contract_name)}') in imports.imports, f'module `{home}` already exists; pick another contract base name', NeededInput.OWNER_PICK)
     return home
 
 def _render_contract_class(contract_name: str, docstring: str, members: tuple[ContractMember, ...]) -> str:
@@ -513,19 +509,6 @@ def _render_contract_class(contract_name: str, docstring: str, members: tuple[Co
         lines.append('')
         lines.extend((f'    {method_line}' for method_line in method.source.splitlines()))
     return '\n'.join(lines) + '\n'
-
-def _render_new_contract_module(contract_name: str, docstring: str, members: tuple[ContractMember, ...]) -> str:
-    abc_import = 'from abc import ABC, abstractmethod\n' if any((m.is_abstract for m in members)) else 'from abc import ABC\n'
-    extra_imports = sorted({imp for m in members for imp in m.required_imports})
-    return '\n'.join([f'"""{docstring.strip()}"""', '', 'from __future__ import annotations', '', abc_import.rstrip('\n'), *(imp.rstrip('\n') for imp in extra_imports), '', '']) + _render_contract_class(contract_name, docstring, members)
-
-def _insert_class_after_imports(source: str, file_path: str, class_source: str) -> str:
-    insertion_line = ModuleImportInsertionPoint(source, file_path, ast.parse(source)).line_number
-    spacing = DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False, boundary=SourceInsertionBoundary.TWO_BLANK_LINES)
-    lines = source.splitlines(keepends=True)
-    block = f'{spacing.leading_separator}{class_source.strip(chr(10))}{spacing.trailing_separator}'
-    lines.insert(max(0, min(len(lines), insertion_line - 1)), block)
-    return ''.join(lines)
 
 RemoveGuardedImportOperation = declare_record('RemoveGuardedImportOperation', [('module_name', 'str'), ('name', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, self.operation_key()), module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale or f'Drop guarded import of `{self.name}`.'),)})
 
@@ -540,8 +523,7 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
     def _destination_file_path(self, snapshot: CodemodSourceSnapshot) -> tuple[str, bool]:
         if (existing := snapshot.module_import_graph.unique_source_file_for_module_name(self.destination_module)) is not None: return (existing.file_path, False)
         pkg, _, stem = self.destination_module.rpartition('.')
-        if (pkg_file := (snapshot.module_import_graph.unique_source_file_for_module_name(pkg) if pkg else None)) is None or Path(pkg_file.file_path).name != '__init__.py':
-            raise NeedsInput(f'`{self.destination_module}` would be a new module, but `{pkg}` has no `__init__.py`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((pkg_file := (snapshot.module_import_graph.unique_source_file_for_module_name(pkg) if pkg else None)) is None or Path(pkg_file.file_path).name != '__init__.py', f'`{self.destination_module}` would be a new module, but `{pkg}` has no `__init__.py`', NeededInput.SOURCE_CHANGE)
         return ((Path(pkg_file.file_path).parent / f'{stem}.py').as_posix(), True)
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         dest_path, is_new = self._destination_file_path(context.execution_snapshot())
@@ -555,9 +537,19 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
             references = NeedsInput.require_some(AnnotationReferences.of(ast.parse((source := overlay.get(path, snapshot.sources_by_file_path[path]))), self.class_name), f'`{path}` reads `{self.class_name}` other than as a type', NeededInput.SOURCE_CHANGE)
             overlay[path] = references.retyped(source, self.class_name, self.contract_name)
         steps: list[RefactorRecipeOperation] = []
-        if dest_is_new: overlay[dest_path] = _render_new_contract_module(self.contract_name, self.docstring, members)
+        if dest_is_new:
+            abc_import = 'from abc import ABC, abstractmethod\n' if any((_m.is_abstract for _m in members)) else 'from abc import ABC\n'
+            extra_imports = sorted({_imp for _m in members for _imp in _m.required_imports})
+            overlay[dest_path] = '\n'.join([f'"""{self.docstring.strip()}"""', '', 'from __future__ import annotations', '', abc_import.rstrip('\n'), *(_imp.rstrip('\n') for _imp in extra_imports), '', '']) + _render_contract_class(self.contract_name, self.docstring, members)
         else:
-            overlay[dest_path] = _insert_class_after_imports(overlay.get(dest_path, snapshot.sources_by_file_path[dest_path]), dest_path, _render_contract_class(self.contract_name, self.docstring, members))
+            _source = overlay.get(dest_path, snapshot.sources_by_file_path[dest_path])
+            class_source = _render_contract_class(self.contract_name, self.docstring, members)
+            insertion_line = ModuleImportInsertionPoint(_source, dest_path, ast.parse(_source)).line_number
+            spacing = DestinationInsertionSpacing.from_source(_source, insertion_line, inserted_source_is_import_block=False, boundary=SourceInsertionBoundary.TWO_BLANK_LINES)
+            lines = _source.splitlines(keepends=True)
+            block = f'{spacing.leading_separator}{class_source.strip(chr(10))}{spacing.trailing_separator}'
+            lines.insert(max(0, min(len(lines), insertion_line - 1)), block)
+            overlay[dest_path] = ''.join(lines)
             abc_imp = 'from abc import ABC, abstractmethod\n' if any((m.is_abstract for m in members)) else 'from abc import ABC\n'
             steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=dest_path), import_source=abc_imp))
             steps.extend((EnsureImportOperation(target=SourceRewriteTarget(file_path=dest_path), import_source=req_imp) for req_imp in sorted({imp for m in members for imp in m.required_imports})))
@@ -571,8 +563,7 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         contract_name, docstring = (self.contract_name, self.docstring)
         NeedsInput.fail_if(not contract_name.isidentifier() or keyword.iskeyword(contract_name), f'`{contract_name}` is not a valid class name', NeededInput.OWNER_PICK)
-        if not (cleaned := docstring.strip()) or any((token in cleaned for token in ('"""', '\\', '\n'))):
-            raise NeedsInput(f'`{contract_name}` needs a one-line docstring without triple quotes or backslashes', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not (cleaned := docstring.strip()) or any((token in cleaned for token in ('"""', '\\', '\n'))), f'`{contract_name}` needs a one-line docstring without triple quotes or backslashes', NeededInput.OWNER_PICK)
         owner_file_path = self.required_source_path(snapshot, self.operation_key())
         owner_module = snapshot.parsed_module_for_source_path(owner_file_path).module_name
         _require_abc_compatible_class(snapshot, owner_module, self.class_name)

@@ -193,8 +193,7 @@ class RegistrationOwners:
         return tuple((InstalledOwner(module_name=owner.symbol.rpartition('.')[0], receipts=self._receipts(owner, roles), cost=OwnerCost(rewritten, int(owner.distribution not in self.imported), 0), installed=owner) for owner in self.owners if owner.symbol not in besides))
     def _receipts(self, owner: InstalledRegistrationOwner, roles: tuple[RegistrationRole, ...]) -> tuple[Receipt, ...]:
         evidence = (SourceLocation(owner.file_path, owner.line, owner.symbol),)
-        imported = owner.distribution in self.imported
-        return (Receipt(OwnerReceiptKind.ALREADY_IMPORTED if imported else OwnerReceiptKind.IMPORT_ADDED, f'{owner.distribution} is ' + ('already imported' if imported else 'declared, not yet imported'), evidence), *((Receipt(OwnerReceiptKind.PLAYS_SAME_ROLE, f'registers as a {owner.role.value}, as the local class does', evidence),) if owner.role in roles else ()))
+        return (Receipt(OwnerReceiptKind.ALREADY_IMPORTED if (imported := (owner.distribution in self.imported)) else OwnerReceiptKind.IMPORT_ADDED, f'{owner.distribution} is ' + ('already imported' if imported else 'declared, not yet imported'), evidence), *((Receipt(OwnerReceiptKind.PLAYS_SAME_ROLE, f'registers as a {owner.role.value}, as the local class does', evidence),) if owner.role in roles else ()))
     premise = AliasProperty[str]('declaration.premise')
 
 @cache

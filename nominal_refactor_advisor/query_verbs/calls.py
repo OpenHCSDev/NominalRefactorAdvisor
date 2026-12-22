@@ -10,29 +10,16 @@ from nominal_refactor_advisor.query_records import ReadAccess, ResolvedFieldAcce
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 @dataclass(frozen=True)
-class _QualifiedReferenceTarget:
+class _TypedMemberTarget:
     token: str
     head: str
     member: str
-    @classmethod
-    def parse(cls, index: RepositoryQueryIndex, token: str) -> _QualifiedReferenceTarget:
-        head, _, member = token.rpartition('.')
-        return cls(token, head, member) if index.is_module_namespace(head) else _TypedMemberTarget.parse(index, token)
-    def matches_spelling(self, full_chain: str) -> bool: return False
-    def receiver_reads(self, index: RepositoryQueryIndex) -> Sequence[ResolvedFieldAccessTuple]: return ()
-    def admits_receiver(self, index: RepositoryQueryIndex, receiver_fqn: str) -> bool: return False
-    def scope_text(self) -> str: return ''
-
-@dataclass(frozen=True)
-class _TypedMemberTarget(_QualifiedReferenceTarget):
     class_fqn: str
     scope_note: str
     @classmethod
     def parse(cls, index: RepositoryQueryIndex, token: str) -> _TypedMemberTarget:
         head, _, member = token.rpartition('.')
-        if len((matches := index.find_classes(head))) == 1: return cls(token, head, member, matches[0].fqn, '')
-        if matches: return cls(token, head, member, '', f"{head} names {len(matches)} classes here ({', '.join(sorted((match.fqn for match in matches))[:4])}); only receivers typed exactly as one of them are matched")
-        return cls(token, head, member, '', f'scope: this repo only. {head} is declared outside {index.root}: receivers typed {head} are matched, but subclasses and callers in other repos are not seen')
+        return cls(token, head, member, matches[0].fqn, '') if len((matches := index.find_classes(head))) == 1 else cls(token, head, member, '', f"{head} names {len(matches)} classes here ({', '.join(sorted((match.fqn for match in matches))[:4])}); only receivers typed exactly as one of them are matched") if matches else cls(token, head, member, '', f'scope: this repo only. {head} is declared outside {index.root}: receivers typed {head} are matched, but subclasses and callers in other repos are not seen')
     def matches_spelling(self, full_chain: str) -> bool: return full_chain == self.token or full_chain.endswith(f'.{self.token}')
     def receiver_reads(self, index: RepositoryQueryIndex) -> Sequence[ResolvedFieldAccessTuple]: return index.accesses_by_name(ReadAccess).get(self.member, ())
     def scope_text(self) -> str: return self.scope_note
@@ -62,7 +49,7 @@ class CallsQueryVerb(SubtreeScoped):
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         if not (targets := tuple(dict.fromkeys((part.strip() for part in args.target.split(',') if part.strip())))): return QueryResult.not_found('call target', args.target, index.root)
         bare_targets = frozenset((tok for tok in targets if '.' not in tok))
-        dotted_targets = tuple((_QualifiedReferenceTarget.parse(index, token) for token in targets if '.' in token))
+        dotted_targets = tuple((_TypedMemberTarget.parse(index, token) for token in targets if '.' in token))
         resolved_calls: dict[tuple[str, int, str, str], str] = {}
         for target in dotted_targets:
             for path, line, scope, role, expr in index.references_to(target.token, short_name=''):

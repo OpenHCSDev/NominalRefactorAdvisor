@@ -75,8 +75,7 @@ class _RegexGroupExtractorMethod:
         group_call = as_ast(conditional.body, ast.Call)
         if not CompactValueExpression.project(conditional.orelse).value_is_none_literal or group_call is None: return None
         group = attribute_call_match(group_call, method_name='group', owner_type=ast.Name, owner_name=assignment.target_name, single_argument_required=True)
-        group_index = constant_value(group.single_argument) if group else None
-        return None if not isinstance(group_index, int) else cls(method_name=method.name, line=method.lineno, pattern_attribute_name=matcher.owner.attr, matcher_name=matcher.attribute.attr, group_index=group_index)
+        return None if not isinstance((group_index := (constant_value(group.single_argument) if group else None)), int) else cls(method_name=method.name, line=method.lineno, pattern_attribute_name=matcher.owner.attr, matcher_name=matcher.attribute.attr, group_index=group_index)
 
 def _regex_group_extractor_family_candidates(module: ParsedModule) -> tuple[RegexGroupExtractorFamilyCandidate, ...]:
     candidates: list[RegexGroupExtractorFamilyCandidate] = []

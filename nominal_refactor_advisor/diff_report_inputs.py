@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import sys
 from dataclasses import dataclass, field

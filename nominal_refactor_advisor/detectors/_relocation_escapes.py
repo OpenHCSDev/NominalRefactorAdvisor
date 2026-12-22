@@ -17,9 +17,8 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAliasMethodFindingRecipeSynthesizer
-from nominal_refactor_advisor.relocation_escape_observations import AttributeAliasSiteFamily, ClassMethods, DefinitionNames, ModuleDefinitionNames, NumberedDefinitionSite, NumberedDefinitionSiteFamily, ScanFactsT, ScanModule, ScanSiteFamily, ScanSiteT, SingleSiteFamilySite, SingleSiteFamilySiteFamily, SingleSiteModuleUses
+from nominal_refactor_advisor.relocation_escape_observations import AttributeAliasSiteFamily, ClassMethods, DefinitionNames, ModuleDefinitionNames, NumberedDefinitionSite, NumberedDefinitionSiteFamily, ScanFactsT, ScanModule, ScanSiteT, SingleSiteFamilySite, SingleSiteFamilySiteFamily, SingleSiteModuleUses
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-
 ScanJoinedEscapeDetector = declare_member('ScanJoinedEscapeDetector', (CompactModuleProjectionDetectorMixin[ScanModule[ScanSiteT, ScanFactsT]], RestatedFactDetector[ContextT, ScanSiteT], Generic[ScanSiteT, ScanFactsT, ContextT]), _annotations={'module_projection_family': 'ClassVar[type[ScanSiteFamily]]'}, has_required_target_projections=classmethod(lambda cls, families, target_projections_by_family: any((module.sites for module in cls.module_projection_family.modules_in(target_projections_by_family)))), joined=abstractmethod(lambda self, modules: None), _findings_from_compact_projections=lambda self, projections, config: self.findings_from_sites((site for module in projections for site in module.sites), self.joined(projections)))
 FileScopedEscapeDetector = declare_member('FileScopedEscapeDetector', (ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],), restater_of=lambda self, site, context: (site.file_path, '', ''))
 GroupMembershipEscapeDetector = declare_member('GroupMembershipEscapeDetector', (FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],), restates=lambda self, site, context: site.group in context)
@@ -163,8 +162,7 @@ class MethodDeclarations:
         self._mi_contract_cache[key] = result
         return result
     def is_repeated(self, attribute: str, method: str, owner: str) -> bool:
-        owner_contracts = self.mi_contract_ancestors(owner, method)
-        return any((other != owner and bool(owner_contracts & (self.ancestors(other) | self.mi_contract_ancestors(other, method))) for other in self.classes_by_alias[attribute, method])) if owner_contracts else any((other != owner and (not self.mi_contract_ancestors(other, method)) for other in self.classes_by_alias[attribute, method]))
+        return any((other != owner and bool(owner_contracts & (self.ancestors(other) | self.mi_contract_ancestors(other, method))) for other in self.classes_by_alias[attribute, method])) if (owner_contracts := self.mi_contract_ancestors(owner, method)) else any((other != owner and (not self.mi_contract_ancestors(other, method)) for other in self.classes_by_alias[attribute, method]))
     def is_only_answer(self, attribute: str, method: str) -> bool: return method not in self.declared_otherwise and self.attributes_by_method[method] == frozenset({attribute})
 
 class AttributeAliasMethodDetector(ScanJoinedEscapeDetector[RestatingSite, tuple[ClassMethods, ...], MethodDeclarations], AttributeAliasMethodFindingRecipeSynthesizer):

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlan, FindingRecipeClassPlanReport, FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlanReport, FindingRecipeSynthesizer
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from abc import ABC, abstractmethod
 from collections import Counter, deque
@@ -602,8 +602,7 @@ class CodemodSimulationFindingProjection:
         return CodemodWorkflowScan(modules=ParsedModuleSet.of(projected_modules), findings=findings, coverage=EvidenceLocalCoverage(tuple(sorted((detector_type.effective_detector_id() for detector_type in rerun_detector_types)))), text_files=self.text_files_after)
     def changed_findings(self, projected_modules: tuple[ParsedModule, ...], changed_paths: frozenset[str], *, detector_types: tuple[type[IssueDetector], ...]) -> list[RefactorFinding]:
         if not detector_types: return []
-        changed_modules = self.changed_modules(projected_modules, changed_paths)
-        return [] if not changed_modules else analyze_detector_types(changed_modules, self.config, detector_types=detector_types, semantic_descent_source=self.projected_semantic_descent_source(projected_modules, detector_types), analysis_workers=self.analysis_workers, detector_type_minimum_auto_work_items=4)
+        return [] if not (changed_modules := self.changed_modules(projected_modules, changed_paths)) else analyze_detector_types(changed_modules, self.config, detector_types=detector_types, semantic_descent_source=self.projected_semantic_descent_source(projected_modules, detector_types), analysis_workers=self.analysis_workers, detector_type_minimum_auto_work_items=4)
     def projected_semantic_descent_source(self, projected_modules: tuple[ParsedModule, ...], detector_types: tuple[type[IssueDetector], ...]) -> SemanticDescentGraphAnalysisSource:
         return self.semantic_descent_source if not any((issubclass(detector_type, SemanticDescentGraphIssueDetector) for detector_type in detector_types)) else SemanticDescentGraphAnalysisSource(cached_graph=self.semantic_descent_source.graph_for_modules(ParsedModuleSet.of(projected_modules)))
     def changed_modules(self, projected_modules: tuple[ParsedModule, ...], changed_paths: frozenset[str]) -> ParsedModuleSet: return ParsedModuleSet.of((module for module in projected_modules if Path(module.path).resolve().as_posix() in changed_paths))

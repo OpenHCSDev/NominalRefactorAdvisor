@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, ShallowAstNodeProbe, visit_children
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.models import RefactorFinding
@@ -152,15 +152,19 @@ def _expr_kind_probe(_roots: Iterable[ast.AST]):
             case ast.Call(): call_nodes.append(_node)
     return (call_nodes, is_constant)
 
-class _SelfAttrReadProbe(ast.NodeVisitor):
-    def __init__(self, receiver_name: str) -> None:
-        self._receiver_name = receiver_name
-        self.reads_receiver_attr = False
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _bare_name_id(node.value) == self._receiver_name:
-            self.reads_receiver_attr = True
-            return
-        self.generic_visit(node)
+def _self_attr_read_probe(_root, receiver_name: str):
+    _s_reads_receiver_attr = False
+    def _visit(_node):
+        nonlocal _s_reads_receiver_attr
+        match _node:
+            case ast.Attribute() as node:
+                if _bare_name_id(node.value) == receiver_name:
+                    _s_reads_receiver_attr = True
+                    return
+                visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    for _item in _root: _visit(_item)
+    return _s_reads_receiver_attr
 
 class _ForwardingBodyCheck(ShallowAstNodeProbe):
     def __init__(self) -> None:
@@ -178,10 +182,8 @@ def _is_owner_state_projection(node: ast.FunctionDef | ast.AsyncFunctionDef, cal
     if any((_is_property_decorator(dec) for dec in node.decorator_list)): return True
     if not is_method or not (pos_args := (*node.args.posonlyargs, *node.args.args)): return False
     if len(pos_args) - 1 + len(node.args.kwonlyargs) == 0 and (not bool(node.args.vararg or node.args.kwarg)): return True
-    probe = _SelfAttrReadProbe(pos_args[0].arg)
-    for arg in call.args: probe.visit(arg)
-    for kw in call.keywords: probe.visit(kw.value)
-    return probe.reads_receiver_attr
+    _probe_reads_receiver_attr = _self_attr_read_probe((*call.args, *(kw.value for kw in call.keywords)), pos_args[0].arg)
+    return _probe_reads_receiver_attr
 
 class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:

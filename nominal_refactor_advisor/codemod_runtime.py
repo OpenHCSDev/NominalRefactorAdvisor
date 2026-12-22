@@ -204,8 +204,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         return None if not all((mod.file_path in updated_by_path or mod.file_path in parent_by_path for mod in self.parsed_modules)) or _invalidates_unchanged_field_settlement(parent_by_path, updated_by_path, self.parsed_modules) else repository_settled_projections(tuple((updated_by_path.get(mod.file_path) or parent_by_path[mod.file_path] for mod in self.parsed_modules)))
     @cached_property
     def compact_class_projections(self) -> tuple[CompactModuleClassProjection, ...]:
-        reused = self._incremental_class_projections(parent_cache_keys=('compact_class_projections',), collect=CompactModuleClassProjectionFamily.collect_raw_modules)
-        return reused if reused is not None else tuple(CompactModuleClassProjectionFamily.collect_modules(self.parsed_modules))
+        return reused if (reused := self._incremental_class_projections(parent_cache_keys=('compact_class_projections',), collect=CompactModuleClassProjectionFamily.collect_raw_modules)) is not None else tuple(CompactModuleClassProjectionFamily.collect_modules(self.parsed_modules))
     @cached_property
     def compact_class_index(self) -> CompactClassFamilyIndex:
         if (previous := self._previous_compact_class_state) is not None:
@@ -453,14 +452,12 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 if not PlannedRewriteSelectionAuthority.overlaps((previous := merged_groups[-1]).target, group.target):
                     merged_groups.append(group)
                     continue
-                merged_groups[-1] = self._merge_groups(previous, group)
+                merged_groups[-1] = _RecipeReplacementGroup(target=self._smallest_enclosing_target((_replacements := (*previous.replacements, *group.replacements))), replacements=_replacements)
                 changed = True
             groups = merged_groups
         return sorted_tuple(groups, key=self._group_sort_key)
     def _planned_rewrite(self, group: _RecipeReplacementGroup) -> PlannedSourceRewrite:
-        target = group.target
-        return PlannedSourceRewrite(target_id=target.target_id, replacement_source=SourceTargetEditor(self.sources_by_file_path, target).replacement_source(group.replacements), rationale=_joined_rationales((replacement.rationale for replacement in group.replacements)), contributors=SourceRewriteContributor.merge(*(replacement.contributors for replacement in group.replacements)))
-    def _merge_groups(self, first: _RecipeReplacementGroup, second: _RecipeReplacementGroup) -> _RecipeReplacementGroup: return _RecipeReplacementGroup(target=self._smallest_enclosing_target((replacements := (*first.replacements, *second.replacements))), replacements=replacements)
+        return PlannedSourceRewrite(target_id=(target := group.target).target_id, replacement_source=SourceTargetEditor(self.sources_by_file_path, target).replacement_source(group.replacements), rationale=_joined_rationales((replacement.rationale for replacement in group.replacements)), contributors=SourceRewriteContributor.merge(*(replacement.contributors for replacement in group.replacements)))
     def _smallest_enclosing_target(self, replacements: tuple[PhysicalSourceEdit, ...]) -> AstTargetDigest:
         if len((file_paths := {replacement.file_path for replacement in replacements})) != 1: raise ValueError('Recipe operation groups must not cross source files')
         file_path = next(iter(file_paths))
@@ -538,8 +535,7 @@ class RefactorRecipe(SourceRewriteBatchContainer):
     def with_declared_architecture_guards(self, context: CodemodSelectorContext) -> RefactorRecipe: return replace(self, guard_suite=self.guard_suite.merge(ArchitectureGuardSuite(self.declared_architecture_guard_rules(context))))
     def effective_authority_claims(self, context: CodemodSelectorContext | None) -> tuple[AuthorityClaim, ...]: return tuple(dict.fromkeys((*self.authority_claims, *(self.declared_authority_claims(context) if context is not None else ()))))
     def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None, guard_suite: ArchitectureGuardSuite | None=None) -> RefactorRecipeSimulation:
-        document_simulation = CodemodPlanDocument(recipes=(self,), guard_suite=self.active_guard_suite(guard_suite)).simulate(snapshot, backend=backend)
-        return RefactorRecipeSimulation(recipe=document_simulation.document.recipes[0], preflight_report=document_simulation.preflight_report, simulation=document_simulation.simulation, architecture_guard_report=document_simulation.architecture_guard_report)
+        return RefactorRecipeSimulation(recipe=(document_simulation := CodemodPlanDocument(recipes=(self,), guard_suite=self.active_guard_suite(guard_suite)).simulate(snapshot, backend=backend)).document.recipes[0], preflight_report=document_simulation.preflight_report, simulation=document_simulation.simulation, architecture_guard_report=document_simulation.architecture_guard_report)
 
 class CodemodPlanRoot(JsonReport):
     @classmethod
@@ -1077,8 +1073,6 @@ class SynthesisActionFrontier(DataclassJsonReport):
     top_clusters: tuple[ActionFrontierCluster, ...] = ()
     buckets: tuple[ActionFrontierBucket, ...] = ()
     next_steps: tuple[str, ...] = ()
-    @staticmethod
-    def _is_tiny_wave(ready_total: int, total_findings: int, ready_share_pct: float, largest_non_ready_count: int) -> bool: return False if ready_total <= 0 or total_findings < 20 or ready_share_pct >= 5.0 else largest_non_ready_count >= max(10, 3 * ready_total)
     @classmethod
     def from_report(cls, report: FindingRecipeSynthesisReport) -> SynthesisActionFrontier:
         total_findings = len(report.records)
@@ -1121,7 +1115,7 @@ class SynthesisActionFrontier(DataclassJsonReport):
         largest_non_ready = next((cluster for cluster in top_clusters if cluster.bucket != 'ready_to_apply'), None)
         steps: list[str] = []
         step_num = 1
-        if largest_non_ready is not None and cls._is_tiny_wave(ready_total, total_findings, ready_share_pct, largest_non_ready.total_count):
+        if largest_non_ready is not None and (False if ready_total <= 0 or total_findings < 20 or ready_share_pct >= 5.0 else largest_non_ready.total_count >= max(10, 3 * ready_total)):
             steps.append(f'{step_num}. DO NOT SHIP A TINY WAVE: ready_to_apply removes only {ready_total}/{total_findings} ({ready_share_pct}%) findings, while `{largest_non_ready.detector_id}` ({largest_non_ready.bucket}) holds {largest_non_ready.total_count}/{total_findings} ({largest_non_ready.share_of_total_pct}%: {largest_non_ready.direct_count} direct + {largest_non_ready.covered_count} covered). Unblock the top clusters first so one wave moves the objective count meaningfully.')
             step_num += 1
         elif ready_total > 0:
@@ -1225,8 +1219,7 @@ class CoveredRecipeEvaluation(DeclaredRecipeEvaluation):
     covering_finding_id: str = ''
     def reconciled_against_plan(self, records_by_id: Mapping[str, FindingRecipeSynthesisRecord]) -> FindingRecipeEvaluation:
         if not self.covering_finding_id: return self
-        carrier = records_by_id.get(self.covering_finding_id)
-        return self if carrier is None or carrier.status.candidate or any((need.covers_sibling_pick for need in carrier.needs)) else RejectedRecipeEvaluation(reason=f'blocked with owner pick on {self.covering_finding_id}: {carrier.reason}', evaluation_declaration_type=self.evaluation_declaration_type, needs=carrier.needs)
+        return self if (carrier := records_by_id.get(self.covering_finding_id)) is None or carrier.status.candidate or any((need.covers_sibling_pick for need in carrier.needs)) else RejectedRecipeEvaluation(reason=f'blocked with owner pick on {self.covering_finding_id}: {carrier.reason}', evaluation_declaration_type=self.evaluation_declaration_type, needs=carrier.needs)
 
 @dataclass(frozen=True, kw_only=True)
 class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
@@ -1652,8 +1645,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
         simulations = (self.simulate_recipe_set((left_index, right_index)), self.simulate_recipe_set((right_index, left_index)))
         if len(tuple((simulation.assessment for simulation in simulations if simulation.assessment.disposition.conflicting))) == len(simulations):
             return FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.CONFLICTING, 'recipe source edits conflict in both composition orders')
-        unproved_compositions = tuple((simulation.assessment for simulation in simulations if not simulation.assessment.proved))
-        return FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.UNPROVED, 'composed recipe simulation is unproved: ' + '; '.join((assessment.reason for assessment in unproved_compositions))) if unproved_compositions else FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.COMPATIBLE, 'the nominal codemod document composes cleanly in canonical order') if simulations[0].required_document_simulation.simulation.rewritten_sources != simulations[1].required_document_simulation.simulation.rewritten_sources else FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.COMPATIBLE, 'the nominal codemod document composes and simulates cleanly')
+        return FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.UNPROVED, 'composed recipe simulation is unproved: ' + '; '.join((assessment.reason for assessment in unproved_compositions))) if (unproved_compositions := tuple((simulation.assessment for simulation in simulations if not simulation.assessment.proved))) else FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.COMPATIBLE, 'the nominal codemod document composes cleanly in canonical order') if simulations[0].required_document_simulation.simulation.rewritten_sources != simulations[1].required_document_simulation.simulation.rewritten_sources else FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.COMPATIBLE, 'the nominal codemod document composes and simulates cleanly')
     def components_for(self, candidate_indices: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
         ordered_indices = tuple(sorted(candidate_indices, key=lambda index: self.candidates[index].stable_identity_key))
         vertex_position_by_candidate_index = {candidate_index: vertex_position for vertex_position, candidate_index in enumerate(ordered_indices)}
@@ -1730,9 +1722,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 enumeration = maximal
                 for candidate_indices, simulation in maximal_simulations: record_clean_batch(candidate_indices, simulation)
             elif not (enumeration := self.trajectory_batch_enumeration).truncated:
-                for candidate_indices in enumeration.candidate_index_batches:
-                    if not (simulation := record_clean_batch(candidate_indices)).assessment.disposition.clean:
-                        obstacles.append(FindingRecipeTrajectoryObstacle(kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION, finding_ids=tuple((self.candidates[index].finding_id for index in candidate_indices)), reason=simulation.assessment.reason))
+                obstacles.extend((FindingRecipeTrajectoryObstacle(kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION, finding_ids=tuple((self.candidates[index].finding_id for index in candidate_indices)), reason=simulation.assessment.reason) for candidate_indices in enumeration.candidate_index_batches if not (simulation := record_clean_batch(candidate_indices)).assessment.disposition.clean))
             else:
                 for candidate_indices, simulation in maximal_simulations: record_clean_batch(candidate_indices, simulation)
                 if (admitted := self._admitted_batch_indices): record_clean_batch(admitted)

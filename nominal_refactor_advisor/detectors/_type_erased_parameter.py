@@ -14,12 +14,11 @@ from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFam
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, PrewarmTypeCheckerMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from typing import ClassVar
 CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))

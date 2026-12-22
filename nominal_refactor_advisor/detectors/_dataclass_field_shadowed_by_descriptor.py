@@ -1,5 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Sequence

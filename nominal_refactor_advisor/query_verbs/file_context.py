@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, ReadAccess, WriteAccess
+from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, WriteAccess
 from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
 from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
 
@@ -69,13 +69,6 @@ class _MroAlertWriteOrDeclareHandler(_MroAlertAccessHandler):
         if recv in mro_ancestors: writes_by_cls[recv].add(attr_name)
 _MroAlertWriteHandler = declare_member('_MroAlertWriteHandler', (_MroAlertWriteOrDeclareHandler,), mode_name=WriteAccess.label)
 _MroAlertDeclareHandler = declare_member('_MroAlertDeclareHandler', (_MroAlertWriteOrDeclareHandler,), mode_name=DeclareAccess.label)
-
-class _MroAlertReadHandler(_MroAlertAccessHandler):
-    mode_name = ReadAccess.label
-    @classmethod
-    def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
-        if recv not in file_class_fqns: return
-        if (form := _MroAlertReceiverForm.naming(owner_hint, recv)) is not None and form.admits_site(src_path, mod_source_path): reads_by_cls[recv].append(_MroAlertRead(form, src_path, lineno, owner_hint, attr_name))
 
 def _injects_subclass_attrs(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
     if (owner := index.modules_by_name.get(cls_rec.owner_module)) is None: return False

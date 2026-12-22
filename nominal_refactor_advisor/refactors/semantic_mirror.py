@@ -51,10 +51,9 @@ class SemanticMirrorOperationTargets:
     @staticmethod
     def from_finding(context: CodemodSelectorContext, finding: RefactorFinding) -> SemanticMirrorOperationTargets | None:
         if (seed := SemanticMirrorRecipeSeedLocations.from_finding(finding)) is None: return None
-        projection_location = seed.projection
         authority_location = seed.authority
         try:
-            projection_paths = context.resolve_source_paths((projection_location.file_path,))
+            projection_paths = context.resolve_source_paths((seed.projection.file_path,))
             authority_paths = context.resolve_source_paths((authority_location.file_path,))
         except ValueError: return None
         return None if len(projection_paths) != 1 or len(authority_paths) != 1 or len((authority_target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=tuple(authority_paths), qualnames=(authority_location.symbol,)).target_ids(context))) != 1 or (not isinstance((authority_node := context.ast_target_nodes_by_id.get((authority_target := context.source_index.target_by_id[authority_target_ids[0]]).target_id)), ast.ClassDef)) or ((projection_target_id := SourceRewriteTarget(file_path=next(iter(projection_paths))).optional_target_id(context.source_index)) is None) else None if not (projection_module := context.source_index.target_by_id[projection_target_id]).node_kind.is_module else SemanticMirrorOperationTargets(authority=ResolvedClassTarget.from_digest(authority_target, authority_node), projection_module=projection_module)
@@ -93,10 +92,8 @@ class SemanticMirrorRecipeBuilder(CodemodSourceSnapshot):
     @staticmethod
     def proof_obstacles(builders: tuple[Self, ...]) -> tuple[FindingRecipeProofObstacle, ...]: return tuple((builder.proof_obstacle() for builder in builders))
     @classmethod
-    def _from_context(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self:
+    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None:
         return cls(source_index=context.source_index, sources_by_file_path=context.sources_by_file_path, class_family_index=context.class_family_index, module_node_cache=context.module_nodes_by_file_path, ast_target_node_cache=context.ast_target_nodes_by_id, module_import_graph_cache=context.module_import_graph, finding=finding)
-    @classmethod
-    def for_finding(cls, finding: RefactorFinding, context: CodemodSelectorContext) -> Self | None: return cls._from_context(finding, context)
     @abstractmethod
     def recipe(self) -> RefactorRecipe | None: raise NotImplementedError
     @abstractmethod
@@ -136,8 +133,7 @@ class MappingSemanticMirrorRecipeStrategy(SemanticMirrorFindingRecipeStrategy):
     def rejected_evaluation(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None, *, builders: tuple[MappingSemanticMirrorRecipeBuilder, ...] | None=None) -> RejectedRecipeEvaluation:
         if context is None: return RejectedRecipeEvaluation(reason='semantic mapping mirror recipes require a source selector context', evaluation_declaration_type=type(self), needs=(NeededInput.PROOF,))
         if (import_boundary := (SemanticMirrorImportBoundary.from_seed(seed, context) if (seed := SemanticMirrorRecipeSeedLocations.from_finding(finding)) is not None else None)) is not None and import_boundary.import_would_create_cycle(context):
-            reason = 'the semantic authority import would create a module cycle: the module structure needs to change first'
-            return RejectedRecipeEvaluation(reason=reason, evaluation_declaration_type=type(self), needs=(NeededInput.SOURCE_CHANGE,), obstacles=(FindingRecipeProofObstacle(executable_declaration_type=SemanticMirrorImportBoundary, reason=reason),))
+            return RejectedRecipeEvaluation(reason=(reason := 'the semantic authority import would create a module cycle: the module structure needs to change first'), evaluation_declaration_type=type(self), needs=(NeededInput.SOURCE_CHANGE,), obstacles=(FindingRecipeProofObstacle(executable_declaration_type=SemanticMirrorImportBoundary, reason=reason),))
         proof_obstacles = MappingSemanticMirrorRecipeBuilder.proof_obstacles(builders if builders is not None else MappingSemanticMirrorRecipeBuilder.builders_from_context(finding, context))
         return RejectedRecipeEvaluation(reason='a mapping recipe builder needs a proof of an executable exact derivation; none of the inferred builders has one', evaluation_declaration_type=type(self), obstacles=proof_obstacles, needs=(NeededInput.PROOF,)) if proof_obstacles else RejectedRecipeEvaluation(reason=f'the mapping read `{finding.metrics.plan_mapping_name}` reads raw mapping keys for `{finding.metrics.plan_source_name}`: decode the mapping into that nominal authority at the boundary before reading its fields', evaluation_declaration_type=type(self), needs=(NeededInput.SOURCE_CHANGE,)) if finding.relation_context.startswith(f'{PresentationProjectionKind.MAPPING_READ.value} ') else RejectedRecipeEvaluation(reason=f'the semantic mapping mirror needs a mapping recipe that derives `{finding.metrics.plan_mapping_name}` from `{finding.metrics.plan_source_name}`; none is written yet', evaluation_declaration_type=type(self), needs=(NeededInput.OPERATION,))
     @staticmethod

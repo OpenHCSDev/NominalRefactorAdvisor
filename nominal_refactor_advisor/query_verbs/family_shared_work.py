@@ -164,8 +164,7 @@ def _score_stmt_match(a: _StmtDigest, b: _StmtDigest, label_a: str, label_b: str
         div_list.extend(body_div)
         div_list.extend(else_div)
         return (1 + total_inner_stmts, 1 + body_loc + else_loc, tuple(div_list[:6]))
-    if not (a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)): return (0, 0, ())
-    return (0, 0, ()) if not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names) else (1, min(a.span_loc, b.span_loc), ())
+    return (0, 0, ()) if not (a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)) else (0, 0, ()) if not a.all_ops & b.all_ops and (not a.lhs_names & b.lhs_names) else (1, min(a.span_loc, b.span_loc), ())
 
 def _align_digest_sequences(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtDigest], *, label_a: str, label_b: str, record_unmatched: bool) -> tuple[int, int, tuple[str, ...], tuple[tuple[int, int, int, int, tuple[str, ...]], ...]]:
     if (na := len(seq_a)) == 0 or (nb := len(seq_b)) == 0: return (0, 0, (), ())
@@ -340,8 +339,7 @@ class _CallableLocator(ast.NodeVisitor):
         self._stack.pop()
     def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._stack.append(node.name)
-        qn = '.'.join(self._stack)
-        self.by_qualname.setdefault(qn, node)
+        self.by_qualname.setdefault('.'.join(self._stack), node)
         self._visit_suite(node.body)
         self._stack.pop()
     visit_FunctionDef = _visit_fn

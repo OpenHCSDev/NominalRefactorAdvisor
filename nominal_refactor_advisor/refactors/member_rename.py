@@ -244,7 +244,7 @@ class RenamedInstanceAttribute(RenamedMember):
     def from_constructor(cls, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget, member_name: str, new_name: str, *, shadow_only: bool=False) -> RenamedInstanceAttribute:
         if len((constructors := tuple((statement for statement in source_class.node.body if isinstance(statement, ast.FunctionDef) and statement.name == '__init__')))) != 1 or constructors[0].decorator_list:
             raise NeedsInput(f'renaming {source_class.qualname}.{member_name} needs one undecorated constructor introducing the instance member', NeededInput.PROOF)
-        if not (parameters := (*(constructor := constructors[0]).args.posonlyargs, *constructor.args.args)): raise NeedsInput('an instance constructor needs its receiver parameter', NeededInput.PROOF)
+        NeedsInput.fail_if(not (parameters := (*(constructor := constructors[0]).args.posonlyargs, *constructor.args.args)), 'an instance constructor needs its receiver parameter', NeededInput.PROOF)
         parsed = snapshot.parsed_module_for_source_path(source_class.file_path)
         index = parsed.fact(ModuleNodeIndex)
         for attribute in index.attributes_by_attr.get(member_name, ()):
@@ -371,7 +371,7 @@ class AnnotatedRenamePayloadMixin:
     add_import: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
     def validated_annotation(self) -> str | None:
         if self.new_annotation is None: return None
-        if not (stripped := self.new_annotation.strip()): raise NeedsInput('new_annotation must be a non-empty Python type expression', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not (stripped := self.new_annotation.strip()), 'new_annotation must be a non-empty Python type expression', NeededInput.SOURCE_CHANGE)
         try: ast.parse(stripped, mode='eval')
         except SyntaxError as error: raise NeedsInput(f'new_annotation {stripped!r} is not valid Python: {error}', NeededInput.SOURCE_CHANGE) from error
         return stripped

@@ -26,7 +26,6 @@ def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
         case ast.Name() as node: names.add(node.id)
     return frozenset(names)
 
-def _is_bool_annotation(annotation: ast.expr | None=None) -> bool: return False if not annotation else _terminal_name(annotation) == 'bool'
 def _has_bool_default(default_expr: ast.expr | None=None) -> bool: return False if not default_expr else _LiteralKindProbe.is_bool_literal(default_expr)
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +55,7 @@ class _ModeBagSignature:
             if optional_annotation(arg.annotation):
                 optional_names.add(param_name)
                 continue
-            if _is_bool_annotation(arg.annotation) or _has_bool_default(defaults.get(param_name)): bool_names.add(param_name)
+            if (False if not arg.annotation else _terminal_name(arg.annotation) == 'bool') or _has_bool_default(defaults.get(param_name)): bool_names.add(param_name)
         return cls(definition=definition, bool_params=frozenset(bool_names), optional_params=frozenset(optional_names))
 
 def _single_param_is_none_probe(node: ast.AST):
@@ -67,35 +66,6 @@ def _single_param_is_none_probe(node: ast.AST):
     return _result
 
 def _single_target_assign_probe(node: ast.AST): return '' if (node := as_ast(node, ast.Assign)) is None else _NameOnlyProbe.extract(node.targets[0]) if len(node.targets) == 1 else ''
-
-def _mode_bag_branch_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature):
-    _sig = sig
-    branched_bools: set[str] = set()
-    branched_optionals: set[str] = set()
-    branch_lines: set[int] = set()
-    for _node in _roots:
-        match _node:
-            case ast.If():
-                test_names = _referenced_names_collector_fn(_node.test)
-                hit_bools = test_names & _sig.bool_params
-                hit_opts = {opt for opt in test_names & _sig.optional_params if not (False if _node.orelse or len(_node.body) != 1 or _single_param_is_none_probe(_node.test) != opt else _single_target_assign_probe(_node.body[0]) == opt)}
-                if hit_bools or hit_opts:
-                    branched_bools.update(hit_bools)
-                    branched_optionals.update(hit_opts)
-                    branch_lines.add(_node.lineno)
-            case ast.IfExp():
-                test_names = _referenced_names_collector_fn(_node.test)
-                hit_bools = test_names & _sig.bool_params
-                hit_opts = {opt for opt in test_names & _sig.optional_params if not (_NameOnlyProbe.extract(_node.body) == opt or _NameOnlyProbe.extract(_node.orelse) == opt)}
-                if hit_bools or hit_opts:
-                    branched_bools.update(hit_bools)
-                    branched_optionals.update(hit_opts)
-                    branch_lines.add(_node.lineno)
-    return (branch_lines, branched_bools, branched_optionals)
-
-def _branched_mode_bag_params(sig: _ModeBagSignature) -> tuple[frozenset[str], frozenset[str], tuple[int, ...]]:
-    _probe_branch_lines, _probe_branched_bools, _probe_branched_optionals = _mode_bag_branch_probe(function_nodes(sig.definition.node), sig)
-    return (frozenset(_probe_branched_bools), frozenset(_probe_branched_optionals), tuple(sorted(_probe_branch_lines)))
 
 def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignature, leaf_mode_bag_names: frozenset[str]):
     _sig = sig
@@ -123,7 +93,31 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
         leaf_names: set[str] = set()
         leaf_sigs: set[int] = set()
         for sig in candidates:
-            hit_bools, hit_opts, branch_lines = _branched_mode_bag_params(sig)
+            _roots = function_nodes(sig.definition.node)
+            _sig = sig
+            branched_bools: set[str] = set()
+            branched_optionals: set[str] = set()
+            _branch_lines: set[int] = set()
+            for _node in _roots:
+                match _node:
+                    case ast.If():
+                        test_names = _referenced_names_collector_fn(_node.test)
+                        _hit_bools = test_names & _sig.bool_params
+                        _hit_opts = {opt for opt in test_names & _sig.optional_params if not (False if _node.orelse or len(_node.body) != 1 or _single_param_is_none_probe(_node.test) != opt else _single_target_assign_probe(_node.body[0]) == opt)}
+                        if _hit_bools or _hit_opts:
+                            branched_bools.update(_hit_bools)
+                            branched_optionals.update(_hit_opts)
+                            _branch_lines.add(_node.lineno)
+                    case ast.IfExp():
+                        test_names = _referenced_names_collector_fn(_node.test)
+                        _hit_bools = test_names & _sig.bool_params
+                        _hit_opts = {opt for opt in test_names & _sig.optional_params if not (_NameOnlyProbe.extract(_node.body) == opt or _NameOnlyProbe.extract(_node.orelse) == opt)}
+                        if _hit_bools or _hit_opts:
+                            branched_bools.update(_hit_bools)
+                            branched_optionals.update(_hit_opts)
+                            _branch_lines.add(_node.lineno)
+            _probe_branch_lines, _probe_branched_bools, _probe_branched_optionals = (_branch_lines, branched_bools, branched_optionals)
+            hit_bools, hit_opts, branch_lines = (frozenset(_probe_branched_bools), frozenset(_probe_branched_optionals), tuple(sorted(_probe_branch_lines)))
             if not hit_bools or len(hit_opts) < _MIN_OPTIONAL_PARAMS: continue
             leaf_names.add(sig.definition.node.name)
             leaf_sigs.add(id(sig.definition.node))

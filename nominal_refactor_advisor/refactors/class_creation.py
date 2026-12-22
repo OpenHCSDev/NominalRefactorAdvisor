@@ -361,8 +361,7 @@ def installed_class_node(indexed: CompactIndexedClass, *, repo_root: Path | None
     body: list[ast.stmt] = [] if parsed is None else parsed.module.body
     node: ast.ClassDef | None = None
     for name in indexed.qualname.split('.'):
-        if (node := next((statement for statement in body if isinstance(statement, ast.ClassDef) and statement.name == name), None)) is None:
-            raise NeedsInput(f'{indexed.file_path}:{indexed.line} `{indexed.qualname}` has no declaration NRA can read', NeededInput.PROOF)
+        NeedsInput.fail_if((node := next((statement for statement in body if isinstance(statement, ast.ClassDef) and statement.name == name), None)) is None, f'{indexed.file_path}:{indexed.line} `{indexed.qualname}` has no declaration NRA can read', NeededInput.PROOF)
         body = node.body
     assert node is not None
     return node
@@ -402,8 +401,7 @@ UnknownDirectSubclassEffect = declare_member('UnknownDirectSubclassEffect', (Dir
 class ReplacementDirectSubclassEffect(DirectSubclassEffect):
     replacement: CompactIndexedClass
     def preserves_truth(self, proof: ClassCreationProof) -> bool:
-        changed = proof.changed_direct_bases_for_membership()
-        return False if changed is None or self.replacement.symbol == proof.composer.symbol or proof.class_index.class_for(self.replacement.symbol) is None else False if self.replacement.file_path == proof.composer.file_path and proof.class_node(self.replacement).lineno > proof.class_node(proof.composer).lineno else changed <= frozenset(self.replacement.resolved_base_symbols)
+        return False if (changed := proof.changed_direct_bases_for_membership()) is None or self.replacement.symbol == proof.composer.symbol or proof.class_index.class_for(self.replacement.symbol) is None else False if self.replacement.file_path == proof.composer.file_path and proof.class_node(self.replacement).lineno > proof.class_node(proof.composer).lineno else changed <= frozenset(self.replacement.resolved_base_symbols)
 
 @dataclass(frozen=True)
 class ClassCreationProof:
@@ -422,7 +420,7 @@ class ClassCreationProof:
     def require_unchanged(self) -> None:
         reserved = sorted(self.moved & REGISTRY_NAMES)
         autoregister_protocol_only = any((indexed.declares_autoregister_meta for indexed in (self.composer, *self.ancestry))) and '__registry__' not in self.moved and (frozenset(reserved) <= AUTO_REGISTER_PROTOCOL_NAMES)
-        if reserved and (not autoregister_protocol_only): raise NeedsInput(f"`{self.owner_name}` would take {reserved}, which `{self.composer.qualname}`'s creation reads to register it", NeededInput.PROOF)
+        NeedsInput.fail_if(reserved and (not autoregister_protocol_only), f"`{self.owner_name}` would take {reserved}, which `{self.composer.qualname}`'s creation reads to register it", NeededInput.PROOF)
         if self.abstract_moved: raise NeedsInput(f"`{self.owner_name}` would take abstract {sorted(self.abstract_moved)}, which `{self.composer.qualname}`'s creation reads", NeededInput.PROOF)
         if not self.bases_unchanged(): self.require_no_ancestor_direct_subclass_reads()
         for code, roles in self.creation_code():
@@ -448,10 +446,9 @@ class ClassCreationProof:
         while pending:
             if (meta := pending.pop()) in seen or meta in ('builtins.type', ABC_META): continue
             seen.add(meta)
-            if (declaration := verdicts.ancestor(meta)) is None: raise NeedsInput(f'Metaclass `{meta}` has no source proving attribute lookup', NeededInput.PROOF)
+            NeedsInput.fail_if((declaration := verdicts.ancestor(meta)) is None, f'Metaclass `{meta}` has no source proving attribute lookup', NeededInput.PROOF)
             node = self.class_node(declaration)
-            if watched.intersection(declaration.member_binding_names) or any((keyword.arg == 'metaclass' for keyword in node.keywords)):
-                raise NeedsInput(f'Metaclass `{meta}` may intercept {sorted(attributes)!r}', NeededInput.PROOF)
+            NeedsInput.fail_if(watched.intersection(declaration.member_binding_names) or any((keyword.arg == 'metaclass' for keyword in node.keywords)), f'Metaclass `{meta}` may intercept {sorted(attributes)!r}', NeededInput.PROOF)
             pending.extend(('.'.join(reference.resolved_parts) for reference in declaration.base_references))
     def _subclass_read_unchanged(self, module: ParsedModule, read: ast.Attribute) -> bool:
         readers = ClassAttributeReaders(self.snapshot)
@@ -465,8 +462,7 @@ class ClassCreationProof:
         reads = self.snapshot.module_set.fact(DirectSubclassAttributeReads)
         for symbol in reads.custom_owners:
             if self.class_index.class_for(symbol) is None or family in verdicts.linearized(symbol): return False
-        changed = self.changed_direct_bases_for_membership()
-        return True if changed is not None and all((family not in verdicts.linearized(symbol) for symbol in changed)) else False if not self.direct_subclass_effect.preserves_truth(self) else (module.file_path, read.lineno, read.col_offset) in reads.truth_sites
+        return True if (changed := self.changed_direct_bases_for_membership()) is not None and all((family not in verdicts.linearized(symbol) for symbol in changed)) else False if not self.direct_subclass_effect.preserves_truth(self) else (module.file_path, read.lineno, read.col_offset) in reads.truth_sites
     def _require_ancestor_body_no_subclasses_reads(self, indexed: CompactIndexedClass, family_symbols: frozenset[str]) -> None:
         if (parsed := (self.snapshot.parsed_module_for_source_path(indexed.file_path) if (is_scanned := (self.class_index.class_for(indexed.symbol) is not None)) else InstalledModule.parsed(indexed.module_name))) is None or '__subclasses__' not in parsed.source:
             return
@@ -504,8 +500,7 @@ class ClassCreationProof:
             raise NeedsInput(f'{code.location} `{self.composer.qualname}` drops bases from MRO under `ModelMetaclass`', NeededInput.PROOF)
         for symbol in self.walk.after:
             if symbol in before_set: continue
-            if symbol == 'typing.Generic' or native_root_type(symbol) is not None:
-                raise NeedsInput(f'{code.location} gaining `{symbol}` on `{self.composer.qualname}` may change `ModelMetaclass` metadata', NeededInput.PROOF)
+            NeedsInput.fail_if(symbol == 'typing.Generic' or native_root_type(symbol) is not None, f'{code.location} gaining `{symbol}` on `{self.composer.qualname}` may change `ModelMetaclass` metadata', NeededInput.PROOF)
             if (gained_node := self.class_node((gained := self.walked(symbol)))).decorator_list:
                 raise NeedsInput(f'{code.location} gained base `{gained.qualname}` has decorators under `ModelMetaclass`', NeededInput.PROOF)
             for keyword in gained_node.keywords:
@@ -517,7 +512,7 @@ class ClassCreationProof:
                     continue
                 raise NeedsInput(f'{code.location} gained base `{gained.qualname}` adds base `{ref_sym}` outside existing MRO under `ModelMetaclass`', NeededInput.PROOF)
             for statement in self.runtime_body(gained, gained_node.body):
-                if isinstance(statement, ast.AnnAssign): raise NeedsInput(f'{code.location} gained base `{gained.qualname}` declares annotated field under `ModelMetaclass`', NeededInput.PROOF)
+                NeedsInput.fail_if(isinstance(statement, ast.AnnAssign), f'{code.location} gained base `{gained.qualname}` declares annotated field under `ModelMetaclass`', NeededInput.PROOF)
                 if isinstance(statement, ast.Pass) or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)): continue
                 if not self._statement_is_plain_callable(gained, statement): raise NeedsInput(f'{code.location} gained base `{gained.qualname}` binds non-callable member under `ModelMetaclass`', NeededInput.PROOF)
                 bound_names = declared_names(statement)
@@ -536,8 +531,7 @@ class ClassCreationProof:
     def constructing(cls, snapshot: CodemodSourceSnapshot, composer: CompactIndexedClass, ancestry: tuple[CompactIndexedClass, ...]) -> ClassCreationProof: return cls(snapshot, composer, ancestry, composer.qualname, CONSTRUCTION_NAMES, frozenset(), MroWalk.unmoved(ancestry))
     def require_construction_kept(self) -> None:
         for indexed in self.ancestry:
-            if not indexed.class_decorators_are_promotion_safe:
-                raise NeedsInput(f'{indexed.file_path}:{indexed.line} `{indexed.qualname}` is decorated by code that may replace what a call binds: NRA needs a proof of its parameters', NeededInput.PROOF)
+            NeedsInput.fail_if(not indexed.class_decorators_are_promotion_safe, f'{indexed.file_path}:{indexed.line} `{indexed.qualname}` is decorated by code that may replace what a call binds: NRA needs a proof of its parameters', NeededInput.PROOF)
         for metaclass in self.metaclasses():
             for indexed in self.metaclass_ancestry(metaclass):
                 if (call := self.method(indexed, '__call__')) is not None:
@@ -850,8 +844,7 @@ class ClassCreationProof:
                 models.add(current)
                 continue
             if (indexed := self.snapshot.class_overlap_verdicts.ancestor(current)) is None:
-                alias_mod = origin_module or (current.rpartition('.')[0] or None)
-                if alias_mod is not None and InstalledModule.is_stub_c_extension_metaclass_alias(current.rpartition('.')[2], alias_mod): continue
+                if (alias_mod := (origin_module or (current.rpartition('.')[0] or None))) is not None and InstalledModule.is_stub_c_extension_metaclass_alias(current.rpartition('.')[2], alias_mod): continue
                 raise NeedsInput(f"`{self.composer.qualname}`'s metaclass `{current}` has no source NRA can read and is none of its creation models: NRA needs a proof of what it reads", NeededInput.PROOF)
             classes.append(indexed)
             pending.extend((('.'.join(reference.resolved_parts), indexed.module_name) for reference in indexed.base_references))
@@ -1238,8 +1231,7 @@ class CreationReads:
         walked_nodes = frozenset(ast.walk(walk))
         for node in ast.walk(self.code.node):
             if isinstance(node, ast.Name) and node.id in (visited, name, value) and (node not in walked_nodes) and (not self.comprehension_binds(node)): self.refuse(node, 'reads what the walk of the MRO left behind')
-        attributes = self.found_reads(found, walk)
-        self.proof.require_walk_kept(attributes, walk, self)
+        self.proof.require_walk_kept(self.found_reads(found, walk), walk, self)
         del inner
         return True
     def binding_walk(self, attribute: ast.Attribute) -> bool:
@@ -1462,20 +1454,19 @@ class CreationReads:
                     case ast.Call(func=ast.Name(id='getattr'), args=[subject, ast.Constant(value=str(attribute)), *_]) if subject is node and attribute not in INTROSPECTION: attributes.add(attribute)
                     case other: self.refuse(other or node, 'reads a lookup winner the MRO walk found')
         return attributes
-    def _constant_str_prefixes(self, expr: ast.expr) -> tuple[str, ...] | None:
-        if (single := self._resolved_constant_str(expr)) is not None: return (single,) if single else None
-        match expr:
-            case ast.Tuple(elts=elts) if elts:
-                values = [self._resolved_constant_str(elt) for elt in elts]
-                if all((value for value in values)): return tuple((value for value in values if value is not None))
-        return None
     def _dir_filter_prefixes(self, call: ast.Call) -> tuple[str, ...] | None:
         match (loop := self.parents.get(call)):
             case ast.comprehension(target=ast.Name(id=key), iter=iterated, ifs=[guard, *_], is_async=0) if iterated is call: pass
             case ast.For(target=ast.Name(id=key), iter=iterated, body=[ast.If(test=guard, orelse=[])], orelse=[]) if iterated is call and self._leaked_loop_read(loop, (key,)) is None: pass
             case _: return None
         match (first := (guard.values[0] if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else guard)):
-            case ast.Call(func=ast.Attribute(value=ast.Name(id=tested), attr='startswith'), args=[prefix_expr], keywords=[]) if tested == key: return self._constant_str_prefixes(prefix_expr)
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=tested), attr='startswith'), args=[prefix_expr], keywords=[]) if tested == key:
+                if (single := self._resolved_constant_str(prefix_expr)) is not None: return (single,) if single else None
+                match prefix_expr:
+                    case ast.Tuple(elts=elts) if elts:
+                        values = [self._resolved_constant_str(elt) for elt in elts]
+                        if all((value for value in values)): return tuple((value for value in values if value is not None))
+                return None
         return None
     def follow(self, call: ast.Call, node: ast.Name, role: Role) -> None:
         if self.stored_by_reference(call, node): return
@@ -1491,8 +1482,7 @@ class CreationReads:
         assert isinstance(target, CreationCode)
         static = any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in target.node.decorator_list))
         passed_pos: dict[int, Role] = {idx: role for idx, arg in enumerate(call.args) if arg is node}
-        passed_kw: dict[str, Role] = {kw.arg: role for kw in call.keywords if kw.arg is not None and kw.value is node}
-        self.descend(target, {}, call, 0 if not target.is_method or static else 1, passed=passed_pos, passed_kw=passed_kw)
+        self.descend(target, {}, call, 0 if not target.is_method or static else 1, passed=passed_pos, passed_kw={kw.arg: role for kw in call.keywords if kw.arg is not None and kw.value is node})
     def descend(self, code: CreationCode, roles: dict[str, Role], call: ast.Call, skip: int, passed: dict[int, Role] | None=None, passed_kw: dict[str, Role] | None=None) -> None:
         names = [argument.arg for argument in (*code.node.args.posonlyargs, *code.node.args.args)][skip:]
         kwonly = {argument.arg for argument in code.node.args.kwonlyargs}
@@ -1611,19 +1601,17 @@ class BaseDropCreationProof(ClassCreationProof):
                     if (hook := self.method(indexed, hook_name)) is not None: self.reads(hook, {self.first_parameter(hook.node): NEW_CLASS}).require()
         verdicts = self.snapshot.class_overlap_verdicts
         for dropped_symbol in self.dropped:
-            if dropped_symbol == 'typing.Generic': raise NeedsInput(f'{code.location} dropping `typing.Generic` from `{self.composer.qualname}` changes `ModelMetaclass` generic checks', NeededInput.PROOF)
+            NeedsInput.fail_if(dropped_symbol == 'typing.Generic', f'{code.location} dropping `typing.Generic` from `{self.composer.qualname}` changes `ModelMetaclass` generic checks', NeededInput.PROOF)
             if self.is_subclass_of(dropped_symbol, PYDANTIC_BASE_MODEL):
                 raise NeedsInput(f'{code.location} dropping `BaseModel` subclass `{dropped_symbol}` from `{self.composer.qualname}` may change `_collect_bases_data`', NeededInput.PROOF)
             if (native := native_root_type(dropped_symbol)) is not None:
-                if any(('model_config' in vars(anc) or 'Config' in vars(anc) for anc in inspect.getmro(native))):
-                    raise NeedsInput(f'{code.location} dropped base `{dropped_symbol}` carries `model_config`', NeededInput.PROOF)
+                NeedsInput.fail_if(any(('model_config' in vars(anc) or 'Config' in vars(anc) for anc in inspect.getmro(native))), f'{code.location} dropped base `{dropped_symbol}` carries `model_config`', NeededInput.PROOF)
                 continue
             for sym in verdicts.linearized(dropped_symbol):
                 if (anc_native := native_root_type(sym)) is not None:
-                    if 'model_config' in vars(anc_native) or 'Config' in vars(anc_native): raise NeedsInput(f'{code.location} dropped base `{dropped_symbol}` inherits `model_config`', NeededInput.PROOF)
+                    NeedsInput.fail_if('model_config' in vars(anc_native) or 'Config' in vars(anc_native), f'{code.location} dropped base `{dropped_symbol}` inherits `model_config`', NeededInput.PROOF)
                     continue
-                if any((name in ('model_config', 'Config') for name, _ in self.own_bindings(sym, composed=False))):
-                    raise NeedsInput(f'{code.location} dropped base `{dropped_symbol}` carries `model_config` or `Config`', NeededInput.PROOF)
+                NeedsInput.fail_if(any((name in ('model_config', 'Config') for name, _ in self.own_bindings(sym, composed=False))), f'{code.location} dropped base `{dropped_symbol}` carries `model_config` or `Config`', NeededInput.PROOF)
     def changed_direct_bases_for_membership(self) -> frozenset[str] | None: return frozenset(self.dropped)
 
 @dataclass
@@ -1958,9 +1946,8 @@ class BaseDropReads(OrderPreservingReads):
     def _metaclass_filter_kept_metas(self, callee: CreationCode) -> frozenset[str] | None:
         if callee.owner is None or len((body := [item for item in callee.node.body if not (isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant))])) != 1 or len((params := [arg.arg for arg in (*callee.node.args.posonlyargs, *callee.node.args.args)])) < 2:
             return None
-        bases_param = params[1]
         match body[0]:
-            case ast.Return(value=ast.Call(func=ast.Name(id='tuple' | 'list' | 'set' | 'frozenset'), args=[ast.GeneratorExp(elt=ast.Name(id=elem), generators=[ast.comprehension(target=ast.Name(id=base_var), iter=ast.Name(id=iter_name), ifs=[], is_async=0), ast.comprehension(target=ast.Name(id=inner_var), iter=ast.Call(func=ast.Call(func=ast.Attribute(value=ast.Name(id='cls' | 'self'), attr='handler_for'), args=[ast.Call(func=ast.Name(id='type'), args=[ast.Name(id=typed_var)], keywords=[])], keywords=[]), args=[ast.Name(id=passed_var)], keywords=[]), ifs=[], is_async=0)])], keywords=[])) if iter_name == bases_param and typed_var == passed_var == base_var and (elem == inner_var):
+            case ast.Return(value=ast.Call(func=ast.Name(id='tuple' | 'list' | 'set' | 'frozenset'), args=[ast.GeneratorExp(elt=ast.Name(id=elem), generators=[ast.comprehension(target=ast.Name(id=base_var), iter=ast.Name(id=iter_name), ifs=[], is_async=0), ast.comprehension(target=ast.Name(id=inner_var), iter=ast.Call(func=ast.Call(func=ast.Attribute(value=ast.Name(id='cls' | 'self'), attr='handler_for'), args=[ast.Call(func=ast.Name(id='type'), args=[ast.Name(id=typed_var)], keywords=[])], keywords=[]), args=[ast.Name(id=passed_var)], keywords=[]), ifs=[], is_async=0)])], keywords=[])) if iter_name == params[1] and typed_var == passed_var == base_var and (elem == inner_var):
                 pass
             case _: return None
         if (plain := self.plain_answer((table := self.proof.class_node(callee.owner)))) is None or ast.literal_eval(plain) not in ((), [], None, frozenset(), set()): return None

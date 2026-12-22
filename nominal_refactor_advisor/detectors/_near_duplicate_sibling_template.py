@@ -206,30 +206,6 @@ class NearDuplicateTemplateModuleFamily(AstFreeCollectedFamily[NearDuplicateTemp
 
 def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool: return not in_scope_paths or file_path in in_scope_paths
 
-def _match_template_duplicates(all_blocks: Sequence[TemplateBlockRecord], in_scope_paths: frozenset[str]) -> tuple[list[tuple[str, tuple[SourceLocation, ...]]], set[tuple[str, str]]]:
-    clause_to_indices: dict[str, list[int]] = defaultdict(list)
-    block_sets: list[frozenset[str]] = [frozenset(b.clauses) for b in all_blocks]
-    for idx, cset in enumerate(block_sets):
-        for clause in cset: clause_to_indices[clause].append(idx)
-    matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-    flagged_methods: set[tuple[str, str]] = set()
-    for idx, block in enumerate(all_blocks):
-        if not _in_scope(block.location.file_path, in_scope_paths) or (owner_key := (block.location.file_path, block.location.symbol)) in flagged_methods: continue
-        candidate_hits: dict[int, int] = defaultdict(int)
-        for clause in block_sets[idx]:
-            if not len((posting := clause_to_indices[clause])) > _MAX_CLAUSE_DOC_FREQ:
-                for other_idx in posting:
-                    if other_idx != idx: candidate_hits[other_idx] += 1
-        best_peers: list[tuple[int, float, int, tuple[str, ...]]] = [(shared_count, containment, other_idx, tuple(sorted(shared))) for other_idx, raw_shared in candidate_hits.items() if not (raw_shared < _MIN_SHARED_CLAUSES or all_blocks[other_idx].location.symbol == block.location.symbol or (shared_count := len((shared := (block_sets[idx] & block_sets[other_idx])))) < _MIN_SHARED_CLAUSES or ((containment := (shared_count / min(len(block_sets[idx]), len(block_sets[other_idx])))) < _MIN_TEMPLATE_CONTAINMENT and shared_count < _STRONG_SHARED_CLAUSES))]
-        if not best_peers: continue
-        best_peers.sort(key=lambda item: (-item[0], -item[1], all_blocks[item[2]].location.symbol))
-        top_shared, top_containment, top_idx, shared_clauses = best_peers[0]
-        peer_names = ', '.join((f'`{all_blocks[p_idx].location.symbol}`' for _, _, p_idx, _ in best_peers[:3]))
-        if len((sample := '; '.join(shared_clauses[:2]))) > 110: sample = sample[:107] + '...'
-        matches.append((f'`{block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_shared} shared structural clause(s), {top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (block.location, all_blocks[top_idx].location)))
-        flagged_methods.add(owner_key)
-    return (matches, flagged_methods)
-
 class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetector):
     detector_id = 'near_duplicate_template_block'
     module_projection_families = (NearDuplicateTemplateModuleFamily, CompactModuleClassProjectionFamily)
@@ -238,7 +214,28 @@ class NearDuplicateTemplateBlockDetector(CompactClassIndexMultiProjectionDetecto
         sorted_projs = sorted(projections, key=lambda item: item.file_path)
         all_blocks = tuple((block for proj in sorted_projs for block in proj.template_blocks))
         all_methods = tuple((method for proj in sorted_projs for method in proj.sibling_methods))
-        template_matches, flagged = _match_template_duplicates(all_blocks, in_scope_paths)
+        clause_to_indices: dict[str, list[int]] = defaultdict(list)
+        block_sets: list[frozenset[str]] = [frozenset(b.clauses) for b in all_blocks]
+        for _idx, cset in enumerate(block_sets):
+            for clause in cset: clause_to_indices[clause].append(_idx)
+        _matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
+        flagged_methods: set[tuple[str, str]] = set()
+        for _idx, _block in enumerate(all_blocks):
+            if not _in_scope(_block.location.file_path, in_scope_paths) or (owner_key := (_block.location.file_path, _block.location.symbol)) in flagged_methods: continue
+            candidate_hits: dict[int, int] = defaultdict(int)
+            for clause in block_sets[_idx]:
+                if not len((posting := clause_to_indices[clause])) > _MAX_CLAUSE_DOC_FREQ:
+                    for _other_idx in posting:
+                        if _other_idx != _idx: candidate_hits[_other_idx] += 1
+            best_peers: list[tuple[int, float, int, tuple[str, ...]]] = [(shared_count, containment, _other_idx, tuple(sorted(shared))) for _other_idx, raw_shared in candidate_hits.items() if not (raw_shared < _MIN_SHARED_CLAUSES or all_blocks[_other_idx].location.symbol == _block.location.symbol or (shared_count := len((shared := (block_sets[_idx] & block_sets[_other_idx])))) < _MIN_SHARED_CLAUSES or ((containment := (shared_count / min(len(block_sets[_idx]), len(block_sets[_other_idx])))) < _MIN_TEMPLATE_CONTAINMENT and shared_count < _STRONG_SHARED_CLAUSES))]
+            if not best_peers: continue
+            best_peers.sort(key=lambda item: (-item[0], -item[1], all_blocks[item[2]].location.symbol))
+            top_shared, top_containment, top_idx, shared_clauses = best_peers[0]
+            peer_names = ', '.join((f'`{all_blocks[p_idx].location.symbol}`' for __, __, p_idx, __ in best_peers[:3]))
+            if len((sample := '; '.join(shared_clauses[:2]))) > 110: sample = sample[:107] + '...'
+            _matches.append((f'`{_block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_shared} shared structural clause(s), {top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (_block.location, all_blocks[top_idx].location)))
+            flagged_methods.add(owner_key)
+        template_matches, flagged = (_matches, flagged_methods)
         by_base_and_name: dict[tuple[str, str], list[SiblingMethodBodyRecord]] = defaultdict(list)
         for rec in all_methods:
             class_symbol, method_name = rec.owner_and_method

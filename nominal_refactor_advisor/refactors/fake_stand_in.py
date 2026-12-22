@@ -14,8 +14,8 @@ class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImpo
     contract_name: str
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_identifier, target_digest, node = self.target_node_from_context(snapshot)
-        if not isinstance(node, ast.ClassDef): raise NeedsInput(f'target {target_digest.qualname!r} is not a class declaration', NeededInput.PROOF)
-        if node.bases or node.keywords: raise NeedsInput(f'class {node.name!r} already declares bases or class keywords', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not isinstance(node, ast.ClassDef), f'target {target_digest.qualname!r} is not a class declaration', NeededInput.PROOF)
+        NeedsInput.fail_if(node.bases or node.keywords, f'class {node.name!r} already declares bases or class keywords', NeededInput.SOURCE_CHANGE)
         source_path = target_digest.file_path
         return (*(() if source_path == self.contract_file_path else self.declared_name_import_edits(snapshot, source_path, self.contract_name, self.scanned_import_source(snapshot, source_path, self.contract_file_path, self.contract_name), self.rationale_text(f'Import declared contract `{self.contract_name}`.'))), self._class_header_edit(snapshot, source_path, node))
     def _class_header_edit(self, snapshot: CodemodSourceSnapshot, source_path: str, node: ast.ClassDef) -> NominalSourceEdit:

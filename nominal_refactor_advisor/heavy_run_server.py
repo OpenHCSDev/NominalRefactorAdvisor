@@ -368,7 +368,6 @@ class _ResidentPool(_WorkerTarget):
         self._last_reported_progress: dict[str, ResidentQueuedProgress] = {}
     def has_pending(self) -> bool: return bool(self._pending)
     def _active_count(self) -> int: return sum((1 for slot in self._slots if slot.is_occupied))
-    def _slot_holders(self) -> tuple[ResidentSlotHolder, ...]: return tuple((holder for slot in self._slots if (holder := slot.holder()) is not None))
     def _memory_admission_block(self, job: RunJob[HeavyRequest, HeavyAnswer], slot: _ResidentSlot, *, active_count: int) -> tuple[ResidentQueueBlocker | None, tuple[ResidentSlotHolder, ...]]:
         try:
             memory = HostMemory.read()
@@ -412,7 +411,7 @@ class _ResidentPool(_WorkerTarget):
     def _publish_queue_positions(self) -> None:
         active = self._active_count()
         total = len(self._slots)
-        slot_holders = self._slot_holders()
+        slot_holders = tuple((holder for slot in self._slots if (holder := slot.holder()) is not None))
         for index, pending_job in enumerate(self._pending, start=1):
             _slot, blocker, reservation_holders = self._select_slot_or_blocker(pending_job)
             effective_blocker: ResidentQueueBlocker = blocker if blocker is not None else ResidentSlotsBusyBlocker()
@@ -742,14 +741,6 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     @staticmethod
     def _resolve_waiting(waiting: Future[HeavyAnswer] | None, answer: HeavyAnswer) -> None:
         if waiting is not None and (not waiting.done()): waiting.set_result(answer)
-    def _dispatch_interrupt_job(self, execution_id: str) -> bool:
-        with self._sending:
-            with self._cancel_lock: target = self._job_targets.get(execution_id)
-            if target is None:
-                self._resolve_cancelled(execution_id)
-                return True
-            target.interrupt(execution_id)
-        return True
     def _dispatch_stop_backends(self) -> bool:
         with self._sending: self._resident_pool.stop_all()
         return False
@@ -767,10 +758,6 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         if waiting is None or waiting.done(): return
         if cancel_reason: waiting.set_result(HeavyAnswer.failed(cancel_reason))
         else: waiting.set_exception(fallback_exc)
-    def _terminate_wedged_backend(self, execution_id: str) -> None:
-        """Kill an unresponsive worker backend so `_receive_answers` unblocks waiters cleanly."""
-        with self._cancel_lock: target = self._job_targets.get(execution_id, self._zygote_target)
-        target.terminate_wedged(execution_id, self.interrupt_timeout_seconds)
     @classmethod
     def _warm_shared_runtime(cls) -> None:
         """Pre-import diff-base runtime and compute immutable semantic identities before `gc.freeze()` so forked workers share them via COW instead of pinning job arenas."""

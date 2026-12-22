@@ -2,10 +2,10 @@ from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, PythonSourcePathPolicy
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CallAttributeProbe, CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -119,7 +119,10 @@ class FormatThenParseDetector(CompactClassIndexMultiProjectionDetector, IssueDet
         return {} if not has_target_sites and (not has_target_parse_class) else {FormatThenParseProjectionFamily: scope_context.target_module_names} if not has_target_parse_class else {FormatThenParseProjectionFamily: scope_context.target_module_names | frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if any((token in src for token in _PARSE_CALL_TOKENS))))}
     module_projection_families = (FormatThenParseProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.FORMAT_THEN_PARSE, 'Structured values formatted to string solely to parse back into an owned class (BOUND-4)', "Formatting in-memory values into an f-string, `str.join`, `str.format`, or concatenation solely to pass into a same-repository `.parse`/`.from_str` decoder destroys structure and bypasses the type's structured constructors or parametric factories (Paper1 §2; BOUND-4).", 'call or declare a structured/parametric constructor on the target class directly instead of formatting and re-parsing a DSL string', 'call to `.parse`/`.from_str`/`.from_string` on a repository-indexed class with a dynamically assembled string argument', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.ATTRIBUTE_PROBE,))
-    def _findings_from_sites(self, site_modules: Sequence[FormatThenParseModule], headers: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        site_modules = FormatThenParseProjectionFamily.modules_in(projections_by_family)
+        headers = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
+        class_index = CompactClassFamilyIndex.require(context)
         class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
         findings: list[RefactorFinding] = []
         for mod in site_modules:
@@ -131,6 +134,4 @@ class FormatThenParseDetector(CompactClassIndexMultiProjectionDetector, IssueDet
                 factory_hint = f"; `{target_decl.simple_name}` already exposes structured factories ({', '.join((f'`{name}`' for name in structured_factories[:5]))})" if structured_factories else ''
                 findings.append(self.build_finding(f'`{site.symbol}` builds a {site.assembly_kind} and passes it straight into `{target_decl.qualname}.{site.parse_method}(...)` (`{resolved}`, BOUND-4){factory_hint} — construct `{target_decl.simple_name}` directly from structured values.', (SourceLocation(site.file_path, site.lineno, site.symbol), SourceLocation(target_decl.file_path, target_decl.line, target_decl.qualname))))
         return findings
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_sites(FormatThenParseProjectionFamily.modules_in(projections_by_family), CompactModuleClassProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
 __all__ = ('FormatThenParseDetector', 'FormatThenParseModule', 'FormatThenParseProjectionFamily', 'FormatThenParseSite')

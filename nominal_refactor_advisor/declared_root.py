@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 import importlib

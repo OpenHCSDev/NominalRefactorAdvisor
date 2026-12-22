@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import ClassVar, TypeAlias
+from typing import TypeAlias
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
@@ -275,7 +275,7 @@ def find_omitted_optional_args_in_module(module: ParsedModule, catalog: Optional
 
 def insert_keyword_argument(geometry: SourceTextGeometry, call: ast.Call, param_name: str, binding_source: str) -> SourceTextSpanReplacement:
     call_start, call_end = geometry.required_node_offsets(call)
-    if call_end <= call_start or (source := geometry.source)[call_end - 1] != ')': raise NeedsInput(f'call at line {call.lineno} does not terminate at closing paren', NeededInput.PROOF)
+    NeedsInput.fail_if(call_end <= call_start or (source := geometry.source)[call_end - 1] != ')', f'call at line {call.lineno} does not terminate at closing paren', NeededInput.PROOF)
     close_offset = call_end - 1
     kw_text = f'{param_name}={binding_source}'
     def inserted(offset: int, text: str) -> SourceTextSpanReplacement: return SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=text)

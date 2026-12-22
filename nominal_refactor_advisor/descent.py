@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -85,10 +85,9 @@ class EnumDeclaration:
         for statement in node.body:
             if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name)) or (len((member_name := statement.targets[0].id)) > 4 and member_name.startswith('__') and member_name.endswith('__')) or member_name == '_ignore_':
                 continue
-            if len((extra := (statement.value.elts if isinstance(statement.value, ast.Tuple) else [statement.value])[1:])) > len(data_fields):
-                raise NeedsInput(f'enum member {member_name} has extra data', NeededInput.PROOF)
+            NeedsInput.fail_if(len((extra := (statement.value.elts if isinstance(statement.value, ast.Tuple) else [statement.value])[1:])) > len(data_fields), f'enum member {member_name} has extra data', NeededInput.PROOF)
             members.append(Member(member_name, statement, tuple(((name, extra[index] if index < len(extra) else default) for index, (name, default) in enumerate(data_fields))), owner_name=node.name))
-        if not members: raise NeedsInput(f'enum {node.name} declares no members', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not members, f'enum {node.name} declares no members', NeededInput.SOURCE_CHANGE)
         return cls(module, node, tuple(members), new, methods)
     @staticmethod
     def _data_fields(new: ast.FunctionDef) -> tuple[tuple[str, ast.expr | None], ...]:
@@ -127,7 +126,7 @@ class Family:
         while name in self.classes:
             family_class = self.classes[name]
             yield family_class
-            if len((parents := [base for base in family_class.bases if base in self.classes])) > 1: raise NeedsInput(f'{name} has several family parents; C3 not derived', NeededInput.PROOF)
+            NeedsInput.fail_if(len((parents := [base for base in family_class.bases if base in self.classes])) > 1, f'{name} has several family parents; C3 not derived', NeededInput.PROOF)
             if not parents: return
             name = parents[0]
     @classmethod
@@ -197,9 +196,7 @@ class PropertyIsNone(Guard):
         for declared_annotation in declared_annotations(found):
             if 'None' not in ast.unparse(declared_annotation): return self.negated
         raise NeedsInput(f'{leaf}.{self.property_name} may or may not be None', NeededInput.PROOF)
-
 MemberIn = declare_record('MemberIn', [('members', 'frozenset[str]'), ('negated', 'bool')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: (NeedsInput.require_some(family.classes[leaf].member, f'{leaf} carries no enum member', NeededInput.PROOF).name in self.members) != self.negated})
-
 MemberData = declare_record('MemberData', [('field_name', 'str')], _bases=(Guard,), namespace={'decide': lambda self, family, leaf: bool(NeedsInput.require_some(family.classes[leaf].member, f'{leaf} carries no enum member', NeededInput.PROOF).data[self.field_name])})
 
 @dataclass
@@ -305,13 +302,10 @@ class Descent(RepositorySourceReprovedOperation):
                     if isinstance(statement, ast.ClassDef) and statement.name == target.qualname: return (module, statement)
         raise NeedsInput(f'{target.qualname} is not a top-level class of {target.file_path}', NeededInput.OPERATION)
 
-class Rewritten(Descent):
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.rewrite(snapshot).edits(self.rationale)
-    @abstractmethod
-    def rewrite(self, snapshot: CodemodSourceSnapshot) -> Rewrite: raise NotImplementedError
 PreparedEnumRewrite = declare_record('PreparedEnumRewrite', [('target_module', 'ParsedModule'), ('target_name', 'str'), ('apply', 'Callable[[Rewrite, dict[ParsedModule, ModuleNames]], None]')], namespace={'on_enum': classmethod(lambda cls, enum, apply: cls(enum.module, enum.node.name, apply))})
 
-class Enumerated(Rewritten):
+class Enumerated(Descent):
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return self.rewrite(snapshot).edits(self.rationale)
     def rewrite(self, snapshot: CodemodSourceSnapshot) -> Rewrite:
         enum = self.enum(snapshot)
         prepared = self.prepare_enum_rewrite(snapshot, enum)
@@ -519,7 +513,7 @@ class Fold(Cases):
         classes = Family.declared(holder.module, holder.name).classes
         if any((holder.name in family_class.bases for family_class in classes.values())): raise NeedsInput(f'{holder.name} already has subclasses', NeededInput.OPERATION)
         for member in enum.members:
-            if member.class_name in classes: raise NeedsInput(f'{member.class_name} is already declared in the module', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(member.class_name in classes, f'{member.class_name} is already declared in the module', NeededInput.SOURCE_CHANGE)
             classes[member.class_name] = FamilyClass(member.class_name, (holder.name,), member=member)
         root = holder.name
         while True:
@@ -532,8 +526,7 @@ class Fold(Cases):
         site = f'{module.file_path}:{function.lineno}'
         if (body := list(function.body)) and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant): body = body[1:]
         if owner.name == holder.name: return InFamily(module, function, 'self', self.arms(site, function, body, 'self', holder, enum), Tail(body), holder.name, owner)
-        if (prelude := (body.pop(0) if body and isinstance(body[0], ast.Assign) else None)) is None or len(prelude.targets) != 1 or (not isinstance(prelude.targets[0], ast.Name)):
-            raise NeedsInput(f'handback: {site}: branch subject is not one assigned name', NeededInput.OPERATION)
+        NeedsInput.fail_if((prelude := (body.pop(0) if body and isinstance(body[0], ast.Assign) else None)) is None or len(prelude.targets) != 1 or (not isinstance(prelude.targets[0], ast.Name)), f'handback: {site}: branch subject is not one assigned name', NeededInput.OPERATION)
         subject = prelude.targets[0].id
         root = self.subject_type(owner, prelude.value, family, site)
         arms = self.arms(site, function, body, subject, holder, enum)
@@ -562,7 +555,7 @@ class Fold(Cases):
         groups: dict[str, tuple[str, ...]] = {}
         for branch, shared in partitions:
             for arm, decided in shared:
-                if (name := answer(GroupName(branch.module, arm.node, decided))) in family.classes: raise NeedsInput(f'{name} is already declared in the module', NeededInput.OWNER_PICK)
+                NeedsInput.fail_if((name := answer(GroupName(branch.module, arm.node, decided))) in family.classes, f'{name} is already declared in the module', NeededInput.OWNER_PICK)
                 groups[name] = decided
                 family.classes[name] = FamilyClass(name, (holder.name,))
                 for member in decided: family.classes[member].bases = (name,)
@@ -637,7 +630,7 @@ class Fold(Cases):
             if isinstance(node, ast.Compare) and len(node.ops) == 1:
                 left, right = (node.left, node.comparators[0])
                 if isinstance(left, ast.Attribute) and left.attr == holder.field_name and (enum.member_refs(right) is not None or _is_any_name(right, enum_typed)):
-                    if not is_test: raise NeedsInput(f'handback: {module.file_path}:{node.lineno}: enum compared outside a descendable branch', NeededInput.SOURCE_CHANGE)
+                    NeedsInput.fail_if(not is_test, f'handback: {module.file_path}:{node.lineno}: enum compared outside a descendable branch', NeededInput.SOURCE_CHANGE)
                     rewrite.replace(module, left, f'type({ast.unparse(left.value)})')
                     handled.add(id(left))
                     continue
@@ -691,26 +684,6 @@ class KeyedMap:
         found = {(consumer.line, consumer.column) for component in self.components for consumer in component.consumers}
         for node in ast.walk(self.module.module):
             if isinstance(node, ast.Subscript) and (node.lineno, node.col_offset) in found: yield node
-
-class Keyed(Enumerated):
-    def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
-        components = tuple((component for component in EnumKeyedDerivedMapFacadeComponentBuilder(enum.module, snapshot.parsed_modules).proven_components() if component.enum_symbol == enum.symbol))
-        if len((maps := {(component.map_owner_symbol, component.map_method_name) for component in components})) != 1:
-            raise NeedsInput(f'{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one', NeededInput.OPERATION)
-        component = components[0]
-        owner = next((statement for statement in enum.module.module.body if isinstance(statement, ast.ClassDef) and f'{enum.module.module_name}.{statement.name}' == component.map_owner_symbol))
-        method = next((statement for statement in owner.body if isinstance(statement, ast.FunctionDef) and statement.name == component.map_method_name))
-        site = f'{enum.module.file_path}:{method.lineno}'
-        body = [statement for statement in method.body if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))]
-        if not isinstance((literal := (body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None)), ast.Dict) or None in literal.keys:
-            raise NeedsInput(f'{site}: map is not one returned dict literal', NeededInput.OPERATION)
-        values: dict[str, str] = {}
-        for key, value in zip(literal.keys, literal.values, strict=True):
-            if (members := enum.member_refs(key)) is None or len(members) != 1 or (not isinstance(value, ast.Name)): raise NeedsInput(f'{site}: map entry {ast.unparse(key)!r} is not member: class', NeededInput.OPERATION)
-            values[next(iter(members))] = value.id
-        if not (isinstance((value_annotation := ast.parse(component.value_annotation_source, mode='eval').body), ast.Subscript) and _is_name(value_annotation.value, 'type') and isinstance(value_annotation.slice, ast.Name)):
-            raise NeedsInput(f'{site}: map values are not declared as type[Root]', NeededInput.PROOF)
-        return KeyedMap(enum.module, owner, method, values, value_annotation.slice.id, components)
 FamilyRoot = declare_record('FamilyRoot', [('file_path', 'str'), ('qualname', 'str')])
 
 class Mirror(Descent):
@@ -722,7 +695,7 @@ def _scope_names(scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> 
     arguments = scope.args
     return frozenset({argument.arg for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(argument for argument in (arguments.vararg, arguments.kwarg) if argument))}) | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(scope.body if isinstance(scope.body, list) else [scope.body])
 
-class KeyedMirror(Mirror, Keyed):
+class KeyedMirror(Mirror, Enumerated):
     family_method = 'family'
     def family_root(self, snapshot: CodemodSourceSnapshot) -> FamilyRoot: return FamilyRoot((keyed := self.keyed(snapshot, self.enum(snapshot))).module.file_path, keyed.root)
     def mirrored(self, snapshot: CodemodSourceSnapshot, module: ParsedModule, root: str, values: Iterable[str], site: str) -> Family:
@@ -779,4 +752,20 @@ class KeyedMirror(Mirror, Keyed):
             if isinstance(node, ast.Attribute) and node.attr == keyed.method.name and isinstance(node.ctx, ast.Load):
                 raise NeedsInput(f'handback: {module.file_path}:{node.lineno}: map {keyed.method.name} read outside an index or reverse query', NeededInput.SOURCE_CHANGE)
             if isinstance(node, ast.Name) and node.id in names.enum: self.enum_read(rewrite, module, node, parents.get(node), id(node) in annotations, keyed.values, keyed.root, shadowed)
+    def keyed(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> KeyedMap:
+        components = tuple((component for component in EnumKeyedDerivedMapFacadeComponentBuilder(enum.module, snapshot.parsed_modules).proven_components() if component.enum_symbol == enum.symbol))
+        if len((maps := {(component.map_owner_symbol, component.map_method_name) for component in components})) != 1:
+            raise NeedsInput(f'{enum.name} keys {len(maps)} proven map(s); a mirror needs exactly one', NeededInput.OPERATION)
+        component = components[0]
+        owner = next((statement for statement in enum.module.module.body if isinstance(statement, ast.ClassDef) and f'{enum.module.module_name}.{statement.name}' == component.map_owner_symbol))
+        method = next((statement for statement in owner.body if isinstance(statement, ast.FunctionDef) and statement.name == component.map_method_name))
+        site = f'{enum.module.file_path}:{method.lineno}'
+        body = [statement for statement in method.body if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))]
+        NeedsInput.fail_if(not isinstance((literal := (body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None)), ast.Dict) or None in literal.keys, f'{site}: map is not one returned dict literal', NeededInput.OPERATION)
+        values: dict[str, str] = {}
+        for key, value in zip(literal.keys, literal.values, strict=True):
+            if (members := enum.member_refs(key)) is None or len(members) != 1 or (not isinstance(value, ast.Name)): raise NeedsInput(f'{site}: map entry {ast.unparse(key)!r} is not member: class', NeededInput.OPERATION)
+            values[next(iter(members))] = value.id
+        NeedsInput.fail_if(not (isinstance((value_annotation := ast.parse(component.value_annotation_source, mode='eval').body), ast.Subscript) and _is_name(value_annotation.value, 'type') and isinstance(value_annotation.slice, ast.Name)), f'{site}: map values are not declared as type[Root]', NeededInput.PROOF)
+        return KeyedMap(enum.module, owner, method, values, value_annotation.slice.id, components)
 CasesFold = declare_member('CasesFold', (Fold,))

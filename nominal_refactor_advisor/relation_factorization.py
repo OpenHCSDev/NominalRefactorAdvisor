@@ -99,8 +99,7 @@ def _is_laminar(relation: RequiredRelation) -> bool: return all((not (left & rig
 def _expected_parent_maps(retained: RequiredRelation) -> tuple[tuple[tuple[str, str | None], ...], tuple[tuple[str, str | None], ...]]:
     scopes = {key: retained.consumers_for(key) for key in retained.implementation_keys}
     ordered_keys = sorted_tuple(retained.implementation_keys, key=lambda key: (len(scopes[key]), sorted_tuple(scopes[key]), key))
-    implementation_parents: list[tuple[str, str | None]] = [(child, next((candidate for candidate in ordered_keys[index + 1:] if scopes[child] <= scopes[candidate]), None)) for index, child in enumerate(ordered_keys)]
-    return (sorted_tuple(implementation_parents), sorted_tuple(tuple(((consumer, next((key for key in ordered_keys if consumer in scopes[key]), None)) for consumer in retained.consumers))))
+    return (sorted_tuple([(child, next((candidate for candidate in ordered_keys[index + 1:] if scopes[child] <= scopes[candidate]), None)) for index, child in enumerate(ordered_keys)]), sorted_tuple(tuple(((consumer, next((key for key in ordered_keys if consumer in scopes[key]), None)) for consumer in retained.consumers))))
 
 def _descendant_consumers(implementation_key: str, implementation_parents: Mapping[str, str | None], consumer_parents: Mapping[str, str | None]) -> frozenset[str]:
     def descends_from(candidate: str, ancestor: str) -> bool:
@@ -257,17 +256,14 @@ class ProviderCoverCertificate(DataclassJsonReport):
     def verify(self) -> None:
         if self != factor_provider_cover(self.relation, limits=self.search_limits): raise ValueError('provider cover certificate does not recompute exactly')
 
-def _provider_candidates(relation: RequiredRelation, limits: ExactSearchLimits) -> tuple[tuple[ProviderRectangle, ...], FormalConceptSearchStatistics]:
-    intent_count = 1 << len(sorted_tuple(frozenset((pair.consumer for pair in relation.pairs))))
-    _bounded('fca_intent_subsets', intent_count, limits.max_fca_intent_subsets)
-    lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, {consumer: True for consumer in relation.consumers_for(implementation_key)}) for implementation_key in relation.implementation_keys)))
-    exact_candidates = tuple((rectangle for rectangle in sorted_tuple({ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}) if rectangle.pairs <= frozenset(relation.pairs)))
-    _bounded('provider_candidates', len(exact_candidates), limits.max_provider_candidates)
-    return (exact_candidates, FormalConceptSearchStatistics(intent_subsets_examined=intent_count, maximal_biclique_candidates=len(exact_candidates)))
-
 def factor_provider_cover(relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> ProviderCoverCertificate:
     _validate_relation_limits(relation, limits)
-    candidates, formal_statistics = _provider_candidates(relation, limits)
+    intent_count = 1 << len(sorted_tuple(frozenset((_pair.consumer for _pair in relation.pairs))))
+    _bounded('fca_intent_subsets', intent_count, limits.max_fca_intent_subsets)
+    lattice = FormalConceptLattice.from_rows(tuple((FactorizationRow.from_mapping(implementation_key, {consumer: True for consumer in relation.consumers_for(implementation_key)}) for implementation_key in relation.implementation_keys)))
+    exact_candidates = tuple((_rectangle for _rectangle in sorted_tuple({ProviderRectangle(implementation_keys=sorted_tuple(concept.extent), consumers=sorted_tuple((attribute_name for attribute_name, attribute_value in concept.intent if attribute_value is True))) for concept in lattice.concepts if concept.extent and any((attribute_value is True for _, attribute_value in concept.intent))}) if _rectangle.pairs <= frozenset(relation.pairs)))
+    _bounded('provider_candidates', len(exact_candidates), limits.max_provider_candidates)
+    candidates, formal_statistics = (exact_candidates, FormalConceptSearchStatistics(intent_subsets_examined=intent_count, maximal_biclique_candidates=len(exact_candidates)))
     if not (target := frozenset(relation.pairs)):
         return ProviderCoverCertificate(relation=relation, rectangles=(), candidate_rectangles=candidates, formal_concept_statistics=formal_statistics, cover_statistics=ProviderCoverSearchStatistics(0, 1), search_limits=limits)
     examined = 0

@@ -12,14 +12,13 @@ from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_identity_observations import NameBindings
 from nominal_refactor_advisor.class_index import module_import_aliases, native_identity
-from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPath, ReceiverPathBuilder
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPathBuilder
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 _SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
 _SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
 _DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
-
 RecordContractObservation = declare_record('RecordContractObservation', [('file_path', 'str'), ('line', 'int'), ('values', 'tuple[ReceiverPath, ...]')], _bases=(ABC,), namespace={'carried_symbols': lambda self, typing: frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'constructor_symbols': lambda self, typing: (), 'unprojected_symbols': lambda self, typing: frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols())), 'require_boundary_preserved': abstractmethod(lambda self, typing: None)})
 RecordCallable = declare_record('RecordCallable', [('path', 'ReceiverPath')], namespace={'qualified_native': lambda self, typing: ''})
 ImportedRecordCallable = declare_record('ImportedRecordCallable', _bases=(RecordCallable,), namespace={'qualified_native': lambda self, typing: self.path.qualified_reference(typing)})
@@ -61,7 +60,7 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
     uncertain_globals: frozenset[str]
     def __init__(self, parsed: ParsedModule) -> None:
         aliases = module_import_aliases(parsed)
-        if (parents := parsed.syntax_index.parent_index).root is not (module := parsed.module): raise NeedsInput('Record observations need one coherent module parse.', NeededInput.PROOF)
+        NeedsInput.fail_if((parents := parsed.syntax_index.parent_index).root is not (module := parsed.module), 'Record observations need one coherent module parse.', NeededInput.PROOF)
         non_imports, imports = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(module.body)
         uncertain = frozenset(non_imports) | frozenset(aliases) - imports.keys()
         if parsed.fact(NameBindings).starred: uncertain |= frozenset(aliases) | frozenset(vars(builtins))

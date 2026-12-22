@@ -1,6 +1,5 @@
 from __future__ import annotations
 from enum import nonmember
-from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput

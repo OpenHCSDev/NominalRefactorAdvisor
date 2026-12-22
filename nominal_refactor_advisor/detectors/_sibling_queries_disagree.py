@@ -36,53 +36,6 @@ def _target_names(target: ast.AST) -> Iterator[str]:
         else: stack.extend(ast.iter_child_nodes(inner))
 _LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom))
 
-def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[MethodCall, ...], tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], tuple[str, ...]]:
-    calls: list[MethodCall] = []
-    flows: list[tuple[str, tuple[str, ...]]] = []
-    bound: dict[str, ast.expr] = {}
-    filters: set[str] = set()
-    returns: list[ast.expr] = []
-    skip_types = _LEAF_SKIP_TYPES
-    iter_children = ast.iter_child_nodes
-    queue: deque[ast.AST] = deque((function,))
-    while queue:
-        if (node_type := type((node := queue.popleft()))) in skip_types: continue
-        queue.extend(iter_children(node))
-        if node_type is ast.Call:
-            match node:
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)):
-                    arg_names: set[str] = {_item for argument in node.args for _item in _reads_tuple(argument)}
-                    for keyword in node.keywords: arg_names.update(_reads_tuple(keyword.value))
-                    calls.append(MethodCall(receiver, method, node.lineno, tuple(sorted(arg_names))))
-        elif node_type is ast.Assign:
-            assert isinstance(node, ast.Assign)
-            sources = _reads_tuple(node.value)
-            for target in node.targets:
-                if type(target) is ast.Name:
-                    bound[target.id] = node.value
-                    flows.append((target.id, sources))
-                else: flows.extend(((target_name, sources) for target_name in _target_names(target)))
-        elif node_type is ast.AnnAssign or node_type is ast.AugAssign:
-            match node:
-                case ast.AnnAssign(target=ast.Name(id=name), value=value) | ast.AugAssign(target=ast.Name(id=name), value=value) if value is not None: flows.append((name, _reads_tuple(value)))
-        elif node_type is ast.NamedExpr:
-            match node:
-                case ast.NamedExpr(target=ast.Name(id=name), value=value): flows.append((name, _reads_tuple(value)))
-        elif node_type is ast.For or node_type is ast.AsyncFor:
-            match node:
-                case ast.For(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method))) | ast.AsyncFor(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method))) if receiver in _OWN_RECEIVERS:
-                    filters.add(method)
-        elif node_type is ast.Return:
-            assert isinstance(node, ast.Return)
-            if node.value is not None: returns.append(node.value)
-        elif node_type in COMPREHENSION_NODES:
-            assert isinstance(node, COMPREHENSION_NODES)
-            for generator in node.generators:
-                match generator.iter:
-                    case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: filters.add(method)
-    subset: set[str] = {_item for ret_value in returns for _item in _subset(ret_value, bound)}
-    return (tuple(calls), tuple(flows), tuple(sorted(filters)), tuple(sorted(subset)))
-
 @dataclass(frozen=True)
 class FunctionCallsSite(DetailNamedSite, RestatingSite):
     class_symbol: str
@@ -137,7 +90,51 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
                     yield from cls._functions(parsed_module, class_body, inner, f"{parsed_module.module_name}.{'.'.join(inner)}")
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                     symbol = f"{parsed_module.module_name}.{'.'.join((*qualname, name))}"
-                    calls, flows, filters, subset_of = _extract_function_facts(statement)
+                    _calls: list[MethodCall] = []
+                    _flows: list[tuple[str, tuple[str, ...]]] = []
+                    bound: dict[str, ast.expr] = {}
+                    _filters: set[str] = set()
+                    returns: list[ast.expr] = []
+                    skip_types = _LEAF_SKIP_TYPES
+                    iter_children = ast.iter_child_nodes
+                    queue: deque[ast.AST] = deque((statement,))
+                    while queue:
+                        if (node_type := type((node := queue.popleft()))) in skip_types: continue
+                        queue.extend(iter_children(node))
+                        if node_type is ast.Call:
+                            match node:
+                                case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)):
+                                    arg_names: set[str] = {_item for argument in node.args for _item in _reads_tuple(argument)}
+                                    for keyword in node.keywords: arg_names.update(_reads_tuple(keyword.value))
+                                    _calls.append(MethodCall(receiver, method, node.lineno, tuple(sorted(arg_names))))
+                        elif node_type is ast.Assign:
+                            assert isinstance(node, ast.Assign)
+                            sources = _reads_tuple(node.value)
+                            for target in node.targets:
+                                if type(target) is ast.Name:
+                                    bound[target.id] = node.value
+                                    _flows.append((target.id, sources))
+                                else: _flows.extend(((target_name, sources) for target_name in _target_names(target)))
+                        elif node_type is ast.AnnAssign or node_type is ast.AugAssign:
+                            match node:
+                                case ast.AnnAssign(target=ast.Name(id=_name), value=value) | ast.AugAssign(target=ast.Name(id=_name), value=value) if value is not None: _flows.append((_name, _reads_tuple(value)))
+                        elif node_type is ast.NamedExpr:
+                            match node:
+                                case ast.NamedExpr(target=ast.Name(id=_name), value=value): _flows.append((_name, _reads_tuple(value)))
+                        elif node_type is ast.For or node_type is ast.AsyncFor:
+                            match node:
+                                case ast.For(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method))) | ast.AsyncFor(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method))) if receiver in _OWN_RECEIVERS:
+                                    _filters.add(method)
+                        elif node_type is ast.Return:
+                            assert isinstance(node, ast.Return)
+                            if node.value is not None: returns.append(node.value)
+                        elif node_type in COMPREHENSION_NODES:
+                            assert isinstance(node, COMPREHENSION_NODES)
+                            for generator in node.generators:
+                                match generator.iter:
+                                    case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: _filters.add(method)
+                    subset: set[str] = {_item for ret_value in returns for _item in _subset(ret_value, bound)}
+                    calls, flows, filters, subset_of = (tuple(_calls), tuple(_flows), tuple(sorted(_filters)), tuple(sorted(subset)))
                     yield FunctionCallsSite(parsed_module.file_path, statement.lineno, symbol, class_symbol or symbol, (name,), class_symbol, _parameters(statement), calls, flows, filters, subset_of)
 SiblingQueryRead = declare_record('SiblingQueryRead', [('reader', 'FunctionCallsSite'), ('filtered', 'FunctionCallsSite'), ('query', 'FunctionCallsSite'), ('filtered_call', 'MethodCall'), ('query_call', 'MethodCall')], namespace={'through': lambda self: '', 'sites': lambda self: (self.reader, self.filtered, self.query)})
 

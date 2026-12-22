@@ -44,8 +44,7 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
         projection_leaves = tuple((descendant for symbol in self.class_index.descendant_symbols(projection_root.symbol) if (descendant := self.class_index.class_for(symbol)) is not None if descendant.assignments_by_name.get(key_attribute_name) is not None))
         if len(projection_leaves) < 2 or (bindings := self._resolved_bindings(projection_leaves, key_attribute_name=key_attribute_name)) is None or (target_root := self._declared_target_root(projection_root, key_attribute_name=key_attribute_name)) is None or (target_root.symbol == projection_root.symbol) or (target_root.symbol not in frozenset((binding.target_class.symbol for binding in bindings))) or any((binding.target_class.symbol != target_root.symbol and target_root.symbol not in self.class_index.ancestor_symbols(binding.target_class.symbol) and binding.target_class.base_resolution_is_complete for binding in bindings)):
             return None
-        behavior_method_names = self._behavior_method_names(projection_root, bindings)
-        return None if not behavior_method_names else TypeKeyedBehaviorProjectionComponent(projection_root=projection_root, target_root=target_root, key_attribute_name=key_attribute_name, behavior_method_names=behavior_method_names, bindings=bindings)
+        return None if not (behavior_method_names := self._behavior_method_names(projection_root, bindings)) else TypeKeyedBehaviorProjectionComponent(projection_root=projection_root, target_root=target_root, key_attribute_name=key_attribute_name, behavior_method_names=behavior_method_names, bindings=bindings)
     def _resolved_bindings(self, projection_leaves: tuple[CompactIndexedClass, ...], *, key_attribute_name: str) -> tuple[TypeKeyedBehaviorBinding, ...] | None:
         bindings: list[TypeKeyedBehaviorBinding] = []
         for projection_leaf in projection_leaves:

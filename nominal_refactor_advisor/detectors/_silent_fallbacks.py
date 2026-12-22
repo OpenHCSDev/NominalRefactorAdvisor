@@ -1,5 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from nominal_refactor_advisor.foreign_family import StatementBlock
@@ -72,8 +71,6 @@ _DERIVED_ITERABLE_VISITOR = _DerivedIterableVisitor()
 _ATTR_RECEIVER_VISITOR = _AttrReceiverVisitor()
 
 def _is_derived_child_path_probe(call: ast.Call, derived_path_names: frozenset[str]=frozenset()) -> bool: return False if (receiver := _ATTR_RECEIVER_VISITOR.visit(call.func)) is None else True if _DERIVED_CHILD_PATH_EXPR.visit(receiver) else (bound := _NAME_ID_VISITOR.visit(receiver)) is not None and bound in derived_path_names
-
-def _comprehension_derived_path_binding(generator: ast.comprehension) -> tuple[str | None, bool]: return (None, False) if (name := _NAME_ID_VISITOR.visit(generator.target)) is None else (name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter)))
 
 def _is_explicit_optional_path_read(existence_call: ast.Call, ifexp: ast.IfExp) -> bool:
     match ifexp.orelse:
@@ -157,8 +154,7 @@ class _CallFuncKindVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> tuple[bool, bool]:
         is_exception_log = node.attr == 'exception'
         if node.attr not in _LOGGING_CALL_METHODS: return (False, is_exception_log)
-        direct_recv = _NAME_ID_VISITOR.visit(node.value)
-        return (True, is_exception_log) if direct_recv is not None and direct_recv in _LOGGING_RECEIVER_NAMES else (True, is_exception_log) if ast.unparse(node.value).startswith('logging.getLogger(') else (True, is_exception_log) if _ATTR_RECEIVER_VISITOR.visit(node.value) is not None and ast.unparse(node.value).rsplit('.', 1)[-1] in _LOGGING_RECEIVER_NAMES else (False, is_exception_log)
+        return (True, is_exception_log) if (direct_recv := _NAME_ID_VISITOR.visit(node.value)) is not None and direct_recv in _LOGGING_RECEIVER_NAMES else (True, is_exception_log) if ast.unparse(node.value).startswith('logging.getLogger(') else (True, is_exception_log) if _ATTR_RECEIVER_VISITOR.visit(node.value) is not None and ast.unparse(node.value).rsplit('.', 1)[-1] in _LOGGING_RECEIVER_NAMES else (False, is_exception_log)
 _ReturnExprVisitor = declare_member('_ReturnExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: (False, None), visit_Return=lambda self, node: (True, node.value))
 _CALL_FUNC_KIND_VISITOR = _CallFuncKindVisitor()
 _RETURN_EXPR_VISITOR = _ReturnExprVisitor()
@@ -215,7 +211,7 @@ class SilentMissingPathFallbackDetector(PerModuleIssueDetector, SourceDesignLead
         for node_index, node in sorted((*index.indexed_nodes_of_type(ast.ListComp), *index.indexed_nodes_of_type(ast.SetComp), *index.indexed_nodes_of_type(ast.GeneratorExp))):
             derived_path_names: set[str] = set()
             for generator in node.generators:
-                bound_name, is_derived = _comprehension_derived_path_binding(generator)
+                bound_name, is_derived = (None, False) if (name := _NAME_ID_VISITOR.visit(generator.target)) is None else (name, bool(_DERIVED_ITERABLE_VISITOR.visit(generator.iter)))
                 if bound_name is not None:
                     if is_derived: derived_path_names.add(bound_name)
                     else: derived_path_names.discard(bound_name)
@@ -321,8 +317,7 @@ def _describe_manual_from_wire(item: ast.FunctionDef, symbol: str, declared_fiel
         match node:
             case ast.Subscript(slice=ast.Constant(value=str() as key)): read_keys.add(key)
             case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key), *_]): read_keys.add(key)
-    matched = sorted(read_keys & declared_fields)
-    return None if len(matched) < 3 else f"`{symbol}` manually unpacks {len(matched)} declared dataclass fields ({', '.join((repr(k) for k in matched[:6]))}) from a raw mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
+    return None if len((matched := sorted(read_keys & declared_fields))) < 3 else f"`{symbol}` manually unpacks {len(matched)} declared dataclass fields ({', '.join((repr(k) for k in matched[:6]))}) from a raw mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
 _WIRE_CODEC_METHOD_CHECKERS: tuple[Callable[[ast.FunctionDef, str, frozenset[str]], str | None], ...] = (_describe_manual_to_wire, _describe_manual_coerce_wire_field, _describe_manual_from_wire)
 
 class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, NominalBoundaryConcept, PerModuleIssueDetector):

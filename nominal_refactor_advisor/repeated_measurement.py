@@ -3,7 +3,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 import inspect
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, visit_children
@@ -314,12 +314,18 @@ def _cached_module_function_facts(modules: Iterable[ParsedModule]) -> list[Funct
     CollectedFamilyCacheContext.preload_family_batches(module_list, MeasurementFunctionFactsFamily)
     return [_item for module in module_list for _item in module.family_batch(MeasurementFunctionFactsFamily).items]
 
-def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], changed: frozenset[str], candidate_paths: frozenset[str], candidate_facts: list[FunctionFacts]) -> tuple[list[FunctionFacts], frozenset[str]]:
-    loaded_paths: set[str] = set(candidate_paths)
-    facts: list[FunctionFacts] = list(candidate_facts)
-    if (changed_unloaded := [module for path, module in parsed if path in changed and path not in loaded_paths]):
-        loaded_paths.update((path for path, _ in parsed if path in changed))
-        facts.extend(_cached_module_function_facts(changed_unloaded))
+def repeated_measurements_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[RepeatedMeasurement, ...]:
+    parsed = list(modules)
+    if not changed or not (inference_candidates := [(path, module) for path, module in parsed if any((marker in module.source for marker in _INFERENCE_SOURCE_MARKERS))]): return ()
+    candidate_facts = _cached_module_function_facts((module for _, module in inference_candidates))
+    if not any((facts.measures for facts in candidate_facts)): return ()
+    candidate_paths = frozenset((path for path, _ in inference_candidates))
+    if not (changed_mod_names := frozenset((module.module_name for path, module in parsed if path in changed))): return ()
+    _loaded_paths: set[str] = set(candidate_paths)
+    _facts: list[FunctionFacts] = list(candidate_facts)
+    if (changed_unloaded := [_module for _path, _module in parsed if _path in changed and _path not in _loaded_paths]):
+        _loaded_paths.update((_path for _path, __ in parsed if _path in changed))
+        _facts.extend(_cached_module_function_facts(changed_unloaded))
     active_names: set[str] = {fn.name for fn in candidate_facts if fn.measures}
     changed_seed = True
     while changed_seed:
@@ -332,20 +338,20 @@ def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], cha
                         changed_seed = True
                         break
     frontier_names: set[str] = set(active_names)
-    remaining = [(path, module) for path, module in parsed if path not in loaded_paths]
+    remaining = [(_path, _module) for _path, _module in parsed if _path not in _loaded_paths]
     while frontier_names and remaining:
         matched_modules: list[ParsedModule] = []
         still_remaining: list[tuple[str, ParsedModule]] = []
-        for path, module in remaining:
-            src = module.source
+        for _path, _module in remaining:
+            src = _module.source
             if any((name in src for name in frontier_names)):
-                loaded_paths.add(path)
-                matched_modules.append(module)
-            else: still_remaining.append((path, module))
+                _loaded_paths.add(_path)
+                matched_modules.append(_module)
+            else: still_remaining.append((_path, _module))
         remaining = still_remaining
         if not matched_modules: break
         new_facts = _cached_module_function_facts(matched_modules)
-        facts.extend(new_facts)
+        _facts.extend(new_facts)
         next_frontier: set[str] = set()
         for fn in new_facts:
             if fn.name not in active_names:
@@ -355,16 +361,7 @@ def _reachable_measurement_facts(parsed: Sequence[tuple[str, ParsedModule]], cha
                         next_frontier.add(fn.name)
                         break
         frontier_names = next_frontier
-    return (facts, frozenset(loaded_paths))
-
-def repeated_measurements_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[RepeatedMeasurement, ...]:
-    parsed = list(modules)
-    if not changed or not (inference_candidates := [(path, module) for path, module in parsed if any((marker in module.source for marker in _INFERENCE_SOURCE_MARKERS))]): return ()
-    candidate_facts = _cached_module_function_facts((module for _, module in inference_candidates))
-    if not any((facts.measures for facts in candidate_facts)): return ()
-    candidate_paths = frozenset((path for path, _ in inference_candidates))
-    if not (changed_mod_names := frozenset((module.module_name for path, module in parsed if path in changed))): return ()
-    narrow_facts, loaded_paths = _reachable_measurement_facts(parsed, changed, candidate_paths, candidate_facts)
+    narrow_facts, loaded_paths = (_facts, frozenset(_loaded_paths))
     if not (narrow_repeats := repeated_measurements(MeasurementGraph(narrow_facts), only_files=changed_mod_names)): return ()
     candidates = repeated_measurements(MeasurementGraph((*narrow_facts, *_cached_module_function_facts((module for path, module in parsed if path not in loaded_paths)))), only_files=changed_mod_names) if len(loaded_paths) < len(parsed) else narrow_repeats
     mod_to_rel = {module.module_name: path for path, module in parsed}

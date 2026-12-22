@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -12,12 +11,11 @@ from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyC
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
-from nominal_refactor_advisor.product_flow import CompactFlowPosition, CompactFunctionFlow, CompactMutation, CompactMutationKind, CompactValueDestinationKind
+from nominal_refactor_advisor.product_flow import CompactMutationKind, CompactValueDestinationKind
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.value_expression import ValueExpressionShapeABC
 from nominal_refactor_advisor.semantic_match import as_ast
 DECLARED_NAME_ATTRIBUTES = frozenset({'declared_name', 'family_name'})
 "Attributes that answer a declaration's own identity name."

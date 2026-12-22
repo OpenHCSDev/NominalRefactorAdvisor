@@ -81,7 +81,6 @@ def _key_extractor_read_visitor(_root):
             case _: visit_children(_node, _visit)
     _visit(_root)
     return found
-
 _ModuleKeyExtractorReads = declare_record('_ModuleKeyExtractorReads', [('has_reads', 'bool')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, module: cls(has_reads=False) if _KEY_EXTRACTOR_ATTRIBUTE not in module.source else cls(has_reads=_key_extractor_read_visitor(module.module)))})
 _KeyExtractorAttributeReads = declare_record('_KeyExtractorAttributeReads', [('has_reads', 'bool')], _bases=(ParsedModuleSetFact,), namespace={'derive': classmethod(lambda cls, modules: cls(has_reads=any((module.fact(_ModuleKeyExtractorReads).has_reads for module in modules))))})
 
@@ -776,11 +775,6 @@ class ClassAttributeReaders:
                             case ast.UnaryOp(op=ast.Not(), operand=inner):
                                 if isinstance((arg := self._is_dataclass_call(module, inner)), ast.Name) and arg.id == var_name: return True
         return False
-    def _return_type_family(self, module: ParsedModule, annotation: ast.expr | None) -> str | None:
-        match annotation:
-            case ast.Subscript(value=ast.Name(id='type' | 'Type') | ast.Attribute(attr='type' | 'Type'), slice=held):
-                if (family := self.named(module, held)) is not None and self.snapshot.class_overlap_verdicts.class_index.class_for(family) is not None: return family
-        return None
     def _single_assigned_local_rhs(self, module: ParsedModule, scope: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> ast.expr | None:
         parents = module.syntax_index.parent_index
         arguments = scope.args
@@ -800,7 +794,11 @@ class ClassAttributeReaders:
             case ast.Call(func=ast.Name(id=fn_name)):
                 for stmt in module.module.body:
                     match stmt:
-                        case ast.FunctionDef(name=found) | ast.AsyncFunctionDef(name=found) if found == fn_name: return self._return_type_family(module, stmt.returns)
+                        case ast.FunctionDef(name=found) | ast.AsyncFunctionDef(name=found) if found == fn_name:
+                            match stmt.returns:
+                                case ast.Subscript(value=ast.Name(id='type' | 'Type') | ast.Attribute(attr='type' | 'Type'), slice=held):
+                                    if (_family := self.named(module, held)) is not None and self.snapshot.class_overlap_verdicts.class_index.class_for(_family) is not None: return _family
+                            return None
         return None
     def _function_return_bound(self, module: ParsedModule, func_node: ast.FunctionDef | ast.AsyncFunctionDef, depth: int, seen: frozenset[tuple[str, str]]) -> ClassReceiverBound | None:
         if (key := (module.file_path, f'{func_node.lineno}:{func_node.name}')) in seen: return ClassReceiverBound()
@@ -886,8 +884,7 @@ class ClassAttributeReaders:
             parts.append(parent.name)
             parent = parents.get(parent)
         if not isinstance(parent, ast.Module): return None
-        family = f"{module.module_name}.{'.'.join(reversed(parts))}"
-        return None if self.snapshot.class_overlap_verdicts.class_index.class_for(family) is None else family
+        return None if self.snapshot.class_overlap_verdicts.class_index.class_for((family := f"{module.module_name}.{'.'.join(reversed(parts))}")) is None else family
     def classmethod_receiver_family(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> str | None: return None if not isinstance(receiver, ast.Name) else None if (scope := self._enclosing_function(module, read)) is None else self._classmethod_owner_family(module, scope, receiver)
     def _single_local_rhs(self, module: ParsedModule, scope: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> ast.expr | None:
         parents = module.syntax_index.parent_index
@@ -992,8 +989,7 @@ class BasesReaders(ClassAttributeReaders):
                 raise NeedsInput(f"""{module.file_path}:{read.lineno} `{ast.unparse(parent or read)}` reads bases, and dropping {', '.join((f"`{symbol.rpartition('.')[2]}`" for symbol in dropped))} from `{indexed.qualname}` could change what it sees""", NeededInput.PROOF)
     def _pydantic_v2_read_unaffected(self, module: ParsedModule, indexed: CompactIndexedClass, orders: dict[str, tuple[str, ...]]) -> bool:
         if not ((mod := module.module_name) in ('pydantic._internal._decorators', 'pydantic._internal._fields', 'pydantic.dataclasses') or mod.startswith('pydantic.v1.')): return False
-        verdicts = self.snapshot.class_overlap_verdicts
-        try: indexed_order = verdicts.linearized(indexed.symbol)
+        try: indexed_order = self.snapshot.class_overlap_verdicts.linearized(indexed.symbol)
         except NeedsInput: return False
         return False if 'pydantic.main.BaseModel' not in indexed_order or 'typing.TypedDict' in indexed_order or 'typing_extensions.TypedDict' in indexed_order else False if ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.decorator_list else all((symbol != 'typing.Generic' and 'pydantic.main.BaseModel' not in order for symbol, order in orders.items()))
     def _stdlib_read_unaffected(self, module: ParsedModule, read: ast.expr, orders: dict[str, tuple[str, ...]]) -> bool: return False if (scope := self._enclosing_function(module, read)) is None else _StdlibBasesReaderRule.check(module.module_name, scope.name, orders)

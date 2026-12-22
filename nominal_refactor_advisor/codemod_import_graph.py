@@ -198,19 +198,18 @@ class SourceModuleImportGraph:
     @cached_property
     def _reachable_by_module(self) -> dict[str, frozenset[str]]: return {}
     def reachable_modules(self, start_module: str) -> frozenset[str]:
-        if start_module not in self._reachable_by_module: self._reachable_by_module[start_module] = self._reached_from(start_module)
+        if start_module not in self._reachable_by_module:
+            visited: set[str] = set()
+            reached: set[str] = set()
+            stack = [start_module]
+            while stack:
+                if (module_name := stack.pop()) in visited: continue
+                visited.add(module_name)
+                for imported_module in self.import_edges_by_module.get(module_name, ()):
+                    reached.add(imported_module)
+                    stack.append(imported_module)
+            self._reachable_by_module[start_module] = frozenset(reached)
         return self._reachable_by_module[start_module]
-    def _reached_from(self, start_module: str) -> frozenset[str]:
-        visited: set[str] = set()
-        reached: set[str] = set()
-        stack = [start_module]
-        while stack:
-            if (module_name := stack.pop()) in visited: continue
-            visited.add(module_name)
-            for imported_module in self.import_edges_by_module.get(module_name, ()):
-                reached.add(imported_module)
-                stack.append(imported_module)
-        return frozenset(reached)
     @cached_property
     def _direct_external_roots_by_module(self) -> dict[str, frozenset[str]]:
         repo_roots = frozenset((module_name.split('.', 1)[0] for module_name in self.known_module_names))

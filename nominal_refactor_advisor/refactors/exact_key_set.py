@@ -1,6 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
-from nominal_refactor_advisor.source_location import SourceLineReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
@@ -21,8 +19,6 @@ _CAMEL_BOUNDARY_RE = re.compile('(?<!^)(?=[A-Z])')
 def _class_def_for_indexed(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef | None:
     return None if (module_node := snapshot.module_nodes_by_file_path.get(indexed.file_path)) is None else next((node for node in module_node.body if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
 
-def _snake_name(class_name: str, affix: str) -> str: return _CAMEL_BOUNDARY_RE.sub('_', class_name[:-len(affix)] if affix and class_name.endswith(affix) and (len(class_name) > len(affix)) else class_name).lower()
-
 def _declared_family_affix(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, base_indexed: CompactIndexedClass) -> str:
     for symbol in (base_indexed.symbol, *class_index.ancestor_symbols(base_indexed.symbol)):
         if not ((cls := class_index.class_for(symbol)) is None or (node := _class_def_for_indexed(snapshot, cls)) is None):
@@ -37,7 +33,7 @@ def _declared_family_member_name(class_node: ast.ClassDef, affix: str) -> str | 
                 if kw.value.value is None: return None
                 if isinstance(kw.value.value, str): return kw.value.value
             return None
-    return _snake_name(class_node.name, affix)
+    return _CAMEL_BOUNDARY_RE.sub('_', class_node.name[:-len(affix)] if affix and class_node.name.endswith(affix) and (len(class_node.name) > len(affix)) else class_node.name).lower()
 
 def _has_declared_family_ancestor(class_index: CompactClassFamilyIndex, indexed: CompactIndexedClass) -> bool:
     for symbol in (indexed.symbol, *class_index.ancestor_symbols(indexed.symbol)):
@@ -106,8 +102,7 @@ def matching_declared_family_authorities(snapshot: CodemodSourceSnapshot, class_
 
 def import_edit_for_symbol(snapshot: CodemodSourceSnapshot, consumer_file_path: str, owner: CompactIndexedClass, rationale: str) -> tuple[NominalSourceEdit, ...]:
     if owner.file_path == consumer_file_path: return ()
-    if snapshot.module_import_graph.import_would_create_cycle(importing_file_path=consumer_file_path, imported_file_path=owner.file_path):
-        raise NeedsInput(f'importing `{owner.simple_name}` from `{owner.module_name}` into `{consumer_file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(snapshot.module_import_graph.import_would_create_cycle(importing_file_path=consumer_file_path, imported_file_path=owner.file_path), f'importing `{owner.simple_name}` from `{owner.module_name}` into `{consumer_file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
     for stmt in snapshot.module_nodes_by_file_path[consumer_file_path].body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == owner.module_name:
             for alias in stmt.names:
@@ -128,8 +123,7 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
     authority_kind: str
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, site_line: int, owner_target: SourceRewriteTarget) -> ExactKeySetDerivationProof:
-        if (module_node := snapshot.module_nodes_by_file_path.get(site_file_path)) is None or site_file_path not in snapshot.sources_by_file_path:
-            raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
+        NeedsInput.fail_if((module_node := snapshot.module_nodes_by_file_path.get(site_file_path)) is None or site_file_path not in snapshot.sources_by_file_path, f'source for {site_file_path} is unavailable', NeededInput.PROOF)
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_file_path, site_line, site_line)
         enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
         extracted = NeedsInput.require_some(_extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_line), f'no unique literal set of 2+ string keys found at {site_file_path}:{site_line}', NeededInput.SOURCE_CHANGE)

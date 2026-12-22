@@ -325,12 +325,10 @@ class DeclaredReceiverTyping:
     def reference(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType: return self.class_symbol(module_name, parts).class_object(self)
     def called_reference(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType: return self.class_symbol(module_name, parts).constructed(self, module_name, parts)
     def called_unscanned(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType:
-        function = self.qualified(module_name, parts)
-        return self.function_result(function) if function in self.function_returns else DeclaredForeignInstance((function,)) if self.resolve_external_constructors and (function.partition('.')[0] not in self.scanned_roots and is_nominal_non_protocol_class(function, _EMPTY_EXPOSURE_INDEX)) else self.reference(module_name, parts[:-1]).called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`{'.'.join(parts)}(...)` calls no scanned class or annotated function")
+        return self.function_result(function) if (function := self.qualified(module_name, parts)) in self.function_returns else DeclaredForeignInstance((function,)) if self.resolve_external_constructors and (function.partition('.')[0] not in self.scanned_roots and is_nominal_non_protocol_class(function, _EMPTY_EXPOSURE_INDEX)) else self.reference(module_name, parts[:-1]).called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`{'.'.join(parts)}(...)` calls no scanned class or annotated function")
     def awaited_called_reference(self, module_name: str, parts: tuple[str, ...]) -> DeclaredType:
         function = self.qualified(module_name, parts)
-        declared = self.function_returns.get(function, ())
-        return (self.function_result(function) if len(declared) == 1 and declared[0].is_async else UndeclaredType(f'`{function}` is not a single async function')) if declared else self.reference(module_name, parts[:-1]).awaited_called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`await {'.'.join(parts)}(...)` calls no annotated async function")
+        return (self.function_result(function) if len(declared) == 1 and declared[0].is_async else UndeclaredType(f'`{function}` is not a single async function')) if (declared := self.function_returns.get(function, ())) else self.reference(module_name, parts[:-1]).awaited_called(self, parts[-1]) if len(parts) > 1 else UndeclaredType(f"`await {'.'.join(parts)}(...)` calls no annotated async function")
     def _qualified_in(self, module_name: str, parts: tuple[str, ...], aliases_map: Mapping[str, Mapping[str, str]]) -> str:
         head, *rest = parts
         if (aliases := aliases_map.get(module_name)) is None: aliases = import_aliases_map(module_name) if module_name.partition('.')[0] not in self.scanned_roots else {}
@@ -363,8 +361,7 @@ class DeclaredReceiverTyping:
         return UndeclaredType(f'annotation `{ast.unparse(annotation)}` names no type')
     def named_type(self, module_name: str, annotation: ast.Name | ast.Attribute, scope: AnnotationScope) -> DeclaredType:
         if not (parts := _reference_parts(annotation)): return UndeclaredType(f'annotation `{ast.unparse(annotation)}` names no type')
-        qualified = self.annotation_qualified(module_name, parts)
-        return scope.parameters[qualified] if qualified in scope.parameters else scope.self_type if qualified in SELF_SPELLINGS else UndeclaredType('`Any` declares no type') if qualified in ANY_SPELLINGS else self.annotation_class_symbol(module_name, parts).annotation_instance(self, scope)
+        return scope.parameters[qualified] if (qualified := self.annotation_qualified(module_name, parts)) in scope.parameters else scope.self_type if qualified in SELF_SPELLINGS else UndeclaredType('`Any` declares no type') if qualified in ANY_SPELLINGS else self.annotation_class_symbol(module_name, parts).annotation_instance(self, scope)
     def subscripted_type(self, module_name: str, head: ast.expr, arguments: ast.expr, scope: AnnotationScope) -> DeclaredType:
         items = list(arguments.elts) if isinstance(arguments, ast.Tuple) else [arguments]
         if not (parts := _reference_parts(head)): return UndeclaredType(f'annotation `{ast.unparse(head)}[...]` names no type')
@@ -817,9 +814,7 @@ class ReceiverPathBuilder:
             case ast.Constant(value=value): return ReceiverPath(LiteralRoot(f'builtins.{type(value).__name__}'))
             case ast.JoinedStr(): return ReceiverPath(LiteralRoot('builtins.str'))
             case ast.DictComp(key=key, value=value): return ReceiverPath(MappingDisplayRoot(self._path(key, pending), self._path(value, pending)))
-            case ast.IfExp(body=body, orelse=orelse):
-                left = self._path(body, pending)
-                return left if left == (right := self._path(orelse, pending)) else ReceiverPath(UnionRoot((left, right)))
+            case ast.IfExp(body=body, orelse=orelse): return left if (left := self._path(body, pending)) == (right := self._path(orelse, pending)) else ReceiverPath(UnionRoot((left, right)))
             case ast.Tuple(elts=items) if not any((isinstance(item, ast.Starred) for item in items)): return ReceiverPath(TupleDisplayRoot(tuple((self._path(item, pending) for item in items))))
             case ast.List(elts=items) | ast.Set(elts=items) | ast.Tuple(elts=items) if items:
                 return ReceiverPath(CollectionDisplayRoot(tuple((self._display_element(item, pending) for item in items)), container_of(DISPLAY_CLASSES[type(expression)])))

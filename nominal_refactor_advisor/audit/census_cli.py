@@ -14,14 +14,12 @@ import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_object
 from nominal_refactor_advisor.audit.census import Census, CensusRun, DensityTable, Undeclared
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.audit.measures import NodeCount, Tally
 Scope = declare_record('Scope', [('census', 'CensusRun'), ('root', 'str'), ('rev', 'str'), ('excluded', 'tuple[str, ...]')], namespace={'includes': lambda self, path: not path.startswith(self.excluded), 'snapshot': lambda self, rev: Census.of(self.census.table, (self.census.measure(rev, p) for p in sorted(self.census.repo.python_paths(rev, self.root)) if self.includes(p))), 'changes_since': lambda self, base: Census.of(self.census.table, (c.delta(self.census, base, self.rev) for c in self.census.repo.python_changes(base, self.rev, self.root) if self.includes(c.path)))})
-
 Report = declare_member('Report', (DataclassJsonReport, ABC), render=abstractmethod(lambda self, top: None))
 SnapshotReport = declare_record('SnapshotReport', [('rev', 'str', json_report_field(included=False)), ('census', 'Census', json_report_field(field_name='snapshot'))], _bases=(Report,), namespace={'render': lambda self, top: '\n\n'.join((part for part in (f'snapshot at {self.rev}', DensityTable((('snapshot', self.census.tally),)).render(), self.census.render_coverage(), self.census.render_top(top)) if part))})
 
@@ -42,7 +40,6 @@ class ForkReport(Report):
     def render(self, top: int) -> str:
         table = DensityTable((('upstream', self.upstream.tally), ('fork adds', self.fork.tally))).render()
         return '\n\n'.join((part for part in (f'upstream measured at merge-base {self.merge_base[:10]}; fork = everything changed since', table, self.upstream.render_coverage(), self.fork.render_coverage(), self.fork.render_top(top)) if part))
-
 Mode = declare_member('Mode', (Family, ABC), _kwds={'root': True, 'affix': 'Mode'}, _annotations={'option': 'ClassVar[str]', 'help': 'ClassVar[str]'}, report=abstractmethod(lambda self, scope: None))
 SnapshotMode = declare_record('SnapshotMode', _bases=(Mode,), namespace={'option': '', 'help': 'the tree at --rev (the default)', 'report': lambda self, scope: SnapshotReport(scope.rev, scope.snapshot(scope.rev))})
 ChangeMode = declare_record('ChangeMode', [('base', 'str')], _bases=(Mode,), namespace={'option': '--base', 'help': 'measure what changed between this revision and --rev', 'report': lambda self, scope: ChangeReport(self.base, scope.rev, scope.changes_since(self.base))})
@@ -67,8 +64,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
-    scope = Scope(CensusRun(Repository(args.repo), Undeclared()), args.root, args.rev, tuple(args.exclude))
-    report = args.mode.report(scope)
+    report = args.mode.report(Scope(CensusRun(Repository(args.repo), Undeclared()), args.root, args.rev, tuple(args.exclude)))
     print(report.render(args.top))
     if args.json: args.json.write_text(json.dumps(json_report_object(report), indent=1))
     return 0

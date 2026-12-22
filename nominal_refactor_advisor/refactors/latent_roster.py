@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.source_location import SourceLineReference
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
@@ -69,8 +68,7 @@ class _LatentRosterContainer(SharedRegistryRootBase, ABC, metaclass=AutoRegister
 class _OrderedRosterContainer(_LatentRosterContainer):
     @classmethod
     def require_order_soundness(cls, roster_name: str, base: ResolvedClassTarget, concrete: Sequence[CompactIndexedClass], element_symbols: Sequence[str]) -> None:
-        if list(element_symbols) != [desc.symbol for desc in sorted(concrete, key=lambda item: item.line)]:
-            raise NeedsInput(f'`{roster_name}` lists `{base.qualname}` subclasses in an order that differs from their declaration order in {base.file_path}; reorder or use a set/frozenset', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(list(element_symbols) != [desc.symbol for desc in sorted(concrete, key=lambda item: item.line)], f'`{roster_name}` lists `{base.qualname}` subclasses in an order that differs from their declaration order in {base.file_path}; reorder or use a set/frozenset', NeededInput.SOURCE_CHANGE)
 _TupleRosterContainer = declare_member('_TupleRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: tuple), wrap=classmethod(lambda cls, tuple_expr, *, is_already_tuple: tuple_expr if is_already_tuple else f'tuple({tuple_expr})'))
 _ListRosterContainer = declare_member('_ListRosterContainer', (_OrderedRosterContainer,), builtin_type=classmethod(lambda cls: list))
 _SetRosterContainer = declare_member('_SetRosterContainer', (_LatentRosterContainer,), builtin_type=classmethod(lambda cls: set))
@@ -110,8 +108,8 @@ class LatentRosterDerivationProof:
     def proved(cls, snapshot: CodemodSourceSnapshot, roster_file_path: str, roster_name: str, roster_line: int, base_target: SourceRewriteTarget) -> LatentRosterDerivationProof:
         base = ResolvedClassTarget.from_rewrite_target(snapshot, base_target)
         base_symbol = base.required_symbol(snapshot)
-        if (base_indexed := (class_index := snapshot.overlap_class_index).class_for(base_symbol)) is None: raise NeedsInput(f'base `{base.qualname}` is not in the scanned class index', NeededInput.PROOF)
-        if '.' in base.qualname: raise NeedsInput(f'base `{base.qualname}` is nested; only top-level family bases can be imported cleanly', NeededInput.PROOF)
+        NeedsInput.fail_if((base_indexed := (class_index := snapshot.overlap_class_index).class_for(base_symbol)) is None, f'base `{base.qualname}` is not in the scanned class index', NeededInput.PROOF)
+        NeedsInput.fail_if('.' in base.qualname, f'base `{base.qualname}` is nested; only top-level family bases can be imported cleanly', NeededInput.PROOF)
         found = NeedsInput.require_some(_find_roster_assignment((roster_module := snapshot.parsed_module_for_source_path(roster_file_path)).module, roster_name, roster_line), f'roster assignment `{roster_name}` at {roster_file_path}:{roster_line} was not found', NeededInput.PROOF)
         roster_stmt, value_node = found
         if (extracted := _extract_container_elements(value_node)) is None:
@@ -129,7 +127,7 @@ class LatentRosterDerivationProof:
             resolved_symbol: str | None = None
             if witness is not None and witness.qualified_name in class_index.classes_by_symbol: resolved_symbol = witness.qualified_name
             elif isinstance(element, ast.Name) and len((candidates := class_index.symbols_by_simple_name.get(element.id, ()))) == 1: resolved_symbol = candidates[0]
-            if resolved_symbol is None: raise NeedsInput(f'entry `{ast.unparse(element)}` in `{roster_name}` does not resolve to a unique scanned class', NeededInput.PROOF)
+            NeedsInput.fail_if(resolved_symbol is None, f'entry `{ast.unparse(element)}` in `{roster_name}` does not resolve to a unique scanned class', NeededInput.PROOF)
             NeedsInput.fail_if(resolved_symbol in seen_symbols, f'`{roster_name}` lists `{resolved_symbol}` more than once', NeededInput.SOURCE_CHANGE)
             seen_symbols.add(resolved_symbol)
             element_symbols.append(resolved_symbol)
@@ -141,22 +139,20 @@ class LatentRosterDerivationProof:
             raise NeedsInput(f"`{roster_name}` covers {len(element_symbols)}/{len(concrete_symbols)} concrete `{base.qualname}` subclasses (omits {', '.join(sorted((concrete_by_symbol[sym].simple_name for sym in concrete_symbols - element_symbol_set))[:6])}); declare a capability mixin (MEMB-2) to derive this subset", NeededInput.SOURCE_CHANGE)
         if (foreign_members := sorted((desc.simple_name for desc in concrete if desc.file_path != base.file_path))):
             raise NeedsInput(f"concrete `{base.qualname}` subclass(es) {', '.join(foreign_members[:6])} are declared outside {base.file_path}; cannot guarantee all members are loaded when `{roster_name}` evaluates", NeededInput.SOURCE_CHANGE)
-        if roster_file_path == base.file_path and any((desc.line >= roster_line for desc in concrete)):
-            raise NeedsInput(f'`{roster_name}` at line {roster_line} is evaluated before every concrete `{base.qualname}` subclass is declared in {base.file_path}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(roster_file_path == base.file_path and any((desc.line >= roster_line for desc in concrete)), f'`{roster_name}` at line {roster_line} is evaluated before every concrete `{base.qualname}` subclass is declared in {base.file_path}', NeededInput.SOURCE_CHANGE)
         container.require_order_soundness(roster_name, base, concrete, element_symbols)
         base_ref = base.qualname
         NeedsInput.fail_if(isinstance(roster_stmt, ast.FunctionDef) and base_ref in LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(roster_stmt), f'`{roster_name}` shadows `{base_ref}` with a parameter name', NeededInput.SOURCE_CHANGE)
         if _has_declared_family_authority(class_index, base_indexed): replacement_expr = container.wrap(f'{base_ref}.members_with({base_ref})', is_already_tuple=True)
         elif _has_own_autoregister_registry(class_index, base, base_indexed):
-            if (key_attr := base_indexed.autoregister_registry_key_attr_name) is None or any((key_attr not in desc.direct_non_none_assignment_names for desc in concrete)):
-                raise NeedsInput(f'`{base.qualname}` uses AutoRegisterMeta without a proved registry key on every concrete subclass', NeededInput.PROOF)
+            NeedsInput.fail_if((key_attr := base_indexed.autoregister_registry_key_attr_name) is None or any((key_attr not in desc.direct_non_none_assignment_names for desc in concrete)), f'`{base.qualname}` uses AutoRegisterMeta without a proved registry key on every concrete subclass', NeededInput.PROOF)
             replacement_expr = container.wrap(f'{base_ref}.__registry__.values()', is_already_tuple=False)
         else: raise NeedsInput(f'`{base.qualname}` has no declared registration authority (`DeclaredFamily` or `AutoRegisterMeta` with its own `__registry__`)', NeededInput.SOURCE_CHANGE)
         import_edits: list[NominalSourceEdit] = []
         rationale = f'Derive `{roster_name}` from `{base.qualname}` instead of restating {len(element_symbols)} concrete subclass(es).'
         if roster_file_path != base.file_path:
             if (existing := bindings.reference_or_builtin_witness_at(roster_module, ast.Name(id=base_ref, ctx=ast.Load()), line=roster_line)) is not None:
-                if existing.qualified_name != base_symbol: raise NeedsInput(f'`{base_ref}` is bound to `{existing.qualified_name}` in {roster_file_path}, not `{base_symbol}`', NeededInput.SOURCE_CHANGE)
+                NeedsInput.fail_if(existing.qualified_name != base_symbol, f'`{base_ref}` is bound to `{existing.qualified_name}` in {roster_file_path}, not `{base_symbol}`', NeededInput.SOURCE_CHANGE)
             else:
                 import_edits.append(ModuleImportMutation.from_source(file_path=roster_file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=roster_file_path, imported_file_path=base.file_path, imported_name=base_ref, bound_name=base_ref), rationale=rationale))
         import_edits.extend(imports_only_read_by(roster_module.module, roster_file_path, value_node))

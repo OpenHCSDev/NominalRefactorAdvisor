@@ -298,9 +298,17 @@ class SharedDeclarations:
                 self.suppressed_classitis_blocks += 1
                 continue
             ordered = tuple(sorted(shared))
-            already_declared, covered_names = self._common_owners(extent, ordered)
+            common = set.intersection(*(set(self.index.c3_mro(_fqn)[1:]) for _fqn in extent))
+            names = {declaration.name for declaration in ordered}
+            owners: list[str] = []
+            covered: set[str] = set()
+            for ancestor in sorted(common):
+                if (record := self.index.classes_by_fqn.get(ancestor)) is not None and (declared := ({member[0] for member in record.members} & names)):
+                    covered |= declared
+                    owners.append(f"{ancestor} ({', '.join(sorted(declared))})")
+            already_declared, covered_names = (tuple(owners), frozenset(covered))
             if self.kind.skips_covered_non_methods(ordered, covered_names): continue
-            blocks.append(SharedBlock(location=self._location(min(extent)), classes=tuple(sorted(extent)), declarations=ordered, already_declared=already_declared, command=self.kind.next_command(ordered, tuple((self._selector(fqn) for fqn in sorted(extent))), str(self.index.root)), estimated_net_loc=self.kind.estimated_net_loc(len(extent), ordered), kind=self.kind))
+            blocks.append(SharedBlock(location=SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[min(extent)]), classes=tuple(sorted(extent)), declarations=ordered, already_declared=already_declared, command=self.kind.next_command(ordered, tuple((self._selector(fqn) for fqn in sorted(extent))), str(self.index.root)), estimated_net_loc=self.kind.estimated_net_loc(len(extent), ordered), kind=self.kind))
         return sorted(blocks, key=SharedBlock.leverage_sort_key)
     def _selector(self, fqn: str) -> str:
         record = self.index.classes_by_fqn[fqn]
@@ -379,17 +387,6 @@ class SharedDeclarations:
             claimed_cells |= cells
         return pairs
     def chain_steps(self, blocks: Sequence[SharedBlock], *, limit: ResultLimit) -> list[list[str]]: return [step for _block, step in self.chain_step_pairs(blocks, limit=limit)]
-    def _location(self, fqn: str) -> str: return SharedMembersQueryVerb.location(self.index, self.index.classes_by_fqn[fqn])
-    def _common_owners(self, extent: frozenset[str], shared: tuple[Declaration, ...]) -> tuple[tuple[str, ...], frozenset[str]]:
-        common = set.intersection(*(set(self.index.c3_mro(fqn)[1:]) for fqn in extent))
-        names = {declaration.name for declaration in shared}
-        owners: list[str] = []
-        covered: set[str] = set()
-        for ancestor in sorted(common):
-            if (record := self.index.classes_by_fqn.get(ancestor)) is not None and (declared := ({member[0] for member in record.members} & names)):
-                covered |= declared
-                owners.append(f"{ancestor} ({', '.join(sorted(declared))})")
-        return (tuple(owners), frozenset(covered))
 
 class SharedMembersQueryVerb(PlanEmittingQueryMixin, MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = 'shared-members'

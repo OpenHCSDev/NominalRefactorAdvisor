@@ -63,8 +63,7 @@ class CacheCheckoutPathError(ValueError): """A cached path has no unambiguous ad
 def _resolved_root_info(root_text: str) -> tuple[Path, str]: return ((resolved := Path(root_text).resolve()), resolved.as_posix().rstrip('/') + '/')
 
 def relative_posix_path(path_text: str | Path, root: Path) -> str:
-    raw = os.fspath(path_text)
-    if not os.path.isabs(raw): return Path(raw).as_posix()
+    if not os.path.isabs((raw := os.fspath(path_text))): return Path(raw).as_posix()
     raw_posix = raw.replace('\\', '/')
     resolved_root, root_prefix = _resolved_root_info(str(root))
     if '..' not in raw_posix and '/./' not in raw_posix:
@@ -89,13 +88,10 @@ def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
         result.append(label)
     return tuple(result)
 
-def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
-    if not paths: return ()
-    return (Path(os.path.commonpath(tuple((str(lexical_absolute_path(path).parent) for path in paths)))),)
+def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]: return () if not paths else (Path(os.path.commonpath(tuple((str(lexical_absolute_path(path).parent) for path in paths)))),)
 
 def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
-    raw = os.fspath(path)
-    if os.path.isabs(raw):
+    if os.path.isabs((raw := os.fspath(path))):
         return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots) if (False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..'))) else _admitted_checkout_text(lexical_absolute_path(raw).as_posix(), observed_roots)
     candidate_path = Path(raw)
     _validate_relative_text(candidate_path.as_posix())
@@ -112,7 +108,10 @@ def checkout_relative_paths(paths: Sequence[Path | str], roots: tuple[Path | str
     return tuple((_checkout_relative_with_roots(path, observed_roots) for path in paths))
 
 def absolute_checkout_path(logical_path: str, roots: tuple[Path | str, ...]) -> str:
-    root_index, relative_text = _parse_logical_path(logical_path)
+    root_text, separator, _relative_text = logical_path.partition(':')
+    if not separator or not root_text.isdecimal(): raise CacheCheckoutPathError(f'invalid logical cache path {logical_path!r}')
+    _validate_relative_text(_relative_text)
+    root_index, relative_text = (int(root_text), _relative_text)
     if root_index >= len(roots): raise CacheCheckoutPathError(f'logical root {root_index} is absent from {len(roots)} admitted roots')
     if (lexical_root := lexical_absolute_path(roots[root_index])).is_file():
         if relative_text != '.': raise CacheCheckoutPathError(f'file root {lexical_root} cannot admit {relative_text!r}')
@@ -125,12 +124,6 @@ def absolute_checkout_path(logical_path: str, roots: tuple[Path | str, ...]) -> 
 def rebase_checkout_path(path: Path | str, source_roots: tuple[Path | str, ...], target_roots: tuple[Path | str, ...]) -> str:
     if len(source_roots) != len(target_roots): raise CacheCheckoutPathError('cached and requested checkout root counts do not match')
     return str(path) if presentation_root_texts(source_roots) == presentation_root_texts(target_roots) else absolute_checkout_path(checkout_relative_path(path, source_roots), target_roots)
-
-def _parse_logical_path(logical_path: str) -> tuple[int, str]:
-    root_text, separator, relative_text = logical_path.partition(':')
-    if not separator or not root_text.isdecimal(): raise CacheCheckoutPathError(f'invalid logical cache path {logical_path!r}')
-    _validate_relative_text(relative_text)
-    return (int(root_text), relative_text)
 
 def _validate_relative_text(relative_text: str) -> None:
     if not relative_text: raise CacheCheckoutPathError('empty checkout-relative path')
@@ -146,9 +139,7 @@ class CheckoutRelocation:
     @classmethod
     def containing(cls, path: Path | str) -> CheckoutRelocation | None: return _checkout_containing(str(lexical_absolute_path(path).parent))
     @cached_property
-    def root_texts(self) -> tuple[str, ...]:
-        lexical = str(self.root)
-        return (lexical,) if lexical == (resolved := str(self.root.resolve())) else (lexical, resolved)
+    def root_texts(self) -> tuple[str, ...]: return (lexical,) if (lexical := str(self.root)) == (resolved := str(self.root.resolve())) else (lexical, resolved)
     def relative_text(self, path: Path | str) -> str: return f"checkout:{lexical_absolute_path(path).relative_to(self.root).as_posix()}"
     def relocate_text(self, text: str) -> str | None: return next((f'checkout:{text[len(root):]}' for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
     def restore_text(self, text: str) -> str: return f'{self.root_texts[0]}{text[9:]}' if text.startswith('checkout:') else text

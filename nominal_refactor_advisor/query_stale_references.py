@@ -3,9 +3,8 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 from abc import ABC, ABCMeta, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, field
+from dataclasses import field
 from functools import cached_property
-from typing import ClassVar
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
@@ -28,7 +27,6 @@ _DYNAMIC_ATTRIBUTE_BAG_BASES = frozenset({'argparse.Namespace', 'types.SimpleNam
 'Stdlib base classes whose contract populates arbitrary instance attributes at run time.'
 _DESCRIPTOR_OBJECT_MEMBERS = frozenset((name for descriptor_obj in (property(), cached_property(lambda _self: None)) for name in dir(descriptor_obj) if not (name.startswith('__') and name.endswith('__'))))
 'Non-dunder attributes of descriptor objects (`property`, `cached_property`) accessed on a class.'
-
 StaleReference = declare_record('StaleReference', [('scope', 'str'), ('pattern_id', 'ClassVar[PatternId]', PatternId.NEW_READ_OF_UNDECLARED_MEMBER), ('detector_id', 'ClassVar[str]', 'new_read_of_undeclared_member'), ('capability_tags', 'ClassVar[tuple[CapabilityTag, ...]]', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING)), ('observation_tags', 'ClassVar[tuple[ObservationTag, ...]]', (ObservationTag.MRO_HIERARCHY,))], _bases=(QueryReportRow, DiffGateFinding), namespace={'path': property(lambda self: self.location.rsplit(':', 1)[0]), 'line_number': property(lambda self: int(self.location.rsplit(':', 1)[1])), 'symbol': property(abstractmethod(lambda self: None)), 'evidence': property(lambda self: (SourceLocation(self.path, self.line_number, self.symbol),)), 'line': lambda self: f'  {self.location}  {self.summary}'})
 _MemberRead = declare_record('_MemberRead', [('expression', 'str'), ('member', 'str')], _bases=(StaleReference,), namespace={'symbol': AliasProperty[str]('expression')})
 StaleMemberRead = declare_record('StaleMemberRead', [('receiver', 'str')], _bases=(_MemberRead,), namespace={'title': 'Diff writes a read of a member no class of its receiver declares', 'why': 'No class the receiver can be an instance of declares the member, so the read raises `AttributeError` when it runs, and no test that skips it can tell (Paper1 Theorem 4.7, Corollary 4.10).', 'capability_gap': 'read a member the family declares, or declare it on its owner', 'relation': property(lambda self: f'`{self.member}` read through a receiver typed `{self.receiver}`'), 'summary': property(lambda self: f'`{self.expression}` in `{self.scope}` reads `{self.member}`, which neither `{self.receiver}` nor any class in its MRO or among its subclasses declares.')})
@@ -79,9 +77,8 @@ class StaleReferences:
             entry = _FamilyMembers(frozenset(names), open_ended=True, scanned=scanned)
             self._static_families[receiver] = entry
             return entry
-        external = {base for cls in scanned for base in index.classes_by_fqn[cls].resolved_bases if base not in index.classes_by_fqn}
         open_ended = False
-        for cls in external:
+        for cls in {base for cls in scanned for base in index.classes_by_fqn[cls].resolved_bases if base not in index.classes_by_fqn}:
             if (ancestry := installed_external_ancestry(cls, self._unscanned, self._external)) is None:
                 open_ended = True
                 continue
@@ -117,10 +114,7 @@ class StaleReferences:
         if not sep or not owner_part or (not prop_name): return False
         index = self.index
         candidate_fqns: tuple[str, ...]
-        if owner_part in index.classes_by_fqn: candidate_fqns = (owner_part,)
-        else:
-            simple = owner_part.rsplit('.', 1)[-1]
-            candidate_fqns = self._classes_by_simple_name.get(simple, ())
+        candidate_fqns = (owner_part,) if owner_part in index.classes_by_fqn else self._classes_by_simple_name.get(owner_part.rsplit('.', 1)[-1], ())
         for cls_fqn in candidate_fqns:
             for ancestor in index.c3_mro(cls_fqn):
                 if (record := index.classes_by_fqn.get(ancestor)) is not None:

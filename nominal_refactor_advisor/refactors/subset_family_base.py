@@ -37,8 +37,8 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     hoisted: tuple[HoistedAttribute, ...]
     @classmethod
     def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget, base_name: str, docstring: str) -> SubsetFamilyBase:
-        if not base_name.isidentifier(): raise NeedsInput(f'`{base_name}` is not a class name: the pick names the base', NeededInput.OWNER_PICK)
-        if not docstring.strip(): raise NeedsInput(f'`{base_name}` needs a one-line docstring saying what its members share', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not base_name.isidentifier(), f'`{base_name}` is not a class name: the pick names the base', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(not docstring.strip(), f'`{base_name}` needs a one-line docstring saying what its members share', NeededInput.OWNER_PICK)
         site = ClassFamilyCollectionSite.from_context(context, authority_reference, projection_reference)
         proof = site.proof
         statement, collection = cls.roster(site)
@@ -46,21 +46,18 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         indexed = tuple((index.class_for(symbol) for symbol in collection.projected_symbols))
         if any((member is None for member in indexed)): raise ValueError('a roster member has no indexed declaration')
         members = tuple(sorted((member for member in indexed if member is not None), key=lambda m: m.line))
-        if len((paths := {member.file_path for member in members})) != 1:
-            raise NeedsInput("the roster's members are declared in more than one module, so no one place declares their base before all of them", NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(len((paths := {member.file_path for member in members})) != 1, "the roster's members are declared in more than one module, so no one place declares their base before all of them", NeededInput.SOURCE_CHANGE)
         module_path, = paths
-        if module_path != site.projection_module.file_path: raise NeedsInput("the roster sits in another module than its members: declaring their base there also needs the roster's import of it", NeededInput.OPERATION)
+        NeedsInput.fail_if(module_path != site.projection_module.file_path, "the roster sits in another module than its members: declaring their base there also needs the roster's import of it", NeededInput.OPERATION)
         declared_order = tuple((member.symbol for member in members))
-        if not collection.factory.preserves_member_sequence(collection.projected_symbols, declared_order):
-            raise NeedsInput(f"`{SingleAssignmentAndValueNameProjection(statement).required_name}` lists its members out of declaration order, and the base's members come in declaration order: the order is its own fact, so reorder the roster or the declarations first", NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not collection.factory.preserves_member_sequence(collection.projected_symbols, declared_order), f"`{SingleAssignmentAndValueNameProjection(statement).required_name}` lists its members out of declaration order, and the base's members come in declaration order: the order is its own fact, so reorder the roster or the declarations first", NeededInput.SOURCE_CHANGE)
         if any(('.' in member.qualname for member in members)): raise ValueError('a roster member is nested in another class')
         cls.require_no_direct_subclass_reads(context, site.authority.name)
         if statement.lineno <= max((member.node.end_lineno or member.line for member in members)):
             raise ValueError("the roster runs before its last member is declared, so the base's members at that point are not all of them")
-        if base_name in cls.module_bindings((module := context.module_nodes_by_file_path[module_path])): raise NeedsInput(f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(base_name in cls.module_bindings((module := context.module_nodes_by_file_path[module_path])), f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
         creation_keywords = tuple((keyword.name for keyword in CallKeywords.of(site.authority.node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None))
-        if proof.authority_declaration.declares_autoregister_meta and (not creation_keywords):
-            raise NeedsInput(f'`{site.authority.name}` registers each class its creation makes, and its header declares no keyword that keeps an unnamed base out', NeededInput.PROOF)
+        NeedsInput.fail_if(proof.authority_declaration.declares_autoregister_meta and (not creation_keywords), f'`{site.authority.name}` registers each class its creation makes, and its header declares no keyword that keeps an unnamed base out', NeededInput.PROOF)
         require_none(context, ClassFamilyCollectionCandidate(statement=statement, collection=collection, membership=ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES))
         return cls(site=site, statement=statement, collection=collection, members=members, member_bases=tuple((cls.authority_base(member, proof.authority_symbol) for member in members)), module_path=module_path, source_lines=tuple(context.sources_by_file_path[module_path].splitlines()), base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, hoisted=cls.hoisted_attributes(members, tuple((sibling for symbol in proof.class_index.children_by_symbol.get(proof.authority_symbol, ()) if symbol not in declared_order and (sibling := index.class_for(symbol)) is not None)), index, proof.authority_symbol, module, statement_start_line(members[0].node)))
     @staticmethod
@@ -225,8 +222,7 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
         except ValueError as error: return error
         return None
     def recipe(self) -> RefactorRecipe | None:
-        operation = self.base_operation
-        return None if operation is None or self.targets is None or self.refusal is not None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-declare-subset-family-base', reason="Declare the roster's members as a base of their own.").with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
+        return None if (operation := self.base_operation) is None or self.targets is None or self.refusal is not None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-declare-subset-family-base', reason="Declare the roster's members as a base of their own.").with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_operation(operation)
     def rejection_reason(self) -> str: return 'subset family base is available' if self.refusal is None else str(self.refusal)
 
 __all__ = ('DeclareSubsetFamilyBaseOperation', 'HoistedAttribute', 'SubsetFamilyBase', 'SubsetFamilyBaseRecipeBuilder')

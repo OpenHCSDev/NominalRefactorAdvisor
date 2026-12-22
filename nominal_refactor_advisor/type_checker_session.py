@@ -40,7 +40,7 @@ from time import perf_counter
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, ClassVar, TypeVar, cast
 from uuid import uuid4
-from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout, open_wal_sqlite
 from nominal_refactor_advisor.cache_paths import open_wal_sqlite
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.ast_annotation_types import AstAnnotationResolver, build_ast_resolver_for_files, is_unresolved_any_type
@@ -1162,11 +1162,6 @@ class _FineGrainedSessionDiskCache:
             if not sep or not path: return None
             saved_hashes[path] = digest_val
         return (lines[0], saved_hashes)
-    @staticmethod
-    def _format_meta(namespace_scope: str, hashes: Mapping[str, str]) -> str:
-        lines = [namespace_scope]
-        lines.extend((f'{hashes[path]}\t{path}' for path in sorted(hashes)))
-        return '\n'.join(lines) + '\n'
     def _load_from_db(self, digest: str, unique: Sequence[tuple[str, BuildSource]]) -> tuple[FineGrainedBuildManager, CompilerNamespaceSources, Options, tempfile.TemporaryDirectory[str]] | None:
         db_file = self.db_path(digest)
         meta_file = self.meta_path(digest)
@@ -1263,7 +1258,10 @@ class _FineGrainedSessionDiskCache:
                 shutil.copyfile(staged_db, tmp_db)
                 os.chmod(tmp_db, 420)
                 os.replace(tmp_db, db_file)
-                meta_payload = self._format_meta(namespace_scope, self._source_hashes(unique))
+                hashes = self._source_hashes(unique)
+                lines = [namespace_scope]
+                lines.extend((f'{hashes[path]}\t{path}' for path in sorted(hashes)))
+                meta_payload = '\n'.join(lines) + '\n'
                 tmp_meta = meta_file.with_suffix(f'.json.tmp.{os.getpid()}.{uuid4().hex[:8]}')
                 tmp_meta.write_text(meta_payload, encoding='utf-8')
                 os.replace(tmp_meta, meta_file)
@@ -1326,39 +1324,6 @@ class FineGrainedTypeChecker(TypeCheckerSession):
         options.preserve_asts = True
         options.ignore_errors = False
         return options
-    def _grow_to_whole_scan(self) -> bool:
-        if self._failed or not self._flush_deferred_split_delta(): return False
-        if not (unbuilt := self._build_scope.unbuilt(self._path_by_module)):
-            self._build_scope = WholeScanBuild()
-            return not self._failed
-        if not _fine_grained_update_fits(len(unbuilt), self._path_by_module):
-            build = importlib.import_module('mypy.build')
-            errors = importlib.import_module('mypy.errors')
-            modulefinder = importlib.import_module('mypy.modulefinder')
-            update_mod = importlib.import_module('mypy.server.update')
-            canonical = [(path, modulefinder.BuildSource(path, module_name, None)) for module_name, path in self._path_by_module.items()]
-            self._state_by_path.clear()
-            self._raw_by_file.clear()
-            self._formatted_by_file.clear()
-            self._split_typed_coords_by_file.clear()
-            self._failed = True
-            del self._manager
-            gc.collect()
-            started = perf_counter()
-            self._options = self.options()
-            self._compiler_sources = CompilerNamespaceSources.prepared(canonical, [source for _path, source in canonical], self._fscache, self._options, self._mtime)
-            self._mtime = self._compiler_sources.mtime
-            try:
-                with _quiet_mypy(): self._manager = update_mod.FineGrainedBuildManager(build.build(self._compiler_sources.entries, self._options, fscache=self._fscache))
-            except errors.CompileError: return False
-            self._failed = False
-            self._state_by_path = self._compiler_sources.canonical_states(self._manager.graph)
-            self._build_scope = WholeScanBuild()
-            TypeCheckerTimingLedger.active().record(TypeCheckerTiming(build_seconds=perf_counter() - started))
-            return True
-        if self._apply_delta_and_touched([], [], self._shared, unbuilt) is None: return False
-        self._build_scope = WholeScanBuild()
-        return not self._failed
     def file_version(self, file_path: str) -> int | None: return self._file_versions.get(file_path, 0)
     @staticmethod
     def _ensure_virtual_dir(fscache: FileSystemCache, directory: str, mtime: int) -> None:
@@ -1404,17 +1369,15 @@ class FineGrainedTypeChecker(TypeCheckerSession):
             name = os.path.basename(path)
             entries = fscache.listdir_cache[parent]
             if name and name not in entries: entries.append(name)
-    @staticmethod
-    def _remove_memory_file(fscache: FileSystemCache, manager: FineGrainedBuildManager, module_name: str, path: str) -> None:
-        fscache.read_cache.pop(path, None)
-        fscache.hash_cache.pop(path, None)
-        fscache.read_error_cache.pop(path, None)
-        fscache.stat_or_none_cache[path] = None
-        fscache.isfile_case_cache[path] = False
-        fscache.exists_case_cache[path] = False
-        if (parent := os.path.normpath(os.path.dirname(path))) in fscache.listdir_cache and (name := os.path.basename(path)) in (entries := fscache.listdir_cache[parent]): entries.remove(name)
-        manager.manager.ast_cache.pop(module_name, None)
-    def _delete_memory_file(self, module_name: str, path: str) -> None: self._remove_memory_file(self._fscache, self._manager, module_name, path)
+    def _delete_memory_file(self, module_name: str, path: str) -> None:
+        self._fscache.read_cache.pop(path, None)
+        self._fscache.hash_cache.pop(path, None)
+        self._fscache.read_error_cache.pop(path, None)
+        self._fscache.stat_or_none_cache[path] = None
+        self._fscache.isfile_case_cache[path] = False
+        self._fscache.exists_case_cache[path] = False
+        if (parent := os.path.normpath(os.path.dirname(path))) in self._fscache.listdir_cache and (name := os.path.basename(path)) in (entries := self._fscache.listdir_cache[parent]): entries.remove(name)
+        self._manager.manager.ast_cache.pop(module_name, None)
     @classmethod
     def seeded(
         cls, sources: SourceTexts, request: ScannedBuildRequest = WholeScanRequest()
@@ -2691,9 +2654,7 @@ class TypeErrors:
     def advance_baseline_from_anchor(cls, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, *, max_changed: int=48, destination_db: Path | None=None) -> TypeErrors | None:
         cls.require_available()
         changed_paths, removed, mtimes, target_paths = anchor.diff_target(repo_root, base)
-        if not changed_paths and (not removed): return cls(anchor.remap_errors_by_file(repo_root, target_paths))
-        if len(changed_paths) + len(removed) > max_changed: return None
-        return cls._coarse_incremental_from_baseline(base, Path(anchor.db_path), cache_policy=IncrementalCacheBuildPolicy(namespace_scope=anchor.namespace_scope, mtimes=mtimes, absent_paths=frozenset((path for _module, path in removed))), destination_db=destination_db)
+        return cls(anchor.remap_errors_by_file(repo_root, target_paths)) if not changed_paths and (not removed) else None if len(changed_paths) + len(removed) > max_changed else cls._coarse_incremental_from_baseline(base, Path(anchor.db_path), cache_policy=IncrementalCacheBuildPolicy(namespace_scope=anchor.namespace_scope, mtimes=mtimes, absent_paths=frozenset((path for _module, path in removed))), destination_db=destination_db)
     @staticmethod
     def _state_unchanged(head: SourceState, base: SourceState) -> bool: return head.state == base.state
     @classmethod

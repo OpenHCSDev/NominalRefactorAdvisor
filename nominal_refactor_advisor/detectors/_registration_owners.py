@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactModuleClassHeader
-from nominal_refactor_advisor.installed_owners import InstalledOwner, RegistrationOwners, RegistrationRole
+from nominal_refactor_advisor.class_index import CompactModuleClassHeader
+from nominal_refactor_advisor.installed_owners import RegistrationOwners, RegistrationRole
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable
 from pathlib import Path

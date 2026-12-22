@@ -4,7 +4,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, PythonSourcePathPolicy, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjectionFamily

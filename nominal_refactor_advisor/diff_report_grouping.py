@@ -20,8 +20,7 @@ class RootCauseErrorGroup:
     def compact_summary_line(self) -> str:
         first = self.findings[0]
         file_path, line, _symbol = _finding_loc(first)
-        if len(self.findings) == 1: return f'  - [{first.detector_id}] {file_path}:{line} — {self.root_label}'
-        return f"  - [{self.kind}] {self.root_label} ({len(self.findings)} diagnostics: {', '.join((f'{_finding_loc(f)[0]}:{_finding_loc(f)[1]}' for f in self.findings[:4]))}{(f' (+{len(self.findings) - 4} more)' if len(self.findings) > 4 else '')})"
+        return f'  - [{first.detector_id}] {file_path}:{line} — {self.root_label}' if len(self.findings) == 1 else f"  - [{self.kind}] {self.root_label} ({len(self.findings)} diagnostics: {', '.join((f'{_finding_loc(f)[0]}:{_finding_loc(f)[1]}' for f in self.findings[:4]))}{(f' (+{len(self.findings) - 4} more)' if len(self.findings) > 4 else '')})"
 
 def is_type_or_name_cascade(finding: RefactorFinding) -> bool: return finding.detector_id in _TYPE_AND_NAME_DETECTORS
 

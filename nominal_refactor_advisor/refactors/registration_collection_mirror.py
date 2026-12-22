@@ -177,7 +177,7 @@ def _declared_family_members(authority_qualname: str, root_node: ast.ClassDef, d
         if _class_keyword_is_none(desc.node, 'declared_name'): continue
         has_explicit, explicit_name = _class_keyword_literal_str(desc.node, 'declared_name')
         if has_explicit:
-            if not explicit_name: raise NeedsInput(f'member `{desc.qualname}` declares a non-literal `declared_name`', NeededInput.PROOF)
+            NeedsInput.fail_if(not explicit_name, f'member `{desc.qualname}` declares a non-literal `declared_name`', NeededInput.PROOF)
             key_str = explicit_name
         else:
             stem = desc.simple_name
@@ -266,7 +266,7 @@ def _class_has_abstractmethod(class_node: ast.ClassDef) -> bool:
     return False
 
 def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: ResolvedClassTarget, proj_file: str) -> _ClosedFamilyModel:
-    if '.' in authority.qualname: raise NeedsInput(f'family authority `{authority.qualname}` is not a top-level class', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if('.' in authority.qualname, f'family authority `{authority.qualname}` is not a top-level class', NeededInput.SOURCE_CHANGE)
     if (authority_symbol := (class_index := snapshot.required_class_family_index).symbol_for(file_path=authority.file_path, qualname=authority.qualname)) is None:
         raise NeedsInput(f'family authority `{authority.qualname}` is missing from class index', NeededInput.PROOF)
     auth_name = authority.name
@@ -283,8 +283,7 @@ def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: Res
         auth_qualname = climbed.qualname
     is_autoregister = _has_autoregister_metaclass(auth_node) and AutoRegisterClassAuthority(auth_node).declares_registry
     declared_root = _declared_family_root_for(class_index, authority_symbol)
-    if not (descendants := _collect_closed_descendants(snapshot, class_index, authority_symbol, auth_file, auth_name, proj_file)):
-        raise NeedsInput(f'family `{auth_qualname}` has no scanned concrete descendants', NeededInput.PROOF)
+    NeedsInput.fail_if(not (descendants := _collect_closed_descendants(snapshot, class_index, authority_symbol, auth_file, auth_name, proj_file)), f'family `{auth_qualname}` has no scanned concrete descendants', NeededInput.PROOF)
     end_by_file = _last_end_line_by_file(auth_file, auth_node, descendants)
     member_class_names = frozenset({auth_name, *(desc.simple_name for desc in descendants)})
     desc_files = frozenset((desc.file_path for desc in descendants))
@@ -295,7 +294,7 @@ def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: Res
         member_files: set[str] = set()
         for desc in descendants:
             if key_attr not in (attrs := _class_string_attr_assignments(desc.node)): continue
-            if (key_str := attrs[key_attr]) in seen_keys: raise NeedsInput(f'family `{auth_qualname}` has duplicate registry key {key_str!r}', NeededInput.PROOF)
+            NeedsInput.fail_if((key_str := attrs[key_attr]) in seen_keys, f'family `{auth_qualname}` has duplicate registry key {key_str!r}', NeededInput.PROOF)
             seen_keys.add(key_str)
             member_files.add(desc.file_path)
             members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs))
@@ -380,7 +379,7 @@ def _locate_projection_expr(module_node: ast.Module, spec: FamilyCollectionProje
                     _walk_body(orelse, enclosing_classes, False)
                     _walk_body(finalbody, enclosing_classes, False)
     _walk_body(module_node.body, frozenset(), True)
-    if len(matches) != 1: raise NeedsInput(f'projection `{spec.symbol}` at {spec.file_path}:{spec.line} is not a unique collection expression', NeededInput.PROOF)
+    NeedsInput.fail_if(len(matches) != 1, f'projection `{spec.symbol}` at {spec.file_path}:{spec.line} is not a unique collection expression', NeededInput.PROOF)
     return matches[0]
 
 def _decode_collection_container(expr: ast.expr) -> tuple[_CollectionShape, list[ast.expr]] | None:
@@ -460,14 +459,11 @@ def _extract_uniform_class_key_dict(expr: ast.expr) -> tuple[tuple[str, ...], st
             case _: return None
     return None if len(const_reprs) != 1 else (tuple(keys), next(iter(const_reprs)))
 
-def _common_string_attr_names(family: _ClosedFamilyModel) -> tuple[str, ...]:
-    common_attrs = set(dict(family.members[0].string_attrs))
-    for member in family.members[1:]: common_attrs &= set(dict(member.string_attrs))
-    return tuple(sorted(common_attrs))
-
 def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, order_independent: bool=False) -> str:
     ordered_classes = family.ordered_class_names()
-    common_attrs = _common_string_attr_names(family)
+    _common_attrs = set(dict(family.members[0].string_attrs))
+    for _member in family.members[1:]: _common_attrs &= set(dict(_member.string_attrs))
+    common_attrs = tuple(sorted(_common_attrs))
     if not family.cross_file_order_unknown:
         if (uniform_dict := _extract_uniform_constant_dict(value_expr)) is not None:
             dict_keys, const_repr = uniform_dict
@@ -496,14 +492,12 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         authority = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         proj_file = self.projection.file_path
-        if (proj_module := snapshot.module_nodes_by_file_path.get(proj_file)) is None or proj_file not in snapshot.sources_by_file_path:
-            raise NeedsInput(f'projection source `{proj_file}` is unavailable', NeededInput.PROOF)
+        NeedsInput.fail_if((proj_module := snapshot.module_nodes_by_file_path.get(proj_file)) is None or proj_file not in snapshot.sources_by_file_path, f'projection source `{proj_file}` is unavailable', NeededInput.PROOF)
         family = _resolve_closed_family_model(snapshot, authority, proj_file)
         if (located := _locate_projection_expr(proj_module, self.projection)).enclosing_class_names & family.member_class_names:
             raise NeedsInput(f"projection `{self.projection.symbol}` is evaluated inside `{family.authority_name}`'s own class body", NeededInput.SOURCE_CHANGE)
         same_file_end = family.last_end_line_in(proj_file)
-        if located.at_module_top_level and same_file_end and (located.stmt.lineno <= same_file_end):
-            raise NeedsInput(f'module-level `{self.projection.symbol}` appears before `{family.authority_name}` finishes declaring its members', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(located.at_module_top_level and same_file_end and (located.stmt.lineno <= same_file_end), f'module-level `{self.projection.symbol}` appears before `{family.authority_name}` finishes declaring its members', NeededInput.SOURCE_CHANGE)
         if located.at_module_top_level:
             _, auth_loaded_mods = _guaranteed_loaded_modules(snapshot, family.authority_file_path, proj_file)
             graph = snapshot.module_import_graph
@@ -514,7 +508,7 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
                     case ast.Import(lineno=lineno) | ast.ImportFrom(lineno=lineno) if lineno >= located.stmt.lineno:
                         has_later_import = True
                         break
-            if needs_proj_import_before and has_later_import: raise NeedsInput(f'module-level `{self.projection.symbol}` appears before all top-level imports complete in `{proj_file}`', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(needs_proj_import_before and has_later_import, f'module-level `{self.projection.symbol}` appears before all top-level imports complete in `{proj_file}`', NeededInput.SOURCE_CHANGE)
         for req_file, req_name in family.required_imports():
             if proj_file != req_file:
                 NeedsInput.fail_if(_name_conflicts_in_module(snapshot, proj_file, req_file, req_name), f'authority name `{req_name}` conflicts with an existing binding in `{proj_file}`', NeededInput.SOURCE_CHANGE)

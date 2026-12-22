@@ -186,8 +186,7 @@ class CachedSourceFileSignature(FileStat):
     def source_file_signature(self) -> SourceFileSignature: return SourceFileSignature(path=self.path, source_hash=self.source_hash)
     def record_semantic_hash(self, owner):
         if self.semantic_hash is None: raise ValueError('Semantic preparation returned no lexical identity')
-        path = Path(self.path)
-        if not self.matches(path, PythonModuleInputs.current().file_stat(path)) or replace(owner.entries_by_path[self.path], semantic_hash=self.semantic_hash) != self:
+        if not self.matches((path := Path(self.path)), PythonModuleInputs.current().file_stat(path)) or replace(owner.entries_by_path[self.path], semantic_hash=self.semantic_hash) != self:
             raise ValueError(f'Source changed before semantic publication: {path}')
         owner.entries_by_path[self.path] = self
         return self.semantic_hash

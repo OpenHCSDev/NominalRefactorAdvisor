@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -14,13 +13,12 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.refactors.type_only_readers import ContractBaseCandidate, DeclareContractBaseOperation
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.hidden_import_cuts import HiddenImportCuts, HubCut, HubRetype, HubStays
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.type_checker_session import TypeErrors
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from typing import ClassVar
 HiddenImportCycleCandidate = declare_record('HiddenImportCycleCandidate', [('hub', 'str'), ('file_path', 'str'), ('readers', 'tuple[str, ...]'), ('reader_locations', 'tuple[SourceLocation, ...]', ()), ('cut_edges', 'tuple[CycleCutEdge, ...]', ())])
 

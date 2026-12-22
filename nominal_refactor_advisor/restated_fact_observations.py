@@ -1,6 +1,6 @@
 from __future__ import annotations
-from nominal_refactor_advisor.builtin_calls import AttributeAccessCall, BuiltinCall, BuiltinCallName
-from nominal_refactor_advisor.probe_owner import DeclaredPathProbeOwner, ProbeOwner, ProbeOwnerResolver
+from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
+from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import builtins
@@ -751,8 +751,6 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
     @classmethod
     def has_dynamic_import_marker(cls, source: str) -> bool: return any((marker in source for marker in cls.DYNAMIC_IMPORT_MARKERS))
     @classmethod
-    def _module_uses_dynamic_import(cls, parsed_module: ParsedModule, referenced: Mapping[str, int]) -> bool: return True if any((name in referenced for name in cls.DYNAMIC_IMPORT_NAMES)) else any((func.name == '__getattr__' and func.col_offset == 0 for _i, func in parsed_module.syntax_index.indexed_nodes_of_type(ast.FunctionDef)))
-    @classmethod
     def _resolve_relative_module_names(cls, identity: PythonModulePathIdentity, texts: tuple[str, ...]) -> Iterator[str]:
         for text in texts:
             if cls.RELATIVE_DOTTED_NAME.fullmatch(text) and (resolved := identity.resolve_import_from_module(imported_module=(stripped := text.lstrip('.')), level=len(text) - len(stripped))) is not None: yield resolved
@@ -776,7 +774,8 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         texts = tuple(string_constants.values())
         named = {text for text in texts if cls.DOTTED_NAME.fullmatch(text)}
         named.update((name for text in texts for name in cls.code_imports(text)))
-        if cls._module_uses_dynamic_import(parsed_module, referenced): named.update(cls._resolve_relative_module_names(identity, texts))
+        if True if any((name in referenced for name in cls.DYNAMIC_IMPORT_NAMES)) else any((func.name == '__getattr__' and func.col_offset == 0 for _i, func in parsed_module.syntax_index.indexed_nodes_of_type(ast.FunctionDef))):
+            named.update(cls._resolve_relative_module_names(identity, texts))
         bound = cls.bound_modules(parsed_module)
         enumerated: set[PackageWalkRoot] = set()
         for _i, call in index.indexed_nodes_of_type(ast.Call):
@@ -960,9 +959,7 @@ class TestCollection:
         return parser[section] if parser.has_section(section) else None
     @staticmethod
     def listed(value: object) -> tuple[str, ...]: return tuple(value.split()) if isinstance(value, str) else tuple((str(item) for item in value)) if isinstance(value, list) else ()
-    def collects(self, file_path: str) -> bool:
-        path = Path(file_path)
-        return True if path.name == self.CONFTEST else False if not any((fnmatch(path.name, pattern) for pattern in self.python_files)) else True if self.root is None or not self.testpaths else any((path.is_relative_to(self.root / testpath) for testpath in self.testpaths))
+    def collects(self, file_path: str) -> bool: return True if (path := Path(file_path)).name == self.CONFTEST else False if not any((fnmatch(path.name, pattern) for pattern in self.python_files)) else True if self.root is None or not self.testpaths else any((path.is_relative_to(self.root / testpath) for testpath in self.testpaths))
 
 @dataclass(frozen=True)
 class UnreachedModules:
@@ -1139,13 +1136,12 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
         for (fn_idx, spelled), (fn_node, receiver, symbol, enclosing_class, methods) in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
             ordered_methods = tuple(sorted(methods.items(), key=lambda pair: (pair[1], pair[0])))
             flow_pairs: tuple[tuple[str, str], ...] = ()
-            if len(ordered_methods) >= 2: flow_pairs = cls._policy_flow_pairs(fn_node, spelled, frozenset(methods))
+            if len(ordered_methods) >= 2:
+                method_names = frozenset(methods)
+                walker = _PolicyStmtVisitor(spelled, method_names)
+                walker.walk_block(fn_node.body, frozenset())
+                flow_pairs = tuple(sorted(walker.pairs))
             yield ReceiverMethodCallSite(file_path=parsed_module.file_path, lineno=ordered_methods[0][1], symbol=symbol, group=spelled, detail=tuple((name for name, _line in ordered_methods)), owner=resolver.owner(receiver), enclosing_class_symbol=enclosing_class, called_methods=ordered_methods, policy_flow_pairs=flow_pairs)
-    @classmethod
-    def _policy_flow_pairs(cls, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, spelled_receiver: str, method_names: frozenset[str]) -> tuple[tuple[str, str], ...]:
-        walker = _PolicyStmtVisitor(spelled_receiver, method_names)
-        walker.walk_block(fn_node.body, frozenset())
-        return tuple(sorted(walker.pairs))
 
 class _PolicyReceiverMethodFinder(ast.NodeVisitor):
     def __init__(self, spelled_receiver: str, method_names: frozenset[str]) -> None:

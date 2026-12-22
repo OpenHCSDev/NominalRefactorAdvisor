@@ -380,25 +380,22 @@ def _class_has_dynamic_registration_hook(index: RepositoryQueryIndex, cls_rec: Q
         if anc_rec.subclass_hook_computes or any((member[0] == '__init_subclass__' for member in anc_rec.members)): return True
     return False
 
-def _classes_using_subclasses_dunder(index: RepositoryQueryIndex) -> tuple[frozenset[str], frozenset[str]]:
+def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, sibling_catalog: _SiblingReferenceCatalog, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[NetNegativeCollapseItem]:
+    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
     fqns: set[str] = set()
     short_names: set[str] = set()
-    for calls in index.call_sites_by_path.values():
-        for callee_leaf, dotted, _line, scope, _depth, _expr in calls:
-            if callee_leaf != '__subclasses__': continue
-            if dotted and '.' in dotted and (head := dotted.split('.', 1)[0]) and head[0].isupper(): short_names.add(head)
-            if scope:
-                parts = scope.split('.')
+    for _calls in index.call_sites_by_path.values():
+        for _callee_leaf, _dotted, __line, _scope_2, __depth, __expr in _calls:
+            if _callee_leaf != '__subclasses__': continue
+            if _dotted and '.' in _dotted and (_head := _dotted.split('.', 1)[0]) and _head[0].isupper(): short_names.add(_head)
+            if _scope_2:
+                parts = _scope_2.split('.')
                 for cut in range(len(parts), 0, -1):
                     if (candidate := '.'.join(parts[:cut])) in index.classes_by_fqn:
                         fqns.add(candidate)
                         short_names.add(index.classes_by_fqn[candidate].short_name)
                         break
-    return (frozenset(fqns), frozenset(short_names))
-
-def _find_dead_classes(index: RepositoryQueryIndex, subtrees: Sequence[str], siblings: Sequence[RepositoryQueryIndex], *, sibling_catalog: _SiblingReferenceCatalog, dead_module_names: frozenset[str], excluded_specs: frozenset[str]) -> list[NetNegativeCollapseItem]:
-    sibling_used_fqns, sibling_used_names = _collect_sibling_referenced_symbols(siblings)
-    subclasses_dunder_fqns, subclasses_dunder_names = _classes_using_subclasses_dunder(index)
+    subclasses_dunder_fqns, subclasses_dunder_names = (frozenset(fqns), frozenset(short_names))
     referenced_fqns: set[str] = set()
     referenced_names_outside_module: dict[str, set[str]] = {}
     same_module_ref_scopes: dict[str, set[str]] = {}
@@ -1532,15 +1529,6 @@ def _is_unreferenced_pass_through(index: RepositoryQueryIndex, rec: QueryClassRe
     own_path = str(index.module_source_path(rec.owner_module))
     return all((not (role in _PASS_THROUGH_BLOCKING_ROLES or _is_external_ref_site(role, ref_path, own_path)) for ref_path, ref_line, _scope, role, _expr in index.references_to(rec.fqn, short_name='') if not (ref_path == own_path and rec.start_line <= ref_line <= rec.stop_line)))
 
-def _top_local_ancestor(index: RepositoryQueryIndex, start_fqn: str, exclude_fqn: str) -> str:
-    cur = start_fqn
-    seen: set[str] = {exclude_fqn}
-    while cur in index.classes_by_fqn and cur not in seen:
-        seen.add(cur)
-        if not (local_bases := [b for b in index.classes_by_fqn[cur].resolved_bases if b in index.classes_by_fqn]): break
-        cur = local_bases[0]
-    return cur
-
 def _find_mro_spine_generators(index: RepositoryQueryIndex, subtrees: Sequence[str]) -> list[ArchitecturalGeneratorRow]:
     direct_map = index.direct_subclasses
     by_root: dict[str, list[tuple[str, int]]] = defaultdict(list)
@@ -1548,7 +1536,14 @@ def _find_mro_spine_generators(index: RepositoryQueryIndex, subtrees: Sequence[s
         if subtrees and (not matches_subtrees(index.relpath(index.module_source_path(rec.owner_module)), subtrees)) or not (local_bases := [b for b in rec.resolved_bases if b in index.classes_by_fqn]) or (not (dsubs := direct_map.get(fqn, ()))):
             continue
         if not (not any((_is_non_dunder_method(m) for m in rec.members)) and (not any((_is_public_field(m) for m in rec.members)))) and len(dsubs) != 1 or not _is_unreferenced_pass_through(index, rec): continue
-        root_fqn = _top_local_ancestor(index, local_bases[0], fqn)
+        start_fqn = local_bases[0]
+        cur = start_fqn
+        seen: set[str] = {fqn}
+        while cur in index.classes_by_fqn and cur not in seen:
+            seen.add(cur)
+            if not (_local_bases := [_b for _b in index.classes_by_fqn[cur].resolved_bases if _b in index.classes_by_fqn]): break
+            cur = _local_bases[0]
+        root_fqn = cur
         by_root[root_fqn].append((fqn, max(rec.stop_line - rec.start_line + 1, 1)))
     rows: list[ArchitecturalGeneratorRow] = []
     for root_fqn, items in by_root.items():
@@ -1742,16 +1737,6 @@ def _module_reaches_without_deleted(imports_by_module: dict[str, frozenset[str]]
                 stack.append(nxt)
     return False
 
-def _candidate_path_needles(candidates: Sequence[QueryModuleRecord], root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str, str, str], ...]]:
-    file_needles: set[str] = set()
-    dir_needles: dict[str, tuple[str, str, str]] = {}
-    for mod in candidates:
-        if (path := Path(mod.source_path)).name: file_needles.add(path.name)
-        for parent in path.parents:
-            if parent == root or not parent.is_relative_to(root): break
-            if parent.name and (parent_str := str(parent)) not in dir_needles: dir_needles[parent_str] = (f'{parent_str}/', f'{parent.name}/', f'/{parent.name}')
-    return (tuple(sorted(file_needles)), tuple(((parent_str, parent_slash, slash_after, slash_before) for parent_str, (parent_slash, slash_after, slash_before) in sorted(dir_needles.items()))))
-
 def _all_consumer_modules(index: RepositoryQueryIndex, siblings: Sequence[RepositoryQueryIndex]) -> tuple[QueryModuleRecord, ...]:
     seen: set[str] = set()
     out: list[QueryModuleRecord] = []
@@ -1770,8 +1755,7 @@ _DEFAULT_DEAD_MODULE_NON_PROD_DIRS: frozenset[str] = frozenset({'docs', 'example
 
 def _is_default_excluded_dead_module(rel_path: str, subtrees: Sequence[str]) -> bool:
     normalized = rel_path.replace('\\', '/').lstrip('./')
-    parts = normalized.split('/')
-    if not (parts[-1] if parts else normalized) in _DEFAULT_DEAD_MODULE_BUILD_HOOKS and (not (parts[0] if len(parts) > 1 else '') in _DEFAULT_DEAD_MODULE_NON_PROD_DIRS): return False
+    if not (parts[-1] if (parts := normalized.split('/')) else normalized) in _DEFAULT_DEAD_MODULE_BUILD_HOOKS and (not (parts[0] if len(parts) > 1 else '') in _DEFAULT_DEAD_MODULE_NON_PROD_DIRS): return False
     if subtrees:
         for raw_sub in subtrees:
             if (sub := raw_sub.replace('\\', '/').strip('./')) and (normalized == sub or normalized.startswith(f'{sub}/')): return False
@@ -1809,8 +1793,7 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
         elif want_thin and len(importers) == 1:
             if (entry_points.protects_entry_point(mod.import_name) if allow_internal else entry_points.protects(mod.import_name)) or (dest_mod := modules_by_name.get(next(iter(importers)))) is None or is_package_entry_path(dest_mod.source_path):
                 continue
-            top_syms = [s for s in mod.symbols if '.' not in s.local_qualname]
-            if top_syms and (max_thin_symbols <= 0 or len(top_syms) <= max_thin_symbols): thin_pre_candidates.append((mod, dest_mod))
+            if (top_syms := [s for s in mod.symbols if '.' not in s.local_qualname]) and (max_thin_symbols <= 0 or len(top_syms) <= max_thin_symbols): thin_pre_candidates.append((mod, dest_mod))
     walk_roots: set[PackageWalkRoot] = set()
     dead_names = {mod.import_name for mod in dead_pre_candidates}
     root_prefix = index.root.name
@@ -1820,7 +1803,15 @@ def _find_dead_and_thin_modules(index: RepositoryQueryIndex, subtrees: Sequence[
     dynamically_named: set[str] = set()
     reached_paths: set[str] = set()
     if dead_pre_candidates or thin_pre_candidates:
-        file_needles, dir_needles = _candidate_path_needles((*dead_pre_candidates, *(mod for mod, _dest in thin_pre_candidates)), index.root)
+        candidates = (*dead_pre_candidates, *(mod for mod, _dest in thin_pre_candidates))
+        _file_needles: set[str] = set()
+        _dir_needles: dict[str, tuple[str, str, str]] = {}
+        for _mod in candidates:
+            if (path := Path(_mod.source_path)).name: _file_needles.add(path.name)
+            for parent in path.parents:
+                if parent == index.root or not parent.is_relative_to(index.root): break
+                if parent.name and (_parent_str := str(parent)) not in _dir_needles: _dir_needles[_parent_str] = (f'{_parent_str}/', f'{parent.name}/', f'/{parent.name}')
+        file_needles, dir_needles = (tuple(sorted(_file_needles)), tuple(((_parent_str, _parent_slash, _slash_after, _slash_before) for _parent_str, (_parent_slash, _slash_after, _slash_before) in sorted(_dir_needles.items()))))
         family_cache_dir = InstalledModule.current_family_cache_dir()
         for other in _all_consumer_modules(index, siblings):
             try: other_text = Path(other.source_path).read_text(encoding='utf-8')

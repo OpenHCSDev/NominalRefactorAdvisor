@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.fork_point_types import CommitCodeIdentity
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import dis
@@ -200,31 +199,30 @@ class _ModuleUnitCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         header = ast.ClassDef(name=node.name, bases=node.bases, keywords=node.keywords, decorator_list=node.decorator_list, type_params=node.type_params, body=[doc_stmt] if doc_stmt is not None else [])
         self.add_text(ClassHeaderUnit.key(qualified), ast.dump(header, annotate_fields=False))
         self.bases[qualified] = [name for base in node.bases if (name := _terminal_name(base)) is not None]
-        _ClassBodyUnitCollector(self, qualified, docstring_stmt=doc_stmt).visit_body(node.body)
+        _class_body_unit_collector(self, qualified, node.body, docstring_stmt=doc_stmt)
 
-class _ClassBodyUnitCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module_collector: _ModuleUnitCollector, qualified: str, *, docstring_stmt: ast.stmt | None=None) -> None:
-        self._module = module_collector
-        self._qualified = qualified
-        self._docstring_stmt = docstring_stmt
-    def visit_body(self, body: Sequence[ast.stmt]) -> None:
-        for stmt in body: self.visit(stmt)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._module._record_function(node, f'{self._qualified}.')
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._module.add_text(MemberUnit.key(f'{self._qualified}.{node.name}'), node.name)
-        self._module._record_class(node, f'{self._qualified}.')
-    def visit_Assign(self, node: ast.Assign) -> None: self._record_member(node, node.targets, MemberUnit)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None: self._record_member(node, (node.target,), MemberUnit if _terminal_name(node.annotation) == _ModuleUnitCollector.CLASS_VAR_NAME else FieldUnit)
-    def visit_AugAssign(self, node: ast.AugAssign) -> None: self._record_member(node, (node.target,), MemberUnit)
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if node is not self._docstring_stmt: self._module.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-    def generic_visit(self, node: ast.AST) -> None: self._module.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
-    def _record_member(self, node: ast.stmt, targets: Sequence[ast.expr], unit_kind: type[DeclarationUnit]) -> None:
+def _class_body_unit_collector(module_collector: _ModuleUnitCollector, qualified: str, body: Sequence[ast.stmt], *, docstring_stmt: ast.stmt | None=None):
+    def _h__record_member(node: ast.stmt, targets: Sequence[ast.expr], unit_kind: type[DeclarationUnit]) -> None:
         names = [name for target in targets if (name := _bound_target_name(target)) is not None]
         if len(names) != len(targets):
-            self._module.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
+            module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
             return
-        for name in names: self._module.bind_node(unit_kind.key(f'{self._qualified}.{name}'), node)
+        for name in names: module_collector.bind_node(unit_kind.key(f'{qualified}.{name}'), node)
+    def _generic_visit(node: ast.AST) -> None: module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
+    def _visit(_node):
+        match _node:
+            case ast.FunctionDef() as node: module_collector._record_function(node, f'{qualified}.')
+            case ast.ClassDef() as node:
+                module_collector.add_text(MemberUnit.key(f'{qualified}.{node.name}'), node.name)
+                module_collector._record_class(node, f'{qualified}.')
+            case ast.Assign() as node: _h__record_member(node, node.targets, MemberUnit)
+            case ast.AnnAssign() as node: _h__record_member(node, (node.target,), MemberUnit if _terminal_name(node.annotation) == _ModuleUnitCollector.CLASS_VAR_NAME else FieldUnit)
+            case ast.AugAssign() as node: _h__record_member(node, (node.target,), MemberUnit)
+            case ast.Expr() as node:
+                if node is not docstring_stmt: module_collector.add_text(SideEffectUnit.key(''), ast.dump(node, annotate_fields=False))
+            case ast.AsyncFunctionDef() as node: module_collector._record_function(node, f'{qualified}.')
+            case _: _generic_visit(_node)
+    for stmt in body: _visit(stmt)
 
 @dataclass(frozen=True)
 class ModuleUnitDelta:

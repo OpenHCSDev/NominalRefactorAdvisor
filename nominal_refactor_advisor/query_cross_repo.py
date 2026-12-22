@@ -9,11 +9,6 @@ from nominal_refactor_advisor.query_records import UseAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
-def _call_line_collector(root: ast.AST) -> dict[int, list[ast.Call]]:
-    _result: dict[int, list[ast.Call]] = {}
-    for node in iter_ast_nodes(root, ast.Call): _result.setdefault(node.lineno, []).append(node)
-    return _result
-
 @dataclass(frozen=True)
 class ForeignTarget:
     declaration_fqn: str
@@ -35,9 +30,7 @@ class ForeignTarget:
         return None
     @property
     def label(self) -> str: return f'{self.declaration_fqn}.{self.member}' if self.member else self.declaration_fqn
-    def names_declaration(self, foreign_fqn: str) -> bool:
-        if foreign_fqn == self.declaration_fqn: return True
-        return foreign_fqn.split('.', 1)[0] == self.declaration_fqn.split('.', 1)[0] and foreign_fqn.rsplit('.', 1)[-1] == self.declaration_fqn.rsplit('.', 1)[-1]
+    def names_declaration(self, foreign_fqn: str) -> bool: return True if foreign_fqn == self.declaration_fqn else foreign_fqn.split('.', 1)[0] == self.declaration_fqn.split('.', 1)[0] and foreign_fqn.rsplit('.', 1)[-1] == self.declaration_fqn.rsplit('.', 1)[-1]
     def names_family_member(self, foreign_fqn: str) -> bool: return True if foreign_fqn in self.family_fqns or foreign_fqn == self.declaration_fqn else False if '.' not in foreign_fqn else (foreign_fqn.split('.', 1)[0], foreign_fqn.rsplit('.', 1)[-1]) in self._family_pkg_names
     def names_target(self, foreign_fqn: str) -> bool:
         if not self.member: return self.names_declaration(foreign_fqn)
@@ -104,7 +97,11 @@ def _sibling_uses_keyword_rows(sibling: RepositoryQueryIndex, targets: tuple[For
             if role == 'call':
                 for target in member_targets:
                     if not target.names_declaration(ref_target): continue
-                    if src_path not in calls_by_file: calls_by_file[src_path] = _call_line_collector(ast.parse(Path(src_path).read_text(encoding='utf-8')))
+                    if src_path not in calls_by_file:
+                        root = ast.parse(Path(src_path).read_text(encoding='utf-8'))
+                        _result: dict[int, list[ast.Call]] = {}
+                        for node in iter_ast_nodes(root, ast.Call): _result.setdefault(node.lineno, []).append(node)
+                        calls_by_file[src_path] = _result
                     for call_node in calls_by_file[src_path].get(line, ()):
                         for keyword in call_node.keywords:
                             if keyword.arg == target.member:

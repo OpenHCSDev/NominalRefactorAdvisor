@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
@@ -89,10 +88,9 @@ class CollectionProjectionDescriptorProof:
         geometry = SourceTextGeometry(source)
         parsed_module = snapshot.parsed_module_for_source_path(target_class.file_path)
         matched: list[_ProjectedPropertySpec] = [spec for stmt in target_class.node.body if (spec := _extract_projected_property(stmt, geometry)) is not None and spec.collection_name == collection_name]
-        if len(matched) < 2: raise NeedsInput(f'`{target_class.qualname}` has fewer than 2 pure collection-projection properties over `self.{collection_name}`', NeededInput.PROOF)
-        if len((property_names := frozenset((spec.property_name for spec in matched)))) != len(matched):
-            raise NeedsInput(f'`{target_class.qualname}` defines duplicate collection-projection property names', NeededInput.SOURCE_CHANGE)
-        if _has_property_accessor_override(target_class.node, property_names): raise NeedsInput(f'`{target_class.qualname}` defines a setter or deleter on a collection-projection property', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(len(matched) < 2, f'`{target_class.qualname}` has fewer than 2 pure collection-projection properties over `self.{collection_name}`', NeededInput.PROOF)
+        NeedsInput.fail_if(len((property_names := frozenset((spec.property_name for spec in matched)))) != len(matched), f'`{target_class.qualname}` defines duplicate collection-projection property names', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(_has_property_accessor_override(target_class.node, property_names), f'`{target_class.qualname}` defines a setter or deleter on a collection-projection property', NeededInput.SOURCE_CHANGE)
         bindings = snapshot.module_binding_proof
         for spec in matched:
             if (witness := bindings.reference_or_builtin_witness_at(parsed_module, ast.Name(id=spec.container_name, ctx=ast.Load()), line=spec.node.lineno)) is None or witness.qualified_name != f'builtins.{spec.container_name}':

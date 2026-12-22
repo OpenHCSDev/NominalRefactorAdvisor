@@ -222,11 +222,7 @@ class RegistryMutatingDecoratorFactory:
         if (nested_function := next((candidate for candidate in nested_functions if candidate.name in returned_factory_names), None)) is None or not (registered_parameters := (*nested_function.args.posonlyargs, *nested_function.args.args)):
             return None
         registered_parameter_name = registered_parameters[0].arg
-        if not any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body)): return None
-        for statement in nested_function.body:
-            if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name):
-                return cls(function_name=function.name, registry_name=statement.targets[0].value.id, key_parameter_index=parameter_names.index(statement.targets[0].slice.id))
-        return None
+        return None if not any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body)) else next((cls(function_name=function.name, registry_name=statement.targets[0].value.id, key_parameter_index=parameter_names.index(statement.targets[0].slice.id)) for statement in nested_function.body if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name)), None)
     def shape_for_class(self, parsed_module: ParsedModule | SourceModule, node: ast.ClassDef) -> RegistrationShape | None:
         return None if (decorator := next((decorator for decorator in node.decorator_list if isinstance(decorator, ast.Call) and ExpressionReference.decoded(decorator.func).terminal_name == self.function_name and (len(decorator.args) > self.key_parameter_index)), None)) is None else RegistrationShape.from_factory_decorator(parsed_module, node, self.registry_name, ast.unparse((key_expression := decorator.args[self.key_parameter_index])), root_agnostic_expression_fingerprint(key_expression))
 
@@ -359,8 +355,7 @@ class TypeArgumentResolver:
             case ast.Name(id=name) if name in self.aliases and (not scope.hides(name)) and (name not in expanding): return self.members(self.aliases[name], scope, expanding | {name})
         return (node,)
     def qualified_name(self, member: ast.expr, scope: EnclosingScope) -> str | None:
-        parts = ExpressionReference.decoded(member).attribute_chain
-        return None if not parts or parts[0] in scope.shadowed else '.'.join((scope.imported[parts[0]], *parts[1:])) if parts[0] in scope.imported else next(iter(NominalReferences.of((self.snapshot.reference_for(parts),)).bound_names), None)
+        return None if not (parts := ExpressionReference.decoded(member).attribute_chain) or parts[0] in scope.shadowed else '.'.join((scope.imported[parts[0]], *parts[1:])) if parts[0] in scope.imported else next(iter(NominalReferences.of((self.snapshot.reference_for(parts),)).bound_names), None)
     def qualified_class_at(self, member: ast.expr, ancestors: Sequence[ast.AST]) -> str | None: return self.qualified_name(member, self.scope_at(ancestors))
     def scope_at(self, ancestors: Sequence[ast.AST]) -> EnclosingScope:
         if not (functions := tuple(FunctionDefinition.within(ancestors))): return _EMPTY_ENCLOSING_SCOPE
@@ -608,8 +603,8 @@ def _rebound_or_local_object_reading(subject: ast.Name, ancestors: Sequence[ast.
                 if (producers := _object_producer_names(call, resolver)): return ForeignObjectProducerSubject(producers)
     if not (functions := tuple(FunctionDefinition.within(ancestors))): return None
     enclosing = functions[-1]
-    param_annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(enclosing, subject.id)
-    if param_annotation is None or not _is_object_annotation(param_annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]): return None
+    if (param_annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(enclosing, subject.id)) is None or not _is_object_annotation(param_annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]):
+        return None
     _visitor_other_binding_count, _visitor_call_assign_values = _local_object_bindings_visitor(enclosing.body, subject.id)
     return None if _visitor_other_binding_count > 0 else ForeignSubject() if _visitor_call_assign_values and all((_callee_returns_object(call, resolver, ancestors) for call in _visitor_call_assign_values)) else None
 
@@ -624,8 +619,7 @@ def _object_producer_names(value: ast.expr, resolver: TypeArgumentResolver) -> t
         pending.extend(reference.method_receivers)
         for name in reference.name_nodes:
             if (function := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(name, ancestors)) is not None:
-                annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, name.id)
-                return None if annotation is None else _annotation_member_names(annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is function))])
+                return None if (annotation := LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, name.id)) is None else _annotation_member_names(annotation, resolver, ancestors[:next((i for i, node in enumerate(ancestors) if node is function))])
             if (binding := resolver.local_assignment_at(name, ancestors)) is not None: pending.extend(binding.values)
     return None
 
@@ -643,8 +637,7 @@ def _subject_reading(subject: ast.expr, ancestors: Sequence[ast.AST], resolver: 
     match function:
         case ast.FunctionDef(name=name, args=arguments) if name in ForeignSubject.COMPARISON_METHODS and [argument.arg for argument in (*arguments.posonlyargs, *arguments.args)][1:2] == [subject.id]:
             return ForeignSubject()
-    if (names := (None if annotation is None else _annotation_member_names(annotation, resolver, outside))) is not None and len(names) >= 2: return ForeignUnionSubject(names)
-    return _own_class_boundary_coercer_reading(function, subject, outside, ancestors[-1], resolver).or_imported_alias(None if names is None else _imported_alias_name(names))
+    return ForeignUnionSubject(names) if (names := (None if annotation is None else _annotation_member_names(annotation, resolver, outside))) is not None and len(names) >= 2 else _own_class_boundary_coercer_reading(function, subject, outside, ancestors[-1], resolver).or_imported_alias(None if names is None else _imported_alias_name(names))
 
 def _element_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
     probe = _ForeignObjectAstProbe(subject.id)
@@ -655,8 +648,7 @@ def _element_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: 
     outside = ancestors[:next((i for i, a in enumerate(ancestors) if a is function), len(ancestors))]
     vararg = function.args.vararg
     element = vararg.annotation if vararg is not None and vararg.arg == loop.iter.id else _iterated_element(LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, loop.iter.id), resolver, outside)
-    if (names := (None if element is None else _annotation_member_names(element, resolver, outside))) is not None and len(names) >= 2: return ForeignUnionSubject(names)
-    return SubjectReading().or_imported_alias(None if names is None else _imported_alias_name(names))
+    return ForeignUnionSubject(names) if (names := (None if element is None else _annotation_member_names(element, resolver, outside))) is not None and len(names) >= 2 else SubjectReading().or_imported_alias(None if names is None else _imported_alias_name(names))
 
 def _iterated_element(annotation: ast.expr | None, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> ast.expr | None:
     if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):

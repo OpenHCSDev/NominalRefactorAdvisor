@@ -2,7 +2,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
@@ -50,43 +50,6 @@ class SiblingOverrideBlockProjectionFamily(RestatingSiteFamily[CompactMethodBloc
         collector = _SiblingBlockCollector(parsed_module, _module_global_names(parsed_module.module))
         collector.visit(parsed_module.module)
         yield from collector.sites
-
-def _find_sibling_override_blocks_from_compact(class_index: CompactClassFamilyIndex, block_modules: Sequence[CompactMethodBlocksModule], target_symbols: frozenset[str] | None=None) -> tuple[SiblingOverrideBlockSite, ...]:
-    methods_by_symbol: dict[str, dict[str, CompactMethodBlocksSite]] = defaultdict(dict)
-    for mod in block_modules:
-        for site in mod.sites:
-            if (sym := class_index.symbol_for(file_path=site.file_path, qualname=site.class_qualname)): methods_by_symbol[sym][site.method_name] = site
-    groups: dict[tuple[str, str], list[tuple[CompactIndexedClass, CompactMethodBlocksSite]]] = defaultdict(list)
-    for sym, methods in sorted(methods_by_symbol.items()):
-        if not any((method_site.blocks for method_site in methods.values())) or not (indexed := class_index.class_for(sym)): continue
-        ancestors = class_index.ancestor_symbols(sym)
-        for method_name, method_site in sorted(methods.items()):
-            if not (not method_site.blocks or method_name.startswith('__')):
-                for anc_sym in ancestors:
-                    if method_name in methods_by_symbol.get(anc_sym, {}):
-                        groups[anc_sym, method_name].append((indexed, method_site))
-                        break
-    sites: list[SiblingOverrideBlockSite] = []
-    for (anc_sym, method_name), members in sorted(groups.items()):
-        if len(members) < 2 or (target_symbols is not None and anc_sym not in target_symbols and (not any((indexed.symbol in target_symbols for indexed, _ in members)))) or (not (anc_class := class_index.class_for(anc_sym))):
-            continue
-        anc_method = methods_by_symbol.get(anc_sym, {}).get(method_name)
-        anc_line = anc_method.lineno if anc_method else anc_class.line
-        by_dump: dict[tuple[str, str], list[tuple[CompactIndexedClass, CompactChainedBlockSummary]]] = defaultdict(list)
-        for indexed, method_site in members:
-            for block in method_site.blocks: by_dump[block.key_dump].append((indexed, block))
-        for _dump, occs in sorted(by_dump.items()):
-            occ_symbols = frozenset((idx.symbol for idx, _ in occs))
-            independent = [(idx, blk) for idx, blk in occs if occ_symbols.isdisjoint(class_index.ancestor_symbols(idx.symbol))]
-            per_class: dict[str, tuple[CompactIndexedClass, CompactChainedBlockSummary]] = {}
-            for idx, blk in sorted(independent, key=lambda item: (item[0].file_path, item[1].lineno)):
-                if idx.symbol not in per_class: per_class[idx.symbol] = (idx, blk)
-            if len(per_class) < 2: continue
-            ordered_entries = sorted(per_class.values(), key=lambda item: (item[0].file_path, item[1].lineno))
-            first_blk = ordered_entries[0][1]
-            sites.append(SiblingOverrideBlockSite(ancestor_file_path=anc_class.file_path, ancestor_qualname=anc_class.qualname, ancestor_line=anc_line, method_name=method_name, output_var=first_blk.group, input_params=first_blk.ordered_params, occurrences=tuple((SiblingBlockOccurrenceSpec(file_path=idx.file_path, class_qualname=idx.qualname, method_name=method_name, first_stmt_line=blk.lineno) for idx, blk in ordered_entries))))
-    sites.sort(key=lambda s: (s.occurrences[0].file_path, s.occurrences[0].first_stmt_line, s.output_var))
-    return tuple(sites)
 
 class SiblingOverrideBlockDetector(
     FindingRecipeSynthesizer,
@@ -140,15 +103,49 @@ class SiblingOverrideBlockDetector(
         }
     module_projection_families = (SiblingOverrideBlockProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.SIBLING_OVERRIDE_BLOCK, 'Sibling overrides repeat identical chained computation block (IMPL-12)', 'Two or more independent subclasses overriding the same inherited method repeat an identical chained multi-statement computation producing one local output from method parameters — a missing shared helper or capability mixin (Paper1 Theorem 4.6).', 'extract the repeated computation once onto the declaring ancestor or a shared capability mixin', 'independent sibling overrides of one ancestor method containing an identical chained 2-statement assignment block', (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE), (ObservationTag.CLASS_FAMILY,))
-    def _findings_from_sites(self, sites: Sequence[SiblingOverrideBlockSite]) -> list[RefactorFinding]:
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        class_index = CompactClassFamilyIndex.require(context)
+        block_modules = SiblingOverrideBlockProjectionFamily.modules_in(projections_by_family)
+        methods_by_symbol: dict[str, dict[str, CompactMethodBlocksSite]] = defaultdict(dict)
+        for mod in block_modules:
+            for _site in mod.sites:
+                if (sym := class_index.symbol_for(file_path=_site.file_path, qualname=_site.class_qualname)): methods_by_symbol[sym][_site.method_name] = _site
+        groups: dict[tuple[str, str], list[tuple[CompactIndexedClass, CompactMethodBlocksSite]]] = defaultdict(list)
+        for sym, methods in sorted(methods_by_symbol.items()):
+            if not any((method_site.blocks for method_site in methods.values())) or not (indexed := class_index.class_for(sym)): continue
+            ancestors = class_index.ancestor_symbols(sym)
+            for method_name, method_site in sorted(methods.items()):
+                if not (not method_site.blocks or method_name.startswith('__')):
+                    for anc_sym in ancestors:
+                        if method_name in methods_by_symbol.get(anc_sym, {}):
+                            groups[anc_sym, method_name].append((indexed, method_site))
+                            break
+        _sites: list[SiblingOverrideBlockSite] = []
+        for (anc_sym, method_name), members in sorted(groups.items()):
+            if len(members) < 2 or (None is not None and anc_sym not in None and (not any((indexed.symbol in None for indexed, _ in members)))) or (not (anc_class := class_index.class_for(anc_sym))): continue
+            anc_method = methods_by_symbol.get(anc_sym, {}).get(method_name)
+            anc_line = anc_method.lineno if anc_method else anc_class.line
+            by_dump: dict[tuple[str, str], list[tuple[CompactIndexedClass, CompactChainedBlockSummary]]] = defaultdict(list)
+            for indexed, method_site in members:
+                for block in method_site.blocks: by_dump[block.key_dump].append((indexed, block))
+            for _dump, occs in sorted(by_dump.items()):
+                occ_symbols = frozenset((idx.symbol for idx, _ in occs))
+                independent = [(idx, blk) for idx, blk in occs if occ_symbols.isdisjoint(class_index.ancestor_symbols(idx.symbol))]
+                per_class: dict[str, tuple[CompactIndexedClass, CompactChainedBlockSummary]] = {}
+                for idx, blk in sorted(independent, key=lambda item: (item[0].file_path, item[1].lineno)):
+                    if idx.symbol not in per_class: per_class[idx.symbol] = (idx, blk)
+                if len(per_class) < 2: continue
+                ordered_entries = sorted(per_class.values(), key=lambda item: (item[0].file_path, item[1].lineno))
+                first_blk = ordered_entries[0][1]
+                _sites.append(SiblingOverrideBlockSite(ancestor_file_path=anc_class.file_path, ancestor_qualname=anc_class.qualname, ancestor_line=anc_line, method_name=method_name, output_var=first_blk.group, input_params=first_blk.ordered_params, occurrences=tuple((SiblingBlockOccurrenceSpec(file_path=idx.file_path, class_qualname=idx.qualname, method_name=method_name, first_stmt_line=blk.lineno) for idx, blk in ordered_entries))))
+        _sites.sort(key=lambda s: (s.occurrences[0].file_path, s.occurrences[0].first_stmt_line, s.output_var))
+        sites = tuple(_sites)
         findings: list[RefactorFinding] = []
         for site in sites:
             siblings_str = ', '.join((f'`{occ.class_qualname}`' for occ in site.occurrences))
             evidence = (*(SourceLocation(occ.file_path, occ.first_stmt_line, f'{occ.class_qualname}.{occ.method_name}') for occ in site.occurrences), SourceLocation(site.ancestor_file_path, site.ancestor_line, f'{site.ancestor_qualname}.{site.method_name}'))
             findings.append(self.build_finding(f'{siblings_str} each repeat the same chained `{site.output_var}` computation inside `{site.ancestor_qualname}.{site.method_name}` (IMPL-12); extract it once onto `{site.ancestor_qualname}` or a shared capability mixin.', evidence))
         return findings
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_sites(_find_sibling_override_blocks_from_compact(CompactClassFamilyIndex.require(context), SiblingOverrideBlockProjectionFamily.modules_in(projections_by_family)))
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]: return FindingRecipeActionKey.from_finding_file_subjects(finding, tuple(((loc.file_path, f'{loc.symbol}@{loc.line}') for loc in finding.evidence[:-1])))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or len(finding.evidence) < 3: return self.rejected_evaluation('extracting a sibling override block requires at least 2 sibling sites and the declaring ancestor', (NeededInput.PROOF,))

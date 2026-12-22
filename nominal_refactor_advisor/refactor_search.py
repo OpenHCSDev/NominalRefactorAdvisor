@@ -540,8 +540,7 @@ class RefactorSearch:
         return tuple((moves[concept] for concept in concepts))
     def unplayed(self, scan: CodemodWorkflowScan, concept: type[RefactorConcept]) -> UnscoredMove | None:
         key = concept.concept_key()
-        targets = len(scan.concept_findings(concept))
-        return UnscoredMove(key, 'no targets') if not targets else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
+        return UnscoredMove(key, 'no targets') if not (targets := len(scan.concept_findings(concept))) else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
     def move(self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]) -> SearchMove:
         key = concept.concept_key()
         if not (report := BudgetedCodemodRefactorGoalRunner(roots=self.roots, config=self.config, dry_run=True, guard_suite=ArchitectureGuardSuite(), initial_scan=scan, migration_type=concept, trajectory_budget=CodemodRefactorTrajectoryBudget(), worker_budget=SearchWorkerBudget.current()).run()).stop_reason.completed or not report.stages:

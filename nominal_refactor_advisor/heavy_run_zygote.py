@@ -526,25 +526,6 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             return (True, False)
         self.spawn_channel.sendall(struct.pack('!i', -1))
         return (True, False)
-    def _register_poll_targets(self) -> tuple[select.poll, dict[int, Callable[[int], tuple[bool, bool]]]]:
-        poller = select.poll()
-        targets: dict[int, Callable[[int], tuple[bool, bool]]] = {}
-        server_fd = self.server.fileno()
-        poller.register(server_fd, select.POLLIN | (select.POLLOUT if self.server.has_pending_write() else 0))
-        targets[server_fd] = self._handle_server_poll
-        if self.spawn_channel is not None:
-            spawn_fd = self.spawn_channel.fileno()
-            poller.register(spawn_fd, select.POLLIN)
-            targets[spawn_fd] = self._handle_spawn_poll
-        for running in self.admission.running.values():
-            fd = running.answers.fileno()
-            poller.register(fd, select.POLLIN | (select.POLLOUT if running.answers.has_pending_write() else 0))
-            targets[fd] = partial(self._handle_worker_poll, running)
-        for seed_pipe, slot in self.warm_builds.waitables().items():
-            fd = seed_pipe.fileno()
-            poller.register(fd, select.POLLIN)
-            targets[fd] = partial(self._handle_seed_poll, slot)
-        return (poller, targets)
     def _reap_disconnected_callers(self) -> None:
         for queued in list(self.admission.waiting):
             if queued.caller_exited():
@@ -561,7 +542,24 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         timeout_ms = int(self.poll_seconds * 1000)
         try:
             while True:
-                poller, targets = self._register_poll_targets()
+                _poller = select.poll()
+                _targets: dict[int, Callable[[int], tuple[bool, bool]]] = {}
+                server_fd = self.server.fileno()
+                _poller.register(server_fd, select.POLLIN | (select.POLLOUT if self.server.has_pending_write() else 0))
+                _targets[server_fd] = self._handle_server_poll
+                if self.spawn_channel is not None:
+                    spawn_fd = self.spawn_channel.fileno()
+                    _poller.register(spawn_fd, select.POLLIN)
+                    _targets[spawn_fd] = self._handle_spawn_poll
+                for _running in self.admission.running.values():
+                    _fd = _running.answers.fileno()
+                    _poller.register(_fd, select.POLLIN | (select.POLLOUT if _running.answers.has_pending_write() else 0))
+                    _targets[_fd] = partial(self._handle_worker_poll, _running)
+                for seed_pipe, _slot in self.warm_builds.waitables().items():
+                    _fd = seed_pipe.fileno()
+                    _poller.register(_fd, select.POLLIN)
+                    _targets[_fd] = partial(self._handle_seed_poll, _slot)
+                poller, targets = (_poller, _targets)
                 events = poller.poll(timeout_ms)
                 state_changed = False
                 for fd, mask in events:

@@ -252,7 +252,7 @@ class DispatchPolymorphismCase:
     arm: DispatchPolymorphismArm
     @property
     def registry_key(self) -> str | int | float:
-        if not isinstance((value := self.literal.value), str | int | float): raise NeedsInput(f'Unsupported dispatch registry key {value!r}', NeededInput.OPERATION)
+        NeedsInput.fail_if(not isinstance((value := self.literal.value), str | int | float), f'Unsupported dispatch registry key {value!r}', NeededInput.OPERATION)
         return value
     @property
     def literal_source(self) -> str: return ast.unparse(self.literal)
@@ -380,8 +380,6 @@ class _DispatchExtractor:
         scopes: list[_DispatchScope] = []
         self._collect_scopes(statements=self.executable_body, enclosing_prefix_bound_order=(), enclosing_all_prefix_bound=frozenset(), enclosing_outside_statements=(), enclosing_outside_loads=frozenset(), allows_terminal=True, allows_yield_loop_tail=False, in_loop=False, param_set=frozenset(self.parameter_names), scopes=scopes, scope_cls=_DispatchScope)
         return tuple(scopes)
-    @staticmethod
-    def _is_elif_continuation(parent_if: ast.If) -> ast.If | None: return candidate if len(parent_if.orelse) == 1 and isinstance((candidate := parent_if.orelse[0]), ast.If) and (candidate.col_offset == parent_if.col_offset) else None
     def _collect_scopes(self, *, statements: tuple[ast.stmt, ...], enclosing_prefix_bound_order: tuple[str, ...], enclosing_all_prefix_bound: frozenset[str], enclosing_outside_statements: tuple[ast.stmt, ...], enclosing_outside_loads: frozenset[str], allows_terminal: bool, allows_yield_loop_tail: bool, in_loop: bool, param_set: frozenset[str], scopes: list[_DispatchScope], scope_cls: type[_DispatchScope]) -> None:
         scopes.append(scope_cls(statements=statements, enclosing_prefix_bound_order=enclosing_prefix_bound_order, enclosing_all_prefix_bound=enclosing_all_prefix_bound, enclosing_outside_statements=enclosing_outside_statements, enclosing_outside_loads=enclosing_outside_loads, allows_terminal=allows_terminal, allows_yield_loop_tail=allows_yield_loop_tail, in_loop=in_loop))
         for index, statement in enumerate(statements):
@@ -419,7 +417,7 @@ class _DispatchExtractor:
                     current_if: ast.If = statement
                     while True:
                         test_stmt = ast.Expr(value=current_if.test)
-                        next_elif = self._is_elif_continuation(current_if)
+                        next_elif = candidate if len(current_if.orelse) == 1 and isinstance((candidate := current_if.orelse[0]), ast.If) and (candidate.col_offset == current_if.col_offset) else None
                         remaining_siblings: tuple[ast.stmt, ...] = tuple(current_if.orelse) if current_if.orelse else ()
                         body_tuple = tuple(current_if.body)
                         body_is_terminal_guard = allows_terminal and (not current_if.orelse) and (not prior_branch_stmts) and self.terminal(body_tuple) and (not self.selects_axis_within((test_stmt,)))
@@ -814,7 +812,7 @@ class DispatchPolymorphismHost(ABC, metaclass=AutoRegisterMeta):
     def for_target(cls, target_digest: AstTargetDigest, node: AstTargetNode, module: ast.Module) -> DispatchPolymorphismHost:
         if (host_type := cls.__registry__.get(target_digest.node_kind)) is None:
             raise NeedsInput(f'dispatch_to_polymorphism rewrites functions and methods, not {target_digest.node_kind.value} target {target_digest.qualname!r}', NeededInput.SOURCE_CHANGE)
-        if not isinstance(node, ast.FunctionDef): raise NeedsInput(f'dispatch_to_polymorphism requires a synchronous function target; {target_digest.qualname!r} is not one', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not isinstance(node, ast.FunctionDef), f'dispatch_to_polymorphism requires a synchronous function target; {target_digest.qualname!r} is not one', NeededInput.SOURCE_CHANGE)
         return host_type.resolved(target_digest, node, module)
     @classmethod
     @abstractmethod
@@ -866,10 +864,8 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
     owner: ast.ClassDef
     @classmethod
     def resolved(cls, target_digest: AstTargetDigest, node: ast.FunctionDef, module: ast.Module) -> ClassMethodDispatchHost:
-        if len((owners := tuple((statement for statement in module.body if isinstance(statement, ast.ClassDef) and any((member is node for member in statement.body)))))) != 1:
-            raise NeedsInput(f'method target {target_digest.qualname!r} is not declared directly on a top-level module class', NeededInput.SOURCE_CHANGE)
-        if (mangled := sorted_tuple((identifier for identifier in cls.identifiers(node) if identifier.startswith('__') and (not identifier.endswith('__'))))):
-            raise NeedsInput(f'method target {target_digest.qualname!r} uses class-mangled names {mangled!r}, which change meaning outside the class body', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(len((owners := tuple((statement for statement in module.body if isinstance(statement, ast.ClassDef) and any((member is node for member in statement.body)))))) != 1, f'method target {target_digest.qualname!r} is not declared directly on a top-level module class', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((mangled := sorted_tuple((identifier for identifier in cls.identifiers(node) if identifier.startswith('__') and (not identifier.endswith('__'))))), f'method target {target_digest.qualname!r} uses class-mangled names {mangled!r}, which change meaning outside the class body', NeededInput.SOURCE_CHANGE)
         return cls(node, owners[0])
     def _is_staticmethod(self) -> bool: return any((isinstance(decorator, ast.Name) and decorator.id == 'staticmethod' for decorator in self.node.decorator_list))
     def rewrite_case_statements(self, statements: tuple[ast.stmt, ...], target_qualname: str) -> tuple[ast.stmt, ...]:
@@ -885,25 +881,6 @@ class ClassMethodDispatchHost(DispatchPolymorphismHost):
             assert isinstance(transformed, ast.stmt)
             rewritten.append(transformed)
         return tuple(rewritten)
-    @classmethod
-    def _all_safe_descriptor_decorators(cls, decorators: list[ast.expr], module: ast.Module) -> bool:
-        imported_sources: dict[str, str] = {}
-        non_import_bound: set[str] = set()
-        for statement in module.body:
-            if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                if any((alias.name == '*' for alias in statement.names)): return False
-                for name, source in ImportBoundNameProjection(statement).name_sources(): imported_sources[name] = source
-            else: non_import_bound.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names((statement,)))
-        for decorator in decorators:
-            match decorator:
-                case ast.Name(id=name) if name in cls.builtin_descriptor_decorators:
-                    if name in imported_sources or name in non_import_bound: return False
-                case ast.Name(id=name):
-                    if name in non_import_bound or imported_sources.get(name) != 'from functools import cached_property\n': return False
-                case ast.Attribute(value=ast.Name(id=module_name), attr='cached_property'):
-                    if module_name in non_import_bound or imported_sources.get(module_name) != 'import functools\n': return False
-                case _: return False
-        return True
     @staticmethod
     def identifiers(node: ast.FunctionDef) -> frozenset[str]:
         names: set[str] = set()
@@ -1005,8 +982,7 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
     def source_edits_for_target_node(self, context: CodemodSelectorContext, target_identifier: str, target_digest: AstTargetDigest, node: AstTargetNode) -> tuple[NominalSourceEdit, ...]:
         source = self.required_source(context, target_digest, node)
         _require_support_imports_preserve_dependency_boundary(context, target_digest.file_path, source.support_import_sources)
-        if (support_conflicts := source.support_binding_conflicts(context.module_nodes_by_file_path[target_digest.file_path])):
-            raise NeedsInput(f'Dispatch support names already have incompatible bindings: {support_conflicts!r}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((support_conflicts := source.support_binding_conflicts(context.module_nodes_by_file_path[target_digest.file_path])), f'Dispatch support names already have incompatible bindings: {support_conflicts!r}', NeededInput.SOURCE_CHANGE)
         return (*self.import_mutations(context, target_digest.file_path, source), self.family_insertion_replacement(context, target_digest, source), self.function_body_replacement(target_digest, source, context.sources_by_file_path))
     @staticmethod
     def required_source(context: CodemodSelectorContext, target_digest: AstTargetDigest, node: AstTargetNode) -> DispatchPolymorphismSource:
@@ -1020,14 +996,14 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
     def import_mutations(self, context: CodemodSelectorContext, source_path: str, source: DispatchPolymorphismSource) -> tuple[ModuleImportMutation, ...]:
         return tuple((replacement for import_source in source.support_import_sources for replacement in EnsureImportOperation(target=SourceRewriteTarget(file_path=source_path), import_source=import_source, rationale=self.rationale_text('Import dispatch strategy support.')).source_edits(context)))
     def family_insertion_replacement(self, context: CodemodSelectorContext, target_digest: AstTargetDigest, source: DispatchPolymorphismSource) -> SourceInsertion:
-        if (conflicts := self.class_name_conflicts(context, target_digest, source.class_names)): raise NeedsInput(f'Dispatch class names already exist: {conflicts!r}', NeededInput.OWNER_PICK)
-        if len(frozenset(source.class_names)) != len(source.class_names): raise NeedsInput(f'Dispatch literals derive duplicate class names: {source.class_names!r}', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if((conflicts := self.class_name_conflicts(context, target_digest, source.class_names)), f'Dispatch class names already exist: {conflicts!r}', NeededInput.OWNER_PICK)
+        NeedsInput.fail_if(len(frozenset(source.class_names)) != len(source.class_names), f'Dispatch literals derive duplicate class names: {source.class_names!r}', NeededInput.OWNER_PICK)
         insertion_line = NamedDeclarationSourceAuthority(source.host.insertion_anchor, context.sources_by_file_path[target_digest.file_path]).declaration_line_span.start_line
         module_node = context.module_nodes_by_file_path[target_digest.file_path]
         declared_interpreter = DeclaredInterpreter.of(Path(target_digest.file_path))
         return SourceInsertion(file_path=target_digest.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(source.family_source(self_reference_resolves=declared_interpreter.lazy_annotations or _module_defers_annotations(module_node) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)) + '\n\n\n'), rationale=self.rationale_text(f'Insert dispatch strategy family {source.base_name!r}.'))
     def function_body_replacement(self, target_digest: AstTargetDigest, source: DispatchPolymorphismSource, source_by_path: Mapping[str, str]) -> SourceSpanReplacement:
-        if not (replaced_statements := source.extraction.replaced_statements): raise NeedsInput('dispatch function has no dispatch statements', NeededInput.OPERATION)
+        NeedsInput.fail_if(not (replaced_statements := source.extraction.replaced_statements), 'dispatch function has no dispatch statements', NeededInput.OPERATION)
         body_start = replaced_statements[0].lineno
         body_indent = SourceTargetEditor(source_by_path, target_digest).indentation_for_line(body_start)
         return SourceSpanReplacement(file_path=target_digest.file_path, span=SourceLineSpan(body_start, replaced_statements[-1].end_lineno or replaced_statements[-1].lineno), replacement_lines=tuple((f'{body_indent}{line}\n' for line in source.dispatch_call_lines())), rationale=self.rationale_text(f'Replace literal dispatch in {target_digest.qualname!r}.'))
@@ -1065,9 +1041,7 @@ def _require_support_imports_preserve_dependency_boundary(context: CodemodSelect
     target_roots = graph.transitive_external_roots(module_name)
     for import_source in support_import_sources:
         if not (introduced := graph.introduced_external_roots_for_import_source(importing_file_path=file_path, import_source=import_source)): continue
-        if not target_roots:
-            raise NeedsInput(f'dispatch strategy support `{import_source.strip()}` would introduce third-party dependency {introduced!r} into stdlib-only module `{module_name}`', NeededInput.SOURCE_CHANGE)
-        if (missing_from_repo := tuple((root for root in introduced if root not in repo_roots))):
-            raise NeedsInput(f'dispatch strategy support `{import_source.strip()}` would introduce unimported third-party dependency {missing_from_repo!r} into `{module_name}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not target_roots, f'dispatch strategy support `{import_source.strip()}` would introduce third-party dependency {introduced!r} into stdlib-only module `{module_name}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((missing_from_repo := tuple((root for root in introduced if root not in repo_roots))), f'dispatch strategy support `{import_source.strip()}` would introduce unimported third-party dependency {missing_from_repo!r} into `{module_name}`', NeededInput.SOURCE_CHANGE)
 
 def dispatch_strategy_base_name(function_name: str) -> str: return f'{function_suffix}DispatchCase' if (function_suffix := CLASS_NAME_ALGEBRA.pascal_identifier(function_name)) else 'DispatchCase'

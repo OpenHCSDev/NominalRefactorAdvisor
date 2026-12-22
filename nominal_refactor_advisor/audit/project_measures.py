@@ -23,8 +23,7 @@ class UncarriedRecordFormat(ChangeMeasure):
         return False
     @classmethod
     def formats(cls, repo: Project, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:
-        versioned = {path for path, source in repo.sources(ref, changed & repo.python_paths(ref, root)) if cls.declares_version(source)}
-        return {} if not versioned else repo.memo(partial(repo.stored_formats, ref, root, versioned), cls.__name__, repo.revision(ref), root, *sorted(changed))
+        return {} if not (versioned := {path for path, source in repo.sources(ref, changed & repo.python_paths(ref, root)) if cls.declares_version(source)}) else repo.memo(partial(repo.stored_formats, ref, root, versioned), cls.__name__, repo.revision(ref), root, *sorted(changed))
     @classmethod
     def counted(cls, repo: Project, base: str, head: str, changed: set[str], root: str) -> tuple[Counts, Counts]:
         carried = repo.carried(base, head)

@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self, TypeVar
-from nominal_refactor_advisor.ast_projection import AstNameFamily, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import AstNameFamily, ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ModuleSyntaxIndex, ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, module_import_aliases
@@ -32,16 +32,18 @@ T = TypeVar('T')
 DIVERGENCE_LISTING_LIMIT = 8
 _UNAMBIGUOUS_JIT_KERNEL_DECORATORS = AstNameFamily.from_names(frozenset({'njit', 'guvectorize', 'cfunc', 'stencil'}))
 _QUALIFIED_JIT_KERNEL_DECORATORS: frozenset[str] = frozenset({'numba.jit', 'numba.njit', 'numba.vectorize', 'numba.guvectorize', 'numba.cfunc', 'numba.stencil', 'numba.cuda.jit', 'triton.jit', 'jax.jit', 'taichi.kernel'})
+def _decorator_target_probe(decorator: ast.expr):
+    _s__target = None
+    def _visit(_node):
+        nonlocal _s__target
+        match _node:
+            case ast.Call() as node: _s__target = node.func
+            case _: pass
+    _s__target = None
+    _visit(decorator)
+    return decorator if _s__target is None else _s__target
 
-class _DecoratorTargetProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self._target: ast.expr | None = None
-    def visit_Call(self, node: ast.Call) -> None: self._target = node.func
-    def unwrap(self, decorator: ast.expr) -> ast.expr:
-        self._target = None
-        self.visit(decorator)
-        return decorator if self._target is None else self._target
-
-def _resolved_decorator_name(decorator: ast.expr, import_aliases: Mapping[str, str]) -> str: return '' if not (chain := ExpressionReference.decoded(_DecoratorTargetProbe().unwrap(decorator)).attribute_chain) else '.'.join((import_aliases.get(chain[0], chain[0]), *chain[1:]))
+def _resolved_decorator_name(decorator: ast.expr, import_aliases: Mapping[str, str]) -> str: return '' if not (chain := ExpressionReference.decoded(_decorator_target_probe(decorator)).attribute_chain) else '.'.join((import_aliases.get(chain[0], chain[0]), *chain[1:]))
 
 def _jit_kernel_function_indices(module: ParsedModule, index: ModuleSyntaxIndex) -> frozenset[int]:
     if not (decorated := [(fn_index, tuple(fn_node.decorator_list)) for fn_index, fn_node in (*index.indexed_nodes_of_type(ast.FunctionDef), *index.indexed_nodes_of_type(ast.AsyncFunctionDef)) if fn_node.decorator_list]):
@@ -69,15 +71,6 @@ RepeatedLiteralRosterMetrics = declare_record('RepeatedLiteralRosterMetrics', [(
 class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthesizer, PerModuleIssueDetector):
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_ROSTER_LEAD, 'Repeated literal roster duplicates membership outside its owner', 'Identical local literal containers restate one family, capability, or schema across sites. Derive them from the owning family or hoist them to one declared constant.', 'derive from the owning family or hoist to one shared constant', 'two or more literal string containers of at least three values (at least two distinct) with identical values and container kind within a module', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
     @staticmethod
-    def _is_declarative_data_document(module: ParsedModule) -> bool:
-        index = module.syntax_index
-        assignments: set[ast.AST] = {*(node for _, node in index.indexed_nodes_of_type(ast.Assign)), *(node for _, node in index.indexed_nodes_of_type(ast.AnnAssign))}
-        allowed: set[ast.AST] = assignments | {*(node for _, node in index.indexed_nodes_of_type(ast.Import)), *(node for _, node in index.indexed_nodes_of_type(ast.ImportFrom))}
-        body = module.module.body[1:] if ast.get_docstring(module.module, clean=False) is not None else module.module.body
-        return any((stmt in assignments for stmt in body)) and all((stmt in allowed for stmt in body))
-    @staticmethod
-    def _is_single_assignment_data_payload(is_data_doc: bool, entries: list[tuple[SourceLocation, int, bool]]) -> bool: return False if not is_data_doc or not all((is_nested for _, _, is_nested in entries)) else len({stmt_idx for _, stmt_idx, _ in entries}) == 1
-    @staticmethod
     def _enclosing_top_stmt_index(module: ParsedModule, node: ast.AST, top_stmt_indices: dict[ast.stmt, int]) -> tuple[int, bool]:
         parent_by_node = module.syntax_index.parent_by_node
         current: ast.AST = node
@@ -89,7 +82,11 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
             hops += 1
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         index = module.syntax_index
-        is_data_doc = self._is_declarative_data_document(module)
+        _index = module.syntax_index
+        assignments: set[ast.AST] = {*(_node for __, _node in _index.indexed_nodes_of_type(ast.Assign)), *(_node for __, _node in _index.indexed_nodes_of_type(ast.AnnAssign))}
+        allowed: set[ast.AST] = assignments | {*(_node for __, _node in _index.indexed_nodes_of_type(ast.Import)), *(_node for __, _node in _index.indexed_nodes_of_type(ast.ImportFrom))}
+        body = module.module.body[1:] if ast.get_docstring(module.module, clean=False) is not None else module.module.body
+        is_data_doc = any((_stmt in assignments for _stmt in body)) and all((_stmt in allowed for _stmt in body))
         top_stmt_indices = {stmt: stmt_idx for stmt_idx, stmt in enumerate(module.module.body)}
         literal_slices = {sub.slice for _sub_index, sub in index.indexed_nodes_of_type(ast.Subscript) if ExpressionReference.decoded(sub.value).terminal_name == 'Literal'}
         groups: dict[tuple[str, tuple[str, ...]], list[tuple[SourceLocation, int, bool]]] = defaultdict(list)
@@ -104,7 +101,7 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
             groups[kind, literals].append((SourceLocation(module.file_path, node.lineno, index.lexical_symbol(node_index)), stmt_idx, is_nested_payload))
         findings: list[RefactorFinding] = []
         for (kind, literals), entries in groups.items():
-            if len(entries) < 2 or self._is_single_assignment_data_payload(is_data_doc, entries): continue
+            if len(entries) < 2 or (False if not is_data_doc or not all((is_nested for _, _, is_nested in entries)) else len({stmt_idx for _, stmt_idx, _ in entries}) == 1): continue
             sites = tuple((loc for loc, _, _ in entries))
             findings.append(self.build_finding(f'{module.path} repeats {kind} literals {literals} at original source lines {tuple((site.line for site in sites))}; classify as family, capability, schema or unrelated and collapse into one declared owner or constant.', sites, metrics=RepeatedLiteralRosterMetrics(site_count=len(sites), module_name=module.module_name, container_kind=kind, literals=literals)))
         return findings
@@ -222,25 +219,23 @@ class ForeignClassRelations:
         return cls({name: frozenset(names - {name}) for names in names_by_shape.values() if len(names) > 1 for name in names}, classes_by_name, frozenset(names - classes_by_name.keys()))
     @staticmethod
     def _shape(declared: type) -> tuple[object, ...] | None: return None if not (match_fields := vars(declared).get('__match_args__', ())) else (declared.__bases__, match_fields, tuple(((field_name, repr(field_type)) for field_name, field_type in inspect.get_annotations(declared).items())))
-    def _nominal_families(self) -> Mapping[int, int]:
+    def groups(self, sites: tuple[TypeTestShape, ...]) -> tuple[tuple[TypeTestShape, ...], ...]:
+        if self.unresolved_names: return (sites,)
         classes: list[type] = []
         positions: dict[int, int] = {}
         for declared in self.classes_by_name.values():
             if id(declared) not in positions:
                 positions[id(declared)] = len(classes)
                 classes.append(declared)
-        edges: set[VertexIndexEdge] = set()
-        for index, declared in enumerate(classes):
+        _edges: set[VertexIndexEdge] = set()
+        for _index, declared in enumerate(classes):
             for base in declared.__bases__:
                 if base is object: continue
                 if id(base) not in positions:
                     positions[id(base)] = len(classes)
                     classes.append(base)
-                edges.add(VertexIndexEdge.from_indices(index, positions[id(base)]))
-        return {id(declared): index for index, component in enumerate(UndirectedGraph(tuple(classes), tuple(edges)).connected_components) for declared in component}
-    def groups(self, sites: tuple[TypeTestShape, ...]) -> tuple[tuple[TypeTestShape, ...], ...]:
-        if self.unresolved_names: return (sites,)
-        nominal_families = self._nominal_families()
+                _edges.add(VertexIndexEdge.from_indices(_index, positions[id(base)]))
+        nominal_families = {id(declared): _index for _index, component in enumerate(UndirectedGraph(tuple(classes), tuple(_edges)).connected_components) for declared in component}
         first_by_identity: dict[object, int] = {}
         edges: set[VertexIndexEdge] = set()
         for index, site in enumerate(sites):

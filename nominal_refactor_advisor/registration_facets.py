@@ -58,7 +58,7 @@ def _compact_manual_subclass_roster_roots(parsed_module: ParsedModule) -> tuple[
     roots: list[CompactManualSubclassRosterRoot] = []
     file_path = parsed_module.file_path
     for qualname, node in iter_class_definitions(list(parsed_module.module.body)):
-        if not (registry_names := _compact_class_list_registry_names(node)) or (init_subclass := next((statement for statement in node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == '__init_subclass__'), None)) is None or (not (sites := _compact_manual_subclass_registration_sites(init_subclass, registry_names, owner_name=node.name))):
+        if not (registry_names := sorted_tuple({target_name for statement in node.body for target_name in (statement.targets[0].id if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and isinstance(statement.value, ast.List) else statement.target.id if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and isinstance(statement.value, ast.List) else None,) if target_name is not None})) or (init_subclass := next((statement for statement in node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == '__init_subclass__'), None)) is None or (not (sites := _compact_manual_subclass_registration_sites(init_subclass, registry_names, owner_name=node.name))):
             continue
         consumers: list[tuple[str, int, str, str]] = []
         for registry_name in registry_names:
@@ -66,9 +66,6 @@ def _compact_manual_subclass_roster_roots(parsed_module: ParsedModule) -> tuple[
             consumers.extend(((registry_name, function.lineno, function_qualname, file_path) for function_qualname, function in parsed_module.syntax_index.named_functions if not '.' in function_qualname if _compact_uses_named_registry(function, registry_name=registry_name, owner_names=frozenset({node.name}))))
         roots.append(CompactManualSubclassRosterRoot(class_symbol=f'{parsed_module.module_name}.{qualname}', init_subclass_line=init_subclass.lineno, registration_sites=sites, consumer_locations=sorted_tuple(set(consumers), key=lambda item: (item[1], item[2], item[0]))))
     return tuple(roots)
-
-def _compact_class_list_registry_names(node: ast.ClassDef) -> tuple[str, ...]:
-    return sorted_tuple({target_name for statement in node.body for target_name in (statement.targets[0].id if isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and isinstance(statement.value, ast.List) else statement.target.id if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and isinstance(statement.value, ast.List) else None,) if target_name is not None})
 
 def _compact_manual_subclass_registration_sites(method: ast.FunctionDef | ast.AsyncFunctionDef, registry_names: tuple[str, ...], *, owner_name: str) -> tuple[CompactManualSubclassRegistrationSite, ...]:
     sites: dict[str, CompactManualSubclassRegistrationSite] = {}

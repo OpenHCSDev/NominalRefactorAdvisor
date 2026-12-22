@@ -1,5 +1,4 @@
 from __future__ import annotations
-import argparse
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import hashlib
 from importlib import import_module

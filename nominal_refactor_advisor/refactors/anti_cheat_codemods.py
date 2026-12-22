@@ -12,10 +12,11 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass, source_rewrite_target
-from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, reindent_source_lines
+from nominal_refactor_advisor.refactors.collapse_mixin import reindent_source_lines
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AtomicUnwrapExprProbe, _StringLiteralProbe, _apply_range_replacements_edits, _import_from_remaining_line, _import_matches_module, _line_byte_starts, _mro_member_sets_for_class
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, visit_children
+from nominal_refactor_advisor.semantic_match import as_ast, is_load_context, name_id
 def _annotation_simple_name(node: ast.expr) -> str | None: return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else _annotation_simple_name(node.value) if isinstance(node, ast.Subscript) else None
 
 def _self_attr_init_assign(stmt: ast.stmt) -> tuple[str, str] | None:
@@ -97,7 +98,7 @@ class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
         for fname, ftype, raw_ann in fields:
             if ftype and index.symbols_by_simple_name.get(ftype): owner_candidates.append((fname, ftype))
             else: extra_field = (fname, raw_ann)
-        if len(owner_candidates) != 1: raise NeedsInput(f'`{wrapper.qualname}` does not have a single unambiguous repo owner field.', NeededInput.PROOF)
+        NeedsInput.fail_if(len(owner_candidates) != 1, f'`{wrapper.qualname}` does not have a single unambiguous repo owner field.', NeededInput.PROOF)
         owner_field, owner_type_name = owner_candidates[0]
         if len((owner_syms := index.symbols_by_simple_name.get(owner_type_name, ()))) != 1: raise NeedsInput(f'owner type `{owner_type_name}` resolves to {len(owner_syms)} classes.', NeededInput.PROOF)
         if (owner := OverlapClass.for_symbol(snapshot, owner_syms[0])).file_path != wrapper.file_path:
@@ -124,8 +125,7 @@ class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
                 if not (isinstance(node, ast.Name) and node.id == wrapper_name): continue
                 if not (isinstance((ctor_call := parents.get(node)), ast.Call) and ctor_call.func is node):
                     raise NeedsInput(f'`{wrapper_name}` is referenced outside a direct constructor call at `{file_path}:{node.lineno}`.', NeededInput.PROOF)
-                if ctor_call.keywords or len(ctor_call.args) != expected_ctor_args:
-                    raise NeedsInput(f'`{wrapper_name}(...)` call at `{file_path}:{ctor_call.lineno}` uses keywords or unexpected arity.', NeededInput.PROOF)
+                NeedsInput.fail_if(ctor_call.keywords or len(ctor_call.args) != expected_ctor_args, f'`{wrapper_name}(...)` call at `{file_path}:{ctor_call.lineno}` uses keywords or unexpected arity.', NeededInput.PROOF)
                 if not (isinstance((attr_node := parents.get(ctor_call)), ast.Attribute) and attr_node.value is ctor_call and (attr_node.attr in method_names)):
                     raise NeedsInput(f'`{wrapper_name}(...)` instance at `{file_path}:{ctor_call.lineno}` is stored or passed rather than immediately invoked.', NeededInput.PROOF)
                 if not (isinstance((outer_call := parents.get(attr_node)), ast.Call) and outer_call.func is attr_node):
@@ -313,101 +313,102 @@ class _LocalScopeBindingCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_ClassDef(self, node: ast.ClassDef) -> None: self._bound.add(node.name)
     def visit_Lambda(self, node: ast.Lambda) -> None: del node
 
-class _FreeFunctionModuleInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module_name: str='', is_package_init: bool=False, owner_module: str='', wanted_names: frozenset[str]=frozenset()) -> None:
-        self._module_name = module_name
-        self._is_package_init = is_package_init
-        self._owner_module = owner_module
-        self._wanted_names = wanted_names
-        self._depth = 0
-        self._targets = _TargetNameCollector()
-        self.top_funcs: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        self.top_bound_names: set[str] = set()
-        self.from_imports_to_prune: list[ast.ImportFrom] = []
-        self.direct_aliases: dict[str, str] = {}
-        self.module_aliases: dict[str, str] = {}
-        self.single_alias_module_imports: dict[str, ast.Import | ast.ImportFrom] = {}
-        self.dotted_chains: set[tuple[str, ...]] = set()
-        self.refusal = ''
-    def inspect_module(self, tree: ast.Module) -> None:
-        self._depth = 0
+def _free_function_module_inspector(_root, module_name: str='', is_package_init: bool=False, owner_module: str='', wanted_names: frozenset[str]=frozenset()):
+    _s__depth = 0
+    _s__targets = _TargetNameCollector()
+    _s_top_funcs = []
+    _s_top_bound_names = set()
+    _s_from_imports_to_prune = []
+    _s_direct_aliases = {}
+    _s_module_aliases = {}
+    _s_single_alias_module_imports = {}
+    _s_dotted_chains = set()
+    _s_refusal = ''
+    def _h_inspect_module(tree: ast.Module) -> None:
+        nonlocal _s__depth, _s_refusal
+        _s__depth = 0
         for stmt in tree.body:
-            self.visit(stmt)
-            if self.refusal: return
-    def _resolve_import_from(self, node: ast.ImportFrom) -> str:
+            _visit(stmt)
+            if _s_refusal: return
+    def _h__resolve_import_from(node: ast.ImportFrom) -> str:
         base = node.module or ''
         if node.level == 0: return base
-        parts = self._module_name.split('.')
-        parent_parts = parts[:max(len(parts) - (node.level - 1 if self._is_package_init else node.level), 0)]
+        parts = module_name.split('.')
+        parent_parts = parts[:max(len(parts) - (node.level - 1 if is_package_init else node.level), 0)]
         return '.'.join((*parent_parts, base)) if base else '.'.join(parent_parts)
-    def _visit_nested_block(self, node: ast.AST) -> None:
-        self._depth += 1
-        self.generic_visit(node)
-        self._depth -= 1
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if self._depth == 0:
-            for target in node.targets: self.top_bound_names.update(self._targets.names_of(target))
-        self.generic_visit(node)
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if self._depth == 0: self.top_bound_names.update(self._targets.names_of(node.target))
-        self.generic_visit(node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if self._depth == 0:
-            self.top_funcs.append(node)
-            self.top_bound_names.add(node.name)
-        self._visit_nested_block(node)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if self._depth == 0: self.top_bound_names.add(node.name)
-        self._visit_nested_block(node)
-    visit_If = _visit_nested_block
-    visit_For = _visit_nested_block
-    visit_AsyncFor = _visit_nested_block
-    visit_While = _visit_nested_block
-    visit_With = _visit_nested_block
-    visit_AsyncWith = _visit_nested_block
-    visit_Try = _visit_nested_block
-    visit_TryStar = _visit_nested_block
-    visit_ExceptHandler = _visit_nested_block
-    visit_Match = _visit_nested_block
-    def visit_Import(self, node: ast.Import) -> None:
-        if not self._owner_module: return
-        for alias in node.names:
-            if not _import_matches_module(alias.name, self._owner_module): continue
-            if self._depth > 0:
-                self.refusal = f'non-top-level import of `{alias.name}` at line {node.lineno} cannot be rewritten safely.'
-                return
-            if alias.asname:
-                self.module_aliases[alias.asname] = self._owner_module
-                if len(node.names) == 1: self.single_alias_module_imports[alias.asname] = node
-            elif len((parts := tuple(alias.name.split('.')))) == 1:
-                self.module_aliases[parts[0]] = self._owner_module
-                if len(node.names) == 1: self.single_alias_module_imports[parts[0]] = node
-            else: self.dotted_chains.add(parts)
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if not self._owner_module: return
-        if _import_matches_module((resolved := self._resolve_import_from(node)), self._owner_module):
-            matched_wanted = [alias for alias in node.names if alias.name in self._wanted_names]
-            if any((alias.name == '*' for alias in node.names)):
-                self.refusal = f'wildcard import from `{resolved}` at line {node.lineno} blocks proving callers of moved functions.'
-                return
-            if not matched_wanted: return
-            if self._depth > 0:
-                self.refusal = f"non-top-level import of `{', '.join((alias.name for alias in matched_wanted))}` at line {node.lineno} cannot be rewritten safely."
-                return
-            self.from_imports_to_prune.append(node)
-            for alias in matched_wanted:
-                bound = alias.asname or alias.name
-                self.direct_aliases[bound] = alias.name
-            return
-        if not resolved: return
-        for alias in node.names:
-            if alias.name == '*' or not _import_matches_module((sub_mod := f'{resolved}.{alias.name}'), self._owner_module): continue
-            if self._depth > 0:
-                self.refusal = f'non-top-level module import of `{sub_mod}` at line {node.lineno} cannot be rewritten safely.'
-                return
-            bound = alias.asname or alias.name
-            self.module_aliases[bound] = self._owner_module
-            if len(node.names) == 1: self.single_alias_module_imports[bound] = node
+    def _h__visit_nested_block(node: ast.AST) -> None:
+        nonlocal _s__depth
+        _s__depth += 1
+        visit_children(node, _visit)
+        _s__depth -= 1
+    def _visit(_node):
+        nonlocal _s__depth, _s_refusal
+        match _node:
+            case ast.Assign() as node:
+                if _s__depth == 0:
+                    for target in node.targets: _s_top_bound_names.update(_s__targets.names_of(target))
+                visit_children(node, _visit)
+            case ast.AnnAssign() as node:
+                if _s__depth == 0: _s_top_bound_names.update(_s__targets.names_of(node.target))
+                visit_children(node, _visit)
+            case ast.FunctionDef() as node:
+                if _s__depth == 0:
+                    _s_top_funcs.append(node)
+                    _s_top_bound_names.add(node.name)
+                _h__visit_nested_block(node)
+            case ast.ClassDef() as node:
+                if _s__depth == 0: _s_top_bound_names.add(node.name)
+                _h__visit_nested_block(node)
+            case ast.If() | ast.For() | ast.AsyncFor() | ast.While() | ast.With() | ast.AsyncWith() | ast.Try() | ast.TryStar() | ast.ExceptHandler() | ast.Match() as node: _h__visit_nested_block(node)
+            case ast.Import() as node:
+                if not owner_module: return
+                for alias in node.names:
+                    if not _import_matches_module(alias.name, owner_module): continue
+                    if _s__depth > 0:
+                        _s_refusal = f'non-top-level import of `{alias.name}` at line {node.lineno} cannot be rewritten safely.'
+                        return
+                    if alias.asname:
+                        _s_module_aliases[alias.asname] = owner_module
+                        if len(node.names) == 1: _s_single_alias_module_imports[alias.asname] = node
+                    elif len((parts := tuple(alias.name.split('.')))) == 1:
+                        _s_module_aliases[parts[0]] = owner_module
+                        if len(node.names) == 1: _s_single_alias_module_imports[parts[0]] = node
+                    else: _s_dotted_chains.add(parts)
+            case ast.ImportFrom() as node:
+                if not owner_module: return
+                if _import_matches_module((resolved := _h__resolve_import_from(node)), owner_module):
+                    matched_wanted = [alias for alias in node.names if alias.name in wanted_names]
+                    if any((alias.name == '*' for alias in node.names)):
+                        _s_refusal = f'wildcard import from `{resolved}` at line {node.lineno} blocks proving callers of moved functions.'
+                        return
+                    if not matched_wanted: return
+                    if _s__depth > 0:
+                        _s_refusal = f"non-top-level import of `{', '.join((alias.name for alias in matched_wanted))}` at line {node.lineno} cannot be rewritten safely."
+                        return
+                    _s_from_imports_to_prune.append(node)
+                    for alias in matched_wanted:
+                        bound = alias.asname or alias.name
+                        _s_direct_aliases[bound] = alias.name
+                    return
+                if not resolved: return
+                for alias in node.names:
+                    if alias.name == '*' or not _import_matches_module((sub_mod := f'{resolved}.{alias.name}'), owner_module): continue
+                    if _s__depth > 0:
+                        _s_refusal = f'non-top-level module import of `{sub_mod}` at line {node.lineno} cannot be rewritten safely.'
+                        return
+                    bound = alias.asname or alias.name
+                    _s_module_aliases[bound] = owner_module
+                    if len(node.names) == 1: _s_single_alias_module_imports[bound] = node
+            case ast.AsyncFunctionDef() as node:
+                if _s__depth == 0:
+                    _s_top_funcs.append(node)
+                    _s_top_bound_names.add(node.name)
+                _h__visit_nested_block(node)
+            case _: visit_children(_node, _visit)
+    if isinstance(_root, ast.AST): _h_inspect_module(_root)
+    else:
+        for _item in _root: _h_inspect_module(_item)
+    return (_s_top_funcs, _s_refusal, _s_direct_aliases, _s_module_aliases, _s_dotted_chains, _s_top_bound_names, _s_from_imports_to_prune, _s_single_alias_module_imports)
 
 class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self, *, file_path: str, source: str, direct_aliases: dict[str, str], module_aliases: dict[str, str], dotted_chains: frozenset[tuple[str, ...]], first_params_by_method: dict[str, str], excluded_func_ids: frozenset[int]=frozenset(), rename_param: str='', check_strings: frozenset[str]=frozenset(), owner_qualname: str='', owner_end_lineno: int=0) -> None:
@@ -441,7 +442,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not (chain := self._chains.chain_of(expr)): return ''
         return '' if self._is_shadowed((root := chain[0])) else root if len(chain) == 1 and root in self._module_aliases else '.'.join(chain) if chain in self._dotted_chains else ''
     def _resolve_moved_call_method(self, func_expr: ast.expr) -> tuple[str, str]:
-        if (direct_name := _CollapseAstProbe().name_id(func_expr)) is not None: return (self._direct_aliases[direct_name], '') if direct_name in self._direct_aliases and (not self._is_shadowed(direct_name)) else ('', '')
+        if (direct_name := name_id(func_expr)) is not None: return (self._direct_aliases[direct_name], '') if direct_name in self._direct_aliases and (not self._is_shadowed(direct_name)) else ('', '')
         if len((chain := self._chains.chain_of(func_expr))) < 2: return ('', '')
         if (attr_name := chain[-1]) not in self._first_params_by_method: return ('', '')
         return ('', '') if self._is_shadowed((prefix := chain[:-1])[0]) else (attr_name, prefix[0]) if len(prefix) == 1 and prefix[0] in self._module_aliases else (attr_name, '.'.join(prefix)) if prefix in self._dotted_chains else ('', '')
@@ -458,7 +459,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         if self.refusal: return
         if self._rename_param:
             if node.id == self._rename_param and (not self._is_shadowed(self._rename_param)):
-                if not _CollapseAstProbe().is_load_ctx(node.ctx):
+                if not is_load_context(node.ctx):
                     self.refusal = f'owner parameter `{self._rename_param}` is rebound at `{self._file_path}:{node.lineno}`.'
                     return
                 if self._rename_param != 'self' and self._is_shadowed('self'):
@@ -478,7 +479,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             return
         if node.id in self._module_aliases and (not self._is_shadowed(node.id)): self.module_alias_other_refs.add(node.id)
     def _try_rewrite_first_class_name(self, node: ast.Name) -> bool:
-        if not self._owner_qualname or self._is_shadowed(self._owner_root) or (not _CollapseAstProbe().is_load_ctx(node.ctx)) or (self._deferred_depth <= 0 and node.lineno <= self._owner_end_lineno): return False
+        if not self._owner_qualname or self._is_shadowed(self._owner_root) or (not is_load_context(node.ctx)) or (self._deferred_depth <= 0 and node.lineno <= self._owner_end_lineno): return False
         if (end_ln := node.end_lineno) is None or (end_col := node.end_col_offset) is None: return False
         self._active_range_stack[-1].append((node.lineno, node.col_offset, end_ln, end_col, f'{self._owner_qualname}.{self._direct_aliases[node.id]}'))
         return True
@@ -638,12 +639,12 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         return rewriter
     def rewrite_moved_function_lines(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, first_arg: ast.arg, owner_indent: str) -> list[str]:
         if first_arg.arg != 'self' and 'self' in _all_parameter_names(fn.args) - {first_arg.arg}: raise NeedsInput(f'`{fn.name}` already has a parameter named `self`.', NeededInput.PROOF)
-        if (arg_end_ln := first_arg.end_lineno) is None or (arg_end_col := first_arg.end_col_offset) is None: raise NeedsInput(f'missing source span for first parameter of `{fn.name}`.', NeededInput.PROOF)
+        NeedsInput.fail_if((arg_end_ln := first_arg.end_lineno) is None or (arg_end_col := first_arg.end_col_offset) is None, f'missing source span for first parameter of `{fn.name}`.', NeededInput.PROOF)
         self._active_range_stack[0].append((first_arg.lineno, first_arg.col_offset, arg_end_ln, arg_end_col, 'self'))
         for default in fn.args.defaults: self.visit(default)
         for kw_default in fn.args.kw_defaults:
             if kw_default is not None: self.visit(kw_default)
-        if self.refusal: raise NeedsInput(self.refusal, NeededInput.PROOF)
+        NeedsInput.fail_if(self.refusal, self.refusal, NeededInput.PROOF)
         self._deferred_depth += 1
         for stmt in fn.body:
             self.visit(stmt)
@@ -657,37 +658,21 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
 def _rewrite_free_func_to_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, owner_file_path: str, owner_source: str, first_arg: ast.arg, owner_indent: str, direct_aliases: dict[str, str], first_params_by_method: dict[str, str], check_strings: frozenset[str], owner_qualname: str='', owner_end_lineno: int=0) -> list[str]:
     return _MovedFunctionScopeRewriter(file_path=owner_file_path, source=owner_source, direct_aliases=direct_aliases, module_aliases={}, dotted_chains=frozenset(), first_params_by_method=first_params_by_method, rename_param=first_arg.arg, check_strings=check_strings, owner_qualname=owner_qualname, owner_end_lineno=owner_end_lineno).rewrite_moved_function_lines(fn, first_arg, owner_indent)
 
-def _owner_lineage_and_subclass_members(snapshot: CodemodSourceSnapshot, owner: OverlapClass) -> tuple[frozenset[str], frozenset[str]]:
-    index = snapshot.overlap_class_index
-    mro_members, _ = _mro_member_sets_for_class(index, owner.symbol)
-    owner_members = set(mro_members)
-    owner_members.update(_declared_member_names(owner.node))
-    subclass_members: set[str] = set()
-    for desc_sym in index.descendant_symbols(owner.symbol):
-        if (desc := index.classes_by_symbol.get(desc_sym)) is None: continue
-        subclass_members.update(desc.method_names)
-        subclass_members.update((decl.name for decl in desc.direct_member_declarations))
-        subclass_members.update((body_decl.name for body_decl in desc.body_declarations))
-        if (dc_fields := index.standard_dataclass_field_names(desc_sym)) is not None: subclass_members.update(dc_fields)
-    return (frozenset(owner_members), frozenset(subclass_members))
-
 @dataclass(frozen=True, kw_only=True)
 class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
     function_names: tuple[str, ...] = ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         owner = OverlapClass.require(snapshot, self.target)
         if (owner_pm := {pm.file_path: pm for pm in snapshot.parsed_modules}.get(owner.file_path)) is None: raise NeedsInput(f'source module `{owner.file_path}` is not loaded in snapshot.', NeededInput.PROOF)
-        if (owner_tree := _CollapseAstProbe().as_module(owner_pm.module)) is None: raise NeedsInput(f'source module `{owner.file_path}` has no parsed AST module.', NeededInput.PROOF)
-        owner_inspector = _FreeFunctionModuleInspector(module_name=owner_pm.module_name, is_package_init=owner.file_path.endswith('__init__.py'))
-        owner_inspector.inspect_module(owner_tree)
+        NeedsInput.fail_if((owner_tree := as_ast(owner_pm.module, ast.Module)) is None, f'source module `{owner.file_path}` has no parsed AST module.', NeededInput.PROOF)
+        _owner_inspector_top_funcs, _owner_inspector_refusal, _owner_inspector_direct_aliases, _owner_inspector_module_aliases, _owner_inspector_dotted_chains, _owner_inspector_top_bound_names, _owner_inspector_from_imports_to_prune, _owner_inspector_single_alias_module_imports = _free_function_module_inspector(owner_tree, module_name=owner_pm.module_name, is_package_init=owner.file_path.endswith('__init__.py'))
         shape_probe = _ExprShapeProbe()
         if self.function_names:
             wanted_set = frozenset(self.function_names)
-            if len((funcs := [fn for fn in owner_inspector.top_funcs if fn.name in wanted_set])) != len(wanted_set) or not funcs:
-                raise NeedsInput(f'free-function cluster is not co-located with owner `{owner.qualname}` in `{owner.file_path}`.', NeededInput.PROOF)
+            NeedsInput.fail_if(len((funcs := [fn for fn in _owner_inspector_top_funcs if fn.name in wanted_set])) != len(wanted_set) or not funcs, f'free-function cluster is not co-located with owner `{owner.qualname}` in `{owner.file_path}`.', NeededInput.PROOF)
         else:
-            funcs = [fn for fn in owner_inspector.top_funcs if not (fn.decorator_list or _is_dunder_name(fn.name) or (first_arg := _first_positional_arg(fn)) is None or (not (first_anns := declared_annotations(first_arg)))) if shape_probe.annotation_receiver_name(first_anns[0]) == owner.facts.simple_name]
-            if not funcs: raise NeedsInput(f'no undecorated top-level functions taking `{owner.facts.simple_name}` as parameter 1 found in `{owner.file_path}`.', NeededInput.PROOF)
+            funcs = [fn for fn in _owner_inspector_top_funcs if not (fn.decorator_list or _is_dunder_name(fn.name) or (first_arg := _first_positional_arg(fn)) is None or (not (first_anns := declared_annotations(first_arg)))) if shape_probe.annotation_receiver_name(first_anns[0]) == owner.facts.simple_name]
+            NeedsInput.fail_if(not funcs, f'no undecorated top-level functions taking `{owner.facts.simple_name}` as parameter 1 found in `{owner.file_path}`.', NeededInput.PROOF)
         if (exported := sorted((wanted := frozenset((fn.name for fn in funcs))) & frozenset(_AllExportFinder.in_module(owner_tree).all_names))):
             raise NeedsInput(f'free function `{exported[0]}` is exported in `__all__` of `{owner.file_path}`.', NeededInput.PROOF)
         first_args_by_name: dict[str, ast.arg] = {}
@@ -698,7 +683,18 @@ class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
             if len(fn.args.defaults) >= len(fn.args.posonlyargs) + len(fn.args.args): raise NeedsInput(f'`{fn.name}` has a default value on its first parameter `{first_arg.arg}`.', NeededInput.PROOF)
             first_args_by_name[fn.name] = first_arg
             first_params_by_method[fn.name] = first_arg.arg
-        mro_members, subclass_members = _owner_lineage_and_subclass_members(snapshot, owner)
+        index = snapshot.overlap_class_index
+        _mro_members, _ = _mro_member_sets_for_class(index, owner.symbol)
+        owner_members = set(_mro_members)
+        owner_members.update(_declared_member_names(owner.node))
+        _subclass_members: set[str] = set()
+        for desc_sym in index.descendant_symbols(owner.symbol):
+            if (desc := index.classes_by_symbol.get(desc_sym)) is None: continue
+            _subclass_members.update(desc.method_names)
+            _subclass_members.update((decl.name for decl in desc.direct_member_declarations))
+            _subclass_members.update((body_decl.name for body_decl in desc.body_declarations))
+            if (dc_fields := index.standard_dataclass_field_names(desc_sym)) is not None: _subclass_members.update(dc_fields)
+        mro_members, subclass_members = (frozenset(owner_members), frozenset(_subclass_members))
         if (mro_collisions := [fn.name for fn in funcs if fn.name in mro_members]): raise NeedsInput(f"`{owner.qualname}` (or an ancestor in its MRO) already defines {', '.join(mro_collisions)}.", NeededInput.PROOF)
         if (sub_collisions := [fn.name for fn in funcs if fn.name in subclass_members]): raise NeedsInput(f"a subclass of `{owner.qualname}` already defines {', '.join(sub_collisions)}.", NeededInput.PROOF)
         direct_in_owner = {name: name for name in wanted}
@@ -714,24 +710,23 @@ class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
         rationale = self.rationale_text(f'Moves {len(funcs)} receiver-typed free functions onto owner `{owner.qualname}`.')
         cross_module_edits: list[NominalSourceEdit] = []
         for other_pm in snapshot.parsed_modules:
-            if other_pm.file_path == owner.file_path or (other_tree := _CollapseAstProbe().as_module(other_pm.module)) is None: continue
-            other_insp = _FreeFunctionModuleInspector(module_name=other_pm.module_name, is_package_init=other_pm.file_path.endswith('__init__.py'), owner_module=owner_pm.module_name, wanted_names=wanted)
-            other_insp.inspect_module(other_tree)
-            if other_insp.refusal: raise NeedsInput(f'`{other_pm.file_path}`: {other_insp.refusal}', NeededInput.PROOF)
-            if not bool(other_insp.direct_aliases or other_insp.module_aliases or other_insp.dotted_chains): continue
+            if other_pm.file_path == owner.file_path or (other_tree := as_ast(other_pm.module, ast.Module)) is None: continue
+            _other_insp_top_funcs, _other_insp_refusal, _other_insp_direct_aliases, _other_insp_module_aliases, _other_insp_dotted_chains, _other_insp_top_bound_names, _other_insp_from_imports_to_prune, _other_insp_single_alias_module_imports = _free_function_module_inspector(other_tree, module_name=other_pm.module_name, is_package_init=other_pm.file_path.endswith('__init__.py'), owner_module=owner_pm.module_name, wanted_names=wanted)
+            if _other_insp_refusal: raise NeedsInput(f'`{other_pm.file_path}`: {_other_insp_refusal}', NeededInput.PROOF)
+            if not bool(_other_insp_direct_aliases or _other_insp_module_aliases or _other_insp_dotted_chains): continue
             other_all = _AllExportFinder.in_module(other_tree)
-            if (reexported := sorted(frozenset(other_insp.direct_aliases) & frozenset(other_all.all_names))):
+            if (reexported := sorted(frozenset(_other_insp_direct_aliases) & frozenset(other_all.all_names))):
                 raise NeedsInput(f'`{reexported[0]}` is re-exported in `__all__` of `{other_pm.file_path}`.', NeededInput.PROOF)
-            if (shadowed_top := sorted((frozenset(other_insp.direct_aliases) | frozenset(other_insp.module_aliases)) & other_insp.top_bound_names)):
+            if (shadowed_top := sorted((frozenset(_other_insp_direct_aliases) | frozenset(_other_insp_module_aliases)) & _other_insp_top_bound_names)):
                 raise NeedsInput(f'`{shadowed_top[0]}` is redefined at top level in `{other_pm.file_path}`.', NeededInput.PROOF)
-            if (other_rewriter := _MovedFunctionScopeRewriter.scan_module(other_tree, file_path=other_pm.file_path, source=other_pm.source, direct_aliases=other_insp.direct_aliases, module_aliases=other_insp.module_aliases, dotted_chains=frozenset(other_insp.dotted_chains), first_params_by_method=first_params_by_method, check_strings=wanted | frozenset(other_insp.direct_aliases))).refusal:
+            if (other_rewriter := _MovedFunctionScopeRewriter.scan_module(other_tree, file_path=other_pm.file_path, source=other_pm.source, direct_aliases=_other_insp_direct_aliases, module_aliases=_other_insp_module_aliases, dotted_chains=frozenset(_other_insp_dotted_chains), first_params_by_method=first_params_by_method, check_strings=wanted | frozenset(_other_insp_direct_aliases))).refusal:
                 raise NeedsInput(other_rewriter.refusal, NeededInput.PROOF)
             cross_module_edits.extend(_apply_range_replacements_edits(other_pm.file_path, other_pm.source, other_rewriter.replacements(), rationale))
-            for imp in other_insp.from_imports_to_prune:
+            for imp in _other_insp_from_imports_to_prune:
                 remaining = _import_from_remaining_line(imp, wanted)
                 cross_module_edits.append(SourceSpanEdit.from_replacement_lines(file_path=other_pm.file_path, start_line=imp.lineno, end_line=imp.end_lineno or imp.lineno, replacement_lines=(remaining,) if remaining else (), rationale=rationale))
             other_src_lines = other_pm.source.splitlines(keepends=True)
-            for alias_name, mod_imp in other_insp.single_alias_module_imports.items():
+            for alias_name, mod_imp in _other_insp_single_alias_module_imports.items():
                 if alias_name not in other_rewriter.rewritten_module_aliases or alias_name in other_rewriter.module_alias_other_refs or alias_name in other_all.all_names: continue
                 imp_start = mod_imp.lineno
                 imp_end = mod_imp.end_lineno or imp_start
@@ -770,13 +765,12 @@ def evaluate_move_free_functions_finding(synthesizer: FindingRecipeSynthesizer, 
     file_path = finding.evidence[0].file_path
     func_names = tuple((ev.symbol.rsplit('.', 1)[-1] for ev in finding.evidence if ev.file_path == file_path))
     if (pm := {pm.file_path: pm for pm in snapshot.parsed_modules}.get(file_path)) is None: return synthesizer.rejected_evaluation(f'`{file_path}` is not loaded in snapshot', (NeededInput.PROOF,))
-    if (pm_tree := _CollapseAstProbe().as_module(pm.module)) is None: return synthesizer.rejected_evaluation(f'`{file_path}` has no parsed AST module', (NeededInput.PROOF,))
-    inspector = _FreeFunctionModuleInspector(module_name=pm.module_name, is_package_init=file_path.endswith('__init__.py'))
-    inspector.inspect_module(pm_tree)
+    if (pm_tree := as_ast(pm.module, ast.Module)) is None: return synthesizer.rejected_evaluation(f'`{file_path}` has no parsed AST module', (NeededInput.PROOF,))
+    _inspector_top_funcs, _inspector_refusal, _inspector_direct_aliases, _inspector_module_aliases, _inspector_dotted_chains, _inspector_top_bound_names, _inspector_from_imports_to_prune, _inspector_single_alias_module_imports = _free_function_module_inspector(pm_tree, module_name=pm.module_name, is_package_init=file_path.endswith('__init__.py'))
     shape_probe = _ExprShapeProbe()
     func_name_set = frozenset(func_names)
     owner_type_name = ''
-    for fn in inspector.top_funcs:
+    for fn in _inspector_top_funcs:
         if not (fn.name not in func_name_set or (first_arg := _first_positional_arg(fn)) is None or (not (first_anns := declared_annotations(first_arg)))) and (owner_type_name := shape_probe.annotation_receiver_name(first_anns[0])):
             break
     if not owner_type_name: return synthesizer.rejected_evaluation('could not determine typed owner class from first parameter', (NeededInput.PROOF,))

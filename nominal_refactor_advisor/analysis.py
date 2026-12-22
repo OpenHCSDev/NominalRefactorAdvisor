@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.analysis_cache import SourceFileSignatureCache, CachedSourceFileSignature, AnalysisCacheFamilyIdentity, AnalysisCacheIdentity, AnalysisCacheResolutionABC, AnalysisCacheStatus, Disabled, Hit, Miss, Partial, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, AnalysisLatestPointerPolicy, ContextualModuleAnalysisCacheIdentity, DetectorRegistrySignature, GlobalDetectorAnalysisCacheIdentity, GlobalModuleContextSignature, PerModuleAnalysisCacheFamilyIdentity, PerModuleDetectorBundleLookup, PerModuleDetectorFindingBundle
+from nominal_refactor_advisor.analysis_cache import CachedSourceFileSignature, AnalysisCacheFamilyIdentity, AnalysisCacheIdentity, AnalysisCacheResolutionABC, AnalysisCacheStatus, Disabled, Hit, Miss, Partial, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, AnalysisLatestPointerPolicy, ContextualModuleAnalysisCacheIdentity, DetectorRegistrySignature, GlobalDetectorAnalysisCacheIdentity, GlobalModuleContextSignature, PerModuleAnalysisCacheFamilyIdentity, PerModuleDetectorBundleLookup, PerModuleDetectorFindingBundle
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
@@ -622,7 +622,12 @@ class DetectorTypeShardRunner:
         if not self.detector_types: return []
         if self.worker_plan.uses_process_pool:
             if not (in_process_indices := [index for index, detector_type in enumerate(self.detector_types) if detector_type.prefers_in_process_execution()]):
-                return self._pooled_findings(self.detector_types, self.worker_plan)
+                if _analysis_process_pool_mp_context() is not None:
+                    worker_state = self.worker_state
+                    return [worker_state.detect_with(_detector_type) for _detector_type in self.detector_types] if ScanCache.active() is not None and len(self.detector_types) <= 80 else _fork_map_batches(self.detector_types, self.worker_plan.effective_worker_count, lambda batch: [worker_state.detect_with(_detector_type) for _detector_type in batch])
+                with self.worker_plan.pool(initialize_detector_analysis_worker, (self.worker_state,)) as executor:
+                    return list(executor.map(detect_with_active_worker_state, self.detector_types, chunksize=self.worker_plan.process_map_chunksize))
+                return None
             in_process_set = set(in_process_indices)
             if not (pooled_indices := [index for index in range(len(self.detector_types)) if index not in in_process_set]): return [self.worker_state.detect_with(detector_type) for detector_type in self.detector_types]
             pooled_types = tuple((self.detector_types[index] for index in pooled_indices))
@@ -636,12 +641,6 @@ class DetectorTypeShardRunner:
             for index, findings in zip(in_process_indices, in_process_results, strict=True): combined[index] = findings
             return combined
         return [self.worker_state.detect_with(detector_type) for detector_type in self.detector_types]
-    def _pooled_findings(self, detector_types: tuple[type[IssueDetector], ...], worker_plan: DetectorAnalysisWorkerPlan) -> list[list[RefactorFinding]]:
-        if _analysis_process_pool_mp_context() is not None:
-            worker_state = self.worker_state
-            return [worker_state.detect_with(detector_type) for detector_type in detector_types] if ScanCache.active() is not None and len(detector_types) <= 80 else _fork_map_batches(detector_types, worker_plan.effective_worker_count, lambda batch: [worker_state.detect_with(detector_type) for detector_type in batch])
-        with worker_plan.pool(initialize_detector_analysis_worker, (self.worker_state,)) as executor:
-            return list(executor.map(detect_with_active_worker_state, detector_types, chunksize=worker_plan.process_map_chunksize))
     def _concurrent_findings(self, pooled_types: tuple[type[IssueDetector], ...], in_process_types: tuple[type[IssueDetector], ...], worker_plan: DetectorAnalysisWorkerPlan) -> tuple[list[list[RefactorFinding]], list[list[RefactorFinding]]]:
         worker_count = worker_plan.effective_worker_count
         batches = tuple((pooled_types[offset::worker_count] for offset in range(worker_count)))
@@ -2233,7 +2232,9 @@ class IncrementalAnalysisCacheResolver:
             missing_detector_types.append(detector_type)
             missing_identities.append((identity, unfocused_identity, projection_identity))
         if missing_detector_types:
-            missing_results, skipped_detectors = self._missing_global_detector_findings(tuple(missing_detector_types))
+            _missing_detector_types = tuple(missing_detector_types)
+            runner = DetectorTypeShardRunner.from_modules(modules=self._modules, config=self._config, detector_types=_missing_detector_types, analysis_workers=self._analysis_workers, report_scope=self._report_scope)
+            missing_results, skipped_detectors = (runner.findings_by_detector(), runner.worker_state.skipped_detectors)
             self._family_projection_signatures.clear_misses()
             self._family_projection_signatures.preload_families([family for detector_type, (_id, _unfocused, proj_id) in zip(missing_detector_types, missing_identities, strict=True) if proj_id is None and detector_type not in skipped_detectors for family in detector_type.compact_projection_families()])
             for detector_type, (identity, unfocused_identity, projection_identity), detector_findings in zip(missing_detector_types, missing_identities, missing_results, strict=True):
@@ -2321,9 +2322,6 @@ class IncrementalAnalysisCacheResolver:
                     self._analysis_cache.store(resolved_projection_identity, detector_findings)
                 findings.extend(detector_findings)
         return IncrementalAnalysisResult(findings, AnalysisCacheStatus.from_reused_item_count(hit_count))
-    def _missing_global_detector_findings(self, missing_detector_types: tuple[type[IssueDetector], ...]) -> tuple[list[list[RefactorFinding]], frozenset[type[IssueDetector]]]:
-        runner = DetectorTypeShardRunner.from_modules(modules=self._modules, config=self._config, detector_types=missing_detector_types, analysis_workers=self._analysis_workers, report_scope=self._report_scope)
-        return (runner.findings_by_detector(), runner.worker_state.skipped_detectors)
     def _prewarm_missing_contextual_global_detectors(self, missing_entries: Sequence[_MissingContextualGlobalDetector]) -> None:
         if missing_entries: StructuralProgress(f'Prewarming contextual global detectors ({len(missing_entries)} detectors)').publish()
         module_context = self._modules
@@ -2695,9 +2693,7 @@ class PathRequestFindings(FastCacheQuestion[list[RefactorFinding]]):
     request: CachedPathAnalysisRequest
     def exact(self, result: ExactCacheHit) -> list[RefactorFinding]: return result.findings
     def partial(self, result: PartialCacheReuse) -> list[RefactorFinding]: return result.findings
-    def miss(self) -> list[RefactorFinding]:
-        request = self.request
-        return analyze_modules_with_cache(request.roots, self.modules(), request.config, analysis_cache_dir=request.analysis_cache_dir, analysis_workers=request.analysis_workers, source_policy=request.source_policy, semantic_descent_source=request.semantic_descent_source).findings
+    def miss(self) -> list[RefactorFinding]: return analyze_modules_with_cache((request := self.request).roots, self.modules(), request.config, analysis_cache_dir=request.analysis_cache_dir, analysis_workers=request.analysis_workers, source_policy=request.source_policy, semantic_descent_source=request.semantic_descent_source).findings
     @abstractmethod
     def modules(self) -> ParsedModuleSet: raise NotImplementedError
 

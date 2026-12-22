@@ -2,7 +2,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, NonNestedScopeVisitor, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
@@ -21,7 +20,6 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 from typing import ClassVar
-
 CompactOptionalArgCall = declare_record('CompactOptionalArgCall', [('enclosing_class_symbol', 'str'), ('has_self', 'bool'), ('has_cls', 'bool'), ('in_init', 'bool'), ('receiver_parts', 'tuple[str, ...]'), ('method_name', 'str'), ('passed_keywords', 'frozenset[str]'), ('bound_locals', 'frozenset[str]'), ('bound_init_self_attrs', 'frozenset[str]'), ('excluded_self_attrs', 'frozenset[str]'), ('assigned_locals', 'frozenset[str]'), ('assigned_self_attrs', 'frozenset[str]')], _bases=(RestatingSite,), namespace={'targets_enclosing_class': lambda self: False if not self.enclosing_class_symbol or len(self.receiver_parts) != 1 else (head := self.receiver_parts[0]) == 'self' and self.has_self or (head == 'cls' and self.has_cls)})
 OmittedOptionalArgProjectionSite = declare_record('OmittedOptionalArgProjectionSite', [('module_name', 'str'), ('methods', 'tuple[_OptionalKwargMethod, ...]'), ('direct_self_attrs', 'tuple[tuple[str, frozenset[str]], ...]'), ('calls', 'tuple[CompactOptionalArgCall, ...]')], _bases=(RestatingSite,))
 OmittedOptionalArgProjectionModule = declare_record('OmittedOptionalArgProjectionModule', [('sites', 'tuple[OmittedOptionalArgProjectionSite, ...]')], _bases=(RestatingSiteModule,))
@@ -121,15 +119,13 @@ class _OmittedArgCatalogCollector(ShallowMethodVisitor):
         self.direct_self_attrs: list[tuple[str, frozenset[str]]] = []
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_stack.append(node.name)
-        class_symbol = f"{self._module.module_name}.{'.'.join(self._class_stack)}"
-        self.direct_self_attrs.append((class_symbol, _collect_class_self_attrs(node)))
+        self.direct_self_attrs.append((f"{self._module.module_name}.{'.'.join(self._class_stack)}", _collect_class_self_attrs(node)))
         for stmt in node.body: self.visit(stmt)
         self._class_stack.pop()
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._class_stack or not node.decorator_list or (not node.args.kwonlyargs) or node.name.startswith('_') or (not _is_class_or_static_method(node)): return
         if (kw_names := _optional_none_kwonly_names(node)):
-            class_symbol = f"{self._module.module_name}.{'.'.join(self._class_stack)}"
-            self.methods.append(_OptionalKwargMethod(owner_symbol=class_symbol, owner_file_path=self._module.file_path, owner_line=node.lineno, method_name=node.name, optional_kwonly_names=kw_names))
+            self.methods.append(_OptionalKwargMethod(owner_symbol=f"{self._module.module_name}.{'.'.join(self._class_stack)}", owner_file_path=self._module.file_path, owner_line=node.lineno, method_name=node.name, optional_kwonly_names=kw_names))
 _COMPOUND_STMT_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match)
 
 def _iter_shallow_class_defs(node: ast.AST, prefix: tuple[str, ...]) -> Iterator[tuple[tuple[str, ...], ast.ClassDef]]:

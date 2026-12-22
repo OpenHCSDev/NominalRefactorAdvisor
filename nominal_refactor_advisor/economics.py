@@ -146,12 +146,10 @@ class RepositoryChangeBudget(DataclassJsonReport):
     @classmethod
     def from_git_diff(cls, start_path: Path, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
         if (repo_result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0: return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
-        diff_result = _run_git_command(Path(repo_result.stdout.strip()), 'diff', '--numstat', compare_ref)
-        return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if diff_result.returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
+        return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if (diff_result := _run_git_command(Path(repo_result.stdout.strip()), 'diff', '--numstat', compare_ref)).returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
     @staticmethod
     def category_for_path(path: str) -> str:
-        normalized = path.replace('\\', '/')
-        return 'tests' if normalized.startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
+        return 'tests' if (normalized := path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
 
 def _scan_modules_for_proof(label: str, path: Path, modules: ParsedModuleSet, config: DetectorConfig, scan_budget_seconds: float) -> ScanEconomicsProof:
     started = perf_counter()

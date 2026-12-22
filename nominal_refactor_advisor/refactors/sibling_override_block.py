@@ -205,8 +205,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
         if len((file_paths := {occ.file_path for occ in self.occurrences})) != 1:
             raise NeedsInput(f'sibling overrides of `{ancestor.qualname}.{self.occurrences[0].method_name}` span multiple files; extract a shared capability mixin in source', NeededInput.SOURCE_CHANGE)
         file_path = next(iter(file_paths))
-        if (module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None:
-            raise NeedsInput(f'source `{file_path}` is unavailable', NeededInput.PROOF)
+        NeedsInput.fail_if((module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None, f'source `{file_path}` is unavailable', NeededInput.PROOF)
         mod_globals = _module_global_names(module_node)
         geometry = SourceTextGeometry(source_text)
         resolved_siblings: list[tuple[ResolvedClassTarget, FunctionNode, _ExtractedBlockCandidate]] = []
@@ -220,8 +219,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
         first_sib, first_func, first_blk = resolved_siblings[0]
         binding = _method_binding_kind(first_func)
         for sib, func, blk in resolved_siblings[1:]:
-            if blk.key_dump != first_blk.key_dump or type(_method_binding_kind(func)) is not type(binding):
-                raise NeedsInput(f'sibling blocks in `{first_sib.qualname}` and `{sib.qualname}` do not share identical syntax and binding', NeededInput.PROOF)
+            NeedsInput.fail_if(blk.key_dump != first_blk.key_dump or type(_method_binding_kind(func)) is not type(binding), f'sibling blocks in `{first_sib.qualname}` and `{sib.qualname}` do not share identical syntax and binding', NeededInput.PROOF)
         receiver_name = binding.receiver_from_params(_ordered_method_params(first_func))
         non_receiver_params = tuple((p for p in first_blk.input_params if p != receiver_name))
         if (anc_sym := (class_index := snapshot.required_class_family_index).symbol_for(file_path=ancestor.file_path, qualname=ancestor.qualname)) is None:

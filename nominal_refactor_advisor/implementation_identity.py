@@ -223,12 +223,13 @@ class _DependencyGraph:
             value_id = id(value)
             for dependency in dependencies:
                 if (finished := self._reached.get((dependency_id := id(dependency)))) is not None: mask[value_id] |= finished
-                elif dependency_id not in order:
-                    frames.append(enter(dependency))
-                    break
-                elif dependency_id in on_component:
-                    low[value_id] = min(low[value_id], order[dependency_id])
-                    mask[value_id] |= mask[dependency_id]
+                else:
+                    if dependency_id not in order:
+                        frames.append(enter(dependency))
+                        break
+                    if dependency_id in on_component:
+                        low[value_id] = min(low[value_id], order[dependency_id])
+                        mask[value_id] |= mask[dependency_id]
             else:
                 frames.pop()
                 if low[value_id] == order[value_id]:

@@ -1,11 +1,10 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import visit_children, AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe, FunctionDefVisitorMixin
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from collections import defaultdict, deque
 from collections.abc import Sequence, Iterable
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
@@ -85,12 +84,16 @@ def _excluded_receiver_annotation_probe(node: ast.AST):
         case ast.Subscript(): return True if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS else False
         case _: return False
 
-class _NameLoadProbe(AstNodeVisitor):
-    def __init__(self, target: str) -> None:
-        self._target = target
-        self.found = False
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self._target and LoadContextProbe.is_load_context(node.ctx): self.found = True
+def _name_load_probe(_root, target: str):
+    _s_found = False
+    def _visit(_node):
+        nonlocal _s_found
+        match _node:
+            case ast.Name() as node:
+                if node.id == target and LoadContextProbe.is_load_context(node.ctx): _s_found = True
+            case _: visit_children(_node, _visit)
+    for _item in _root: _visit(_item)
+    return _s_found
 
 class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
     def __init__(self, local_var_types: dict[str, str], func_return_types: dict[str, str], out: set[str]) -> None:
@@ -110,17 +113,6 @@ def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
             return _result
         case ast.Name(): return local_var_types[node.id] if node.id in local_var_types else ''
         case _: return ''
-
-def _codec_call_func_probe_fn(_target: ast.AST):
-    codec_method = ''
-    boundary_callee = ''
-    match _target:
-        case ast.Attribute() as node:
-            if _leaf_name(node.value) in _CODEC_OWNER_NAMES: codec_method = node.attr
-            elif node.attr in _CODEC_BOUNDARY_CALLS: boundary_callee = node.attr
-        case ast.Name() as node:
-            if node.id in _CODEC_BOUNDARY_CALLS: boundary_callee = node.id
-    return (codec_method, boundary_callee)
 
 def _top_level_index_probe(_roots: Iterable[ast.AST]):
     same_module_nominal_classes: set[str] = set()
@@ -191,11 +183,7 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
             if _decorator_name(dec) in _NUMBA_DECORATOR_NAMES: self.uses_numba = True
         if node.name.startswith('test_') or any((_decorator_name(dec) in _EXCLUDED_FREE_FUNC_DECORATORS for dec in node.decorator_list)) or (not (positional := (*node.args.posonlyargs, *node.args.args))) or (not (first_ann := (first := positional[0]).annotation)) or _excluded_receiver_annotation_probe(first_ann) or ((ann_name := _leaf_name(first_ann)) not in self._same_module_nominal_classes):
             return
-        load_probe = _NameLoadProbe(first.arg)
-        for stmt in node.body:
-            load_probe.visit(stmt)
-            if load_probe.found: break
-        if load_probe.found: self.receiver_free_funcs.append(ReceiverFreeFuncItem(receiver_class=ann_name, func_name=node.name, line=node.lineno))
+        if _name_load_probe(node.body, first.arg): self.receiver_free_funcs.append(ReceiverFreeFuncItem(receiver_class=ann_name, func_name=node.name, line=node.lineno))
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             if alias.name.split('.', 1)[0] in _NUMBA_IMPORT_ROOTS: self.uses_numba = True
@@ -224,7 +212,15 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         self._record_codec_call(node)
         self.generic_visit(node)
     def _record_codec_call(self, node: ast.Call) -> None:
-        _func_probe_codec_method, _func_probe_boundary_callee = _codec_call_func_probe_fn(node.func)
+        codec_method = ''
+        boundary_callee = ''
+        match node.func:
+            case ast.Attribute() as _node:
+                if _leaf_name(_node.value) in _CODEC_OWNER_NAMES: codec_method = _node.attr
+                elif _node.attr in _CODEC_BOUNDARY_CALLS: boundary_callee = _node.attr
+            case ast.Name() as _node:
+                if _node.id in _CODEC_BOUNDARY_CALLS: boundary_callee = _node.id
+        _func_probe_codec_method, _func_probe_boundary_callee = (codec_method, boundary_callee)
         if _func_probe_codec_method:
             self.uses_field_codec = True
             if (method_name := _func_probe_codec_method) in _CODEC_TARGET_CLASS_METHODS and node.args:
@@ -319,7 +315,6 @@ class NonNominalRecordDeclarationDetector(_NonNominalAndCodecDetector):
 class FreeFunctionReceiverClusterDetector(_NonNominalAndCodecDetector):
     detector_id = 'free_function_receiver_cluster'
     finding_spec = finding_spec_template(PatternId.FREE_FUNCTION_RECEIVER_CLUSTER, 'Same-module free-function cluster slices behaviour off a nominal receiver class', "Four or more top-level functions in the same module take the same module-declared nominal class as parameter 1 and read it, keeping cohesive behaviour outside that class's MRO where subclasses cannot override or inherit it (Paper1 Thm 4.6).", 'methods declared directly on the owning class in the same module', 'cluster of >= 4 top-level functions sharing a same-module nominal receiver parameter', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.INTERFACE_IDENTITY,))
-    def _focused_target_modules(self, modules: ParsedModuleSet, in_scope_modules: tuple[ParsedModule, ...]) -> tuple[ParsedModule, ...]: return in_scope_modules
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[NonNominalAndCodecModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):

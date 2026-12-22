@@ -1,10 +1,9 @@
 from __future__ import annotations
-from typing import ClassVar, TYPE_CHECKING
+from typing import TYPE_CHECKING
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
 from abc import abstractmethod
-from dataclasses import dataclass
 from functools import cached_property
 from types import BuiltinFunctionType, GenericAlias
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, NativeTypeCapture, OpaqueCapturedObjectOperations, CompletedSourceOperation

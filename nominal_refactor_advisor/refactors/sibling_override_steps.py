@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_index import CompactIndexedClass, PER_CLASS_NAMES, ClassBodyModuleScope, CompactClassFamilyIndex, CompactModuleClassProjection, reads_class_cell_or_private_name
+from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyModuleScope, CompactClassFamilyIndex, CompactModuleClassProjection, reads_class_cell_or_private_name
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import keyword as keyword_module
@@ -262,7 +262,7 @@ class MethodKind(ABC):
         for decorator in method.decorator_list:
             if (name := _decorator_terminal_name(decorator)) not in allowed: raise NeedsInput(f'`{owner.qualname}.{method.name}` has decorator `@{ast.unparse(decorator)}`', NeededInput.PROOF)
             if name in _KIND_DECORATORS: found_kinds.append(name)
-        if len(found_kinds) > 1: raise NeedsInput(f'`{owner.qualname}.{method.name}` combines multiple method descriptors', NeededInput.PROOF)
+        NeedsInput.fail_if(len(found_kinds) > 1, f'`{owner.qualname}.{method.name}` combines multiple method descriptors', NeededInput.PROOF)
         return ClassMethodKind() if found_kinds == ['classmethod'] else PropertyMethodKind() if found_kinds == ['property'] else CachedPropertyMethodKind() if found_kinds == ['cached_property'] else PlainMethodKind()
     def effective_for_siblings(self, sibling_kinds: Sequence[MethodKind], *, unanswered: bool) -> MethodKind: return self
     def append_template_imports(self, edits: list[NominalSourceEdit], snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode, rationale: str) -> None: """Append any extra imports the hoisted template method needs on `declaring`."""
@@ -347,8 +347,6 @@ def _calls_super_member(node: ast.AST, member_name: str) -> bool:
         match subnode:
             case ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr) if attr == member_name: return True
     return False
-
-def _has_non_none_return(statements: Sequence[ast.stmt]) -> bool: return any((isinstance(node, ast.Return) and optional_values(node) for statement in statements for node in ast.walk(statement)))
 
 def _ordered_definite_bindings(statements: Sequence[ast.stmt]) -> tuple[tuple[str, ...], dict[str, ast.expr]]:
     names: list[str] = []
@@ -831,27 +829,37 @@ class SiblingOverrideStepHoist:
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, declaring_target, member_name: str, hook_name: str) -> SiblingOverrideStepHoist:
         declaring = OverlapClass.require(snapshot, declaring_target)
-        if member_name.startswith('__') and member_name.endswith('__'):
-            raise NeedsInput(f'`{declaring.qualname}.{member_name}` is a dunder method; NRA needs a proof that splitting it into a template method leaves class creation and callers unchanged', NeededInput.PROOF)
+        NeedsInput.fail_if(member_name.startswith('__') and member_name.endswith('__'), f'`{declaring.qualname}.{member_name}` is a dunder method; NRA needs a proof that splitting it into a template method leaves class creation and callers unchanged', NeededInput.PROOF)
         verdicts = snapshot.class_overlap_verdicts
         if len((matches := [candidate for candidate in _snapshot_sibling_override_step_candidates(snapshot) if candidate.declaring.symbol == declaring.symbol and candidate.name == member_name])) != 1:
             raise NeedsInput(f'expected one sibling-override-step group for `{declaring.qualname}.{member_name}`, found {len(matches)}', NeededInput.SOURCE_CHANGE)
         candidate, = matches
-        if not candidate.restated: raise NeedsInput(f'`{declaring.qualname}.{member_name}` has only omitted steps and no shared step across every override', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not candidate.restated, f'`{declaring.qualname}.{member_name}` has only omitted steps and no shared step across every override', NeededInput.SOURCE_CHANGE)
         declaring_ancestry = require_static_c3(snapshot, declaring.facts)
         declaring_method, declaring_kind = cls._require_single_method(declaring, member_name, allow_abstract=True)
         declaring_sig = _parameter_signature_key(declaring_method)
-        if not (positional := (*declaring_method.args.posonlyargs, *declaring_method.args.args)): raise NeedsInput(f'`{declaring.qualname}.{member_name}` takes no receiver parameter', NeededInput.PROOF)
+        NeedsInput.fail_if(not (positional := (*declaring_method.args.posonlyargs, *declaring_method.args.args)), f'`{declaring.qualname}.{member_name}` takes no receiver parameter', NeededInput.PROOF)
         receiver_name = positional[0].arg
         param_names = _all_parameter_names(declaring_method)
-        siblings, method_kind = cls._load_siblings(snapshot, candidate, member_name, declaring_sig, declaring_kind)
+        _siblings: list[_SiblingMethod] = []
+        sibling_kinds: list[MethodKind] = []
+        for indexed, _line in candidate.overriding:
+            _child = OverlapClass.for_symbol(snapshot, indexed.symbol)
+            method, child_kind = cls._require_single_method(_child, member_name, allow_abstract=False)
+            sibling_kinds.append(child_kind)
+            NeedsInput.fail_if(_parameter_signature_key(method) != declaring_sig, f'`{_child.qualname}.{member_name}` has a different parameter signature from `{candidate.declaring.qualname}.{member_name}`', NeededInput.PROOF)
+            scope = ClassBodyModuleScope.for_lines(snapshot.parsed_module_for_source_path(_child.file_path), (_child.node.lineno,))[_child.node.lineno]
+            class_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(_child.node.body)
+            _siblings.append(_SiblingMethod(_child, method, tuple(_trim_leading_docstring(list(method.body))), scope, class_bound))
+        effective_kind = declaring_kind.effective_for_siblings(sibling_kinds, unanswered=candidate.unanswered)
+        for _sibling, child_kind in zip(_siblings, sibling_kinds, strict=True):
+            NeedsInput.fail_if(child_kind != effective_kind, f'`{_sibling.owner.qualname}.{member_name}` has a different descriptor kind from `{candidate.declaring.qualname}.{member_name}`', NeededInput.PROOF)
+        siblings, method_kind = (tuple(_siblings), effective_kind)
         for sibling in siblings:
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(sibling.owner.file_path, declaring.file_path):
-                raise NeedsInput(f'test-module subclass `{sibling.owner.qualname}` in {sibling.owner.file_path} cannot hoist `{member_name}` into production class `{declaring.qualname}` in {declaring.file_path}', NeededInput.SOURCE_CHANGE)
-        if (is_generator := any((_contains_node_type(sibling.statements, YIELD_EXPRESSION_NODES) for sibling in siblings))) and isinstance(declaring_method, ast.AsyncFunctionDef):
-            raise NeedsInput(f'`{declaring.qualname}.{member_name}` is an async generator method; NRA needs an async-generator delegation proof before splitting it', NeededInput.PROOF)
+            NeedsInput.fail_if(PythonSourcePathPolicy.crosses_test_to_production_boundary(sibling.owner.file_path, declaring.file_path), f'test-module subclass `{sibling.owner.qualname}` in {sibling.owner.file_path} cannot hoist `{member_name}` into production class `{declaring.qualname}` in {declaring.file_path}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((is_generator := any((_contains_node_type(sibling.statements, YIELD_EXPRESSION_NODES) for sibling in siblings))) and isinstance(declaring_method, ast.AsyncFunctionDef), f'`{declaring.qualname}.{member_name}` is an async generator method; NRA needs an async-generator delegation proof before splitting it', NeededInput.PROOF)
         restated_calls = frozenset(candidate.restated)
-        declaring_sibling: _SiblingMethod | None = cls._load_declaring_as_sibling(snapshot, declaring, declaring_method) if not candidate.unanswered and (not _calls_super_member(declaring_method, member_name)) and cls._has_live_base_method_callers(snapshot, verdicts, declaring, tuple((sibling.owner for sibling in siblings)), member_name) else None
+        declaring_sibling: _SiblingMethod | None = _SiblingMethod(declaring, declaring_method, tuple(_trim_leading_docstring(list(declaring_method.body))), ClassBodyModuleScope.for_lines(snapshot.parsed_module_for_source_path(declaring.file_path), (declaring.node.lineno,))[declaring.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(declaring.node.body)) if not candidate.unanswered and (not _calls_super_member(declaring_method, member_name)) and cls._has_live_base_method_callers(snapshot, verdicts, declaring, tuple((sibling.owner for sibling in siblings)), member_name) else None
         if (declaring_is_generator := (declaring_sibling is not None and _contains_node_type(declaring_sibling.statements, YIELD_EXPRESSION_NODES))) and isinstance(declaring_method, ast.AsyncFunctionDef):
             declaring_sibling = None
         hoist_source_owner = siblings[0].owner
@@ -909,8 +917,7 @@ class SiblingOverrideStepHoist:
             prefix_len, suffix_len, prefix_extra_names, prefix_extra_annotations = cls._shared_prefix_and_suffix(declaring_method, siblings, param_names)
             prefix = siblings[0].statements[:prefix_len]
             suffix = siblings[0].statements[len(siblings[0].statements) - suffix_len:] if suffix_len else ()
-            if not any((raw_middles := tuple((sibling.statements[prefix_len:len(sibling.statements) - suffix_len] for sibling in siblings)))):
-                raise NeedsInput(f'every override of `{declaring.qualname}.{member_name}` is identical; lift the whole method instead', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(not any((raw_middles := tuple((sibling.statements[prefix_len:len(sibling.statements) - suffix_len] for sibling in siblings)))), f'every override of `{declaring.qualname}.{member_name}` is identical; lift the whole method instead', NeededInput.SOURCE_CHANGE)
             hoisted_edges = (*prefix, *suffix)
             has_edge_step = bool(hoisted_edges) and _statement_calls_any_step(hoisted_edges, receiver_name, restated_calls)
             extra_names = list(prefix_extra_names)
@@ -924,10 +931,8 @@ class SiblingOverrideStepHoist:
                     extra_names.extend(template_extra_names)
                     if declaring_sibling is not None and (not prefix) and (not suffix) and (not template_extra_names):
                         concrete_default_hook = matched_body_template.concrete_default_hook_for(declaring_sibling, siblings[0], prefix_locals)
-        if not has_edge_step and hoisted_step_expr is None and (matched_body_template is None):
-            raise NeedsInput(f'shared step(s) in `{siblings[0].owner.qualname}` and its siblings are not independent leading or trailing statements safe to hoist into a template method', NeededInput.SOURCE_CHANGE)
-        if (extra_params := ExtraHookParams.for_method(declaring_method, extra_names, extra_annotations)) is None:
-            raise NeedsInput(f'shared step(s) in `{siblings[0].owner.qualname}` and its siblings bind locals that cannot be forwarded safely into the hook signature', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not has_edge_step and hoisted_step_expr is None and (matched_body_template is None), f'shared step(s) in `{siblings[0].owner.qualname}` and its siblings are not independent leading or trailing statements safe to hoist into a template method', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((extra_params := ExtraHookParams.for_method(declaring_method, extra_names, extra_annotations)) is None, f'shared step(s) in `{siblings[0].owner.qualname}` and its siblings bind locals that cannot be forwarded safely into the hook signature', NeededInput.SOURCE_CHANGE)
         effective_middles: list[tuple[ast.stmt, ...]] = []
         leading_replacements: list[tuple[int, ast.expr, str] | None] = []
         extra_dropped: list[tuple[ast.stmt, ...]] = []
@@ -952,11 +957,35 @@ class SiblingOverrideStepHoist:
                 effective_middles.append(middle)
                 leading_replacements.append(None)
                 extra_dropped.append(())
-        if not any((middles := tuple(effective_middles))): raise NeedsInput(f'every override of `{declaring.qualname}.{member_name}` is identical; lift the whole method instead', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not any((middles := tuple(effective_middles))), f'every override of `{declaring.qualname}.{member_name}` is identical; lift the whole method instead', NeededInput.SOURCE_CHANGE)
         checked_middles = (declaring_middle, *middles) if declaring_middle else middles
-        cls._require_dataflow_safe(declaring, member_name, prefix, checked_middles, suffix)
+        NeedsInput.fail_if(_contains_node_type(prefix, LOOP_CONTROL_NODES), f'leading step in `{declaring.qualname}.{member_name}` contains loop control flow', NeededInput.PROOF)
+        NeedsInput.fail_if(suffix and any((_has_return_statement(_middle) for _middle in checked_middles)), f'an override of `{declaring.qualname}.{member_name}` returns early before the trailing step', NeededInput.PROOF)
         hook_declaration = concrete_default_hook if concrete_default_hook is not None else cls._select_hook_declaration(declaring_method, has_empty_middle=any((not middle for middle in middles)), is_generator=is_generator)
-        cls._require_mro_descendants_and_hook_safe(snapshot, verdicts, candidate, declaring, declaring_ancestry, tuple((sibling.owner for sibling in siblings)), member_name, hook_name, preserves_base_behavior=concrete_default_hook is not None, hook_is_abstract=hook_declaration.is_abstract)
+        children = tuple((sibling.owner for sibling in siblings))
+        preserves_base_behavior = concrete_default_hook is not None
+        class_index = verdicts.class_index
+        for ancestor_symbol in verdicts.linearized(declaring.symbol):
+            if (ancestor := class_index.class_for(ancestor_symbol)) is not None and (hook_name in ancestor.direct_declared_member_names or hook_name in ancestor.method_names):
+                raise NeedsInput(f'`{ancestor.qualname}` already binds hook name `{hook_name}`', NeededInput.SOURCE_CHANGE)
+        if not candidate.unanswered and (not preserves_base_behavior): cls._require_declaring_not_directly_used(snapshot, declaring, member_name)
+        overriding_symbols = frozenset((_child_2.symbol for _child_2 in children))
+        for _child_2 in children:
+            if declaring.symbol not in (_order := verdicts.linearized(_child_2.symbol)): raise NeedsInput(f"`{declaring.qualname}` is not in `{_child_2.qualname}`'s MRO", NeededInput.PROOF)
+            if (intervening := next_binder(verdicts, _order[1:_order.index(declaring.symbol)], member_name)) is not None:
+                raise NeedsInput(f'`{intervening}` binds `{member_name}` between `{_child_2.qualname}` and `{declaring.qualname}`', NeededInput.PROOF)
+        for desc_symbol in class_index.descendant_symbols(declaring.symbol):
+            desc = OverlapClass.for_symbol(snapshot, desc_symbol)
+            require_static_c3(snapshot, desc.facts)
+            _order = verdicts.linearized(desc_symbol)
+            NeedsInput.fail_if(hook_name in desc.bound_names, f'`{desc.qualname}` already binds hook name `{hook_name}`', NeededInput.SOURCE_CHANGE)
+            if _calls_super_member(desc.node, member_name): raise NeedsInput(f'`{desc.qualname}` calls `super().{member_name}()`, which hoisting onto `{declaring.qualname}` would change', NeededInput.PROOF)
+            if desc_symbol in overriding_symbols or declaring.symbol not in _order: continue
+            before_declaring = _order[:_order.index(declaring.symbol)]
+            if any((symbol in overriding_symbols for symbol in before_declaring)): continue
+            if next_binder(verdicts, before_declaring, member_name) is None:
+                if preserves_base_behavior or cls._remains_abstract(verdicts, _order, member_name, hook_is_abstract=hook_declaration.is_abstract and next_binder(verdicts, before_declaring, hook_name) is None): continue
+                raise NeedsInput(f'`{desc.qualname}` inherits `{declaring.qualname}.{member_name}` without overriding it', NeededInput.PROOF)
         for sibling in siblings:
             child = sibling.owner
             ancestry = require_static_c3(snapshot, child.facts)
@@ -976,7 +1005,7 @@ class SiblingOverrideStepHoist:
         if matched_body_template is not None:
             body_template: SiblingBodyTemplate = matched_body_template
         else:
-            if is_generator: forward_return = not suffix and any((_has_non_none_return(middle) for middle in checked_middles))
+            if is_generator: forward_return = not suffix and any((any((isinstance(node, ast.Return) and optional_values(node) for statement in middle for node in ast.walk(statement))) for middle in checked_middles))
             else:
                 any_middle_returns = any((_has_return_statement(middle) for middle in checked_middles))
                 forward_return = not suffix and (any_middle_returns or not _returns_none_annotation(declaring_method))
@@ -993,23 +1022,6 @@ class SiblingOverrideStepHoist:
         if len((statements := [statement for statement in owner.node.body if member_name in declared_names(statement)])) != 1 or not isinstance(statements[0], ast.FunctionDef | ast.AsyncFunctionDef):
             raise NeedsInput(f'`{owner.qualname}.{member_name}` is not a single method definition', NeededInput.PROOF)
         return ((method := statements[0]), MethodKind.of(owner, method, allow_abstract=allow_abstract))
-    @classmethod
-    def _load_siblings(cls, snapshot: CodemodSourceSnapshot, candidate: SiblingOverrideStepCandidate, member_name: str, declaring_sig: tuple[object, ...], declaring_kind: MethodKind) -> tuple[tuple[_SiblingMethod, ...], MethodKind]:
-        siblings: list[_SiblingMethod] = []
-        sibling_kinds: list[MethodKind] = []
-        for indexed, _line in candidate.overriding:
-            child = OverlapClass.for_symbol(snapshot, indexed.symbol)
-            method, child_kind = cls._require_single_method(child, member_name, allow_abstract=False)
-            sibling_kinds.append(child_kind)
-            if _parameter_signature_key(method) != declaring_sig:
-                raise NeedsInput(f'`{child.qualname}.{member_name}` has a different parameter signature from `{candidate.declaring.qualname}.{member_name}`', NeededInput.PROOF)
-            scope = ClassBodyModuleScope.for_lines(snapshot.parsed_module_for_source_path(child.file_path), (child.node.lineno,))[child.node.lineno]
-            class_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(child.node.body)
-            siblings.append(_SiblingMethod(child, method, tuple(_trim_leading_docstring(list(method.body))), scope, class_bound))
-        effective_kind = declaring_kind.effective_for_siblings(sibling_kinds, unanswered=candidate.unanswered)
-        for sibling, child_kind in zip(siblings, sibling_kinds, strict=True):
-            if child_kind != effective_kind: raise NeedsInput(f'`{sibling.owner.qualname}.{member_name}` has a different descriptor kind from `{candidate.declaring.qualname}.{member_name}`', NeededInput.PROOF)
-        return (tuple(siblings), effective_kind)
     @classmethod
     def _statements_semantically_equal(cls, first: _SiblingMethod, other: _SiblingMethod, stmt_a: ast.stmt, stmt_b: ast.stmt, local_names: frozenset[str]) -> bool:
         if ast.dump(stmt_a, include_attributes=False) != ast.dump(stmt_b, include_attributes=False) or reads_class_cell_or_private_name(stmt_a) or reads_class_cell_or_private_name(stmt_b) or _contains_node_type((stmt_a,), (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom)):
@@ -1319,13 +1331,6 @@ class SiblingOverrideStepHoist:
         for sibling, other_early in zip(siblings[1:], early_bodies[1:], strict=True):
             if not cls._statements_semantically_equal(first, sibling, first_early[0], other_early[0], prefix_locals): return None
         return (GuardedEarlyReturnSuffixTemplate(early_return_body=first_early, shared_tail=shared_tail), ReturningExprHookBody.from_pairs(preps, conditions))
-    @staticmethod
-    def _require_dataflow_safe(declaring: OverlapClass, member_name: str, prefix: tuple[ast.stmt, ...], middles: tuple[tuple[ast.stmt, ...], ...], suffix: tuple[ast.stmt, ...]) -> None:
-        if _contains_node_type(prefix, LOOP_CONTROL_NODES): raise NeedsInput(f'leading step in `{declaring.qualname}.{member_name}` contains loop control flow', NeededInput.PROOF)
-        if suffix and any((_has_return_statement(middle) for middle in middles)): raise NeedsInput(f'an override of `{declaring.qualname}.{member_name}` returns early before the trailing step', NeededInput.PROOF)
-    @staticmethod
-    def _load_declaring_as_sibling(snapshot: CodemodSourceSnapshot, declaring: OverlapClass, declaring_method: FunctionNode) -> _SiblingMethod:
-        return _SiblingMethod(declaring, declaring_method, tuple(_trim_leading_docstring(list(declaring_method.body))), ClassBodyModuleScope.for_lines(snapshot.parsed_module_for_source_path(declaring.file_path), (declaring.node.lineno,))[declaring.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(declaring.node.body))
     @classmethod
     def _has_live_base_method_callers(cls, snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, declaring: OverlapClass, children: tuple[OverlapClass, ...], member_name: str) -> bool:
         if not cls._remains_abstract(verdicts, verdicts.linearized(declaring.symbol), member_name): return True
@@ -1336,30 +1341,6 @@ class SiblingOverrideStepHoist:
             if any((symbol in overriding_symbols for symbol in before_declaring)): continue
             if next_binder(verdicts, before_declaring, member_name) is None and (not cls._remains_abstract(verdicts, order, member_name)): return True
         return False
-    @classmethod
-    def _require_mro_descendants_and_hook_safe(cls, snapshot: CodemodSourceSnapshot, verdicts: ClassOverlapVerdicts, candidate: SiblingOverrideStepCandidate, declaring: OverlapClass, declaring_ancestry, children: tuple[OverlapClass, ...], member_name: str, hook_name: str, *, preserves_base_behavior: bool=False, hook_is_abstract: bool=False) -> None:
-        class_index = verdicts.class_index
-        for ancestor_symbol in verdicts.linearized(declaring.symbol):
-            if (ancestor := class_index.class_for(ancestor_symbol)) is not None and (hook_name in ancestor.direct_declared_member_names or hook_name in ancestor.method_names):
-                raise NeedsInput(f'`{ancestor.qualname}` already binds hook name `{hook_name}`', NeededInput.SOURCE_CHANGE)
-        if not candidate.unanswered and (not preserves_base_behavior): cls._require_declaring_not_directly_used(snapshot, declaring, member_name)
-        overriding_symbols = frozenset((child.symbol for child in children))
-        for child in children:
-            if declaring.symbol not in (order := verdicts.linearized(child.symbol)): raise NeedsInput(f"`{declaring.qualname}` is not in `{child.qualname}`'s MRO", NeededInput.PROOF)
-            if (intervening := next_binder(verdicts, order[1:order.index(declaring.symbol)], member_name)) is not None:
-                raise NeedsInput(f'`{intervening}` binds `{member_name}` between `{child.qualname}` and `{declaring.qualname}`', NeededInput.PROOF)
-        for desc_symbol in class_index.descendant_symbols(declaring.symbol):
-            desc = OverlapClass.for_symbol(snapshot, desc_symbol)
-            require_static_c3(snapshot, desc.facts)
-            order = verdicts.linearized(desc_symbol)
-            if hook_name in desc.bound_names: raise NeedsInput(f'`{desc.qualname}` already binds hook name `{hook_name}`', NeededInput.SOURCE_CHANGE)
-            if _calls_super_member(desc.node, member_name): raise NeedsInput(f'`{desc.qualname}` calls `super().{member_name}()`, which hoisting onto `{declaring.qualname}` would change', NeededInput.PROOF)
-            if desc_symbol in overriding_symbols or declaring.symbol not in order: continue
-            before_declaring = order[:order.index(declaring.symbol)]
-            if any((symbol in overriding_symbols for symbol in before_declaring)): continue
-            if next_binder(verdicts, before_declaring, member_name) is None:
-                if preserves_base_behavior or cls._remains_abstract(verdicts, order, member_name, hook_is_abstract=hook_is_abstract and next_binder(verdicts, before_declaring, hook_name) is None): continue
-                raise NeedsInput(f'`{desc.qualname}` inherits `{declaring.qualname}.{member_name}` without overriding it', NeededInput.PROOF)
     @staticmethod
     def _require_declaring_not_directly_used(snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str) -> None:
         if declaring.facts.abstract_method_names: return

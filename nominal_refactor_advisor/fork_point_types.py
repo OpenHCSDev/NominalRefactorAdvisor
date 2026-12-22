@@ -108,11 +108,9 @@ class StoredForkPointBaseline:
     anchor_meta: AnchorBaselineMeta | None = None
     def _usable_anchor(self) -> AnchorBaselineMeta | None: return None if (anchor := self.anchor_meta) is None else anchor if anchor.has_existing_db() else None
     def incremental_head(self, head: SourceState, base: SourceState) -> TypeErrors:
-        anchor = self._usable_anchor()
-        return TypeErrors.incremental_from_anchor(head, base, Path(self.key.repo_root), anchor, base_errors=self.base_errors) if anchor is not None else TypeErrors.incremental_from_baseline(head, base, self.db_path, namespace_scope=self.key.lineage_scope, base_errors=self.base_errors)
+        return TypeErrors.incremental_from_anchor(head, base, Path(self.key.repo_root), anchor, base_errors=self.base_errors) if (anchor := self._usable_anchor()) is not None else TypeErrors.incremental_from_baseline(head, base, self.db_path, namespace_scope=self.key.lineage_scope, base_errors=self.base_errors)
     def start_incremental_head(self, head: SourceState, base: SourceState) -> PendingTypeErrorsChild | TypeErrors:
-        anchor = self._usable_anchor()
-        return TypeErrors.start_child_from_anchor(head, base, Path(self.key.repo_root), anchor, base_errors=self.base_errors) if anchor is not None else TypeErrors.start_child_incremental(head, base, self.db_path, namespace_scope=self.key.lineage_scope, base_errors=self.base_errors)
+        return TypeErrors.start_child_from_anchor(head, base, Path(self.key.repo_root), anchor, base_errors=self.base_errors) if (anchor := self._usable_anchor()) is not None else TypeErrors.start_child_incremental(head, base, self.db_path, namespace_scope=self.key.lineage_scope, base_errors=self.base_errors)
     def head_errors(self, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None) -> TypeErrors:
         if head.state == base.state: return self.base_errors
         db_path = self.db_path
@@ -169,8 +167,7 @@ class ForkPointBaselineCache:
             tmp.unlink(missing_ok=True)
             raise
     def _resolve_seed_db(self) -> Path | None:
-        link = self.seed_link_path
-        try: resolved = link.resolve(strict=True)
+        try: resolved = self.seed_link_path.resolve(strict=True)
         except OSError: return None
         return resolved if resolved.is_file() else None
     _KEEP_RECENT_NON_SEED_DBS: ClassVar[int] = 8

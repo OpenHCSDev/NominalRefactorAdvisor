@@ -50,7 +50,16 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMi
         if (sym := snapshot.overlap_class_index.symbol_for(file_path=primary.file_path, qualname=_class_qualname(primary.symbol))) is None or sym not in family_index.classes_by_symbol:
             return self.rejected_evaluation(f'`{primary.symbol}` is not a scanned class in current source', (NeededInput.PROOF,))
         cls_info = family_index.classes_by_symbol[sym]
-        if finding.detector_id == 'mro_depth_ceiling': return self._evaluate_mro_collapse(finding, sym, context)
+        if finding.detector_id == 'mro_depth_ceiling':
+            _family_index = context.execution_snapshot().required_class_family_index
+            operations: list[RefactorRecipeOperation] = []
+            for anc_sym in _family_index.ancestor_symbols(sym):
+                if anc_sym == sym or anc_sym not in _family_index.classes_by_symbol: continue
+                anc_cls = _family_index.classes_by_symbol[anc_sym]
+                if len((_non_neutral := tuple((_base for _base in anc_cls.resolved_base_symbols if _base not in _INERT_BASES)))) != 1 or _non_neutral[0] not in _family_index.classes_by_symbol: continue
+                _parent_cls = _family_index.classes_by_symbol[_non_neutral[0]]
+                operations.append(_collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(_parent_cls.file_path, _parent_cls.qualname), f'Collapse intermediate base `{anc_cls.qualname}` into `{_parent_cls.qualname}` to reduce MRO depth.'))
+            return self.rejected_evaluation('no behavior-free single-parent intermediate base found in MRO', (NeededInput.SOURCE_CHANGE,)) if not operations else self.prove_operations_for_finding(finding, context, operations, 'Collapse behavior-free intermediate bases to bring MRO depth under ceiling.', recipe_id=f'{finding.stable_id}-collapse-mro-intermediates')
         non_neutral = tuple((base for base in cls_info.resolved_base_symbols if base not in _INERT_BASES))
         target = SourceRewriteTarget.for_symbol(cls_info.file_path, cls_info.qualname)
         if not non_neutral:
@@ -60,16 +69,6 @@ class RedundantMixinCollapseFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMi
             op = _collapse_base_op(target, SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), f'Collapse single-parent mixin `{cls_info.qualname}` into `{parent_cls.qualname}`.')
         else: return self.rejected_evaluation(f"`{cls_info.qualname}` carries multiple non-neutral bases ({', '.join(non_neutral)}); fold its members into its consumer directly", (NeededInput.SOURCE_CHANGE,))
         return self.prove_operations_for_finding(finding, context, (op,), f'Collapse redundant mixin `{cls_info.qualname}` out of the hierarchy.', recipe_id=f'{finding.stable_id}-collapse-redundant-mixin')
-    def _evaluate_mro_collapse(self, finding: RefactorFinding, leaf_sym: str, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
-        family_index = context.execution_snapshot().required_class_family_index
-        operations: list[RefactorRecipeOperation] = []
-        for anc_sym in family_index.ancestor_symbols(leaf_sym):
-            if anc_sym == leaf_sym or anc_sym not in family_index.classes_by_symbol: continue
-            anc_cls = family_index.classes_by_symbol[anc_sym]
-            if len((non_neutral := tuple((base for base in anc_cls.resolved_base_symbols if base not in _INERT_BASES)))) != 1 or non_neutral[0] not in family_index.classes_by_symbol: continue
-            parent_cls = family_index.classes_by_symbol[non_neutral[0]]
-            operations.append(_collapse_base_op(SourceRewriteTarget.for_symbol(anc_cls.file_path, anc_cls.qualname), SourceRewriteTarget.for_symbol(parent_cls.file_path, parent_cls.qualname), f'Collapse intermediate base `{anc_cls.qualname}` into `{parent_cls.qualname}` to reduce MRO depth.'))
-        return self.rejected_evaluation('no behavior-free single-parent intermediate base found in MRO', (NeededInput.SOURCE_CHANGE,)) if not operations else self.prove_operations_for_finding(finding, context, operations, 'Collapse behavior-free intermediate bases to bring MRO depth under ceiling.', recipe_id=f'{finding.stable_id}-collapse-mro-intermediates')
 
 class SiblingHierarchyHoistFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     target_detector_names = ('sibling_method_duplication', 'near_duplicate_template_block', 'under_hoisted_capability', 'repeated_base_bundle')
@@ -190,8 +189,7 @@ class DuplicateClassDeclarationStandaloneSynthesizer(PrimaryEvidenceActionKeysMi
     def synthesize_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         primary = finding.evidence[0]
-        shadowed_line = _earlier_same_name_class_line(snapshot, primary.file_path, primary.line)
-        return self.rejected_evaluation(f'could not locate shadowed duplicate class before {primary.file_path}:{primary.line}', (NeededInput.SOURCE_CHANGE,)) if shadowed_line is None else self.prove_operations_for_finding(finding, context, (DeleteShadowedClassDeclarationOperation(target=SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol), shadowed_line=shadowed_line, live_line=primary.line, rationale=f'Delete shadowed duplicate class `{primary.symbol}` at line {shadowed_line}.'),), f'Delete identical shadowed duplicate class `{primary.symbol}`.', recipe_id=f'{finding.stable_id}-delete-shadowed-class')
+        return self.rejected_evaluation(f'could not locate shadowed duplicate class before {primary.file_path}:{primary.line}', (NeededInput.SOURCE_CHANGE,)) if (shadowed_line := _earlier_same_name_class_line(snapshot, primary.file_path, primary.line)) is None else self.prove_operations_for_finding(finding, context, (DeleteShadowedClassDeclarationOperation(target=SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol), shadowed_line=shadowed_line, live_line=primary.line, rationale=f'Delete shadowed duplicate class `{primary.symbol}` at line {shadowed_line}.'),), f'Delete identical shadowed duplicate class `{primary.symbol}`.', recipe_id=f'{finding.stable_id}-delete-shadowed-class')
 
 class OrphanedNoOpHookStandaloneSynthesizer(PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     target_detector_names = ('orphaned_noop_hook',)

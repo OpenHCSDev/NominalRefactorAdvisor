@@ -252,9 +252,12 @@ def _unsafe_expr_probe_fn(expr: ast.AST) -> str:
             unsafe_reason = 'contains nested `lambda`'
     return unsafe_reason
 
-class _TargetNameCollector(ast.NodeVisitor):
-    def __init__(self, target_set: set[str]) -> None: self._target_set = target_set
-    def visit_Name(self, node: ast.Name) -> None: self._target_set.add(node.id)
+def _target_name_collector(_root, target_set: set[str]):
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node: target_set.add(node.id)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
 
 def _free_var_collector(expr: ast.AST) -> tuple[str, ...]:
     (_bound_scopes): list[set[str]] = []
@@ -267,7 +270,7 @@ def _free_var_collector(expr: ast.AST) -> tuple[str, ...]:
         try:
             for gen in generators:
                 _visit(gen.iter)
-                _TargetNameCollector(scope).visit(gen.target)
+                _target_name_collector(gen.target, scope)
                 for cond in gen.ifs: _visit(cond)
             for expr in exprs: _visit(expr)
         finally: _bound_scopes.pop()
@@ -338,16 +341,16 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         NeedsInput.fail_if(not self.target.file_path, 'extract-sibling-predicate requires a target file path', NeededInput.OPERATION)
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
-        if not (class_qualname := (self.target.qualname or '')): raise NeedsInput('extract-sibling-predicate requires a class qualname', NeededInput.OPERATION)
+        NeedsInput.fail_if(not (class_qualname := (self.target.qualname or '')), 'extract-sibling-predicate requires a class qualname', NeededInput.OPERATION)
         if (cls_node := _ClassNodeLocator.find(parsed.module, class_qualname)) is None: raise NeedsInput(f'class `{class_qualname}` not found in `{parsed.file_path}`', NeededInput.OPERATION)
         collector = _ClassBodyCollector()
         collector.visit(parsed.module)
-        if len((methods := next((m_list for qn, m_list in collector.classes if qn == class_qualname), ()))) < 3: raise NeedsInput(f'class `{class_qualname}` has fewer than 3 direct non-dunder methods', NeededInput.PROOF)
+        NeedsInput.fail_if(len((methods := next((m_list for qn, m_list in collector.classes if qn == class_qualname), ()))) < 3, f'class `{class_qualname}` has fewer than 3 direct non-dunder methods', NeededInput.PROOF)
         if not (target_key := self.predicate_key.strip()):
             counts: dict[str, set[str]] = defaultdict(set)
             for method in methods:
                 for _ln, key, _disp in _iter_method_predicates(method): counts[key].add(method.name)
-            if not (viable := [(len(names), key) for key, names in counts.items() if len(names) >= 3]): raise NeedsInput(f'no predicate is repeated across >=3 sibling methods on `{class_qualname}`', NeededInput.PROOF)
+            NeedsInput.fail_if(not (viable := [(len(names), key) for key, names in counts.items() if len(names) >= 3]), f'no predicate is repeated across >=3 sibling methods on `{class_qualname}`', NeededInput.PROOF)
             viable.sort(key=lambda item: (-item[0], item[1]))
             target_key = viable[0][1]
         matched_by_method: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, MethodBindingKind, list[ast.expr]]] = [(method, _method_binding_kind(method), occ) for method in methods if (occ := _predicate_occurrence_collector(method.body, target_key))]
@@ -364,7 +367,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             pos_args = tuple((a.arg for a in (*method.args.posonlyargs, *method.args.args)))
             first_param = binding.receiver_from_params(pos_args) if pos_args else ''
             for expr in exprs:
-                if (unsafe := _unsafe_expr_probe_fn(expr)): raise NeedsInput(f'`{class_qualname}.{method.name}` predicate {unsafe}', NeededInput.PROOF)
+                NeedsInput.fail_if((unsafe := _unsafe_expr_probe_fn(expr)), f'`{class_qualname}.{method.name}` predicate {unsafe}', NeededInput.PROOF)
                 local_vars = tuple((v for v in _free_var_collector(expr) if v not in global_names))
                 if first_param and first_param in local_vars:
                     uses_receiver = True

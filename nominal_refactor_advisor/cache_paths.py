@@ -96,10 +96,9 @@ class SqliteSemanticHashStore(SemanticHashStore):
     def store_many(self, entries: Sequence[tuple[str, str]]) -> None:
         if not entries or (connection := self._connect(create=True)) is None: return
         py_ver, schema_ver = self._scope_key()
-        rows = [(source_signature, py_ver, schema_ver, semantic_hash) for source_signature, semantic_hash in entries]
         try:
             connection.execute('BEGIN IMMEDIATE')
-            connection.executemany('INSERT OR REPLACE INTO semantic_hashes (source_signature, python_version, schema_version, semantic_hash) VALUES (?, ?, ?, ?)', rows)
+            connection.executemany('INSERT OR REPLACE INTO semantic_hashes (source_signature, python_version, schema_version, semantic_hash) VALUES (?, ?, ?, ?)', [(source_signature, py_ver, schema_ver, semantic_hash) for source_signature, semantic_hash in entries])
             connection.execute('COMMIT')
         except sqlite3.Error:
             try: connection.execute('ROLLBACK')

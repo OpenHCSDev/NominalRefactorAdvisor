@@ -106,7 +106,7 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
         default = None if self.default_source is None else _expression(self.default_source, '--default')[0]
         return (name if default is None else f'{name}={default}') if annotation is None else f'{name}: {annotation}' if default is None else f'{name}: {annotation} = {default}'
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if not (name := self.parameter_name).isidentifier() or keyword_module.iskeyword(name): raise NeedsInput(f'adding a parameter needs a Python identifier, not {name!r}', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(not (name := self.parameter_name).isidentifier() or keyword_module.iskeyword(name), f'adding a parameter needs a Python identifier, not {name!r}', NeededInput.SOURCE_CHANGE)
         entry = self.declared_entry()
         passed, passed_names = _expression(self.caller_source, '--at-callers')
         _target_id, target, target_node = self.target_node_from_context(snapshot)

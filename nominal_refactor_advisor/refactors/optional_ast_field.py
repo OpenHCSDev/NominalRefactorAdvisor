@@ -456,8 +456,7 @@ class EarlyExitAbsentProbeSite(SingleNodeProbeSite):
         subject, field = proved
         if _reads_same_attribute(body, subject, field) or _reads_same_attribute(prefix_guards, subject, field) or _reads_same_attribute(suffix_guards, subject, field) or ((enclosing := authority.parents.get(parent)) is None) or (not (tail := _statements_after_in_block(enclosing, parent))) or (not _reads_same_attribute(tail, subject, field)):
             return None
-        is_loop_continue = isinstance(enclosing, LOOP_STATEMENT_NODES) and len(body) == 1 and isinstance(body[0], ast.Continue)
-        return None if not is_loop_continue and (not (_always_terminates_block(body) and _always_terminates_block(tail))) else cls(authority.decoder, probe, ast.unparse(subject), subject, field, parent, tail, is_loop_continue, prefix_guards, suffix_guards)
+        return None if not (is_loop_continue := (isinstance(enclosing, LOOP_STATEMENT_NODES) and len(body) == 1 and isinstance(body[0], ast.Continue))) and (not (_always_terminates_block(body) and _always_terminates_block(tail))) else cls(authority.decoder, probe, ast.unparse(subject), subject, field, parent, tail, is_loop_continue, prefix_guards, suffix_guards)
     def replacements(self, authority):
         geometry = authority.geometry
         statement = self.statement
@@ -805,9 +804,8 @@ class PairedIfPresentProbeSite(SingleNodeProbeSite):
         offset = 1 if field == first_field else -1
         if not 0 <= (partner_idx := (idx + offset)) < len(statements): return None
         partner = statements[partner_idx]
-        wanted_field = second_field if offset == 1 else first_field
         match partner:
-            case ast.If(test=ast.Compare(left=ast.Attribute(value=other, attr=other_field), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]), body=partner_body, orelse=[]) if other_field == wanted_field and _same_expression(other, subject) and partner_body:
+            case ast.If(test=ast.Compare(left=ast.Attribute(value=other, attr=other_field), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]), body=partner_body, orelse=[]) if other_field == (second_field if offset == 1 else first_field) and _same_expression(other, subject) and partner_body:
                 pass
             case _: return None
         first_stmt, second_stmt = (parent, partner) if offset == 1 else (partner, parent)
@@ -1159,8 +1157,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
         return frozenset()
     @staticmethod
     def _rebinds_subject(statements: Iterable[ast.stmt], subject: ast.expr) -> bool:
-        if not (names := {node.id for node in ast.walk(subject) if isinstance(node, ast.Name)}): return False
-        return any((isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, (ast.Store, ast.Del)) for stmt in statements for node in ast.walk(stmt)))
+        return False if not (names := {node.id for node in ast.walk(subject) if isinstance(node, ast.Name)}) else any((isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, (ast.Store, ast.Del)) for stmt in statements for node in ast.walk(stmt)))
     def _positive_isinstance_classes(self, test: ast.expr, subject: ast.expr) -> frozenset[str]:
         for part in test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else [test]:
             match part:
@@ -1471,9 +1468,7 @@ class PendingDecoderMigration:
     @cached_property
     def routes(self) -> tuple[RoutedConsumer, ...]: return tuple((consumer for consumer in self.consumers if isinstance(consumer, RoutedConsumer)))
     def route_for(self, file_path: str, symbol: str, decoder: type[OptionalAstFieldDecoder]) -> RoutedConsumer | None: return next((route for route in self.routes if route.key == (file_path, symbol) and route.decoder is decoder), None)
-    def refusal_for(self, file_path: str, symbol: str) -> str:
-        reasons = [consumer.reason for consumer in self.consumers if isinstance(consumer, Unroutable) and (consumer.file_path, consumer.symbol) == (file_path, symbol)]
-        return '; '.join(reasons) if reasons else f'routed by the recipe declaring {self.owners.generated_module} ({self.holder})'
+    def refusal_for(self, file_path: str, symbol: str) -> str: return '; '.join(reasons) if (reasons := [consumer.reason for consumer in self.consumers if isinstance(consumer, Unroutable) and (consumer.file_path, consumer.symbol) == (file_path, symbol)]) else f'routed by the recipe declaring {self.owners.generated_module} ({self.holder})'
     def recipe_operations(self, file_path: str, symbol: str) -> tuple[RouteOptionalAstFieldProbesOperation, ...]:
         if not self.routes or self.routes[0].key != (file_path, symbol): return ()
         holder, *rest = self.routes
@@ -1564,8 +1559,7 @@ class OptionalAstFieldDecoderFindingRecipeSynthesizer(FindingEvidenceActionKeysM
             if not evidence_covered: all_evidence_covered = False
         if not operations or not all_evidence_covered:
             registered = sorted({name for decoder in OptionalAstFieldDecoder.__registry__.values() for name in decoder.field_names()})
-            missing_fields = sorted(probed_fields - set(registered))
-            return self.rejected_evaluation('; '.join(refusals), NeededInput.distinct(needs) if needs else (NeededInput.SOURCE_CHANGE,)) if not missing_fields and refusals else self.rejected_evaluation(f"needs a decoder for fields {', '.join(missing_fields or sorted(probed_fields)) or 'none'}; registered decoders cover {', '.join(registered)}" + (f" ({'; '.join(refusals)})" if refusals else ''), NeededInput.distinct((*needs, NeededInput.OPERATION)) if refusals else (NeededInput.OPERATION,))
+            return self.rejected_evaluation('; '.join(refusals), NeededInput.distinct(needs) if needs else (NeededInput.SOURCE_CHANGE,)) if not (missing_fields := sorted(probed_fields - set(registered))) and refusals else self.rejected_evaluation(f"needs a decoder for fields {', '.join(missing_fields or sorted(probed_fields)) or 'none'}; registered decoders cover {', '.join(registered)}" + (f" ({'; '.join(refusals)})" if refusals else ''), NeededInput.distinct((*needs, NeededInput.OPERATION)) if refusals else (NeededInput.OPERATION,))
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-route-optional-ast-field', reason="Probes of an optional ast field read the decoder that owns the field's two states instead of testing it for None.")
         for operation in operations.values(): recipe = recipe.with_operation(operation)
         return self.executable_evaluation(recipe)

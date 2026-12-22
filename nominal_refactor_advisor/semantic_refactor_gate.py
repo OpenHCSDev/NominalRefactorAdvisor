@@ -88,8 +88,7 @@ def discovery_for_resolution(resolution: AuthorityClaimResolution) -> AuthorityD
     return resolution.discovery_required
 
 def evidence_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: AuthorityClaimResolution) -> tuple[SourceLocation, ...]:
-    proof_evidence = tuple((SourceLocation(edge.file_path, edge.line, edge.symbol) for edge in resolution.proof_edges if edge.file_path))
-    return proof_evidence if proof_evidence else item.evidence_locations[:6] if item.evidence_locations else (SourceLocation(synthetic_file_path, 0, resolution.claim.claimed_symbol),)
+    return proof_evidence if (proof_evidence := tuple((SourceLocation(edge.file_path, edge.line, edge.symbol) for edge in resolution.proof_edges if edge.file_path))) else item.evidence_locations[:6] if item.evidence_locations else (SourceLocation(synthetic_file_path, 0, resolution.claim.claimed_symbol),)
 
 @dataclass(frozen=True)
 class SemanticRefactorGateReport(SemanticRecord):

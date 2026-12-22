@@ -41,9 +41,7 @@ class ProductFactorizationCandidate:
         if len(fact.bundles) > 5: bundle_preview = f'{bundle_preview}; +{len(fact.bundles) - 5} more bundles'
         return f'{len(self.classes)} classes ({class_names}){owner_note} manually restate {fact.restated_declaration_pairs} (class, declaration) pairs across {len(fact.bundles)} crossing capability bundles ({fact.crossing_pair_count} crossing pairs, {gap_label}){grid_note}: {bundle_preview}. Do not extract pairwise mixins one overlap at a time — declare these {len(fact.bundles)} orthogonal capability mixins once and compose them via multiple inheritance at the owner so the product of behaviors is derived automatically with zero outside pairs (Paper 1 Prop 4.2, Thm 4.5, Cor 4.12).'
 
-def _packages_connected(first: CompactIndexedClass, second: CompactIndexedClass, subpackage_edges: frozenset[tuple[str, str]]) -> bool:
-    left_pkg = top_subpackage(first.module_name)
-    return left_pkg == (right_pkg := top_subpackage(second.module_name)) or (left_pkg, right_pkg) in subpackage_edges or (right_pkg, left_pkg) in subpackage_edges
+def _packages_connected(first: CompactIndexedClass, second: CompactIndexedClass, subpackage_edges: frozenset[tuple[str, str]]) -> bool: return (left_pkg := top_subpackage(first.module_name)) == (right_pkg := top_subpackage(second.module_name)) or (left_pkg, right_pkg) in subpackage_edges or (right_pkg, left_pkg) in subpackage_edges
 
 def _framework_root_ancestors(verdicts: ClassOverlapVerdicts) -> frozenset[str]:
     subpackages_by_ancestor: dict[str, set[str]] = defaultdict(set)

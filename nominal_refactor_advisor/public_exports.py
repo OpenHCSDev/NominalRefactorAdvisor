@@ -165,17 +165,19 @@ class _PublicNamesArgDecoder(ast.NodeVisitor):
         self.exported.append(resolved)
     def generic_visit(self, node: ast.AST) -> None: self.valid = False
 
-def _public_names_call_decoder(_node: ast.AST, collector: _PublicNamesModuleBindingCollector):
+def _resolve_public_names_from_objects_call(module: ast.Module, value: ast.expr) -> tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None:
+    collector = _PublicNamesModuleBindingCollector()
+    collector.collect(module)
     _collector = collector
     result: tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None = None
-    match _node:
+    match value:
         case ast.Call():
-            if not _public_names_callee_matcher(_node.func, _collector): return result
+            if not _public_names_callee_matcher(value.func, _collector): return result
             arg_decoder = _PublicNamesArgDecoder(_collector.resolved_object_name_map())
-            for arg in _node.args:
+            for arg in value.args:
                 arg_decoder.visit(arg)
                 if not arg_decoder.valid: return result
-            for keyword in _node.keywords:
+            for keyword in value.keywords:
                 if keyword.arg != 'extra_names': return result
                 _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(keyword.value)
                 if not _seq_decoder_valid: return result
@@ -184,11 +186,6 @@ def _public_names_call_decoder(_node: ast.AST, collector: _PublicNamesModuleBind
                     arg_decoder.literal_refs.append(ref)
             result = (sorted_tuple(arg_decoder.exported), tuple(arg_decoder.literal_refs))
     return result
-
-def _resolve_public_names_from_objects_call(module: ast.Module, value: ast.expr) -> tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None:
-    collector = _PublicNamesModuleBindingCollector()
-    collector.collect(module)
-    return _public_names_call_decoder(value, collector)
 
 def _export_assignment_prefix_reader(statement: ast.Assign | ast.AnnAssign) -> str:
     prefix: str = f'{PYTHON_PUBLIC_EXPORT_ASSIGNMENT} = '
@@ -204,65 +201,61 @@ def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, mul
         item_indent = f'{indent}    '
         return f"{open_ch}\n{'\n'.join((f'{item_indent}{render_name(name)},' for name in names))}\n{indent}{close_ch}"
     return f'({render_name(names[0])},)' if is_tuple and len(names) == 1 else f"{open_ch}{', '.join((render_name(name) for name in names))}{close_ch}"
-
-def _pruned_public_names_arg_filter(_node: ast.AST, object_name_map: dict[str, str], removed_names: frozenset[str]):
-    _object_name_map = object_name_map
-    _removed_names = removed_names
-    keep = True
-    pruned_name_id: str = ''
-    match _node:
-        case ast.Name():
-            if _object_name_map.get(_node.id, _node.id) in _removed_names or _node.id in _removed_names:
-                keep = False
-                pruned_name_id = _node.id
-        case ast.Constant():
-            if (ref := _string_constant_decoder(_node)) is not None and ref.name in _removed_names: keep = False
-    return (keep, pruned_name_id)
-
-class _PrunedExportValueRenderer(_ShallowNodeVisitor):
-    def __init__(self, module: ast.Module, removed_names: frozenset[str], *, multiline: bool) -> None:
-        self._module = module
-        self._removed_names = removed_names
-        self._multiline = multiline
-        self.rendered_value: str | None = None
-        self.pruned_name_ids: set[str] = set()
-    def _render_sequence(self, elements: list[ast.expr], *, is_tuple: bool) -> None:
+def _pruned_export_value_renderer(module: ast.Module, removed_names: frozenset[str], statement: ast.Assign | ast.AnnAssign, value: ast.expr, *, multiline: bool):
+    _s_rendered_value = None
+    _s_pruned_name_ids = set()
+    def _h__render_sequence(elements: list[ast.expr], *, is_tuple: bool) -> None:
+        nonlocal _s_rendered_value
         kept: list[str] = []
         for elt in elements:
             if (ref := _string_constant_decoder(elt)) is None: return
-            if ref.name not in self._removed_names: kept.append(ref.name)
-        self.rendered_value = format_export_string_sequence(tuple(kept), is_tuple=is_tuple, multiline=self._multiline)
-    def visit_List(self, node: ast.List) -> None: self._render_sequence(node.elts, is_tuple=False)
-    def visit_Tuple(self, node: ast.Tuple) -> None: self._render_sequence(node.elts, is_tuple=True)
-    def visit_Call(self, node: ast.Call) -> None:
-        collector = _PublicNamesModuleBindingCollector()
-        collector.collect(self._module)
-        object_name_map = collector.resolved_object_name_map()
-        kept_args: list[str] = []
-        for arg in node.args:
-            _filt_keep, _filt_pruned_name_id = _pruned_public_names_arg_filter(arg, object_name_map, self._removed_names)
-            if _filt_keep: kept_args.append(ast.unparse(arg))
-            elif _filt_pruned_name_id: self.pruned_name_ids.add(_filt_pruned_name_id)
-        kept_extra_names: list[str] = []
-        has_extra_kw = False
-        extra_is_tuple = True
-        for kw in node.keywords:
-            if kw.arg != 'extra_names': return
-            has_extra_kw = True
-            _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(kw.value)
-            if not _seq_decoder_valid: return
-            extra_is_tuple = _seq_decoder_is_tuple
-            kept_extra_names.extend((ref.name for ref in _seq_decoder_references if ref.name not in self._removed_names))
-        if not kept_args and (not kept_extra_names):
-            self.rendered_value = '[]'
-            return
-        callee_src = ast.unparse(node.func)
-        rendered_items = list(kept_args)
-        if has_extra_kw and kept_extra_names: rendered_items.append('extra_names=' + format_export_string_sequence(tuple(kept_extra_names), is_tuple=extra_is_tuple, multiline=False))
-        self.rendered_value = f"{callee_src}(\n{'\n'.join((f'    {item},' for item in rendered_items))}\n)" if self._multiline else f"{callee_src}({', '.join(rendered_items)})"
-    def render_statement(self, statement: ast.Assign | ast.AnnAssign, value: ast.expr) -> tuple[str, frozenset[str]] | None:
-        self.visit(value)
-        return None if self.rendered_value is None else (f'{_export_assignment_prefix_reader(statement)}{self.rendered_value}', frozenset(self.pruned_name_ids))
+            if ref.name not in removed_names: kept.append(ref.name)
+        _s_rendered_value = format_export_string_sequence(tuple(kept), is_tuple=is_tuple, multiline=multiline)
+    def _visit(_node):
+        nonlocal _s_rendered_value
+        match _node:
+            case ast.List() as node: _h__render_sequence(node.elts, is_tuple=False)
+            case ast.Tuple() as node: _h__render_sequence(node.elts, is_tuple=True)
+            case ast.Call() as node:
+                collector = _PublicNamesModuleBindingCollector()
+                collector.collect(module)
+                object_name_map = collector.resolved_object_name_map()
+                kept_args: list[str] = []
+                for arg in node.args:
+                    _object_name_map = object_name_map
+                    _removed_names = removed_names
+                    keep = True
+                    pruned_name_id: str = ''
+                    match arg:
+                        case ast.Name():
+                            if _object_name_map.get(arg.id, arg.id) in _removed_names or arg.id in _removed_names:
+                                keep = False
+                                pruned_name_id = arg.id
+                        case ast.Constant():
+                            if (_ref := _string_constant_decoder(arg)) is not None and _ref.name in _removed_names: keep = False
+                    _filt_keep, _filt_pruned_name_id = (keep, pruned_name_id)
+                    if _filt_keep: kept_args.append(ast.unparse(arg))
+                    elif _filt_pruned_name_id: _s_pruned_name_ids.add(_filt_pruned_name_id)
+                kept_extra_names: list[str] = []
+                has_extra_kw = False
+                extra_is_tuple = True
+                for kw in node.keywords:
+                    if kw.arg != 'extra_names': return
+                    has_extra_kw = True
+                    _seq_decoder_is_tuple, _seq_decoder_references, _seq_decoder_valid = _string_sequence_decoder(kw.value)
+                    if not _seq_decoder_valid: return
+                    extra_is_tuple = _seq_decoder_is_tuple
+                    kept_extra_names.extend((ref.name for ref in _seq_decoder_references if ref.name not in removed_names))
+                if not kept_args and (not kept_extra_names):
+                    _s_rendered_value = '[]'
+                    return
+                callee_src = ast.unparse(node.func)
+                rendered_items = list(kept_args)
+                if has_extra_kw and kept_extra_names: rendered_items.append('extra_names=' + format_export_string_sequence(tuple(kept_extra_names), is_tuple=extra_is_tuple, multiline=False))
+                _s_rendered_value = f"{callee_src}(\n{'\n'.join((f'    {item},' for item in rendered_items))}\n)" if multiline else f"{callee_src}({', '.join(rendered_items)})"
+            case _: pass
+    _visit(value)
+    return None if _s_rendered_value is None else (f'{_export_assignment_prefix_reader(statement)}{_s_rendered_value}', frozenset(_s_pruned_name_ids))
 
 @dataclass(frozen=True)
 class ModulePublicExportSourceAuthority:
@@ -272,7 +265,7 @@ class ModulePublicExportSourceAuthority:
     _call_exported_names: tuple[str, ...] | None = None
     _call_literal_references: tuple[PublicExportNameReference, ...] | None = None
     def pruned_assignment_source(self, module: ast.Module, removed_names: frozenset[str]) -> tuple[str, frozenset[str]] | None:
-        return None if self.exported_names is None else _PrunedExportValueRenderer(module, removed_names, multiline=self.statement.end_lineno is not None and self.statement.end_lineno > self.statement.lineno).render_statement(self.statement, self.value)
+        return None if self.exported_names is None else _pruned_export_value_renderer(module, removed_names, self.statement, self.value, multiline=self.statement.end_lineno is not None and self.statement.end_lineno > self.statement.lineno)
     @cached_property
     def literal_references(self) -> tuple[PublicExportNameReference, ...] | None:
         if self._call_literal_references is not None: return self._call_literal_references

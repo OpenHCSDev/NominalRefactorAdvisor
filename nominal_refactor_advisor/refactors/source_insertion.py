@@ -36,8 +36,7 @@ class CreateAuthoredModuleOperation(CreateFileOperation):
         existing_paths = {sf.file_path for sf in context.source_index.files}
         try: ast.parse(self.source, filename=file_path)
         except SyntaxError as exc: raise NeedsInput(f'authored module source for {file_path!r} has syntax error: {exc}', NeededInput.SOURCE_CHANGE) from exc
-        if (parent_dir := file_path.rpartition('/')[0]) and (not [path for path in existing_paths if path.rpartition('/')[0] == parent_dir]):
-            raise NeedsInput(f'package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((parent_dir := file_path.rpartition('/')[0]) and (not [path for path in existing_paths if path.rpartition('/')[0] == parent_dir]), f'package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository', NeededInput.SOURCE_CHANGE)
         if self.package_home and (not (parent_dir == (expected_suffix := self.package_home.replace('.', '/')) or parent_dir.endswith('/' + expected_suffix))):
             raise NeedsInput(f'target path {file_path!r} does not match declared package_home {self.package_home!r}', NeededInput.SOURCE_CHANGE)
         return super().source_file_creations(context)
@@ -61,8 +60,7 @@ InsertAfterTargetOperation = declare_record('InsertAfterTargetOperation', _bases
 @dataclass(frozen=True, kw_only=True)
 class InsertAfterImportsOperation(SourcePayloadOperation):
     def source_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
-        source_path = self.required_source_path(context, 'insert_after_imports')
-        return (SourceInsertion(file_path=source_path, insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
+        return (SourceInsertion(file_path=(source_path := self.required_source_path(context, 'insert_after_imports')), insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
 EnsureImportOperation = declare_record('EnsureImportOperation', [('import_source', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (self.mutation(context),), 'mutation': lambda self, context: ModuleImportMutation.from_source(file_path=(source_path := self.required_source_path(context, 'ensure_import')), import_source=self.import_source, rationale=self.rationale or f'Ensure import source exists in {source_path!r}.')})
 
 class DeclaredNameImport:

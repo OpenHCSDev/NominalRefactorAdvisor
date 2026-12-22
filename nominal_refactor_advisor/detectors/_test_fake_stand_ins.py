@@ -37,7 +37,7 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, Re
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.observation_shapes import LineSymbolObservationMixin
+from nominal_refactor_advisor.observation_shapes import LineSymbolObservationMixin, RestatingSite
 from nominal_refactor_advisor.refactor_concepts import TestContractInheritanceConcept
 from nominal_refactor_advisor.refactors.fake_stand_in import InheritDeclaredContractOperation
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceLineActionKeysMixin, SourceContextFindingRecipeSynthesizer
@@ -76,7 +76,6 @@ from nominal_refactor_advisor.false_distinction_observations import SiblingTestM
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, ForeignFamily, FunctionDefinition
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -491,8 +490,7 @@ class _TestModuleFakeFlow:
         try: annotation_expr = ast.parse(annotation, mode='eval').body
         except SyntaxError: return False
         in_container = not self._is_direct_fake_argument(fake, value)
-        expected = CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).declared_nominal_types(annotation_expr, allow_containers=in_container)
-        return False if not expected else True if self.inherited_qualified_bases(fake.func) & expected else self.satisfies_declared_protocol(fake.func, expected)
+        return False if not (expected := CallableAnnotation(callee.owner_for(parameter).fact(QualifiedNames)).declared_nominal_types(annotation_expr, allow_containers=in_container)) else True if self.inherited_qualified_bases(fake.func) & expected else self.satisfies_declared_protocol(fake.func, expected)
     def satisfies_declared_protocol(self, reference: ast.expr, expected: frozenset[str]) -> bool:
         if not (provided := self._declared_class_members(reference)): return False
         for symbol in expected:

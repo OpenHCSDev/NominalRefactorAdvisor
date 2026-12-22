@@ -35,10 +35,9 @@ def _is_ignored_member_name(name: str, own_callables: frozenset[str], seen: Mapp
 
 def _own_non_callable_members(indexed: CompactIndexedClass) -> tuple[tuple[str, int, str], ...]:
     own_callables = frozenset((decl.name for decl in indexed.callable_member_declarations))
-    semantic_dc_fields = {field_decl.name: field_decl.line for field_decl in indexed.dataclass_declaration.fields if field_decl.role.contributes_semantic_field}
     direct_by_name = {decl.name: decl for decl in indexed.direct_member_declarations}
     candidates: dict[str, tuple[int, str]] = {}
-    for name, field_line in semantic_dc_fields.items():
+    for name, field_line in {field_decl.name: field_decl.line for field_decl in indexed.dataclass_declaration.fields if field_decl.role.contributes_semantic_field}.items():
         if not (_is_ignored_member_name(name, own_callables, candidates) or ((direct := direct_by_name.get(name)) is not None and (not direct.is_proved_non_callable_binding))):
             candidates[name] = (field_line, 'dataclass field')
     for decl in indexed.direct_member_declarations:
@@ -49,8 +48,7 @@ def _own_non_callable_members(indexed: CompactIndexedClass) -> tuple[tuple[str, 
     return tuple(((name, line, kind_label) for name, (line, kind_label) in sorted(candidates.items())))
 
 def _ancestor_declarations(class_index: CompactClassFamilyIndex, symbol: str) -> tuple[CompactIndexedClass, ...]:
-    prefix = class_index.declared_mro_authority.lookup_prefix(symbol)
-    return prefix[1:] if len(prefix) > 1 else tuple((ancestor for anc_symbol in class_index.ancestor_symbols(symbol) if (ancestor := class_index.class_for(anc_symbol)) is not None))
+    return prefix[1:] if len((prefix := class_index.declared_mro_authority.lookup_prefix(symbol))) > 1 else tuple((ancestor for anc_symbol in class_index.ancestor_symbols(symbol) if (ancestor := class_index.class_for(anc_symbol)) is not None))
 
 def _ancestor_callable_by_name(ancestor: CompactIndexedClass, cache: dict[str, dict[str, CompactCallableMemberDeclaration]]) -> dict[str, CompactCallableMemberDeclaration]:
     if (cached := cache.get(ancestor.symbol)) is not None: return cached

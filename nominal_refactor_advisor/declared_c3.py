@@ -19,8 +19,7 @@ class DeclaredC3(ABC):
     @abstractmethod
     def creation(self) -> ClassCreationOrderProof: raise NotImplementedError
     def declared(self, symbol: str) -> CompactIndexedClass:
-        if (indexed := self.ancestor(symbol)) is None:
-            raise NeedsInput(f'`{symbol}` has no declaration the scan or an installed `.py`/`.pyi` source holds (searched repo `.venv`, `VIRTUAL_ENV`, `sys.path`, and user site-packages; install the package or its `.pyi` stubs in the repo `.venv` or set `VIRTUAL_ENV`/`PYTHONPATH`)', NeededInput.PROOF)
+        NeedsInput.fail_if((indexed := self.ancestor(symbol)) is None, f'`{symbol}` has no declaration the scan or an installed `.py`/`.pyi` source holds (searched repo `.venv`, `VIRTUAL_ENV`, `sys.path`, and user site-packages; install the package or its `.pyi` stubs in the repo `.venv` or set `VIRTUAL_ENV`/`PYTHONPATH`)', NeededInput.PROOF)
         return indexed
     def bases(self, symbol: str) -> tuple[str, ...]:
         declared = self.declared(symbol)

@@ -13,7 +13,6 @@ from typing import Callable, Sequence, TypeVar
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
 from nominal_refactor_advisor.models import CERTIFIED, ImpactDelta, STRONG_HEURISTIC, OutcomeEstimate, RefactorFinding, RefactorPatternEvidence, RefactorPatternEvidenceCarrier, RefactorPlan
-from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExceeded, RelationFactorizationCertificate, RequiredRelation
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel
@@ -247,23 +246,17 @@ def _execution_class_from_input(row: _ExecutionClassInput) -> RefactorExecutionC
 def _plan_for_cluster(cluster: _FindingCluster) -> RefactorPlan:
     observed_patterns = sorted_tuple({finding.pattern_id for finding in cluster.findings})
     pattern_evidence = RefactorPatternEvidence(observed_patterns)
-    outcome = _estimate_outcome(cluster.findings)
-    capabilities = sorted({tag for finding in cluster.findings for tag in finding.capability_tags})
-    return RefactorPlan(subsystem=cluster.subsystem, summary=_plan_summary(cluster.subsystem, observed_patterns, cluster.findings), current_partial_view=_current_partial_view(cluster.findings), collapsed_distinctions=_render_tag_values(capabilities, attrgetter('distinction')), missing_capabilities=_render_tag_values(capabilities, attrgetter('label')), certification=_aggregate_certification(cluster.findings), pattern_evidence=pattern_evidence, findings=cluster.findings, evidence=cluster.evidence, outcome=outcome, relation_factorization=_factor_cluster_relation(cluster.findings))
-
-def _estimate_outcome(findings: tuple[RefactorFinding, ...]) -> OutcomeEstimate:
     total = ImpactDelta()
-    for finding in findings: total += finding.metrics.impact_delta
-    if (loci_before := total.loci_of_change_before) == 0: loci_before = len({(item.file_path, item.line) for finding in findings for item in finding.evidence})
-    return OutcomeEstimate(lower_bound_removable_loc=total.lower_bound_removable_loc, upper_bound_removable_loc=max(total.lower_bound_removable_loc, total.upper_bound_removable_loc), loci_of_change_before=loci_before, loci_of_change_after=total.loci_of_change_after, repeated_mappings_centralized=total.repeated_mappings_centralized, dispatch_sites_eliminated=total.dispatch_sites_eliminated, registration_sites_removed=total.registration_sites_removed, shared_algorithm_sites_centralized=total.shared_algorithm_sites_centralized, description_length_before=sum((finding.compression_certificate.before_description_length for finding in findings if finding.compression_certificate is not None)), description_length_after=sum((finding.compression_certificate.description_cost.description_length for finding in findings if finding.compression_certificate is not None)), description_length_savings=sum((finding.compression_certificate.certified_description_length_savings for finding in findings if finding.compression_certificate is not None)))
+    for _finding in cluster.findings: total += _finding.metrics.impact_delta
+    if (loci_before := total.loci_of_change_before) == 0: loci_before = len({(item.file_path, item.line) for _finding in cluster.findings for item in _finding.evidence})
+    outcome = OutcomeEstimate(lower_bound_removable_loc=total.lower_bound_removable_loc, upper_bound_removable_loc=max(total.lower_bound_removable_loc, total.upper_bound_removable_loc), loci_of_change_before=loci_before, loci_of_change_after=total.loci_of_change_after, repeated_mappings_centralized=total.repeated_mappings_centralized, dispatch_sites_eliminated=total.dispatch_sites_eliminated, registration_sites_removed=total.registration_sites_removed, shared_algorithm_sites_centralized=total.shared_algorithm_sites_centralized, description_length_before=sum((_finding.compression_certificate.before_description_length for _finding in cluster.findings if _finding.compression_certificate is not None)), description_length_after=sum((_finding.compression_certificate.description_cost.description_length for _finding in cluster.findings if _finding.compression_certificate is not None)), description_length_savings=sum((_finding.compression_certificate.certified_description_length_savings for _finding in cluster.findings if _finding.compression_certificate is not None)))
+    capabilities = sorted({tag for finding in cluster.findings for tag in finding.capability_tags})
+    return RefactorPlan(subsystem=cluster.subsystem, summary=f"`{cluster.subsystem}` joins {len(cluster.findings)} finding(s) through shared source evidence; observed patterns: {', '.join((f'Pattern {pattern_id.value}' for pattern_id in observed_patterns))}.", current_partial_view=_current_partial_view(cluster.findings), collapsed_distinctions=_render_tag_values(capabilities, attrgetter('distinction')), missing_capabilities=_render_tag_values(capabilities, attrgetter('label')), certification=_aggregate_certification(cluster.findings), pattern_evidence=pattern_evidence, findings=cluster.findings, evidence=cluster.evidence, outcome=outcome, relation_factorization=_factor_cluster_relation(cluster.findings))
 
 def _aggregate_certification(findings: tuple[RefactorFinding, ...]) -> CertificationLevel: return CERTIFIED if (certifications := {finding.certification for finding in findings}) == {CERTIFIED} else CertificationLevel.SPECULATIVE if CertificationLevel.SPECULATIVE in certifications else STRONG_HEURISTIC
 
-def _plan_summary(subsystem: str, pattern_ids: Sequence[PatternId], findings: tuple[RefactorFinding, ...]) -> str: return f"`{subsystem}` joins {len(findings)} finding(s) through shared source evidence; observed patterns: {', '.join((f'Pattern {pattern_id.value}' for pattern_id in pattern_ids))}."
-
 def _current_partial_view(findings: tuple[RefactorFinding, ...]) -> str:
-    observations = _render_tag_values(sorted({tag for finding in findings for tag in finding.observation_tags}), attrgetter('label'))
-    return 'The subsystem is currently described by mixed structural observations.' if not observations else f'The subsystem is currently observed through {_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery.'
+    return 'The subsystem is currently described by mixed structural observations.' if not (observations := _render_tag_values(sorted({tag for finding in findings for tag in finding.observation_tags}), attrgetter('label'))) else f'The subsystem is currently observed through {_FINDING_PROJECTION.human_join(observations)}, which leaves semantic distinctions to later recovery.'
 
 def _safe_identifier(value: str) -> str: return ''.join((ch if ch.isalnum() else '_' for ch in value)).strip('_') or 'value'
 

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference, ShallowAstNodeProbe, FunctionDefVisitorMixin
+from nominal_refactor_advisor.ast_projection import visit_children, ExpressionReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
@@ -200,23 +200,19 @@ class SiblingMethodDuplicationDetector(CompactClassRepositoryCandidateDetector[S
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         if not (target_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))): return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        focused_symbols = frozenset((sym for sym, cls_decl in class_index.classes_by_symbol.items() if cls_decl.file_path in target_paths))
-        return [] if not focused_symbols else [self._finding_for_candidate(candidate) for candidate in _collect_sibling_method_duplication_candidates(class_index, focused_symbols=focused_symbols) if any((loc.file_path in target_paths for loc in candidate.evidence))]
+        return [] if not (focused_symbols := frozenset((sym for sym, cls_decl in class_index.classes_by_symbol.items() if cls_decl.file_path in target_paths))) else [self._finding_for_candidate(candidate) for candidate in _collect_sibling_method_duplication_candidates(class_index, focused_symbols=focused_symbols) if any((loc.file_path in target_paths for loc in candidate.evidence))]
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> Sequence[SiblingMethodDuplicationCandidate]: return _collect_sibling_method_duplication_candidates(context.class_index, focused_symbols=context.focused_class_symbols)
 
 # ---------------------------------------------------------------------------
 # Pattern 112: ParallelUnrootedFamilyDetector
 # ---------------------------------------------------------------------------
 
-class _SelfAttrNameProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None: self.attr_name = ''
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if (ref := ExpressionReference.decoded(node)).attribute_chain and ref.attribute_chain[0] == 'self': self.attr_name = node.attr
-    @classmethod
-    def extract(cls, node: ast.AST) -> str:
-        probe = cls()
-        probe.visit(node)
-        return probe.attr_name
+def _self_attr_name_probe(_root):
+    _s_attr_name = ''
+    match _root:
+        case ast.Attribute() as node:
+            if (ref := ExpressionReference.decoded(node)).attribute_chain and ref.attribute_chain[0] == 'self': _s_attr_name = node.attr
+    return _s_attr_name
 
 class _BoundedByteCacheClassScanner(ast.NodeVisitor):
     def __init__(self) -> None:
@@ -232,10 +228,10 @@ class _BoundedByteCacheClassScanner(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         value_text = ast.unparse(node.value)
         for target in node.targets:
-            if (attr_name := _SelfAttrNameProbe.extract(target)): self._classify_attr(attr_name, value_text)
+            if (attr_name := _self_attr_name_probe(target)): self._classify_attr(attr_name, value_text)
         self.generic_visit(node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if not (attr_name := _SelfAttrNameProbe.extract(node.target)): attr_name = ExpressionReference.decoded(node.target).terminal_name or ''
+        if not (attr_name := _self_attr_name_probe(node.target)): attr_name = ExpressionReference.decoded(node.target).terminal_name or ''
         if attr_name:
             extra = ' '.join((ast.unparse(val) for val in optional_values(node)))
             self._classify_attr(attr_name, f'{ast.unparse(node.annotation)} {extra}')
@@ -371,12 +367,11 @@ def _halving_op_probe(node: ast.BinOp) -> bool:
     return matched
 
 def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
-    _HALVING_VALUES: tuple[int | float, ...] = (2, 0.5, 1)
     number: int | float | None = None
     match node:
         case ast.Constant() as node:
             if node.value is True or node.value is False: return number
-            for candidate in _HALVING_VALUES:
+            for candidate in (2, 0.5, 1):
                 if node.value == candidate: return candidate
     return number
 
@@ -418,8 +413,7 @@ class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily)
         if not any((token in source for token in ('OutOfMemoryError', 'DeviceAllocationFailure', 'is_cuda_oom', 'empty_cache'))): return
         for definition in scoped_definitions(parsed_module):
             if definition.node.name.startswith('test_'): continue
-            _visitor_hits = _oom_retry_handler_visitor(definition.node.body, definition.node.name)
-            if _visitor_hits:
+            if (_visitor_hits := _oom_retry_handler_visitor(definition.node.body, definition.node.name)):
                 handler, exc_label = _visitor_hits[0]
                 yield RestatingSite(file_path=parsed_module.file_path, lineno=handler.lineno, symbol=definition.qualname, group=parsed_module.module_name, detail=(exc_label,))
 
@@ -436,21 +430,11 @@ class RepeatedOomRetryLoopDetector(CompactProjectionCandidateDetector[RestatingS
         return [] if not [site for m in target_modules for item in collect_family_items(m, OomRetryLoopSiteFamily) for site in item.sites] else [self._finding_for_candidate(candidate) for candidate in self._candidates_from_compact_projections(tuple((item for m in modules for item in collect_family_items(m, OomRetryLoopSiteFamily))), config) if any((loc.file_path in target_paths for loc in candidate.evidence))]
     def _candidates_from_compact_projections(self, projections: Sequence[RestatingSiteModule], config: DetectorConfig) -> Sequence[RepeatedOomRetryCandidate]:
         all_sites = sorted_tuple((site for module_proj in projections for site in module_proj.sites), key=lambda site: (site.file_path, site.lineno, site.symbol))
-        module_names = {site.group for site in all_sites}
-        return () if len(module_names) < _MIN_OOM_RETRY_MODULES else tuple((RepeatedOomRetryCandidate(site=site, peer_sites=tuple((other for other in all_sites if (other.file_path, other.lineno, other.symbol) != (site.file_path, site.lineno, site.symbol))), module_count=len(module_names)) for site in all_sites))
+        return () if len((module_names := {site.group for site in all_sites})) < _MIN_OOM_RETRY_MODULES else tuple((RepeatedOomRetryCandidate(site=site, peer_sites=tuple((other for other in all_sites if (other.file_path, other.lineno, other.symbol) != (site.file_path, site.lineno, site.symbol))), module_count=len(module_names)) for site in all_sites))
 
 # ---------------------------------------------------------------------------
 # Pattern 114: ManualTensorNbytesDetector
 # ---------------------------------------------------------------------------
-
-def _attr_target_probe_fn(node: ast.AST) -> tuple[str, str]:
-    receiver_text = ''
-    attr_name = ''
-    match node:
-        case ast.Attribute() as node:
-            receiver_text = ast.unparse(node.value)
-            attr_name = node.attr
-    return (receiver_text, attr_name)
 
 def _zero_arg_attr_call_probe_fn(node: ast.AST) -> tuple[str, str]:
     receiver_text = ''
@@ -458,7 +442,13 @@ def _zero_arg_attr_call_probe_fn(node: ast.AST) -> tuple[str, str]:
     match node:
         case ast.Call() as node:
             if node.args or node.keywords: return (receiver_text, attr_name)
-            receiver_text, attr_name = _attr_target_probe_fn(node.func)
+            _receiver_text = ''
+            _attr_name = ''
+            match node.func:
+                case ast.Attribute() as _node:
+                    _receiver_text = ast.unparse(node.func.value)
+                    _attr_name = node.func.attr
+            receiver_text, attr_name = (_receiver_text, _attr_name)
     return (receiver_text, attr_name)
 
 def _manual_nbytes_visitor(_roots):

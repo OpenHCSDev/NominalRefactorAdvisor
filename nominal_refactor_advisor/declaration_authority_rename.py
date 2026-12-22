@@ -133,7 +133,7 @@ class DeclarationAuthorityRenameBindingClosure(RepositoryModuleBindingProof):
         renamed_module_names = {self.target.source_module.module_name}
         pending_module_names = deque((self.target.source_module.module_name,))
         while pending_module_names:
-            if not self.contains_module((origin_module_name := pending_module_names.popleft())): raise NeedsInput(f'Declaration rename reaches ambiguous module identity {origin_module_name!r}', NeededInput.PROOF)
+            NeedsInput.fail_if(not self.contains_module((origin_module_name := pending_module_names.popleft())), f'Declaration rename reaches ambiguous module identity {origin_module_name!r}', NeededInput.PROOF)
             for reference in consumers_by_origin[origin_module_name]:
                 if not reference.changes_local_binding or (importing_module_name := reference.importing_module.module_name) in renamed_module_names: continue
                 renamed_module_names.add(importing_module_name)

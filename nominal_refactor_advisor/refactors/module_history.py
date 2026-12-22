@@ -119,7 +119,6 @@ class _DeclaredEntryPointGroup:
                         case _: continue
                     declarations.append(cls(node.name, value, (annotation, *(ast.dump(part) for part in (*node.bases, *node.keywords, *node.decorator_list, *(part for part in node.body if part is not statement))))))
         return tuple(declarations)
-
 _RecordedImportCutover = declare_record('_RecordedImportCutover', [('before', 'ParsedModule')], _bases=(ABC,), namespace={'provider_modules': property(abstractmethod(lambda self: None)), 'destination_module_names': property(abstractmethod(lambda self: None)), 'redirect': property(abstractmethod(lambda self: None)), 'consumer_edits': lambda self, context, providers: self.redirect.consumer_edits(context, excluded_paths=providers), 'entry_point_groups': lambda self, caller_root: ()})
 
 @dataclass(frozen=True)
@@ -298,18 +297,6 @@ def discover_historical_declaration_moves(snapshot: CodemodSourceSnapshot, *, re
     return tuple((RecordedGitDeclarationMove(before=GitDeclarationSource(module=before_module, name=name), after=GitDeclarationSource(module=after_module, name=name)) for old_module_name, name in sorted(unresolved_pairs) if len((owners := current_owners.get(name, ()))) == 1 if (before_path := before_tree.module_path_for_import_name(old_module_name)) is not None if before_path != owners[0] if name in (before_module := GitModuleSource(repository=str(repo_root), revision=before_revision, path=before_path)).binding_table().declared_names if name in (after_module := GitModuleSource(repository=str(repo_root), revision=after_revision, path=owners[0])).binding_table().declared_names))
 ReconcileGitDeclarationImportsOperation = declare_record('ReconcileGitDeclarationImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove, ...]')], _bases=(_DirectGitBindingImportsOperation,), kw_only=True, namespace={'from_unresolved_imports': classmethod(lambda cls, snapshot, *, caller_root, repository, before_revision, after_revision='HEAD': cls(caller_root=caller_root, moves=discover_historical_declaration_moves(snapshot, repository=repository, before_revision=before_revision, after_revision=after_revision)))})
 
-def _reexport_import_step(module: GitModuleSource, name: str, revision: _GitPythonRevision) -> tuple[GitModuleSource, str]:
-    if module.binding_table().binding_statements(name): raise ValueError(f'Recorded re-export {module.path}:{name} has non-import bindings')
-    parsed = module.parsed_module()
-    body_ids = frozenset((id(stmt) for stmt in parsed.module.body))
-    if len((matches := tuple(((statement, alias.name) for statement in parsed.fact(ModuleNodeIndex).import_froms() if id(statement) in body_ids for alias in statement.names if alias.name != '*' and (alias.asname or alias.name) == name)))) != 1:
-        raise ValueError(f'Recorded re-export {module.path}:{name} needs one explicit top-level from-import')
-    statement, imported_name = matches[0]
-    if (target_module_name := parsed.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is None:
-        raise ValueError(f'Recorded re-export {module.path}:{name} has an unresolved relative import')
-    if (target_path := revision.module_path_for_import_name(target_module_name)) is None: raise ValueError(f'Recorded re-export target {target_module_name!r} is not uniquely tracked in {module.revision}')
-    return (GitModuleSource(repository=module.repository, revision=module.revision, path=target_path), imported_name)
-
 @dataclass(frozen=True)
 class GitReexportSource(CodemodPayloadRecord):
     module: GitModuleSource
@@ -326,7 +313,16 @@ class GitReexportSource(CodemodPayloadRecord):
         while True:
             if (key := (current_module.path, current_name)) in visited: raise ValueError(f'Recorded re-export {self.module.path}:{self.name} has a cyclic import chain')
             visited.add(key)
-            current_module, current_name = _reexport_import_step(current_module, current_name, revision)
+            if current_module.binding_table().binding_statements(current_name): raise ValueError(f'Recorded re-export {current_module.path}:{current_name} has non-import bindings')
+            parsed = current_module.parsed_module()
+            body_ids = frozenset((id(stmt) for stmt in parsed.module.body))
+            if len((matches := tuple(((statement, alias.name) for statement in parsed.fact(ModuleNodeIndex).import_froms() if id(statement) in body_ids for alias in statement.names if alias.name != '*' and (alias.asname or alias.name) == current_name)))) != 1:
+                raise ValueError(f'Recorded re-export {current_module.path}:{current_name} needs one explicit top-level from-import')
+            statement, imported_name = matches[0]
+            if (target_module_name := parsed.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is None:
+                raise ValueError(f'Recorded re-export {current_module.path}:{current_name} has an unresolved relative import')
+            if (target_path := revision.module_path_for_import_name(target_module_name)) is None: raise ValueError(f'Recorded re-export target {target_module_name!r} is not uniquely tracked in {current_module.revision}')
+            current_module, current_name = (GitModuleSource(repository=current_module.repository, revision=current_module.revision, path=target_path), imported_name)
             if current_name in current_module.binding_table().declared_names: return GitDeclarationSource(module=current_module, name=current_name)
 
 @dataclass(frozen=True)

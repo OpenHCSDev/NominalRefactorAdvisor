@@ -12,7 +12,6 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
 from nominal_refactor_advisor.semantic_match import as_ast, iter_ast_nodes
-from collections.abc import Iterable
 LOOKUP_NAME = 'member_named'
 DEAD_CATCH_NAME = 'KeyError'
 DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexedClass, int]],), defined=lambda self, owner, declaration: ((owner, declaration.line),))
@@ -25,30 +24,6 @@ class _RaisedClassNames(ast.NodeVisitor):
     def sole_live_name(self) -> str | None:
         name, = self.names if len(self.names) == 1 else (None,)
         return None if name == DEAD_CATCH_NAME else name
-
-def _top_level_binding(_roots: Iterable[ast.AST], name: str):
-    declared = False
-    imported_from: list[str] = []
-    for _node in _roots:
-        match _node:
-            case ast.ClassDef(): declared = declared or _node.name == name
-            case ast.ImportFrom():
-                if _node.level: continue
-                imported_from.extend((module for module in import_modules(_node) for alias in _node.names if alias.name == name and alias.asname in (None, name)))
-    return (declared, imported_from)
-
-def _guarded_lookups(_roots: Iterable[ast.AST]):
-    receivers: list[ast.expr] = []
-    other_sources = False
-    for _root in _roots:
-        for _node in iter_ast_preorder(_root):
-            match _node:
-                case ast.Call():
-                    probe = _lookup_receiver_probe(_node.func)
-                    receivers.extend(probe)
-                    other_sources = other_sources or not probe
-                case ast.Subscript(): other_sources = True
-    return (other_sources, receivers)
 
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     if (node := as_ast(node, ast.Attribute)) is None: return ()
@@ -73,12 +48,10 @@ class RaisedLookupError:
     declaring_file_path: str | None
     @classmethod
     def of_family(cls, snapshot: CodemodSourceSnapshot, family_symbol: str) -> RaisedLookupError:
-        if len((reached := snapshot.compact_class_index.declared_member(family_symbol, LOOKUP_NAME).answer(DefiningDef()))) != 1:
-            raise NeedsInput(f'`{family_symbol}.{LOOKUP_NAME}` does not reach one readable `def`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(len((reached := snapshot.compact_class_index.declared_member(family_symbol, LOOKUP_NAME).answer(DefiningDef()))) != 1, f'`{family_symbol}.{LOOKUP_NAME}` does not reach one readable `def`', NeededInput.SOURCE_CHANGE)
         (owner, line), = reached
         module = cls.module_source(snapshot, owner)
-        if len((definitions := [node for node in iter_ast_nodes(module, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line])) != 1:
-            raise NeedsInput(f'`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}', NeededInput.PROOF)
+        NeedsInput.fail_if(len((definitions := [node for node in iter_ast_nodes(module, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line])) != 1, f'`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}', NeededInput.PROOF)
         raised = _RaisedClassNames()
         raised.visit(definitions[0])
         if (name := raised.sole_live_name()) is None:
@@ -91,7 +64,15 @@ class RaisedLookupError:
         return ast.parse(installed.read_text(encoding='utf-8'))
     @classmethod
     def declared_in(cls, snapshot: CodemodSourceSnapshot, module: ast.Module, owner: CompactIndexedClass, name: str) -> RaisedLookupError:
-        _binding_declared, _binding_imported_from = _top_level_binding(module.body, name)
+        declared = False
+        imported_from: list[str] = []
+        for _node in module.body:
+            match _node:
+                case ast.ClassDef(): declared = declared or _node.name == name
+                case ast.ImportFrom():
+                    if _node.level: continue
+                    imported_from.extend((_module for _module in import_modules(_node) for alias in _node.names if alias.name == name and alias.asname in (None, name)))
+        _binding_declared, _binding_imported_from = (declared, imported_from)
         if _binding_declared: return cls(name, owner.module_name, owner.file_path if owner.file_path in snapshot.module_nodes_by_file_path else None)
         if len(_binding_imported_from) == 1: return cls(name, _binding_imported_from[0], None)
         raise NeedsInput(f'`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared nor imported by name once at the top of {owner.module_name}', NeededInput.SOURCE_CHANGE)
@@ -104,11 +85,20 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         _identifier, digest, function = self.target_node_from_context(snapshot)
         source_path = digest.file_path
         try_node, handler = self.guarded_handler(function)
-        _lookups_other_sources, _lookups_receivers = _guarded_lookups(try_node.body)
+        receivers: list[ast.expr] = []
+        other_sources = False
+        for _root in try_node.body:
+            for _node in iter_ast_preorder(_root):
+                match _node:
+                    case ast.Call():
+                        probe = _lookup_receiver_probe(_node.func)
+                        receivers.extend(probe)
+                        other_sources = other_sources or not probe
+                    case ast.Subscript(): other_sources = True
+        _lookups_other_sources, _lookups_receivers = (other_sources, receivers)
         resolver = snapshot.class_reference_resolver_for_source_path(source_path)
         symbols = {resolver.symbol_for_reference(receiver) for receiver in _lookups_receivers}
-        if not (family_symbols := {symbol for symbol in symbols if symbol is not None}) or family_symbols != symbols:
-            raise NeedsInput(f'a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} does not resolve to a scanned family class', NeededInput.PROOF)
+        NeedsInput.fail_if(not (family_symbols := {symbol for symbol in symbols if symbol is not None}) or family_symbols != symbols, f'a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} does not resolve to a scanned family class', NeededInput.PROOF)
         if len((raised := {RaisedLookupError.of_family(snapshot, symbol) for symbol in family_symbols})) != 1:
             raise NeedsInput(f'the lookups in the `try` at line {try_node.lineno} raise different errors: {sorted((error.name for error in raised))}', NeededInput.SOURCE_CHANGE)
         error, = raised
@@ -123,6 +113,5 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         return handlers[0]
     def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.AST, bool]:
         _caught_classes = _caught_classes(exception_types(handler))
-        if len((named := tuple((node for node in _caught_classes if ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME)))) != 1:
-            raise NeedsInput(f'the `except` at line {self.handler_line} does not name `{DEAD_CATCH_NAME}` once', NeededInput.PROOF)
+        NeedsInput.fail_if(len((named := tuple((node for node in _caught_classes if ExpressionReference.decoded(node).terminal_name == DEAD_CATCH_NAME)))) != 1, f'the `except` at line {self.handler_line} does not name `{DEAD_CATCH_NAME}` once', NeededInput.PROOF)
         return (named[0], len(_caught_classes) == 1)

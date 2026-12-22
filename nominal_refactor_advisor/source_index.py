@@ -1,5 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import gc
@@ -282,7 +281,7 @@ class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
         line = node.lineno
         end_line = node.end_lineno or line
         parameters = self._parameters(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ()
-        decorators = _decorator_names(node.decorator_list)
+        decorators = SURFACE_NAME_PROJECTION.project(node.decorator_list, expand_calls=True)
         base_names = SURFACE_NAME_PROJECTION.project(node.bases, expand_subscripts=True) if isinstance(node, ast.ClassDef) else ()
         target_id = STABLE_ID_AUTHORITY.ast_target_id(file_path=self.file_path, node_kind=node_kind, qualname=qualname, line=line, end_line=end_line)
         target = AstTargetDigest(target_id=target_id, file_id=self.file_id, file_path=self.file_path, node_kind=node_kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=parameters, decorators=decorators, base_names=base_names)
@@ -308,8 +307,6 @@ class SurfaceNameProjection:
             elif expand_subscripts and isinstance(node, ast.Subscript): names.extend(self.project((node.value,), expand_subscripts=expand_subscripts))
         return tuple(names)
 SURFACE_NAME_PROJECTION = SurfaceNameProjection()
-
-def _decorator_names(decorators: Iterable[ast.expr]) -> tuple[str, ...]: return SURFACE_NAME_PROJECTION.project(decorators, expand_calls=True)
 
 def ast_target_digests_authority_artifacts(module: ParsedModule, file_digest: SourceFileDigest) -> AstTargetBuildArtifacts:
     visitor = _AstTargetDigestVisitor(file_digest.file_id, file_digest.file_path)

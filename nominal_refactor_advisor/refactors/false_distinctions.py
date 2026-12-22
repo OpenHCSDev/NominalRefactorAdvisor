@@ -7,7 +7,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, TypeVar, cast
-from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin, SourceContextFindingRecipeSynthesizer
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
@@ -29,7 +29,6 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import FalseDistinctionErasureConcept
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.stored_records import StoredRecords
-from nominal_refactor_advisor.refactors.finding_recipes import SourceContextFindingRecipeSynthesizer
 FoundT = TypeVar('FoundT')
 
 @dataclass(frozen=True, kw_only=True)
@@ -43,8 +42,7 @@ class ScopeBranchOperation(SourceReprovedOperation):
     def replacements(self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]: return self.collapse_target(self.only(self.matching_targets(scope), self.target_description), geometry, fit)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
-        geometry = SourceTextGeometry(snapshot.sources_by_file_path[target.file_path])
-        return geometry.physical_edits(file_path=target.file_path, replacements=self.replacements(Scope(cast(ScopeNode, node).body), geometry, RewrittenLineFit(geometry, DeclaredRoot.line_length_for(Path(target.file_path)))), rationale=self.rationale or f'Delete the distinction at line {self.line} that the code treats identically.')
+        return (geometry := SourceTextGeometry(snapshot.sources_by_file_path[target.file_path])).physical_edits(file_path=target.file_path, replacements=self.replacements(Scope(cast(ScopeNode, node).body), geometry, RewrittenLineFit(geometry, DeclaredRoot.line_length_for(Path(target.file_path)))), rationale=self.rationale or f'Delete the distinction at line {self.line} that the code treats identically.')
     def only(self, found: list[FoundT], what: str) -> FoundT:
         if len(found) != 1: raise ValueError(f'{len(found)} {what} at line {self.line} of the target scope')
         return found[0]

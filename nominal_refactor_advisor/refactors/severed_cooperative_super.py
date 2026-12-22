@@ -19,22 +19,6 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 SeveredCooperativeSuperSpec = declare_record('SeveredCooperativeSuperSpec', [('file_path', 'str'), ('line', 'int'), ('subclass_qualname', 'str'), ('method_name', 'str'), ('mixin_qualname', 'str')], _bases=(CodemodPayloadRecord,))
 SeveredCooperativeSuperSite = declare_record('SeveredCooperativeSuperSite', [('spec', 'SeveredCooperativeSuperSpec'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int')])
 
-def _build_tuple_extend_restore_edits(*, geometry: SourceTextGeometry, file_path: str, subclass_method: FunctionNode, mixin_method: FunctionNode, mixin_qualname: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
-    if (call_src := _render_forwarded_super_call(subclass_method, mixin_method)) is None:
-        raise NeedsInput(f'override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`', NeededInput.SOURCE_CHANGE)
-    if len((body_stmts := _strip_leading_docstring(subclass_method.body))) != 1: raise NeedsInput(f'override `{subclass_method.name}` has multiple statements; splice `*{call_src}` in source', NeededInput.SOURCE_CHANGE)
-    match body_stmts[0]:
-        case ast.Return(value=ast.Tuple(elts=elts) as tuple_node):
-            start, end = geometry.required_node_offsets(tuple_node)
-            star_item = f"*{('await ' if isinstance(subclass_method, ast.AsyncFunctionDef) else '')}{call_src}"
-            if not elts: replacement = f'({star_item},)'
-            else:
-                elt_sources = [geometry.source[geometry.required_node_offsets(elt)[0]:geometry.required_node_offsets(elt)[1]] for elt in elts]
-                replacement = f"({star_item}, {', '.join(elt_sources)})"
-            ast.parse(replacement, mode='eval')
-            return (geometry.nominal_edit(file_path=file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=rationale),)
-    raise NeedsInput(f'override `{subclass_method.name}` does not return a literal tuple; compose with `{mixin_qualname}.{mixin_method.name}` in source', NeededInput.SOURCE_CHANGE)
-
 def _strip_leading_docstring(body: Sequence[ast.stmt]) -> tuple[ast.stmt, ...]:
     if body:
         match body[0]:
@@ -244,21 +228,34 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
         subclass_target = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=self.site.file_path, qualname=self.site.subclass_qualname))
         mixin_method = _find_method_on_class(mixin_target.node, self.site.method_name)
         subclass_method = _find_method_on_class(subclass_target.node, self.site.method_name)
-        if mixin_method is None or subclass_method is None:
-            raise NeedsInput(f'method `{self.site.method_name}` could not be resolved on `{self.site.subclass_qualname}` and `{self.site.mixin_qualname}`', NeededInput.PROOF)
+        NeedsInput.fail_if(mixin_method is None or subclass_method is None, f'method `{self.site.method_name}` could not be resolved on `{self.site.subclass_qualname}` and `{self.site.mixin_qualname}`', NeededInput.PROOF)
         class_index = snapshot.required_class_family_index
         sub_sym = class_index.symbol_for(file_path=subclass_target.file_path, qualname=subclass_target.qualname)
         mixin_sym = class_index.symbol_for(file_path=mixin_target.file_path, qualname=mixin_target.qualname)
-        if sub_sym is None or mixin_sym is None: raise NeedsInput(f'class index could not resolve `{self.site.subclass_qualname}` or `{self.site.mixin_qualname}`', NeededInput.PROOF)
-        if mixin_sym not in (sub_ancestors := class_index.ancestor_symbols(sub_sym)): raise NeedsInput(f'`{self.site.subclass_qualname}` no longer inherits `{self.site.mixin_qualname}`', NeededInput.PROOF)
+        NeedsInput.fail_if(sub_sym is None or mixin_sym is None, f'class index could not resolve `{self.site.subclass_qualname}` or `{self.site.mixin_qualname}`', NeededInput.PROOF)
+        NeedsInput.fail_if(mixin_sym not in (sub_ancestors := class_index.ancestor_symbols(sub_sym)), f'`{self.site.subclass_qualname}` no longer inherits `{self.site.mixin_qualname}`', NeededInput.PROOF)
         has_terminal_base = any(((anc_cls := class_index.class_for(anc_sym)) is not None and _find_method_on_class(anc_cls.node, self.site.method_name) is not None for anc_sym in sub_ancestors[sub_ancestors.index(mixin_sym) + 1:]))
-        if not has_terminal_base: raise NeedsInput(f'no scanned base after `{self.site.mixin_qualname}` declares `{self.site.method_name}`; cannot prove `super().{self.site.method_name}()` terminates', NeededInput.PROOF)
+        NeedsInput.fail_if(not has_terminal_base, f'no scanned base after `{self.site.mixin_qualname}` declares `{self.site.method_name}`; cannot prove `super().{self.site.method_name}()` terminates', NeededInput.PROOF)
         geometry, file_path, mixin_qualname, rationale = (SourceTextGeometry(snapshot.sources_by_file_path[subclass_target.file_path]), subclass_target.file_path, self.site.mixin_qualname, self.rationale_text(f'Restore cooperative `super().{self.site.method_name}()` in `{self.site.subclass_qualname}` so `{self.site.mixin_qualname}` stays in C3 MRO.'))
         method_name = mixin_method.name
         if len((body_stmts := _strip_leading_docstring(mixin_method.body))) == 1:
             match body_stmts[0]:
                 case ast.Return(value=ast.Tuple(elts=elts)) if elts and any((isinstance(elt, ast.Starred) and _is_super_call_to(elt.value, method_name) for elt in elts)):
-                    return _build_tuple_extend_restore_edits(geometry=geometry, file_path=file_path, subclass_method=subclass_method, mixin_method=mixin_method, mixin_qualname=mixin_qualname, rationale=rationale)
+                    if (_call_src := _render_forwarded_super_call(subclass_method, mixin_method)) is None:
+                        raise NeedsInput(f'override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`', NeededInput.SOURCE_CHANGE)
+                    if len((_body_stmts_2 := _strip_leading_docstring(subclass_method.body))) != 1:
+                        raise NeedsInput(f'override `{subclass_method.name}` has multiple statements; splice `*{_call_src}` in source', NeededInput.SOURCE_CHANGE)
+                    match _body_stmts_2[0]:
+                        case ast.Return(value=ast.Tuple(elts=_elts) as tuple_node):
+                            start, end = geometry.required_node_offsets(tuple_node)
+                            star_item = f"*{('await ' if isinstance(subclass_method, ast.AsyncFunctionDef) else '')}{_call_src}"
+                            if not _elts: replacement = f'({star_item},)'
+                            else:
+                                elt_sources = [geometry.source[geometry.required_node_offsets(_elt)[0]:geometry.required_node_offsets(_elt)[1]] for _elt in _elts]
+                                replacement = f"({star_item}, {', '.join(elt_sources)})"
+                            ast.parse(replacement, mode='eval')
+                            return (geometry.nominal_edit(file_path=file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=rationale),)
+                    raise NeedsInput(f'override `{subclass_method.name}` does not return a literal tuple; compose with `{mixin_qualname}.{mixin_method.name}` in source', NeededInput.SOURCE_CHANGE)
         if _is_annotated_none_return(mixin_method) and _has_void_only_returns(mixin_method) and any((isinstance(stmt, ast.Expr) and (_is_super_call_to(stmt.value, method_name) or (isinstance(stmt.value, ast.Await) and _is_super_call_to(stmt.value.value, method_name))) for stmt in body_stmts)):
             if not _has_void_only_returns(subclass_method):
                 raise NeedsInput(f'override `{subclass_method.name}` returns a value and cannot mechanically prepend void cooperative `super()` from `{mixin_qualname}`', NeededInput.SOURCE_CHANGE)

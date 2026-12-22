@@ -8,7 +8,7 @@ import inspect
 from itertools import islice
 import keyword as keyword_module
 from pathlib import Path
-from typing import ClassVar, TypeVar
+from typing import TypeVar
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe, visit_children
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
@@ -75,24 +75,25 @@ def _class_field_specs_probe(class_node: ast.ClassDef) -> dict[str, _DeclaredFie
     for stmt in class_node.body: _visit(stmt)
     return specs
 
-class _QualnameClassFinder(ast.NodeVisitor):
-    def __init__(self, target_qualname: str) -> None:
-        self._target = target_qualname
-        self._stack: list[str] = []
-        self._found: ast.ClassDef | None = None
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._stack.append(node.name)
-        if '.'.join(self._stack) == self._target: self._found = node
-        else: self.generic_visit(node)
-        self._stack.pop()
-    def collect_field_specs(self, tree: ast.AST) -> dict[str, _DeclaredFieldSpec]:
-        self.visit(tree)
-        return {} if self._found is None else _class_field_specs_probe(self._found)
+def _qualname_class_finder(_root, target_qualname: str):
+    _s__stack = []
+    _s__found = None
+    def _visit(_node):
+        nonlocal _s__found
+        match _node:
+            case ast.ClassDef() as node:
+                _s__stack.append(node.name)
+                if '.'.join(_s__stack) == target_qualname: _s__found = node
+                else: visit_children(node, _visit)
+                _s__stack.pop()
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return {} if _s__found is None else _class_field_specs_probe(_s__found)
 
 def _installed_class_field_specs(anc_decl: CompactIndexedClass) -> dict[str, _DeclaredFieldSpec]:
     try: tree = ast.parse(Path(anc_decl.file_path).read_text(encoding='utf-8'))
     except (OSError, SyntaxError, UnicodeDecodeError): return {}
-    return _QualnameClassFinder(anc_decl.qualname).collect_field_specs(tree)
+    return _qualname_class_finder(tree, anc_decl.qualname)
 
 def _effective_dataclass_field_contracts(snapshot: CodemodSourceSnapshot, mro_order: tuple[str, ...], *, dropped_by_symbol: Mapping[str, frozenset[str]] | None=None) -> tuple[_EffectiveDataclassField, ...] | None:
     if not mro_order or (leaf_decl := (compact_index := snapshot.compact_class_index).class_for(mro_order[0])) is None: return None
@@ -173,7 +174,6 @@ def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: Resolve
     for ancestor_symbol in snapshot.required_class_family_index.ancestor_symbols(mixin_symbol):
         if (ancestor_body := verdicts.bodies.classes_by_symbol.get(ancestor_symbol)) is not None and member_name in ancestor_body.member_binding_names: return True
     return False
-
 MixinPlacement = declare_member('MixinPlacement', (ABC,), _annotations={'label': 'ClassVar[str]', 'rank': 'ClassVar[int]'}, placed=staticmethod(abstractmethod(lambda mixin, kept: None)), ordered=classmethod(lambda cls: tuple(sorted(cls.__subclasses__(), key=lambda member: member.rank))))
 LeadingPlacement = declare_member('LeadingPlacement', (MixinPlacement,), label='leading', rank=0, placed=staticmethod(lambda mixin, kept: (mixin, *kept)))
 TrailingPlacement = declare_member('TrailingPlacement', (MixinPlacement,), label='trailing', rank=1, placed=staticmethod(lambda mixin, kept: (*kept, mixin)))
@@ -208,13 +208,12 @@ def _winner_reads_resolving(_snapshot: CodemodSourceSnapshot, _adopter: Resolved
     return _resolving[member]
 _NARROW_RECEIVER_SUFFIX = '; it needs a narrowed or family-typed receiver'
 
-def _clean_mro_read_reason(reason: str) -> str: return reason[:-len(_NARROW_RECEIVER_SUFFIX)] if reason.endswith(_NARROW_RECEIVER_SUFFIX) else reason
-
 def _owner_transition(before_owner: str | None, after_owner: str | None) -> str: return f'{before_owner!r} -> {after_owner!r}' if before_owner != after_owner else ''
 
 def _winner_reads_described(_snapshot: CodemodSourceSnapshot, _adopter: ResolvedClassTarget, _lineage: tuple[str, ...], _proofs: dict[str, tuple[MroResolvedMember, ...]], _resolving: dict[str, tuple[str, ...]], member: str, dropped: bool, transition: str) -> str:
     if dropped: return f'{member!r} ({transition})' if transition else repr(member)
-    read_reason = _clean_mro_read_reason(_winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0])
+    reason = _winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0]
+    read_reason = reason[:-len(_NARROW_RECEIVER_SUFFIX)] if reason.endswith(_NARROW_RECEIVER_SUFFIX) else reason
     return f"{member!r} ({(f'{transition}; resolved through the MRO: {read_reason}' if transition else f'resolved through the MRO: {read_reason}')})"
 _SelfAttributeRead = declare_record('_SelfAttributeRead', [('attr', 'str'), ('lineno', 'int')])
 _NON_INSTANCE_METHOD_DECORATORS = frozenset({'staticmethod', 'classmethod', 'abstractmethod'})
@@ -222,14 +221,11 @@ _DYNAMIC_GETATTR_MEMBERS = frozenset({'__getattr__', '__getattribute__'})
 _SELF_SETATTR_CALLEES = frozenset({'setattr', 'object.__setattr__'})
 _ABSTRACT_BASE_SYMBOLS = frozenset({'abc.ABC', 'typing.Protocol', 'typing_extensions.Protocol'})
 
-class _DecoratorTargetProbe(ShallowAstNodeProbe):
-    def __init__(self, expr: ast.expr) -> None: self.target: ast.expr = expr
-    def visit_Call(self, node: ast.Call) -> None: self.target = node.func
-
 def _decorator_simple_name(decorator: ast.expr) -> str | None:
-    probe = _DecoratorTargetProbe(decorator)
-    probe.visit(decorator)
-    return qname.rsplit('.', 1)[-1] if (qname := ExpressionReference.decoded(probe.target).qualified_name) is not None else None
+    _s_target = decorator
+    match decorator:
+        case ast.Call() as node: _s_target = node.func
+    return qname.rsplit('.', 1)[-1] if (qname := ExpressionReference.decoded(_s_target).qualified_name) is not None else None
 
 def _self_parameter_name(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     for decorator in node.decorator_list:
@@ -392,70 +388,6 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
         return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
-    def _proved_placements(self, snapshot: CodemodSourceSnapshot, *, mixin_symbol: str, adopters: tuple[tuple[ResolvedClassTarget, str, frozenset[str]], ...], drop_members: frozenset[str], replaced_old_members: frozenset[str]=frozenset()) -> dict[str, type[MixinPlacement]]:
-        verdicts = snapshot.class_overlap_verdicts
-        family_index = snapshot.required_class_family_index
-        mixin_order = verdicts.linearized(mixin_symbol)
-        mixin_lineage = frozenset(mixin_order)
-        resolver = MemberResolver(snapshot)
-        _self_attr_contract__class_nodes: dict[str, ast.ClassDef] = {}
-        _self_attr_contract__unscanned = CompactRepositoryPublicExposureIndex(())
-        _self_attr_contract__installed_cache: dict[str, InstalledAncestry | None] = {}
-        offered = resolver.offered_members(mixin_order)
-        if (unknown_admitted := sorted((admitted_dispatch_changes := frozenset(self.allow_dispatch_change_members)) - offered)):
-            raise NeedsInput(f'allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: ' + ', '.join((repr(name) for name in unknown_admitted)), NeededInput.PROOF)
-        placements: dict[str, type[MixinPlacement]] = {}
-        for adopter_class, adopter_symbol, own_members in adopters:
-            kept_bases = tuple((base for base in verdicts.bases(adopter_symbol) if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT))
-            old_order = verdicts.linearized(adopter_symbol)
-            descendant_symbols = tuple(sorted(family_index.descendant_symbols(adopter_symbol)))
-            old_descendant_orders = tuple((verdicts.linearized(descendant) for descendant in descendant_symbols))
-            _reads__lineage = (*mixin_order, *old_order)
-            _reads__proofs: dict[str, tuple[MroResolvedMember, ...]] = {}
-            _reads__resolving: dict[str, tuple[str, ...]] = {}
-            refusals: list[str] = []
-            dispatch_change_refused = False
-            for placement in MixinPlacement.ordered():
-                overrides = {adopter_symbol: placement.placed(mixin_symbol, kept_bases)}
-                try:
-                    new_order = verdicts.linearized_with(adopter_symbol, overrides)
-                    descendant_orders = tuple((verdicts.linearized_with(descendant, overrides) for descendant in descendant_symbols))
-                except (NeedsInput, ValueError) as refused:
-                    refusals.append(f'{placement.label}: {refused}')
-                    continue
-                dropped_on_adopter = {adopter_symbol: drop_members | replaced_old_members}
-                dc_violation = next((violation for order in (new_order, *descendant_orders) if (violation := dataclass_mro_inheritance_violation(snapshot, order, dropped_by_symbol=dropped_on_adopter)) is not None), None)
-                if dc_violation is not None:
-                    refusals.append(f'{placement.label}: {dc_violation}')
-                    continue
-                contract_violation = next((violation for before_order, after_order in zip((old_order, *old_descendant_orders), (new_order, *descendant_orders)) if (violation := dataclass_field_contract_violation(snapshot, before_order, after_order, dropped_by_symbol=dropped_on_adopter)) is not None), None)
-                if contract_violation is not None:
-                    refusals.append(f'{placement.label}: {contract_violation}')
-                    continue
-                kept_members = own_members - drop_members - replaced_old_members
-                moved = tuple((member for member in sorted(offered | drop_members) if not resolver.preserves(member, old_order=old_order, new_order=new_order, own_before=own_members, own_after=kept_members, dropped=member in drop_members, mixin_lineage=mixin_lineage)))
-                if (observed := tuple((member for member in moved if member in drop_members or (member not in admitted_dispatch_changes and _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member))))):
-                    dispatch_change_refused = True
-                    refusals.append(f'{placement.label}: changes which class answers ' + ', '.join((_winner_reads_described(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member, member in drop_members, _owner_transition(resolver.answer(member, old_order, own_members), resolver.answer(member, new_order, kept_members))) for member in observed)))
-                    continue
-                if (missing_attrs := _adopted_self_attribute_contract_missing_reads(snapshot, _self_attr_contract__class_nodes, _self_attr_contract__unscanned, _self_attr_contract__installed_cache, adopter_symbol=adopter_symbol, old_order=old_order, new_order=new_order, overrides=overrides, own_before=own_members, own_after=kept_members, excluded_on_adopter=drop_members | replaced_old_members, offered=offered, drop_members=drop_members, mixin_lineage=mixin_lineage, resolver=resolver)):
-                    refusals.append(f'{placement.label}: ' + '; '.join(missing_attrs))
-                    continue
-                for member in moved:
-                    if member in admitted_dispatch_changes:
-                        CodemodProgress.phase(f'{member!r} changes MRO winner on {adopter_symbol!r} ({placement.label}) and was explicitly admitted via allow_dispatch_change_members')
-                        continue
-                    CodemodProgress.phase(f"{member!r} changes MRO winner on {adopter_symbol!r} ({placement.label}), but every reader reads each class's own __dict__ (not blocking): " + (', '.join(tuple((where for proof in _winner_reads_proof(snapshot, adopter_class, _reads__lineage, _reads__proofs, member) for where in proof.own_namespace_reads()))) or 'no reader'))
-                CodemodProgress.phase(f'Selected {placement.label} placement for {adopter_symbol!r}; source-C3 lookup candidates follow (an unreadable ancestor may answer the name; native dispatch and intended winner unproved)')
-                for member in sorted(offered | drop_members):
-                    before = resolver.answer(member, old_order, own_members)
-                    after = resolver.answer(member, new_order, kept_members)
-                    CodemodProgress.phase(f"{adopter_symbol}.{member}: {before!r} -> {after!r} ({('unchanged' if before == after else 'changed')}; None means no indexed source candidate)")
-                placements[adopter_symbol] = placement
-                break
-            else:
-                raise NeedsInput(f"Adopting {mixin_symbol!r} onto {adopter_symbol!r} has no placement that keeps C3 and every member's owner: " + '; '.join(refusals) + (' (AdoptMixinOperation preserves existing member dispatch by default; if this dispatch change is an intentional feature change, pass allow_dispatch_change_members=(...) or edit the class directly)' if dispatch_change_refused else ''), NeededInput.PROOF)
-        return placements
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if not self.adopters: raise ValueError('AdoptMixinOperation requires at least one adopter target')
         mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
@@ -497,7 +429,70 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             if not (already_inherits := (mixin_symbol in family_index.ancestor_symbols(adopter_symbol))) and (mixin_class.file_path == adopter_class.file_path and mixin_class.node.lineno > adopter_class.node.lineno):
                 raise NeedsInput(f'Cannot adopt {mixin_class.qualname!r} (line {mixin_class.node.lineno}) onto {adopter_class.qualname!r} (line {adopter_class.node.lineno}) in {adopter_class.file_path!r} because {mixin_class.name!r} is declared below it', NeededInput.SOURCE_CHANGE)
             adopter_classes.append((adopter_class, adopter_symbol, already_inherits))
-        placements = self._proved_placements(snapshot, mixin_symbol=mixin_symbol, adopters=tuple(((adopter, sym, _class_body_member_names(adopter.node)) for adopter, sym, already in adopter_classes if not already)), drop_members=drop_member_set, replaced_old_members=replaced_old_names)
+        adopters = tuple(((adopter, sym, _class_body_member_names(adopter.node)) for adopter, sym, already in adopter_classes if not already))
+        verdicts = snapshot.class_overlap_verdicts
+        _family_index = snapshot.required_class_family_index
+        mixin_order = verdicts.linearized(mixin_symbol)
+        mixin_lineage = frozenset(mixin_order)
+        resolver = MemberResolver(snapshot)
+        _self_attr_contract__class_nodes: dict[str, ast.ClassDef] = {}
+        _self_attr_contract__unscanned = CompactRepositoryPublicExposureIndex(())
+        _self_attr_contract__installed_cache: dict[str, InstalledAncestry | None] = {}
+        offered = resolver.offered_members(mixin_order)
+        if (unknown_admitted := sorted((admitted_dispatch_changes := frozenset(self.allow_dispatch_change_members)) - offered)):
+            raise NeedsInput(f'allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: ' + ', '.join((repr(_name_2) for _name_2 in unknown_admitted)), NeededInput.PROOF)
+        _placements: dict[str, type[MixinPlacement]] = {}
+        for _adopter_class, _adopter_symbol, own_members in adopters:
+            kept_bases = tuple((base for base in verdicts.bases(_adopter_symbol) if NativeMroBase.for_qualified_name(base) is not NativeMroBase.OBJECT))
+            old_order = verdicts.linearized(_adopter_symbol)
+            descendant_symbols = tuple(sorted(_family_index.descendant_symbols(_adopter_symbol)))
+            old_descendant_orders = tuple((verdicts.linearized(descendant) for descendant in descendant_symbols))
+            _reads__lineage = (*mixin_order, *old_order)
+            _reads__proofs: dict[str, tuple[MroResolvedMember, ...]] = {}
+            _reads__resolving: dict[str, tuple[str, ...]] = {}
+            refusals: list[str] = []
+            dispatch_change_refused = False
+            for placement in MixinPlacement.ordered():
+                overrides = {_adopter_symbol: placement.placed(mixin_symbol, kept_bases)}
+                try:
+                    new_order = verdicts.linearized_with(_adopter_symbol, overrides)
+                    descendant_orders = tuple((verdicts.linearized_with(descendant, overrides) for descendant in descendant_symbols))
+                except (NeedsInput, ValueError) as refused:
+                    refusals.append(f'{placement.label}: {refused}')
+                    continue
+                dropped_on_adopter = {_adopter_symbol: drop_member_set | replaced_old_names}
+                dc_violation = next((violation for order in (new_order, *descendant_orders) if (violation := dataclass_mro_inheritance_violation(snapshot, order, dropped_by_symbol=dropped_on_adopter)) is not None), None)
+                if dc_violation is not None:
+                    refusals.append(f'{placement.label}: {dc_violation}')
+                    continue
+                contract_violation = next((violation for before_order, after_order in zip((old_order, *old_descendant_orders), (new_order, *descendant_orders)) if (violation := dataclass_field_contract_violation(snapshot, before_order, after_order, dropped_by_symbol=dropped_on_adopter)) is not None), None)
+                if contract_violation is not None:
+                    refusals.append(f'{placement.label}: {contract_violation}')
+                    continue
+                kept_members = own_members - drop_member_set - replaced_old_names
+                moved = tuple((member for member in sorted(offered | drop_member_set) if not resolver.preserves(member, old_order=old_order, new_order=new_order, own_before=own_members, own_after=kept_members, dropped=member in drop_member_set, mixin_lineage=mixin_lineage)))
+                if (observed := tuple((member for member in moved if member in drop_member_set or (member not in admitted_dispatch_changes and _winner_reads_resolving(snapshot, _adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member))))):
+                    dispatch_change_refused = True
+                    refusals.append(f'{placement.label}: changes which class answers ' + ', '.join((_winner_reads_described(snapshot, _adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member, member in drop_member_set, _owner_transition(resolver.answer(member, old_order, own_members), resolver.answer(member, new_order, kept_members))) for member in observed)))
+                    continue
+                if (missing_attrs := _adopted_self_attribute_contract_missing_reads(snapshot, _self_attr_contract__class_nodes, _self_attr_contract__unscanned, _self_attr_contract__installed_cache, adopter_symbol=_adopter_symbol, old_order=old_order, new_order=new_order, overrides=overrides, own_before=own_members, own_after=kept_members, excluded_on_adopter=drop_member_set | replaced_old_names, offered=offered, drop_members=drop_member_set, mixin_lineage=mixin_lineage, resolver=resolver)):
+                    refusals.append(f'{placement.label}: ' + '; '.join(missing_attrs))
+                    continue
+                for member in moved:
+                    if member in admitted_dispatch_changes:
+                        CodemodProgress.phase(f'{member!r} changes MRO winner on {_adopter_symbol!r} ({placement.label}) and was explicitly admitted via allow_dispatch_change_members')
+                        continue
+                    CodemodProgress.phase(f"{member!r} changes MRO winner on {_adopter_symbol!r} ({placement.label}), but every reader reads each class's own __dict__ (not blocking): " + (', '.join(tuple((where for proof in _winner_reads_proof(snapshot, _adopter_class, _reads__lineage, _reads__proofs, member) for where in proof.own_namespace_reads()))) or 'no reader'))
+                CodemodProgress.phase(f'Selected {placement.label} placement for {_adopter_symbol!r}; source-C3 lookup candidates follow (an unreadable ancestor may answer the name; native dispatch and intended winner unproved)')
+                for member in sorted(offered | drop_member_set):
+                    before = resolver.answer(member, old_order, own_members)
+                    after = resolver.answer(member, new_order, kept_members)
+                    CodemodProgress.phase(f"{_adopter_symbol}.{member}: {before!r} -> {after!r} ({('unchanged' if before == after else 'changed')}; None means no indexed source candidate)")
+                _placements[_adopter_symbol] = placement
+                break
+            else:
+                raise NeedsInput(f"Adopting {mixin_symbol!r} onto {_adopter_symbol!r} has no placement that keeps C3 and every member's owner: " + '; '.join(refusals) + (' (AdoptMixinOperation preserves existing member dispatch by default; if this dispatch change is an intentional feature change, pass allow_dispatch_change_members=(...) or edit the class directly)' if dispatch_change_refused else ''), NeededInput.PROOF)
+        placements = _placements
         import_edits: list[NominalSourceEdit] = []
         header_edits: list[NominalSourceEdit] = []
         member_edits: list[NominalSourceEdit] = []
@@ -519,8 +514,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 stmt_by_name = {name: stmt for stmt in adopter_class.node.body if (name := _class_body_member_name_probe(stmt)) is not None}
                 for old_name, new_name in replace_pairs:
                     if not isinstance((declaration := stmt_by_name.get(old_name)), (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign)): continue
-                    if new_name in stmt_by_name and new_name not in drop_member_set:
-                        raise NeedsInput(f'Cannot replace {adopter_symbol}.{old_name} with {new_name!r}: {adopter_class.qualname!r} already declares {new_name!r}', NeededInput.SOURCE_CHANGE)
+                    NeedsInput.fail_if(new_name in stmt_by_name and new_name not in drop_member_set, f'Cannot replace {adopter_symbol}.{old_name} with {new_name!r}: {adopter_class.qualname!r} already declares {new_name!r}', NeededInput.SOURCE_CHANGE)
                     renamed = RenamedMember(snapshot, adopter_class, declaration, old_name, new_name)
                     if (unadopted := tuple((f'{fp}:{body.name}' for fp, body in renamed.declaring_bodies if (fp, body.name) not in adopter_keys))):
                         raise NeedsInput(f'Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs every subclass declaring it in --targets: ' + ', '.join(unadopted), NeededInput.SOURCE_CHANGE)

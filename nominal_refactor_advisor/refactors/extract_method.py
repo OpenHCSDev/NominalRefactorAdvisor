@@ -11,11 +11,6 @@ from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadVa
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
-def _line_start_offsets(source: str) -> list[int]:
-    offsets = [0]
-    for line in source.splitlines(keepends=True): offsets.append(offsets[-1] + len(line))
-    return offsets
-
 def _source_segment_single_line(source: str, node: ast.AST) -> str: return '' if not (segment := ast.get_source_segment(source, node)) else ' '.join((part.strip() for part in segment.splitlines())).strip()
 
 def _end_line_of(stmt: ast.stmt) -> int: return ends[0] if (ends := end_line_numbers(stmt)) else stmt.lineno
@@ -32,49 +27,41 @@ def _decorator_leaf_name(node: ast.AST) -> str:
         case ast.Attribute(): return node.attr
     return ''
 
-def _decorator_leaf_names(fn: _FunctionNode) -> tuple[str, ...]: return tuple((name for dec in fn.decorator_list if (name := _decorator_leaf_name(dec))))
-
-def _record_local_annotation(stmt: ast.stmt, source: str, out: dict[str, str]) -> None:
-    match stmt:
-        case ast.AnnAssign():
-            if (target_name := _plain_name_id(stmt.target)) and (rendered := _source_segment_single_line(source, stmt.annotation)): out[target_name] = rendered
-    return None
-
 def _collect_local_annotations(source: str, stmts: Sequence[ast.stmt]) -> dict[str, str]:
     annotations: dict[str, str] = {}
-    for stmt in stmts: _record_local_annotation(stmt, source, annotations)
+    for stmt in stmts:
+        match stmt:
+            case ast.AnnAssign():
+                if (target_name := _plain_name_id(stmt.target)) and (rendered := _source_segment_single_line(source, stmt.annotation)): annotations[target_name] = rendered
     return annotations
 
-class _FunctionLocator(ast.NodeVisitor):
-    def __init__(self, owner_qualname: str, method_name: str) -> None:
-        self._target_parts = tuple((p for p in owner_qualname.split('.') if p))
-        self._method_name = method_name
-        self._class_stack: list[str] = []
-        self.matched: list[_FunctionNode] = []
-        self.sibling_names: set[str] = set()
-    def _visit_scope_body(self, body: Sequence[ast.stmt]) -> None:
-        if tuple(self._class_stack) == self._target_parts:
-            for stmt in body: _record_sibling_member(stmt, self)
+def _function_locator(_root, owner_qualname: str, method_name: str):
+    _s__target_parts = tuple((p for p in owner_qualname.split('.') if p))
+    _s__class_stack = []
+    _s_matched = []
+    _s_sibling_names = set()
+    def _h__visit_scope_body(body: Sequence[ast.stmt]):
+        if tuple(_s__class_stack) == _s__target_parts:
+            for stmt in body:
+                match stmt:
+                    case ast.FunctionDef() | ast.AsyncFunctionDef():
+                        _s_sibling_names.add(stmt.name)
+                        if stmt.name == method_name: _s_matched.append(stmt)
+                    case ast.ClassDef(): _s_sibling_names.add(stmt.name)
             return
-        for stmt in body: _descend_into_class(stmt, self)
-    def visit_Module(self, node: ast.Module) -> None: self._visit_scope_body(node.body)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_stack.append(node.name)
-        self._visit_scope_body(node.body)
-        self._class_stack.pop()
-
-def _record_sibling_member(stmt: ast.stmt, locator: _FunctionLocator) -> None:
-    match stmt:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            locator.sibling_names.add(stmt.name)
-            if stmt.name == locator._method_name: locator.matched.append(stmt)
-        case ast.ClassDef(): locator.sibling_names.add(stmt.name)
-    return None
-
-def _descend_into_class(stmt: ast.stmt, locator: _FunctionLocator) -> None:
-    match stmt:
-        case ast.ClassDef(): locator.visit(stmt)
-    return None
+        for stmt in body:
+            match stmt:
+                case ast.ClassDef(): _visit(stmt)
+    def _visit(_node):
+        match _node:
+            case ast.Module() as node: _h__visit_scope_body(node.body)
+            case ast.ClassDef() as node:
+                _s__class_stack.append(node.name)
+                _h__visit_scope_body(node.body)
+                _s__class_stack.pop()
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return (_s_matched, _s_sibling_names)
 
 @singledispatch
 def _collect_target_names(node: ast.AST, out: set[str]) -> None:
@@ -82,12 +69,6 @@ def _collect_target_names(node: ast.AST, out: set[str]) -> None:
 
 @_collect_target_names.register
 def _collect_target_names_name(node: ast.Name, out: set[str]) -> None: out.add(node.id)
-
-def _record_name_access(_ctx: ast.expr_context, name: str, collector: _ScopeBindingCollector) -> None:
-    match _ctx:
-        case ast.Load(): collector._record_read(name)
-        case ast.Store() | ast.Del(): collector._record_store(name)
-    return None
 
 def _plain_name_id(node: ast.AST) -> str:
     match node:
@@ -135,7 +116,10 @@ class _ScopeBindingCollector:
 
 def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> None:
     match node:
-        case ast.Name(): _record_name_access(node.ctx, node.id, collector)
+        case ast.Name():
+            match node.ctx:
+                case ast.Load(): collector._record_read(node.id)
+                case ast.Store() | ast.Del(): collector._record_store(node.id)
         case ast.AugAssign():
             if (target_name := _plain_name_id(node.target)):
                 collector._record_read(target_name)
@@ -162,8 +146,7 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
             for default in (*node.args.defaults, *node.args.kw_defaults):
                 if default: collector.scan(default)
             collector._record_store(node.name)
-            nested_params = set(_all_param_names(node.args))
-            collector._shadow_scopes.append(nested_params)
+            collector._shadow_scopes.append(set(_all_param_names(node.args)))
             try:
                 for stmt in node.body: collector.scan(stmt)
             finally: collector._shadow_scopes.pop()
@@ -250,11 +233,11 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         if self.start_line < 1 or self.end_line < self.start_line: raise ValueError(f'invalid line range {self.start_line}-{self.end_line}: must satisfy 1 <= start <= end')
         if not (source_path := self.target.file_path): raise ValueError('extract-method requires a target file_path')
         parsed = snapshot.parsed_module_for_source_path(source_path)
-        locator = _FunctionLocator(self.owner_qualname, self.method_name)
-        locator.visit(parsed.module)
-        if len(locator.matched) != 1: raise ValueError(f"expected exactly one definition of {(f'{self.owner_qualname}.' if self.owner_qualname else '')}{self.method_name} in {source_path}; found {len(locator.matched)}")
-        if self.helper_name in locator.sibling_names: raise ValueError(f'helper name {self.helper_name!r} already exists in target scope')
-        fn_node = locator.matched[0]
+        _locator_matched, _locator_sibling_names = _function_locator(parsed.module, self.owner_qualname, self.method_name)
+        if len(_locator_matched) != 1:
+            raise ValueError(f"expected exactly one definition of {(f'{self.owner_qualname}.' if self.owner_qualname else '')}{self.method_name} in {source_path}; found {len(_locator_matched)}")
+        if self.helper_name in _locator_sibling_names: raise ValueError(f'helper name {self.helper_name!r} already exists in target scope')
+        fn_node = _locator_matched[0]
         is_async = _is_async_fn(fn_node)
         selected_indices: list[int] = []
         for idx, stmt in enumerate(fn_node.body):
@@ -275,7 +258,7 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         if _cf_has_return:
             if after_stmts or not _stmts_always_return(span_stmts): raise ValueError('cannot extract a span with an early return that falls through to later statements')
             tail_returns = True
-        decorators = _decorator_leaf_names(fn_node)
+        decorators = tuple((_name for dec in fn_node.decorator_list if (_name := _decorator_leaf_name(dec))))
         all_params = _all_param_names(fn_node.args)
         receiver_param = ''
         helper_decorator = ''
@@ -319,7 +302,9 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
             if (fn_ret_decls := declared_annotations(fn_node)) and (ret_src := _source_segment_single_line(parsed.source, fn_ret_decls[0])): ret_ann_suffix = f' -> {ret_src}'
         elif not live_outputs: ret_ann_suffix = ' -> None'
         lines = parsed.source.splitlines(keepends=True)
-        offsets = _line_start_offsets(parsed.source)
+        _offsets = [0]
+        for line in parsed.source.splitlines(keepends=True): _offsets.append(_offsets[-1] + len(line))
+        offsets = _offsets
         span_start_line = statement_start_line(span_stmts[0])
         span_end_line = _end_line_of(span_stmts[-1])
         fn_indent = ' ' * fn_node.col_offset

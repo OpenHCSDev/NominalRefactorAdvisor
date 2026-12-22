@@ -142,14 +142,6 @@ def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tup
         for stmt in module.module.body: _walk_scope(stmt, frozenset(), '')
     return tuple(sites)
 
-def _locate_call_with_keyword(module_node: ast.Module, call_line: int, param_name: str) -> tuple[ast.Call, ast.keyword]:
-    matched: list[tuple[ast.Call, ast.keyword]] = []
-    for node in ast.walk(module_node):
-        match node:
-            case ast.Call(lineno=lineno, keywords=keywords) if lineno == call_line: matched.extend(((node, kw) for kw in keywords if kw.arg == param_name))
-    NeedsInput.fail_if(len(matched) != 1, f'call at line {call_line} with keyword `{param_name}` did not resolve uniquely', NeededInput.PROOF)
-    return matched[0]
-
 def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, call_node: ast.Call, target_kw: ast.keyword) -> tuple[int, int, str]:
     call_start, call_end = geometry.required_node_offsets(call_node)
     kw_start, kw_end = geometry.required_node_offsets(target_kw)
@@ -173,8 +165,15 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
             raise NeedsInput(f'owner `{owner.qualname}` no longer binds `{self.site.param_name}` to `{self.site.constant_name}`', NeededInput.PROOF)
         if (call_module := snapshot.module_nodes_by_file_path.get(self.site.file_path)) is None or (call_source := snapshot.sources_by_file_path.get(self.site.file_path)) is None:
             raise NeedsInput(f'call source `{self.site.file_path}` is unavailable', NeededInput.PROOF)
-        call_node, target_kw = _locate_call_with_keyword(call_module, self.site.line, self.site.param_name)
-        if (decoded_arg := _decode_scalar_literal(target_kw.value)) is None: raise NeedsInput(f'keyword `{self.site.param_name}` at {self.site.file_path}:{self.site.line} is not a bare scalar literal', NeededInput.PROOF)
+        call_line = self.site.line
+        param_name = self.site.param_name
+        matched: list[tuple[ast.Call, ast.keyword]] = []
+        for node in ast.walk(call_module):
+            match node:
+                case ast.Call(lineno=lineno, keywords=keywords) if lineno == call_line: matched.extend(((node, kw) for kw in keywords if kw.arg == param_name))
+        NeedsInput.fail_if(len(matched) != 1, f'call at line {call_line} with keyword `{param_name}` did not resolve uniquely', NeededInput.PROOF)
+        call_node, target_kw = matched[0]
+        NeedsInput.fail_if((decoded_arg := _decode_scalar_literal(target_kw.value)) is None, f'keyword `{self.site.param_name}` at {self.site.file_path}:{self.site.line} is not a bare scalar literal', NeededInput.PROOF)
         arg_value, arg_repr = decoded_arg
         if not _scalar_values_equal(arg_value, owner_default.literal_value):
             raise NeedsInput(f'call at {self.site.file_path}:{self.site.line} passes bare literal `{arg_repr}` for `{self.site.param_name}`, overriding `{owner.qualname}.{owner_default.constant_name} = {owner_default.literal_repr}` ({owner.file_path}:{owner_default.constant_line}, TIME-7); remove the override to inherit the owner default or declare a named constant/policy on `{owner.qualname}`', NeededInput.SOURCE_CHANGE)

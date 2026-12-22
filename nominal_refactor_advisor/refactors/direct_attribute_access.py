@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import itertools
@@ -33,8 +32,7 @@ _NONE_WORD_RE = re.compile('\\bNone\\b')
 _SUMMARY_GROUP_RE = re.compile('^`([^`]+)` is reached by attribute name')
 
 def _class_def_for_symbol(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef | None:
-    module_node = snapshot.module_nodes_by_file_path.get(indexed.file_path)
-    return None if module_node is None else next((node for node in ast.walk(module_node) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
+    return None if (module_node := snapshot.module_nodes_by_file_path.get(indexed.file_path)) is None else next((node for node in ast.walk(module_node) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
 
 def _class_body_guarantees_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:
     is_dc = DataclassPayloadAuthorityTarget.node_is_dataclass(class_node)
@@ -91,10 +89,15 @@ def _extract_literal_strings(expr: ast.expr) -> frozenset[str] | None:
             return frozenset(items)
     return None
 
-def _init_unconditionally_stores_attr(class_node: ast.ClassDef, attr_name: str) -> bool:
-    for stmt in class_node.body:
-        if isinstance(stmt, ast.FunctionDef) and stmt.name == _INIT_METHOD:
-            for body_stmt in stmt.body:
+def _class_body_guarantees_instance_dict_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:
+    if _class_has_slots_without_dict(class_node): return False
+    if DataclassPayloadAuthorityTarget.node_is_dataclass(class_node):
+        for stmt in class_node.body:
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == attr_name) and ('InitVar' not in (ann_names := {child.id for child in ast.walk(stmt.annotation) if isinstance(child, ast.Name)})) and ('ClassVar' not in ann_names):
+                return True
+    for _stmt in class_node.body:
+        if isinstance(_stmt, ast.FunctionDef) and _stmt.name == _INIT_METHOD:
+            for body_stmt in _stmt.body:
                 match body_stmt:
                     case ast.Assign(targets=targets):
                         for target in targets:
@@ -102,14 +105,6 @@ def _init_unconditionally_stores_attr(class_node: ast.ClassDef, attr_name: str) 
                                 case ast.Attribute(value=ast.Name(id='self'), attr=attr) if attr == attr_name: return True
                     case ast.AnnAssign(target=ast.Attribute(value=ast.Name(id='self'), attr=attr), value=val) if attr == attr_name and val is not None: return True
     return False
-
-def _class_body_guarantees_instance_dict_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:
-    if _class_has_slots_without_dict(class_node): return False
-    if DataclassPayloadAuthorityTarget.node_is_dataclass(class_node):
-        for stmt in class_node.body:
-            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == attr_name) and ('InitVar' not in (ann_names := {child.id for child in ast.walk(stmt.annotation) if isinstance(child, ast.Name)})) and ('ClassVar' not in ann_names):
-                return True
-    return _init_unconditionally_stores_attr(class_node, attr_name)
 
 def _class_guarantees_instance_dict_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
     if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None: return False
@@ -123,17 +118,14 @@ def _class_guarantees_instance_dict_attribute(snapshot: CodemodSourceSnapshot, c
 
 def verify_guaranteed_receiver_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, receiver_source: str, attr_name: str, line_number: int, answer: object, *, require_instance_dict: bool=False) -> None:
     NeedsInput.fail_if(not isinstance(answer, InferredReceiverType), f'receiver `{receiver_source}` has no inferred type at line {line_number}; annotate the receiver or decode foreign objects through a ForeignAdapter', NeededInput.SOURCE_CHANGE)
-    if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
-        raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a non-None scanned instance; decode it at the boundary', NeededInput.SOURCE_CHANGE)
-    if not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)):
-        raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned class graph; wrap it in a ForeignAdapter or capability base', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(not answer.instances or _NONE_WORD_RE.search(answer.spelled), f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a non-None scanned instance; decode it at the boundary', NeededInput.SOURCE_CHANGE)
+    NeedsInput.fail_if(not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)), f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned class graph; wrap it in a ForeignAdapter or capability base', NeededInput.SOURCE_CHANGE)
     reachable = tuple(sorted({reached for sym in answer.classes for reached in (sym, *class_index.descendant_symbols(sym))}))
     concrete = tuple((sym for sym in reachable if (indexed := class_index.class_for(sym)) is not None and (not is_effectively_abstract_class(class_index, indexed))))
     checked = concrete or reachable
     checker = _class_guarantees_instance_dict_attribute if require_instance_dict else _class_guarantees_attribute
     if all((checker(snapshot, class_index, sym, attr_name) for sym in checked)): return
-    if all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)):
-        raise NeedsInput(f'probed attribute `{attr_name}` is absent from every reachable class of `{receiver_source}` ({answer.spelled}); fix the attribute name or remove the dead fallback', NeededInput.PROOF)
+    NeedsInput.fail_if(all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)), f'probed attribute `{attr_name}` is absent from every reachable class of `{receiver_source}` ({answer.spelled}); fix the attribute name or remove the dead fallback', NeededInput.PROOF)
     raise NeedsInput(f'attribute `{attr_name}` is only declared on a subset of `{answer.spelled}` or stored dynamically; declare it on the shared base or split the capability', NeededInput.SOURCE_CHANGE)
 
 def name_is_shadowed_in_scope(module_node: ast.Module, enclosing_func: ast.FunctionDef | ast.AsyncFunctionDef | None, name: str) -> bool:
@@ -164,7 +156,6 @@ def name_is_shadowed_in_scope(module_node: ast.Module, enclosing_func: ast.Funct
                     if (alias.asname or alias.name.split('.')[0]) == name: return True
             if isinstance(node, ast.ExceptHandler) and node.name == name: return True
     return False
-
 _ResolvedAttributeCall = declare_record('_ResolvedAttributeCall', [('call_node', 'ast.Call'), ('builtin_name', 'str'), ('receiver_node', 'ast.expr'), ('attr_name', 'str')], _bases=(ABC,), namespace={'require_instance_dict': ConstantProperty[bool](False), 'shadow_checked_builtin': ConstantProperty[str | None](None), 'non_direct_builtin_names': lambda self: (), 'validate_direct_access': abstractmethod(lambda self, receiver_source: None), 'default_arg': abstractmethod(lambda self: None)})
 
 @dataclass(frozen=True)
@@ -220,8 +211,7 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
         NeedsInput.fail_if(not site_lines, 'direct attribute access requires at least one site line', NeededInput.PROOF)
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
-        if (module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None:
-            raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
+        NeedsInput.fail_if((module_node := snapshot.module_nodes_by_file_path.get(file_path)) is None or (source_text := snapshot.sources_by_file_path.get(file_path)) is None, f'source for {file_path} is unavailable', NeededInput.PROOF)
         enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
         if not (calls := _collect_attribute_calls((scope_nodes := (tuple(walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node)))), receiver_source, frozenset(site_lines))):
             NeedsInput.fail_if(any((isinstance(node, ast.Call) and node.lineno in site_lines and isinstance(node.func, ast.Name) and (node.func.id == _GETATTR_BUILTIN) and (len(node.args) >= 2) and (ast.unparse(node.args[0]) == receiver_source) and (not (isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))) for node in scope_nodes)), f'`{receiver_source}` uses a dynamically computed attribute name in `getattr` at line(s) {site_lines}; replace computed attribute lookup with a polymorphic method or DeclaredFamily in source', NeededInput.SOURCE_CHANGE)
@@ -231,8 +221,7 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
         for shadowed in sorted({builtin for call in calls if (builtin := call.shadow_checked_builtin) is not None}):
             NeedsInput.fail_if(name_is_shadowed_in_scope(module_node, enclosing_func, shadowed), f'`{shadowed}` is shadowed in scope', NeededInput.SOURCE_CHANGE)
         for call in calls:
-            if not call.attr_name.isidentifier() or keyword.iskeyword(call.attr_name) or is_dunder(call.attr_name):
-                raise NeedsInput(f'attribute name {call.attr_name!r} is not a plain identifier', NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(not call.attr_name.isidentifier() or keyword.iskeyword(call.attr_name) or is_dunder(call.attr_name), f'attribute name {call.attr_name!r} is not a plain identifier', NeededInput.SOURCE_CHANGE)
             call.validate_direct_access(receiver_source)
         spans = tuple((ReceiverSpan.of(file_path, call.receiver_node) for call in calls))
         inferred_map = snapshot.type_checker.receiver_types(spans)
@@ -244,7 +233,7 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
             verify_guaranteed_receiver_attribute(snapshot, class_index, receiver_source, call.attr_name, call.call_node.lineno, inferred_map.get(span), require_instance_dict=call.require_instance_dict)
             call_offsets = geometry.node_offsets(call.call_node)
             recv_segment = geometry.segment_for_node(call.receiver_node)
-            if call_offsets is None or recv_segment is None: raise NeedsInput(f'could not locate source span for `getattr` at line {call.call_node.lineno}', NeededInput.PROOF)
+            NeedsInput.fail_if(call_offsets is None or recv_segment is None, f'could not locate source span for `getattr` at line {call.call_node.lineno}', NeededInput.PROOF)
             offset_replacements.append((call_offsets[0], call_offsets[1], f'{recv_segment}.{call.attr_name}' if isinstance(call.receiver_node, ATOM_EXPRESSION_NODES) else f'({recv_segment}).{call.attr_name}'))
             attributes.append(call.attr_name)
         offset_replacements.sort(key=lambda item: (item[0], item[1]))

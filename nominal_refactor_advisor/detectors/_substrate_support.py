@@ -22,9 +22,7 @@ class _AstNodeProjection(ABC, Generic[ProjectionT]):
 
 class _SelectorAttributeProjection(_AstNodeProjection[str | None]):
     def __call__(self, node: ast.AST) -> str | None:
-        if isinstance(node, ast.Attribute) and (isinstance(node.value, ast.Name) and node.value.id in {'self', 'cls'} or (isinstance(node.value, ast.Call) and isinstance((queried := BuiltinCall.decoded(node.value).queried_type_subject), ast.Name) and (queried.id == 'self'))):
-            return node.attr
-        return None
+        return node.attr if isinstance(node, ast.Attribute) and (isinstance(node.value, ast.Name) and node.value.id in {'self', 'cls'} or (isinstance(node.value, ast.Call) and isinstance((queried := BuiltinCall.decoded(node.value).queried_type_subject), ast.Name) and (queried.id == 'self'))) else None
 _DataclassDecoratorProjection = declare_member('_DataclassDecoratorProjection', (_AstNodeProjection[bool],), __call__=lambda self, node: node.id == 'dataclass' if isinstance(node, ast.Name) else self(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False)
 _selector_attribute_name = _SelectorAttributeProjection()
 _dataclass_decorator_projection = _DataclassDecoratorProjection()

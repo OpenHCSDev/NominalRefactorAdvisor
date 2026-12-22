@@ -24,16 +24,13 @@ RemainingRead = declare_record('RemainingRead', [('file_path', 'str'), ('line', 
 
 @dataclass(frozen=True)
 class DeletedMember(FamilyMember):
-    @staticmethod
-    def _writes_self_member(assignment: AssignmentStatement, self_name: str, member_name: str) -> bool:
-        return False if len(assignment.targets) != 1 else next((False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,)))) for attr in AttributeAccess.within((assignment.targets[0],))), False)
     @classmethod
     def _init_instance_writes(cls, body: ast.ClassDef, member_name: str) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]], ...]:
         found: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]]] = []
         for stmt in FunctionDefinition.within(body.body):
             if stmt.name != '__init__' or not stmt.args.args: continue
             self_name = stmt.args.args[0].arg
-            if (writes := tuple((cast(ast.Assign | ast.AnnAssign, assignment.node) for assignment in AssignmentStatement.within(stmt.body) if cls._writes_self_member(assignment, self_name, member_name)))):
+            if (writes := tuple((cast(ast.Assign | ast.AnnAssign, assignment.node) for assignment in AssignmentStatement.within(stmt.body) if (False if len(assignment.targets) != 1 else next((False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,)))) for attr in AttributeAccess.within((assignment.targets[0],))), False))))):
                 found.append((cast(ast.FunctionDef | ast.AsyncFunctionDef, stmt), writes))
         return tuple(found)
     @classmethod
@@ -46,8 +43,7 @@ class DeletedMember(FamilyMember):
         source_class = cls.topmost_declaring(snapshot, named, member_name)
         if (declaration := next((statement for statement in source_class.node.body if declares(statement, member_name)), None)) is None and (init_writes := cls._init_instance_writes(source_class.node, member_name)):
             declaration = init_writes[0][1][0]
-        if declaration is None:
-            raise NeedsInput(f'deleting needs {member_name!r} declared in the body of {named.qualname!r} or a class above it, as a method, property, field, class attribute, or `__init__` instance attribute', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(declaration is None, f'deleting needs {member_name!r} declared in the body of {named.qualname!r} or a class above it, as a method, property, field, class attribute, or `__init__` instance attribute', NeededInput.SOURCE_CHANGE)
         return cls(snapshot, source_class, declaration, member_name)
     def require_deletable(self) -> None:
         CodemodProgress.phase(f'proving every lookup of {self.member_name!r} stays inside its family')

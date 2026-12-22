@@ -65,7 +65,7 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         geometries: dict[str, SourceTextGeometry] = {}
         def geometry(file_path: str) -> SourceTextGeometry: return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
         def add(file_path: str, start: int, end: int, text: str) -> None: replacements.setdefault(file_path, []).append((start, end, text))
-        if owner is not None and owner.required_symbol(snapshot) == base_symbol and (function.name == self.method_name) and ([statement for statement in function.body if not _docstring(statement)] == [guard.statement]):
+        if owner is not None and owner.required_symbol(snapshot) == base_symbol and (function.name == self.method_name) and ([statement for statement in function.body if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str))] == [guard.statement]):
             start, end = geometry(source_path).required_node_offsets(guard.statement)
             add(source_path, start, end, guard.raised_on(receiver))
         else:
@@ -143,5 +143,3 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         _start, end = geometry.required_node_offsets(last)
         indent = ' ' * last.col_offset
         return (end, end, ''.join((f'\n{indent}{line}' if line else '\n' for line in ('', *member.splitlines()))))
-
-def _docstring(statement: ast.stmt) -> bool: return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)

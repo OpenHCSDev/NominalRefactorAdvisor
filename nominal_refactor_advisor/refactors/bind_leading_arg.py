@@ -126,7 +126,7 @@ class _BoundMethod:
     def from_parameter(cls, file_path: str, method: Method, parameter: ast.arg) -> Self:
         name = parameter.arg
         where = f'{file_path}:{method.lineno} `{method.name}`'
-        if (positional := (*method.args.posonlyargs, *method.args.args)).index(parameter) >= len(positional) - len(method.args.defaults): raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((positional := (*method.args.posonlyargs, *method.args.args)).index(parameter) >= len(positional) - len(method.args.defaults), f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None
         normalizing = first if first is not None and first.single_name == name else None
@@ -181,9 +181,8 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
     binding_kind: ClassVar[CompactFunctionBindingKind]
     @classmethod
     def of_native(cls, file_path: str, method: Method, name: str, descriptor: SourceDefinitionResultABC) -> _ConstructorBoundMethod | None:
-        if (application := descriptor.native_method_descriptor()).creation.node is not method: raise NeedsInput('Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
-        constructor = application.native_descriptor_constructor()
-        variant = NeedsInput.require_some(cls.__registry__.get(constructor), 'Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((application := descriptor.native_method_descriptor()).creation.node is not method, 'Descriptor belongs to another original method', NeededInput.SOURCE_CHANGE)
+        variant = NeedsInput.require_some(cls.__registry__.get(application.native_descriptor_constructor()), 'Native descriptor method binding remains unproved', NeededInput.SOURCE_CHANGE)
         return None if len((positional := (*method.args.posonlyargs, *method.args.args))) <= (parameter_index := variant.binding_kind.implicit_parameter_count) else None if (parameter := positional[parameter_index]).arg != name else variant.from_parameter(file_path, method, parameter)
     def edit_constructor(self, edits: _FileEdits, geometry: SourceTextGeometry, class_node: ast.ClassDef) -> None:
         NeedsInput.fail_if(self.method not in class_node.body, 'Constructor parameter belongs to another class', NeededInput.SOURCE_CHANGE)
@@ -192,8 +191,7 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
         slot = _BinderSlot.of(edits.source, class_node)
         edits.add(slot.offset, slot.offset, slot.placed(f'{slot.indent}def __init__({self.receiver_name}, {edits.source[start:end]}):\n{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n'))
     def edit_native(self, edits: _FileEdits, geometry: SourceTextGeometry, descriptor: SourceDefinitionResultABC, instance_nodes: frozenset[ast.Name]) -> None:
-        if (application := descriptor.native_method_descriptor()).creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor:
-            raise NeedsInput('Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((application := descriptor.native_method_descriptor()).creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor, 'Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
         start, end = geometry.required_node_offsets(application.creation.decorator_nodes[-1 - application.index])
         line_start = edits.source.rfind('\n', 0, start) + 1
         line_end = edits.source.find('\n', end)
@@ -205,34 +203,6 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
         for parameters in _Parameters.within(ast.walk(self.method)):
             NeedsInput.fail_if(self.receiver_name in _Parameters.parameter_names(parameters), f'{self.where} already declares `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(any((node.id == self.receiver_name for node in _names(ast.walk(self.method)))), f'{self.where} already uses `{self.receiver_name}`', NeededInput.SOURCE_CHANGE)
-
-class _StaticBoundMethod(_ConstructorBoundMethod):
-    native_constructor = NativeDeclaration(staticmethod)
-    binding_kind = CompactFunctionBindingKind.STATIC_METHOD
-    def owns_receiver(self, expression: ast.expr) -> bool: return False
-    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
-        self.require_free_receiver()
-        start, end = geometry.required_node_offsets(self.parameter)
-        edits.add(start, end, self.receiver_name)
-
-class _ClassBoundMethod(_ConstructorBoundMethod):
-    native_constructor = NativeDeclaration(classmethod)
-    binding_kind = CompactFunctionBindingKind.CLASS_METHOD
-    def edit_signature(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
-        self.require_free_receiver()
-        super().edit_signature(edits, geometry)
-        start, end = geometry.required_node_offsets((*self.method.args.posonlyargs, *self.method.args.args)[0])
-        edits.add(start, end, self.receiver_name)
-    def edit_receiver_uses(self, edits: _FileEdits, geometry: SourceTextGeometry, instance_nodes: frozenset[ast.Name]) -> None:
-        scope = ScopeBindingCollector()
-        for statement in self.method.body: scope.visit(statement)
-        NeedsInput.fail_if(scope.binding_nodes.get(self.original_receiver_name), f'{self.where} rebinds its class receiver', NeededInput.SOURCE_CHANGE)
-        for parameters in _Parameters.within((node for statement in self.method.body for node in ast.walk(statement))):
-            NeedsInput.fail_if(self.original_receiver_name in _Parameters.parameter_names(parameters), f'{self.where} shadows its class receiver in a nested scope', NeededInput.SOURCE_CHANGE)
-        for node in _names((node for statement in self.method.body for node in ast.walk(statement))):
-            if node.id != self.original_receiver_name: continue
-            start, end = geometry.required_node_offsets(node)
-            edits.rename(start, end, self.receiver_name if node in instance_nodes else f'type({self.receiver_name})')
 
 @dataclass(frozen=True)
 class _AboveTheBase:
@@ -274,7 +244,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         if any((ast.unparse(decorator).rpartition('.')[2].startswith('dataclass') for decorator in base.node.decorator_list)):
             raise NeedsInput(f'{source_path}:{base.node.lineno} `{class_name}` is a dataclass; `{self.parameter}` would become a field', NeededInput.SOURCE_CHANGE)
-        members = self._members(snapshot, base)
+        classes = snapshot.required_class_family_index.classes_by_symbol
+        symbol = base.required_symbol(snapshot)
+        descendants = sorted(snapshot.required_class_family_index.descendant_symbols(symbol))
+        members = (_Member(base, base.node, classes[symbol].file_path),) + tuple((_Member(target, target.node, classes[descendant].file_path) for descendant in descendants for target in (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes[descendant].file_path, classes[descendant].qualname)),)))
         bound = {method: declaration for member in members for method in _methods(member.node.body) if (declaration := _BoundMethod.of(member.file_path, method, self.parameter)) is not None}
         NeedsInput.fail_if(not bound, f'no method of `{class_name}` or its descendants takes `{self.parameter}` after its receiver', NeededInput.SOURCE_CHANGE)
         files: dict[str, _FileEdits] = {}
@@ -295,11 +268,6 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
         edits.extend(self.required_import_mutations(source_path, import_source='import copy', default_rationale='`at` copies the receiver.'))
         edits.extend(self.required_import_mutations(source_path, import_source='from typing import Self', default_rationale="`at` returns the receiver's type."))
         return tuple(edits)
-    def _members(self, snapshot: CodemodSourceSnapshot, base: ResolvedClassTarget) -> tuple[_Member, ...]:
-        classes = snapshot.required_class_family_index.classes_by_symbol
-        symbol = base.required_symbol(snapshot)
-        descendants = sorted(snapshot.required_class_family_index.descendant_symbols(symbol))
-        return (_Member(base, base.node, classes[symbol].file_path),) + tuple((_Member(target, target.node, classes[descendant].file_path) for descendant in descendants for target in (ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(classes[descendant].file_path, classes[descendant].qualname)),)))
     def _topmost(self, snapshot: CodemodSourceSnapshot, members: tuple[_Member, ...], bound: Mapping[Method, _BoundMethod]) -> Iterator[tuple[_AboveTheBase, AnsweredMethod]]:
         names = {method.name for method in bound}
         signatures: dict[str, list[CompactFunctionSignature]] = {name: [] for name in names}
@@ -318,12 +286,10 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
                     yield (_AboveTheBase(snapshot, member, method, self.parameter), _BindingShapeReads(snapshot, member.target, method, () if method.name in uncertain else tuple(signatures[method.name])))
     def _rewrite_call(self, snapshot: CodemodSourceSnapshot, file_path: str, call_node: ast.expr, attribute: ast.Attribute, bound_methods: Mapping[Method, _BoundMethod], edits: _FileEdits) -> None:
         where = f'{file_path}:{call_node.lineno}'
-        if next(StarredArgument.within((call := ExpressionReference.decoded(call_node)).arguments), None) is not None or call.keywords.splats:
-            raise NeedsInput(f'{where} passes `{self.parameter}` to `{attribute.attr}` by unpacking', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if(next(StarredArgument.within((call := ExpressionReference.decoded(call_node)).arguments), None) is not None or call.keywords.splats, f'{where} passes `{self.parameter}` to `{attribute.attr}` by unpacking', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(edits.source)
         keyword = next((entry.node for entry in call.keywords.named if entry.name == self.parameter), None)
-        if (passed := ((call.arguments[0], call.arguments[0]) if call.arguments else None if keyword is None else (keyword, keyword.value))) is None:
-            raise NeedsInput(f'{where} calls `{attribute.attr}` without `{self.parameter}`', NeededInput.SOURCE_CHANGE)
+        NeedsInput.fail_if((passed := ((call.arguments[0], call.arguments[0]) if call.arguments else None if keyword is None else (keyword, keyword.value))) is None, f'{where} calls `{attribute.attr}` without `{self.parameter}`', NeededInput.SOURCE_CHANGE)
         removed, argument = passed
         start, end = geometry.required_node_offsets(removed)
         siblings = [*call.arguments, *(entry.node for entry in call.keywords.entries)]

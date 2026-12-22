@@ -389,9 +389,7 @@ class NativeSubscriptionValue(NativeProducedValue):
 
 class NativeGlobalValue(NativeReadValue):
     @classmethod
-    def place_read(cls, stack: NativeOperandStack, value: NativeProducedValue, instruction: dis.Instruction) -> None:
-        form = NativeGlobalLoadForm.from_instruction(instruction)
-        stack.stack.extend(stack.backend.call_operand_order.compose_roles(form.value, value, NativeCallMarker.from_instruction(instruction)))
+    def place_read(cls, stack: NativeOperandStack, value: NativeProducedValue, instruction: dis.Instruction) -> None: stack.stack.extend(stack.backend.call_operand_order.compose_roles(NativeGlobalLoadForm.from_instruction(instruction).value, value, NativeCallMarker.from_instruction(instruction)))
     @classmethod
     def read_inputs(cls, stack: NativeOperandStack, instruction: dis.Instruction) -> tuple[NativeProducedValue, ...]: return ()
     def resolve(self, resolver: NativeValueResolverABC[NativeResolutionT]) -> NativeResolutionT: return resolver._global_native_value_resolution(self)
@@ -985,8 +983,7 @@ class NativeStoreStream:
         if instruction.is_jump_target:
             self.continuation = None
             return
-        operation = self.operations.get(instruction.opcode)
-        if operation is None and (self.creation_context is None or not self.backend.admits_function_operand(instruction)):
+        if (operation := self.operations.get(instruction.opcode)) is None and (self.creation_context is None or not self.backend.admits_function_operand(instruction)):
             self.continuation = None
             return
         if (continuation := self.continuation) is not None and (not continuation.continues(instruction)):
@@ -1023,12 +1020,11 @@ class NativeDeclarationObservation(NativeCodeObservation):
     def _observe_installation_store(self, instruction: dis.Instruction, installation: NativeBindingTransfer) -> NativeBindingTransfer:
         stream = self.value_stream
         if not self._window_stream_active:
-            saved_current = self.current
             try:
                 for pending_instruction, pending_current in self._window_items:
                     self.current = pending_current
                     stream.observe(pending_instruction)
-            finally: self.current = saved_current
+            finally: self.current = self.current
             self._window_items.clear()
             self._window_stream_active = True
         stream.observe(instruction)
@@ -2127,9 +2123,8 @@ class CPythonTypingConstruction(NativeCreationBackend):
     __slots__ = ()
     class_variable = NativeDeclaration(ClassVar)
     def require_classvar_binding(self, argument: InertNativeArgumentWitness) -> None:
-        value = argument.value
         declaration = self.class_variable.declaration
-        try: declaration._getitem(declaration, value)
+        try: declaration._getitem(declaration, argument.value)
         except (TypeError, SyntaxError) as error: raise ValueError('Native ClassVar argument binding rejected') from error
 
 class EagerAnnotationOrderBackend(CPythonValueLifetime, ContiguousNativeCreationBackend, SpanOnlyCreationBackend, CPythonClassConstruction, CPythonFunctionConstruction, CPythonContainerConstruction, CPythonTypingConstruction):

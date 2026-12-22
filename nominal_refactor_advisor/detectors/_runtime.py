@@ -1,6 +1,4 @@
 from __future__ import annotations
-from nominal_refactor_advisor.class_syntax_facets import CompactExactTypeGuard
-from abc import ABC
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import os
@@ -148,8 +146,7 @@ _FORMAL_BOUNDARY_STRING_ID_TOKENS = frozenset((*SemanticRoleIdentityToken.plural
 FormalBoundaryStringRegistryConstant = declare_record('FormalBoundaryStringRegistryConstant', [('target_name', 'str'), ('value', 'str'), ('line', 'int')])
 
 def module_constants(module: ParsedModule) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
-    constants = constants_from_statements(tuple((statement for statement in module.module.body if isinstance(statement, (ast.Assign, ast.AnnAssign)))))
-    return () if not constants else () if not has_formal_boundary_consumer(tuple((node for node in ast.walk(module.module) if isinstance(node, ast.Call) and is_registry_call(node))), constants) else constants
+    return () if not (constants := constants_from_statements(tuple((statement for statement in module.module.body if isinstance(statement, (ast.Assign, ast.AnnAssign)))))) else () if not has_formal_boundary_consumer(tuple((node for node in ast.walk(module.module) if isinstance(node, ast.Call) and is_registry_call(node))), constants) else constants
 
 def constants_from_statements(statements: Sequence[ast.stmt]) -> tuple[FormalBoundaryStringRegistryConstant, ...]:
     constants: list[FormalBoundaryStringRegistryConstant] = []
@@ -171,9 +168,7 @@ def is_registry_call(node: ast.Call) -> bool:
 
 def formal_boundary_string_registry_authority_target_names(target: ast.AST) -> tuple[str, ...]: return (target.id,) if isinstance(target, ast.Name) else tuple((element.id for element in target.elts if isinstance(element, ast.Name))) if isinstance(target, (ast.Tuple, ast.List)) else ()
 
-def is_registry_constant(target_name: str, value: str) -> bool:
-    boundary_tokens = frozenset((*semantic_identifier_token_projection_project(target_name), *semantic_identifier_token_projection_project(value)))
-    return bool(boundary_tokens & _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS) and bool(boundary_tokens & _FORMAL_BOUNDARY_STRING_ID_TOKENS)
+def is_registry_constant(target_name: str, value: str) -> bool: return bool((boundary_tokens := frozenset((*semantic_identifier_token_projection_project(target_name), *semantic_identifier_token_projection_project(value)))) & _FORMAL_BOUNDARY_LITERAL_REGISTRY_CALL_TOKENS) and bool(boundary_tokens & _FORMAL_BOUNDARY_STRING_ID_TOKENS)
 
 def call_consumes_constant(node: ast.Call, constant_names: frozenset[str]) -> bool: return any((isinstance(child, ast.Name) and child.id in constant_names for child in ast.walk(node)))
 
@@ -371,8 +366,7 @@ def _call_symbol(node: ast.AST) -> str: return node.id if isinstance(node, ast.N
 def _is_globals_call(node: ast.AST) -> bool: return isinstance(node, ast.Call) and BuiltinCall.decoded(node).is_globals
 
 def _globals_guard_symbol(node: ast.If) -> str | None:
-    test = node.test
-    return None if not isinstance(test, ast.Compare) or len(test.ops) != 1 or (not isinstance(test.ops[0], ast.NotIn)) or (len(test.comparators) != 1) or (not _is_globals_call(test.comparators[0])) else test.left.value if isinstance(test.left, ast.Constant) and isinstance(test.left.value, str) else None
+    return None if not isinstance((test := node.test), ast.Compare) or len(test.ops) != 1 or (not isinstance(test.ops[0], ast.NotIn)) or (len(test.comparators) != 1) or (not _is_globals_call(test.comparators[0])) else test.left.value if isinstance(test.left, ast.Constant) and isinstance(test.left.value, str) else None
 
 class RuntimeNamespaceBridgeDetector(PerModuleIssueDetector):
     finding_spec = high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Runtime namespace bridges should be replaced with explicit authorities', 'Copying another module namespace into globals, or conditionally defining names only when globals lacks them, creates a hidden compatibility layer. Split modules should import their dependencies explicitly and publish one authoritative public surface so missing names fail loudly.', 'explicit import/authority boundary with no globals namespace copying', 'module mutates globals or guards definitions through a namespace bridge', (CapabilityTag.UNIT_RATE_COHERENCE, CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE), (ObservationTag.KEYWORD_MAPPING, ObservationTag.BUILDER_CALL, ObservationTag.DATAFLOW_ROOT))
@@ -392,16 +386,12 @@ class RuntimeNamespaceBridgeDetector(PerModuleIssueDetector):
                     sites.append(RuntimeNamespaceBridgeSite(line=int(node.lineno), symbol=guarded_symbol, bridge_kind=RuntimeNamespaceBridgeKind.GUARDED_GLOBALS_DEFINITION))
                 self.generic_visit(node)
         Visitor().visit(module.module)
-        if not sites: return []
-        return [self.build_finding(f"`{module.path}` has {len(sites)} runtime namespace bridge site(s): {', '.join(sorted_tuple((site.bridge_kind.value for site in sites)))}.", tuple((SourceLocation(module.file_path, site.line, site.symbol) for site in sites[:12])), capability_gap='no runtime namespace bridge or guarded globals definition remains')]
-
-def _native_call_terminal_name(syntax_index: NativePythonSyntaxIndex, call: Node) -> str | None:
-    return None if (function := call.child_by_field_name('function')) is None else syntax_index.source_for(function).decode('utf-8') if function.type == 'identifier' else syntax_index.source_for(attribute).decode('utf-8') if function.type == 'attribute' and (attribute := function.child_by_field_name('attribute')) is not None else None
+        return [] if not sites else [self.build_finding(f"`{module.path}` has {len(sites)} runtime namespace bridge site(s): {', '.join(sorted_tuple((site.bridge_kind.value for site in sites)))}.", tuple((SourceLocation(module.file_path, site.line, site.symbol) for site in sites[:12])), capability_gap='no runtime namespace bridge or guarded globals definition remains')]
 
 def _native_call_may_be_builder(syntax_index: NativePythonSyntaxIndex, call: Node) -> bool:
     if (arguments := call.child_by_field_name('arguments')) is None: return False
     if any((child.type == 'keyword_argument' for child in arguments.named_children)): return True
-    terminal_name = _native_call_terminal_name(syntax_index, call)
+    terminal_name = None if (function := call.child_by_field_name('function')) is None else syntax_index.source_for(function).decode('utf-8') if function.type == 'identifier' else syntax_index.source_for(attribute).decode('utf-8') if function.type == 'attribute' and (attribute := function.child_by_field_name('attribute')) is not None else None
     return bool(arguments.named_children and terminal_name is not None and terminal_name.startswith(('for_', 'from_', 'with_')))
 
 def _native_repeated_builder_call_shapes(source_module: SourceModule, syntax_index: NativePythonSyntaxIndex) -> list[BuilderCallShape] | None:
@@ -611,8 +601,7 @@ class ManualConcreteSubclassRosterDetector(HandRolledRegistrationFindingRecipeSy
         if not (target_modules := tuple((m for m in modules if includes_path(m.path) and '__init_subclass__' in m.source))): return []
         target_projs = tuple((proj for mod in target_modules for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
         if not (roots := tuple((root for proj in target_projs for root in proj.manual_subclass_roster_roots))): return []
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        return self._findings_for_candidates(_compact_manual_concrete_subclass_roster_candidates(_CompactConcreteFamilyContext(class_index=class_index, class_reference_resolver=CompactClassReferenceResolver.from_index(target_projs, class_index), module_name_by_file_path=tuple(((p.file_path, p.module_name) for p in target_projs)), manual_subclass_roster_roots=roots, latent_rosters=(), parallel_mirrored_leaf_family_builder=ParallelMirroredLeafFamilyComponentBuilder.from_projections((), class_index=class_index), projections=target_projs), config), config)
+        return self._findings_for_candidates(_compact_manual_concrete_subclass_roster_candidates(_CompactConcreteFamilyContext(class_index=(class_index := CompactClassFamilyIndex.from_modules(tuple(modules))), class_reference_resolver=CompactClassReferenceResolver.from_index(target_projs, class_index), module_name_by_file_path=tuple(((p.file_path, p.module_name) for p in target_projs)), manual_subclass_roster_roots=roots, latent_rosters=(), parallel_mirrored_leaf_family_builder=ParallelMirroredLeafFamilyComponentBuilder.from_projections((), class_index=class_index), projections=target_projs), config), config)
     def _finding_for_candidate(self, roster_candidate: ManualConcreteSubclassRosterCandidate) -> RefactorFinding:
         evidence = [roster_candidate.evidence]
         evidence.extend((SourceLocation(roster_candidate.file_path, roster_candidate.line, f'{roster_candidate.class_name}.{consumer_name}') for consumer_name in roster_candidate.consumer_names[:3]))
@@ -937,9 +926,6 @@ class ExactTypeGuardInheritanceRetreatDetector(CompactClassRepositoryCandidateDe
 
 def _source_spelled_elif(lines: list[str], line: int) -> bool: return bool(re.match('\\s*elif\\b', lines[line - 1]))
 
-def _following_original_statements(parent: ast.AST, root: ast.If) -> tuple[ast.stmt, ...]:
-    return next((tuple((statement for statement in value[next((i for i, statement in enumerate(value) if statement is root)) + 1:] if isinstance(statement, ast.stmt))) for _field, value in ast.iter_fields(parent) if isinstance(value, list) and any((statement is root for statement in value))), ())
-
 class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, LiteralDispatchLeadRecipeSynthesizer):
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_DISPATCH_LEAD, 'String case ladder is a candidate for case ownership', 'Original ordered string cases suggest a possible behavior-bearing family. If the domain contract admits those variants and behavior, the destination is concrete case-owned subclasses of a public ABC with shared implementation inherited, not another enum-plus-switch. Source syntax alone does not establish the family, input domain, binding, effects or equivalence.', 'candidate case ownership and a source-bound whole-migration decision; no automatic async or method recipe', 'original string case comparisons in one source-spelled if/elif ladder; required and forbidden case-consumer pairs remain OPEN', (CapabilityTag.PROVENANCE,), (ObservationTag.LITERAL_ID_DISPATCH, ObservationTag.PARTIAL_VIEW))
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
@@ -975,7 +961,7 @@ class StringLiteralDispatchOwnershipLeadDetector(PerModuleIssueDetector, Literal
             assert axis_expression is not None
             symbol = index.lexical_symbol(node_index)
             chain_else = tuple(current.orelse)
-            trailing = () if parent is None else _following_original_statements(parent, root)
+            trailing = () if parent is None else next((tuple((statement for statement in value[next((i for i, statement in enumerate(value) if statement is root)) + 1:] if isinstance(statement, ast.stmt))) for _field, value in ast.iter_fields(parent) if isinstance(value, list) and any((statement is root for statement in value))), ())
             evidence = tuple((SourceLocation(module.file_path, item.lineno, symbol) for item in (*chain, *chain_else, *trailing)))
             findings.append(self.build_finding(f'source-ordered string cases {tuple(literal_cases)} on `{axis_expression}` in {symbol}; unmatched original guards (including root) {tuple(unresolved)}; chain-local else rows {len(chain_else)}, else_nested_if {any((isinstance(item, ast.If) for item in chain_else))} OPEN, trailing sibling rows {len(trailing)} OPEN; binding, effects and domain relation OPEN.', evidence, metrics=DispatchCountMetrics.from_literal_family(axis_expression, tuple(literal_cases))))
         return findings
@@ -1021,9 +1007,6 @@ def _import_from_signature(statement: ast.stmt) -> tuple[str, tuple[tuple[str, s
         for import_module in import_modules(statement): return (import_module, tuple(((alias.name, alias.asname) for alias in statement.names)), statement.level)
     return None
 
-def _is_import_error_handler(handler: ast.ExceptHandler) -> bool:
-    return next((exception_type.id == 'ImportError' if isinstance(exception_type, ast.Name) else isinstance(exception_type, ast.Tuple) and any((isinstance(item, ast.Name) and item.id == 'ImportError' for item in exception_type.elts)) for exception_type in exception_types(handler)), False)
-
 def _mirrored_import_fallback_candidates(module: ParsedModule) -> tuple[MirroredImportFallbackCandidate, ...]:
     source = module.source
     if any((token not in source for token in ('ImportError', 'try', 'from '))): return ()
@@ -1034,7 +1017,8 @@ def _mirrored_import_fallback_candidates(module: ParsedModule) -> tuple[Mirrored
             relative_imports = tuple((signature for body_statement in statement.body if (signature := _import_from_signature(body_statement)) is not None))
             if not relative_imports or len(relative_imports) != len(statement.body) or (not all((level > 0 for _, _, level in relative_imports))): continue
             for handler in statement.handlers:
-                if not _is_import_error_handler(handler): continue
+                if not next((exception_type.id == 'ImportError' if isinstance(exception_type, ast.Name) else isinstance(exception_type, ast.Tuple) and any((isinstance(item, ast.Name) and item.id == 'ImportError' for item in exception_type.elts)) for exception_type in exception_types(handler)), False):
+                    continue
                 absolute_imports = tuple((signature for body_statement in handler.body if (signature := _import_from_signature(body_statement)) is not None))
                 if len(absolute_imports) != len(handler.body) or tuple(((module_name, names) for module_name, names, _ in relative_imports)) != tuple(((module_name, names) for module_name, names, level in absolute_imports if level == 0)):
                     continue

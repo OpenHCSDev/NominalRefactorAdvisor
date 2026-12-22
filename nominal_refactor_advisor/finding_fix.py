@@ -8,9 +8,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
 
-def display_path(path: str | Path) -> str:
-    resolved = Path(path).resolve()
-    return str(resolved.relative_to(cwd)) if resolved.is_relative_to((cwd := Path.cwd())) else str(resolved)
+def display_path(path: str | Path) -> str: return str(resolved.relative_to(cwd)) if (resolved := Path(path).resolve()).is_relative_to((cwd := Path.cwd())) else str(resolved)
 
 @dataclass(frozen=True)
 class FixAnchor:
@@ -55,8 +53,7 @@ class OwnerPickNeedPrompt(FindingNeedPrompt):
     @property
     def rerun_command(self) -> str:
         owner, _because, _candidates = self.template_defaults
-        anchor = FixAnchor.of_finding(self.finding)
-        return '' if anchor is None else anchor.command(detector_id=self.finding.detector_id, picks=(*(() if owner else (('owner', self.OWNER_PLACEHOLDER),)), ('name', self.NEW_NAME_PLACEHOLDER), ('judgement', self.JUDGEMENT_PLACEHOLDER)))
+        return '' if (anchor := FixAnchor.of_finding(self.finding)) is None else anchor.command(detector_id=self.finding.detector_id, picks=(*(() if owner else (('owner', self.OWNER_PLACEHOLDER),)), ('name', self.NEW_NAME_PLACEHOLDER), ('judgement', self.JUDGEMENT_PLACEHOLDER)))
     @property
     def next_step(self) -> str: return f'owner pick at {self.where}: {self.reason}; rerun: {self.rerun_command}'
     def lines(self) -> tuple[str, ...]:

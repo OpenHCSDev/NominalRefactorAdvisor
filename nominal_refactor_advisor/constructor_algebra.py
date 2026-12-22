@@ -1,5 +1,4 @@
 from __future__ import annotations
-from collections.abc import Callable, Mapping, Sequence
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from typing import Generic, TypeVar

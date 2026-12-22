@@ -25,17 +25,15 @@ def _bound_argument_families_introducer(index: RepositoryQueryIndex, method_fqn:
     cls, _, name = method_fqn.rpartition('.')
     return next((f'{ancestor}.{name}' for ancestor in reversed(index.c3_mro(cls)) if (record := index.classes_by_fqn.get(ancestor)) is not None and any((member[0] == name for member in record.members))), method_fqn)
 
-def _bound_argument_families_groups(index: RepositoryQueryIndex, min_methods: int) -> dict[tuple[str, str], dict[str, tuple[str, str]]]:
-    introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
-    for func_fqn, (leading, annotation) in index.leading_params.items():
-        if (cls := func_fqn.rpartition('.')[0]) in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn: introduced[cls, leading][func_fqn.rpartition('.')[2]] = (cls, annotation)
-    groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
-    for (cls, leading), methods in introduced.items(): groups[next((ancestor for ancestor in reversed(index.c3_mro(cls)) if (ancestor, leading) in introduced)), leading].update(methods)
-    return {key: methods for key, methods in groups.items() if len(methods) >= min_methods}
-
 def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_methods: int) -> list[BoundArgumentFamily]:
     index = _wrapper_index
-    groups = _bound_argument_families_groups(_wrapper_index, min_methods)
+    introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
+    for _func_fqn, (_leading, _annotation_2) in _wrapper_index.leading_params.items():
+        if (_cls_2 := _func_fqn.rpartition('.')[0]) in _wrapper_index.classes_by_fqn and _bound_argument_families_introducer(_wrapper_index, _func_fqn) == _func_fqn:
+            introduced[_cls_2, _leading][_func_fqn.rpartition('.')[2]] = (_cls_2, _annotation_2)
+    _groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
+    for (_cls_2, _leading), _methods in introduced.items(): _groups[next((ancestor for ancestor in reversed(_wrapper_index.c3_mro(_cls_2)) if (ancestor, _leading) in introduced)), _leading].update(_methods)
+    groups = {_key: _methods for _key, _methods in _groups.items() if len(_methods) >= min_methods}
     member_of = {f'{introducer}.{name}': (cls, leading) for (cls, leading), methods in groups.items() for name, (introducer, _annotation) in methods.items()}
     co_called: dict[tuple[str, str], dict[tuple[str, str, str], set[str]]] = defaultdict(lambda: defaultdict(set))
     derived: dict[tuple[str, str], set[DerivedPair]] = defaultdict(set)

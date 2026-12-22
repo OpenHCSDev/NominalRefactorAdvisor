@@ -227,17 +227,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 readers_hasher.update(self._cached_shard_digest(tag, path_key, src_digest, entries))
         return QueryIndexIdentity(root=self.root, include_tests=self.include_tests, modules_digest=modules_hasher.hexdigest(), readers_digest=readers_hasher.hexdigest())
     @staticmethod
-    def _semantic_module_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]:
-        return (mod_record.import_name, rel_path, mod_record.classes, mod_record.symbols, mod_record.type_aliases, mod_record.marker_classes, mod_record.rosters, mod_record.func_return_types, mod_record.param_signatures, mod_record.signatures, mod_record.constructions, mod_record.receiver_constructions, mod_record.super_calls)
-    @staticmethod
-    def _dto_module_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]:
-        return (mod_record.import_name, rel_path, tuple(((cls.fqn, cls.line_span[1] - cls.line_span[0], cls.raw_bases, cls.resolved_bases, cls.dataclass_flags, cls.dataclass_fields, cls.member_types, tuple(((m[0], m[1]) for m in cls.members))) for cls in mod_record.classes)))
-    @staticmethod
     def _class_hierarchy_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]: return (mod_record.import_name, rel_path, tuple(((cls.fqn, cls.raw_bases, cls.resolved_bases) for cls in mod_record.classes)))
     def dto_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            hasher.update(self._cached_shard_digest('hdto', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._dto_module_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hdto', mod_record.source_path, self._module_source_digest(mod_record.source_path), (mod_record.import_name, self.relpath(mod_record.source_path), tuple(((cls.fqn, cls.line_span[1] - cls.line_span[0], cls.raw_bases, cls.resolved_bases, cls.dataclass_flags, cls.dataclass_fields, cls.member_types, tuple(((m[0], m[1]) for m in cls.members))) for cls in mod_record.classes)))))
         return hasher.hexdigest()
     def class_hierarchy_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
@@ -247,15 +241,12 @@ class RepositoryQueryIndex(_QueryIndexScope):
     def classes_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            hasher.update(self._cached_shard_digest('hmod', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._semantic_module_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hmod', mod_record.source_path, self._module_source_digest(mod_record.source_path), (mod_record.import_name, self.relpath(mod_record.source_path), mod_record.classes, mod_record.symbols, mod_record.type_aliases, mod_record.marker_classes, mod_record.rosters, mod_record.func_return_types, mod_record.param_signatures, mod_record.signatures, mod_record.constructions, mod_record.receiver_constructions, mod_record.super_calls)))
         return hasher.hexdigest()
-    @staticmethod
-    def _class_members_module_payload(mod_record: QueryModuleRecord, rel_path: str) -> tuple[object, ...]:
-        return (mod_record.import_name, rel_path, tuple(((cls.fqn, cls.short_name, cls.line_span[1] - cls.line_span[0], cls.raw_bases, cls.resolved_bases, cls.dataclass_flags, cls.is_nominal_family, cls.is_abstract, tuple(((m[0], m[1], m[3], m[4], m[5]) for m in cls.members)), cls.dataclass_fields, cls.dataclass_init_enabled, cls.dataclass_init_vars, cls.dataclass_class_vars, cls.family_key_spec, tuple(((df[0], df[2]) for df in cls.default_factories)), cls.enum_member_values, cls.member_types, cls.subclass_hook_computes, cls.method_digests, tuple(((f[0], f[1], f[3]) for f in cls.instance_fields))) for cls in mod_record.classes)))
     def class_members_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
         for mod_record in self.modules:
-            hasher.update(self._cached_shard_digest('hcmem', mod_record.source_path, self._module_source_digest(mod_record.source_path), self._class_members_module_payload(mod_record, self.relpath(mod_record.source_path))))
+            hasher.update(self._cached_shard_digest('hcmem', mod_record.source_path, self._module_source_digest(mod_record.source_path), (mod_record.import_name, self.relpath(mod_record.source_path), tuple(((cls.fqn, cls.short_name, cls.line_span[1] - cls.line_span[0], cls.raw_bases, cls.resolved_bases, cls.dataclass_flags, cls.is_nominal_family, cls.is_abstract, tuple(((m[0], m[1], m[3], m[4], m[5]) for m in cls.members)), cls.dataclass_fields, cls.dataclass_init_enabled, cls.dataclass_init_vars, cls.dataclass_class_vars, cls.family_key_spec, tuple(((df[0], df[2]) for df in cls.default_factories)), cls.enum_member_values, cls.member_types, cls.subclass_hook_computes, cls.method_digests, tuple(((f[0], f[1], f[3]) for f in cls.instance_fields))) for cls in mod_record.classes)))))
         return hasher.hexdigest()
     def structure_digest(self) -> str:
         hasher = hashlib.blake2s(digest_size=16)
@@ -352,23 +343,20 @@ class RepositoryQueryIndex(_QueryIndexScope):
             sources[source.source_path] = source
         admitted = tuple(sources.values())
         return cls._from_sources(root, admitted, frozenset((source.identity.import_name.split('.', 1)[0] for source in admitted)), cls._summary_store(use_cache, cache_dir), include_tests=include_tests, started=started, source_bases=source_bases, retention=retention)
-    @staticmethod
-    def _primary_namespace_sources(root: Path, sources: Sequence[_QuerySource], source_bases: tuple[Path, ...]) -> tuple[_QuerySource, ...]:
-        vendored_roots = frozenset(source_bases)
-        nested_vendored_roots = frozenset((base for base in vendored_roots if root in base.parents))
-        vendored_paths: set[str] = set()
-        owned_names: set[str] = set()
-        for source in sources:
-            if root in (ancestors := ((path := Path(source.source_path)), *path.parents)) and nested_vendored_roots.isdisjoint(ancestors): owned_names.add(source.identity.import_name)
-            elif not vendored_roots.isdisjoint(ancestors): vendored_paths.add(source.source_path)
-        admitted = tuple((source for source in sources if source.source_path not in vendored_paths or source.identity.import_name not in owned_names))
-        if (shadowed_count := (len(sources) - len(admitted))): CliProgress.phase(f'Primary module sources shadow {shadowed_count} vendored copies')
-        return admitted
     @classmethod
     def _from_sources(cls, root: Path, sources: Sequence[_QuerySource], roots: frozenset[str], summaries: _ModuleSummaries, *, include_tests: bool, started: float, source_bases: tuple[Path, ...], retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
         hits_before = summaries.hit_count
         parsed_before = summaries.parsed_count
-        admitted_sources = cls._primary_namespace_sources(root, sources, source_bases)
+        vendored_roots = frozenset(source_bases)
+        nested_vendored_roots = frozenset((base for base in vendored_roots if root in base.parents))
+        vendored_paths: set[str] = set()
+        owned_names: set[str] = set()
+        for _source_2 in sources:
+            if root in (ancestors := ((path := Path(_source_2.source_path)), *path.parents)) and nested_vendored_roots.isdisjoint(ancestors): owned_names.add(_source_2.identity.import_name)
+            elif not vendored_roots.isdisjoint(ancestors): vendored_paths.add(_source_2.source_path)
+        admitted = tuple((_source_2 for _source_2 in sources if _source_2.source_path not in vendored_paths or _source_2.identity.import_name not in owned_names))
+        if (shadowed_count := (len(sources) - len(admitted))): CliProgress.phase(f'Primary module sources shadow {shadowed_count} vendored copies')
+        admitted_sources = admitted
         CliProgress.phase(f'Checking summary cache: {len(admitted_sources)} modules')
         with suspend_cyclic_gc():
             bound_records: list[QueryModuleRecord] = []
@@ -762,10 +750,11 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 next_val, next_elem = self._declared_class_member_types(resolved_cls).get(attr_name, ('', ''))
                 if not next_val and (not next_elem) and (active_inferred := (inferred_members if inferred_members is not None else self.inferred_member_types if self._has_member_bindings else None)):
                     next_val = self._inferred_member_type_for_mro(resolved_cls, attr_name, active_inferred)
-            if is_call and (not (next_val or next_elem)): next_val, next_elem = self._guessed_call_type(resolved_cls or '', cur_val, attr_name)
+            if is_call and (not (next_val or next_elem)):
+                cls_fqn = resolved_cls or ''
+                next_val, next_elem = ('', '') if cls_fqn and ((_found := self.method_owner(cls_fqn, attr_name)) is None or not (_found[1][1] != 'method' and ' -> ' not in _found[1][3])) else self._fallback_call_member_type(cls_fqn or cur_val, attr_name)
             cur_val, cur_elem = (next_val, next_elem)
         return cur_val
-    def _guessed_call_type(self, cls_fqn: str, owner_type: str, member_name: str) -> tuple[str, str]: return ('', '') if cls_fqn and ((found := self.method_owner(cls_fqn, member_name)) is None or not (found[1][1] != 'method' and ' -> ' not in found[1][3])) else self._fallback_call_member_type(cls_fqn or owner_type, member_name)
     @staticmethod
     def _fallback_call_member_type(owner_type: str, attr_name: str) -> tuple[str, str]: return ('', owner_type) if attr_name in _FAMILY_ITER_METHOD_NAMES else (owner_type, '') if attr_name.startswith(_CLASS_FACTORY_METHOD_PREFIXES) else ('', '')
     def resolve_access_receiver(self, site: FieldAccessTuple) -> str: return site[6] or (self.resolve_receiver_chain(site[7]) if site[7] else '')
@@ -1302,10 +1291,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def family_roots_member_names(self) -> dict[str, dict[str, str]]:
         direct_subs = self.direct_subclasses
-        candidate_names: dict[str, dict[str, str]] = {}
-        for cand in self.classes_by_fqn.values():
-            if not (cand.enum_member_values or cand.fqn in direct_subs): continue
-            if (cand_names := self.family_member_names(cand)): candidate_names[cand.fqn] = cand_names
+        candidate_names: dict[str, dict[str, str]] = {cand.fqn: cand_names for cand in self.classes_by_fqn.values() if cand.enum_member_values or cand.fqn in direct_subs if (cand_names := self.family_member_names(cand))}
         return {cand_fqn: cand_names for cand_fqn, cand_names in candidate_names.items() if not any((anc in candidate_names for anc in self.c3_mro(cand_fqn)[1:]))}
     def family_member_names(self, family_cls: QueryClassRecord) -> dict[str, str]:
         names: dict[str, str] = {}

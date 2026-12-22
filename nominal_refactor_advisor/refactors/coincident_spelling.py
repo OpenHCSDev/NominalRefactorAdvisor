@@ -51,8 +51,7 @@ class SpellingOwner:
         return {spelling: symbols[0] for spelling, symbols in owners.items() if len(symbols) == 1}
     def owner_of(self, symbol: str) -> str:
         spelling = NeedsInput.require_some(declared_spelling(self.snapshot, symbol), f'`{symbol}` declares no literal `{DECLARED_NAME}`; its spelling is not proved', NeededInput.PROOF)
-        owner = NeedsInput.require_some(self.by_spelling.get(spelling), f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
-        return owner
+        return NeedsInput.require_some(self.by_spelling.get(spelling), f'`{self.family_symbol}` has no single member spelled {spelling!r} for `{symbol}`', NeededInput.SOURCE_CHANGE)
 
 def declared_spelling(snapshot: CodemodSourceSnapshot, symbol: str) -> str | None:
     if (indexed := snapshot.compact_class_index.classes_by_symbol.get(symbol)) is None: return None

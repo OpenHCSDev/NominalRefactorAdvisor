@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.ast_projection import visit_children, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, FunctionDefVisitorMixin, iter_ast_preorder
+from nominal_refactor_advisor.ast_projection import visit_children, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, iter_ast_preorder
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -402,8 +402,7 @@ class CasesFamily(Cases):
         stored = {datum.stored for datum in data}
         forwarded: dict[str, str] = {}
         for function in enum.properties:
-            body = body_without_docstring(function.body)
-            if len(body) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Attribute) and is_name(body[0].value.value, [function.args.args[0].arg]) and (body[0].value.attr in stored) and (body[0].value.attr not in forwarded):
+            if len((body := body_without_docstring(function.body))) == 1 and isinstance(body[0], ast.Return) and isinstance(body[0].value, ast.Attribute) and is_name(body[0].value.value, [function.args.args[0].arg]) and (body[0].value.attr in stored) and (body[0].value.attr not in forwarded):
                 forwarded[body[0].value.attr] = function.name
         return forwarded
     def fold_properties(self, model: CaseModel) -> None:
@@ -827,22 +826,29 @@ ClassBody = declare_record('ClassBody', [('owner', 'ast.ClassDef'), ('bindings',
 FreeBody = declare_member('FreeBody', (Enclosure,), scope_for=lambda self, function: FunctionScope(function))
 FREE_BODY = FreeBody()
 
-class ScopeCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
-    def __init__(self, module: ParsedModule) -> None:
-        self.found: dict[int, Scope] = {}
-        self.enclosure: Enclosure = FREE_BODY
-        self.bindings = ModuleNominalBindingAuthority(module).snapshots_before((node.lineno for node in ast.walk(module.module) if isinstance(node, ast.ClassDef)))
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._visit_within(ClassBody(node, self.bindings[node.lineno]), node)
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_function(node)
-    def _visit_function(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        scope = self.enclosure.scope_for(function)
-        for node in scope_walk(function): self.found[id(node)] = scope
-        self._visit_within(FREE_BODY, function)
-    def _visit_within(self, enclosure: Enclosure, node: ast.AST) -> None:
-        outer = self.enclosure
-        self.enclosure = enclosure
-        self.generic_visit(node)
-        self.enclosure = outer
+def _scope_collector(_root, module: ParsedModule):
+    _s_found = {}
+    _s_enclosure = FREE_BODY
+    _s_bindings = ModuleNominalBindingAuthority(module).snapshots_before((node.lineno for node in ast.walk(module.module) if isinstance(node, ast.ClassDef)))
+    def _h__visit_function(function: ast.FunctionDef | ast.AsyncFunctionDef):
+        nonlocal _s_enclosure
+        scope = _s_enclosure.scope_for(function)
+        for node in scope_walk(function): _s_found[id(node)] = scope
+        _h__visit_within(FREE_BODY, function)
+    def _h__visit_within(enclosure: Enclosure, node: ast.AST):
+        nonlocal _s_enclosure
+        outer = _s_enclosure
+        _s_enclosure = enclosure
+        visit_children(node, _visit)
+        _s_enclosure = outer
+    def _visit(_node):
+        nonlocal _s_enclosure
+        match _node:
+            case ast.ClassDef() as node: _h__visit_within(ClassBody(node, _s_bindings[node.lineno]), node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _h__visit_function(node)
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return _s_found
 
 @dataclass
 class DeclaredTypes:
@@ -855,10 +861,7 @@ class DeclaredTypes:
                 if isinstance(node, ast.ClassDef): found.setdefault(node.name, []).append((module, node))
         return found
     @staticmethod
-    def scopes(module: ParsedModule) -> dict[int, Scope]:
-        collector = ScopeCollector(module)
-        collector.visit(module.module)
-        return collector.found
+    def scopes(module: ParsedModule) -> dict[int, Scope]: return _scope_collector(module.module, module)
     def of(self, module: ParsedModule, node: ast.expr, scope: Scope, depth: int=0) -> DeclaredType:
         return UNKNOWN_TYPE if depth > 20 else self.of(module, node.value, scope, depth + 1).declared_class(self).field(self, node.attr, depth + 1) if isinstance(node, ast.Attribute) else scope.name_type(self, module, node, depth) if isinstance(node, ast.Name) else UNKNOWN_TYPE
 
@@ -1000,22 +1003,21 @@ def _compare_op_kind_visitor(_root):
     _visit(_root)
     return (matched, negated, membership)
 
-def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None:
+def _match_held_member_compare(node: ast.AST, receiver: str, held: set[str] | frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None:
+    _held = frozenset(held)
     match: tuple[str, frozenset[str], bool] | None = None
-    match _target:
-        case ast.Compare() as node:
-            if len(node.ops) != 1 or len(node.comparators) != 1: return match
-            _op_visitor_matched, _op_visitor_negated, _op_visitor_membership = _compare_op_kind_visitor(node.ops[0])
+    match node:
+        case ast.Compare() as _node:
+            if len(_node.ops) != 1 or len(_node.comparators) != 1: return match
+            _op_visitor_matched, _op_visitor_negated, _op_visitor_membership = _compare_op_kind_visitor(_node.ops[0])
             if not _op_visitor_matched: return match
-            if (left_field := _held_field_name_visitor_fn(node.left, receiver, held)):
-                if (members := CasesFamily.member_refs_with(model, node.comparators[0], enum_names)) is not None: match = (left_field, members, _op_visitor_negated)
+            if (left_field := _held_field_name_visitor_fn(_node.left, receiver, _held)):
+                if (members := CasesFamily.member_refs_with(model, _node.comparators[0], enum_names)) is not None: match = (left_field, members, _op_visitor_negated)
                 return match
             if _op_visitor_membership: return match
-            if (right_field := _held_field_name_visitor_fn(node.comparators[0], receiver, held)) and (members := CasesFamily.member_refs_with(model, node.left, enum_names)) is not None:
+            if (right_field := _held_field_name_visitor_fn(_node.comparators[0], receiver, _held)) and (members := CasesFamily.member_refs_with(model, _node.left, enum_names)) is not None:
                 match = (right_field, members, _op_visitor_negated)
     return match
-
-def _match_held_member_compare(node: ast.AST, receiver: str, held: set[str] | frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None: return _held_member_compare_visitor_fn(node, receiver, frozenset(held), model, enum_names)
 
 def _field_attribute_renames_collector(_roots: Iterable[ast.AST], site: Site, model: CaseModel):
     _site = site

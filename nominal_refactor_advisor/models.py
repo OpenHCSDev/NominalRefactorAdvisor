@@ -190,8 +190,7 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
     shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty('duplicate_site_count')
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max((self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0)
-        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.duplicate_site_count - 1) * self.statement_count, lower_bound), loci_of_change_before=self.duplicate_site_count, loci_of_change_after=1, shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0))
+        return ImpactDelta(lower_bound_removable_loc=(lower_bound := max((self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0)), upper_bound_removable_loc=max((self.duplicate_site_count - 1) * self.statement_count, lower_bound), loci_of_change_before=self.duplicate_site_count, loci_of_change_after=1, shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0))
     plan_statement_count: ClassVar[AliasProperty[int]] = AliasProperty('statement_count')
     plan_shared_statement_texts: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('shared_statement_texts')
     @property
@@ -224,8 +223,7 @@ class MappingMetrics(FindingMetrics):
     mapping_sites: ClassVar[AliasProperty[int]] = AliasProperty('mapping_site_count')
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max((self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0)
-        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.mapping_site_count - 1) * self.field_count, lower_bound), loci_of_change_before=self.mapping_site_count, loci_of_change_after=1, repeated_mappings_centralized=max((self.mapping_site_count - 1) * self.field_count, 0))
+        return ImpactDelta(lower_bound_removable_loc=(lower_bound := max((self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0)), upper_bound_removable_loc=max((self.mapping_site_count - 1) * self.field_count, lower_bound), loci_of_change_before=self.mapping_site_count, loci_of_change_after=1, repeated_mappings_centralized=max((self.mapping_site_count - 1) * self.field_count, 0))
     plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('field_names')
     plan_mapping_name: ClassVar[AliasProperty[str | None]] = AliasProperty('mapping_name')
     plan_source_name: ClassVar[AliasProperty[str | None]] = AliasProperty('source_name')
@@ -306,8 +304,7 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
         base_short = (self.parent_qualname or self.declaring_qualname).rpartition('.')[2]
         member_pascal = _default_pascal_name(self.member_name, 'Shared')
         base_pascal = _default_pascal_name(base_short, 'Base')
-        name = reserve_fresh_declaration_name(f'Shared{base_pascal}' if member_pascal.lower() in base_pascal.lower() else f'{member_pascal}{base_pascal}', used_names)
-        return None if name is None else DefaultBasePickSpec(owner=self.declaring_qualname, name=name, judgement=_clean_pick_docstring(f'Shared {self.member_name} override beneath {base_short}.'))
+        return None if (name := reserve_fresh_declaration_name(f'Shared{base_pascal}' if member_pascal.lower() in base_pascal.lower() else f'{member_pascal}{base_pascal}', used_names)) is None else DefaultBasePickSpec(owner=self.declaring_qualname, name=name, judgement=_clean_pick_docstring(f'Shared {self.member_name} override beneath {base_short}.'))
 
 @dataclass(frozen=True)
 class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
@@ -341,8 +338,7 @@ class OwnTypeTestMetrics(ConsumerBasePickMetrics):
         snake = _default_snake_name(short, 'dispatch')
         preferred = snake if snake.startswith('handle_') else f'handle_{snake}'
         owner_short = prefix.rpartition('.')[2]
-        name = reserve_fresh_declaration_name(preferred, used_names, alternatives=(f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",) if owner_short else ())
-        return None if name is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Dispatch behavior for {short}.'))
+        return None if (name := reserve_fresh_declaration_name(preferred, used_names, alternatives=(f"{preferred}_for_{_default_snake_name(owner_short, 'owner')}",) if owner_short else ())) is None else DefaultBasePickSpec(owner=self.consumer_symbol, name=name, judgement=_clean_pick_docstring(f'Dispatch behavior for {short}.'))
 
 SilentExceptionFallbackMetrics = declare_record('SilentExceptionFallbackMetrics', [('handler_signature', 'str')], _bases=(FindingMetrics,), namespace={'diff_delta_key': lambda self, finding: (finding.detector_id, str(finding.pattern_id.value), '' if (primary := finding.primary_evidence) is None else primary.file_path, '' if primary is None else primary.symbol, self.handler_signature), 'relocated_diff_delta_key': lambda self, finding: (finding.detector_id, str(finding.pattern_id.value), self.handler_signature)})
 ConsumerLocationRegressionMixin = declare_member('ConsumerLocationRegressionMixin', (FindingMetrics,), _annotations={'consumer_locations': 'tuple[SourceLocation, ...]'}, has_fewer_consumer_locations_than=lambda self, head_count: len(self.consumer_locations) < head_count, regressed_against=lambda self, base: base.has_fewer_consumer_locations_than(len(self.consumer_locations)))
@@ -425,8 +421,7 @@ class RegistrationMetrics(DeclaredBasePickMetrics):
     registration_sites = AliasProperty[int]('registration_site_count')
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max(self.registration_site_count - 1, 0)
-        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max(self.registration_site_count, lower_bound), loci_of_change_before=self.registration_site_count, loci_of_change_after=1, registration_sites_removed=self.registration_site_count)
+        return ImpactDelta(lower_bound_removable_loc=(lower_bound := max(self.registration_site_count - 1, 0)), upper_bound_removable_loc=max(self.registration_site_count, lower_bound), loci_of_change_before=self.registration_site_count, loci_of_change_after=1, registration_sites_removed=self.registration_site_count)
     plan_class_names = AliasProperty[tuple[str, ...]]('class_names')
     plan_registry_name = AliasProperty[str | None]('registry_name')
     plan_field_names = AliasProperty[tuple[str, ...]]('class_key_pairs')
@@ -465,8 +460,7 @@ class OrchestrationMetrics(BehaviorFindingMetrics):
     shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty('branch_site_count')
     @property
     def impact_delta(self) -> ImpactDelta:
-        removable = max(self.function_line_count // 2, 0)
-        return ImpactDelta(lower_bound_removable_loc=removable, upper_bound_removable_loc=max(self.function_line_count - 1, removable), loci_of_change_before=1, loci_of_change_after=max(self.callee_family_count, 2), shared_algorithm_sites_centralized=max(self.callee_family_count - 1, 0))
+        return ImpactDelta(lower_bound_removable_loc=(removable := max(self.function_line_count // 2, 0)), upper_bound_removable_loc=max(self.function_line_count - 1, removable), loci_of_change_before=1, loci_of_change_after=max(self.callee_family_count, 2), shared_algorithm_sites_centralized=max(self.callee_family_count - 1, 0))
 
 @dataclass(frozen=True)
 class ParameterThreadMetrics(FindingMetrics):
@@ -474,9 +468,7 @@ class ParameterThreadMetrics(FindingMetrics):
     shared_parameter_count: int
     shared_parameter_names: tuple[str, ...]
     @property
-    def impact_delta(self) -> ImpactDelta:
-        removable = max((self.function_count - 1) * self.shared_parameter_count, 0)
-        return ImpactDelta(lower_bound_removable_loc=removable, upper_bound_removable_loc=removable, loci_of_change_before=self.function_count, loci_of_change_after=1, repeated_mappings_centralized=removable)
+    def impact_delta(self) -> ImpactDelta: return ImpactDelta(lower_bound_removable_loc=(removable := max((self.function_count - 1) * self.shared_parameter_count, 0)), upper_bound_removable_loc=removable, loci_of_change_before=self.function_count, loci_of_change_after=1, repeated_mappings_centralized=removable)
     plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('shared_parameter_names')
     def semantic_fact_names(self) -> tuple[str, ...]: return self.shared_parameter_names
 
@@ -548,9 +540,7 @@ class RefactorFinding(FindingSemantics):
         if location not in self.evidence: raise ValueError(f'{type(self).__name__}.{field_name} for detector {self.detector_id!r} must also occur in evidence.')
     def record_compression_certificate(self, target: list[CompressionCertificate]) -> None:
         if self.compression_certificate is not None: target.append(self.compression_certificate)
-    def semantic_description_length_line(self) -> str | None:
-        certificate = self.compression_certificate
-        return None if certificate is None else f'   - Semantic description length: {certificate.before_description_length} -> {certificate.description_cost.description_length}; certified savings {certificate.certified_description_length_savings}'
+    def semantic_description_length_line(self) -> str | None: return None if (certificate := self.compression_certificate) is None else f'   - Semantic description length: {certificate.before_description_length} -> {certificate.description_cost.description_length}; certified savings {certificate.certified_description_length_savings}'
     def required_projection_evidence(self) -> SourceLocation:
         if self.projection_evidence is None: raise TypeError(f'Finding {self.stable_id} from detector {self.detector_id!r} requires declared projection evidence.')
         return self.projection_evidence

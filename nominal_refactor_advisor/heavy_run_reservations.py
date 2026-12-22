@@ -51,8 +51,7 @@ class AdmissionLane(ABC):
     def reserved_growth_kib(self, reservations: tuple[MemoryReservation, ...]) -> int: return sum((item.remaining_kib for item in reservations))
     def required_budget_kib(self, forecast_kib: int, *, has_active_counted: bool) -> int: return min(forecast_kib, self.idle_admit_cap_kib) if not has_active_counted and self.idle_admit_cap_kib > 0 else forecast_kib
     def permits_claim(self, channel: str, forecast_kib: int, live: tuple[MemoryReservation, ...], memory: HostMemory, *, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
-        if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)): return False
-        return self.budget_kib(memory) - self.reserved_growth_kib(live) >= budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
+        return False if len((same_pool := tuple((item for item in live if self.shares_slot_pool_with(item.lane))))) >= self.slot_limit() or any((item.channel == channel for item in same_pool)) else self.budget_kib(memory) - self.reserved_growth_kib(live) >= budget.required_spare_kib(self, forecast_kib, has_active_counted=bool(live))
 HeavyAuditLane = declare_record('HeavyAuditLane', [('lane_name', 'ClassVar[str]', 'heavy-audit'), ('priority', 'ClassVar[int]', 2), ('aging_promotion_seconds', 'ClassVar[float]', 180.0), ('max_jobs', 'ClassVar[int]', 3), ('reserve_share', 'ClassVar[float]', HostMemory.reserve_share), ('min_reserve_kib', 'ClassVar[int]', 3145728), ('idle_admit_cap_kib', 'ClassVar[int]', 1048576)], _bases=(AdmissionLane,), namespace={'channel_for': lambda self, repository, directory: repository})
 
 @dataclass(frozen=True)

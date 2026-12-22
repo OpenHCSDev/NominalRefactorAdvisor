@@ -39,7 +39,7 @@ class EmbeddedSource(ReadSource):
     positions: tuple[int, ...]
     file_path = AliasProperty[str]('holder.file_path')
     def file_offset(self, offset: int) -> int:
-        if not self.positions: raise NeedsInput(f'{self.file_path}:{self.literal.lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
+        NeedsInput.fail_if(not self.positions, f'{self.file_path}:{self.literal.lineno} holds Python source whose characters NRA cannot place back in the file', NeededInput.OPERATION)
         return self.positions[offset]
     def line_at(self, offset: int) -> int: return self.literal.lineno if not self.positions else self.holder.source.count('\n', 0, self.positions[offset]) + 1
     def line_of(self, node: ast.AST) -> int: return self.line_at(self.offsets_in_parse(node)[0])

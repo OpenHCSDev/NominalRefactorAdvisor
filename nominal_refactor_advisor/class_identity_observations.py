@@ -535,8 +535,7 @@ class ClassNameOwners:
                 if not matched_internal and (top := target.partition('.')[0]) and (top not in non_third_party): ext_pkgs.add(top)
             for edge in tuple(int_edges):
                 edge_parts = edge.split('.')
-                for i in range(1, len(edge_parts)):
-                    if (ancestor := '.'.join(edge_parts[:i])) in self.scanned: int_edges.add(ancestor)
+                int_edges.update((ancestor for i in range(1, len(edge_parts)) if (ancestor := '.'.join(edge_parts[:i])) in self.scanned))
             internal[name] = frozenset(int_edges)
             external[name] = frozenset(ext_pkgs)
         return (internal, external)
@@ -977,27 +976,12 @@ class MemberSpellings:
         return None if not self.declared_by_keyword else ResolvedIdentity(f"{self.identity}, read off `{receiver}` as text{(self.CODEC_BOUNDARY if any_member else '')}", self.declared_at[:LISTED_DECLARATIONS] if declared_at is None else declared_at)
     def spelled(self, literal: str) -> ResolvedIdentity | None: return self.spelled_among(literal, self.members)
     def spelled_among(self, literal: str, members: tuple[tuple[str, SourceLocation], ...]) -> ResolvedIdentity | None:
-        named = tuple(dict.fromkeys((location for value, location in members if value == literal)))
-        return None if not named and (not self.declared_by_keyword) else ResolvedIdentity(f"{self.identity} {literal!r} ({(' and '.join((f'`{location.symbol}`' for location in named)) if named else 'a member whose spelling the family derives')})", (named or self.declared_at)[:LISTED_DECLARATIONS])
+        return None if not (named := tuple(dict.fromkeys((location for value, location in members if value == literal)))) and (not self.declared_by_keyword) else ResolvedIdentity(f"{self.identity} {literal!r} ({(' and '.join((f'`{location.symbol}`' for location in named)) if named else 'a member whose spelling the family derives')})", (named or self.declared_at)[:LISTED_DECLARATIONS])
 
 _DeclaredIdentitiesBaseline = declare_record('_DeclaredIdentitiesBaseline', [('by_path', 'dict[str, ModuleDeclarations]'), ('identities', 'DeclaredIdentities'), ('path_order', 'dict[str, int]'), ('paths_by_class_name', 'dict[str, tuple[str, ...]]')])
 
 @ScanCache.cached
 def _base_declared_identities_slot() -> list[_DeclaredIdentitiesBaseline | None]: return [None]
-
-def _build_declared_identities_baseline(modules: Sequence[ModuleDeclarations], identities: DeclaredIdentities) -> _DeclaredIdentitiesBaseline:
-    by_path: dict[str, ModuleDeclarations] = {}
-    path_order: dict[str, int] = {}
-    paths_by_name: dict[str, list[str]] = defaultdict(list)
-    for idx, mod in enumerate(modules):
-        by_path[mod.file_path] = mod
-        path_order[mod.file_path] = idx
-        seen_in_mod: set[str] = set()
-        for declared in mod.classes:
-            if declared.name not in seen_in_mod:
-                seen_in_mod.add(declared.name)
-                paths_by_name[declared.name].append(mod.file_path)
-    return _DeclaredIdentitiesBaseline(by_path=by_path, identities=identities, path_order=path_order, paths_by_class_name={k: tuple(v) for k, v in paths_by_name.items()})
 
 @dataclass(frozen=True)
 class DeclaredIdentities:
@@ -1031,7 +1015,96 @@ class DeclaredIdentities:
                 changed_mods.append(m)
             removed_paths = frozenset() if len(cur_paths) == len(base_by_path) and (not any((m.file_path not in base_by_path for m in changed_mods))) else frozenset((p for p in base_by_path if p not in cur_paths))
             if not changed_mods and (not removed_paths): return base_identities
-            if len(changed_mods) + len(removed_paths) <= 64: return cls._incremental_from_modules(modules, base_entry, changed_mods, removed_paths)
+            if len(changed_mods) + len(removed_paths) <= 64:
+                base_id = base_entry.identities
+                _base_by_path = base_entry.by_path
+                _class_names = ClassNameOwners.from_modules(modules)
+                cur_by_path = {_m.file_path: _m for _m in modules}
+                _path_order = {_m.file_path: _idx for _idx, _m in enumerate(modules)}
+                members_may_change = bool(removed_paths)
+                affected_names: set[str] = {_item for path in removed_paths for _item in (_declared_2.name for _declared_2 in _base_by_path[path].classes)}
+                for _mod in changed_mods:
+                    if (old_mod := _base_by_path.get(_mod.file_path)) is None: members_may_change = True
+                    else:
+                        if len(old_mod.classes) != len(_mod.classes) or any((oc.name != nc.name or oc.line != nc.line or oc.base_names != nc.base_names or (oc.keywords != nc.keywords) or (oc.consumed_keywords != nc.consumed_keywords) or (oc.slots != nc.slots) or (oc.constants != nc.constants) or (oc.unnamed_keywords != nc.unnamed_keywords) or (oc.origins != nc.origins) or (oc.top_level != nc.top_level) for oc, nc in zip(old_mod.classes, _mod.classes, strict=True))):
+                            members_may_change = True
+                        affected_names.update((_declared_2.name for _declared_2 in old_mod.classes))
+                    affected_names.update((_declared_2.name for _declared_2 in _mod.classes))
+                _classes = dict(base_id.classes)
+                _lookups = dict(base_id.lookups)
+                _enumerators = dict(base_id.enumerators)
+                _bases = dict(base_id.bases)
+                _instance_attributes = dict(base_id.instance_attributes)
+                changed_by_name: dict[str, list[str]] = defaultdict(list)
+                for _mod in changed_mods:
+                    seen_local: set[str] = set()
+                    for _declared_2 in _mod.classes:
+                        if _declared_2.name not in seen_local:
+                            seen_local.add(_declared_2.name)
+                            changed_by_name[_declared_2.name].append(_mod.file_path)
+                for cname in affected_names:
+                    cand_paths: set[str] = {_p for _p in base_entry.paths_by_class_name.get(cname, ()) if _p in cur_by_path}
+                    cand_paths.update(changed_by_name.get(cname, ()))
+                    c_locs: list[SourceLocation] = []
+                    c_lookups: set[str] = set()
+                    c_enums: set[str] = set()
+                    c_bases: set[str] = set()
+                    c_inst: set[str] = set()
+                    for _p in sorted(cand_paths, key=_path_order.__getitem__):
+                        _mod = cur_by_path[_p]
+                        for _declared_2 in _mod.classes:
+                            if _declared_2.name == cname:
+                                c_locs.append(SourceLocation(_mod.file_path, _declared_2.line, _declared_2.name))
+                                c_lookups.update(_declared_2.lookups)
+                                c_enums.update(_declared_2.enumerators)
+                                c_bases.update(_declared_2.base_names)
+                                c_inst.update(_declared_2.instance_attributes)
+                    if c_locs:
+                        _classes[cname] = tuple(c_locs)
+                        _lookups[cname] = tuple(sorted(c_lookups))
+                        _enumerators[cname] = tuple(sorted(c_enums))
+                        _bases[cname] = tuple(sorted(c_bases))
+                        _instance_attributes[cname] = frozenset(c_inst)
+                    else:
+                        _classes.pop(cname, None)
+                        _lookups.pop(cname, None)
+                        _enumerators.pop(cname, None)
+                        _bases.pop(cname, None)
+                        _instance_attributes.pop(cname, None)
+                _module_locations = dict(base_id.modules)
+                for path in removed_paths: _module_locations.pop(_base_by_path[path].module_name, None)
+                for _mod in changed_mods:
+                    if (old_mod := _base_by_path.get(_mod.file_path)) is not None and old_mod.module_name != _mod.module_name: _module_locations.pop(old_mod.module_name, None)
+                    _module_locations[_mod.module_name] = SourceLocation(_mod.file_path, 1, _mod.module_name)
+                enum_values = cls.enum_values_of(_class_names)
+                if not members_may_change:
+                    return cls(classes=_classes, modules=_module_locations, members=base_id.members, lookups=_lookups, bases=_bases, instance_attributes=_instance_attributes, class_names=_class_names, enumerators=_enumerators, enum_values=enum_values)
+                _siblings: dict[tuple[str, str, bool], list[tuple[str, SourceLocation]]] = defaultdict(list)
+                _consumers: dict[str, list[SourceLocation]] = defaultdict(list)
+                _slots: dict[str, list[SourceLocation]] = defaultdict(list)
+                _explicit: list[tuple[str, str, SourceLocation]] = []
+                for _module in modules:
+                    for _declared_2 in _module.classes:
+                        if not _declared_2.consumed_keywords and (not _declared_2.slots) and (not _declared_2.keywords) and (not _declared_2.constants): continue
+                        _location_2 = SourceLocation(_module.file_path, _declared_2.line, _declared_2.name)
+                        for _keyword in _declared_2.consumed_keywords: _consumers[_keyword].append(_location_2)
+                        for slot_name in _declared_2.slots: _slots[slot_name].append(_location_2)
+                        for _by_keyword, _spellings in ((True, _declared_2.keywords), (False, _declared_2.constants)):
+                            for _attribute, _value_2 in _spellings:
+                                _explicit.append((_attribute, _value_2, _location_2))
+                                for _base_2 in _declared_2.base_names: _siblings[_attribute, _base_2, _by_keyword].append((_value_2, _location_2))
+                _families: dict[str, list[tuple[str, tuple[tuple[str, SourceLocation], ...]]]] = defaultdict(list)
+                _family_bases: dict[str, set[str]] = defaultdict(set)
+                _keyword_attributes: set[str] = set(_consumers)
+                for (_attribute, _base_2, _by_keyword), _group in _siblings.items():
+                    if len((_values := [_value_2 for _value_2, __location in _group])) >= 2 and len(set(_values)) == len(_values) and (not cls.protocol_name(_attribute)):
+                        _families[_attribute].append((_base_2, tuple(_group)))
+                        _family_bases[_attribute].add(_base_2)
+                        if _by_keyword: _keyword_attributes.add(_attribute)
+                for _declaring_by_attribute in (_consumers, _slots):
+                    for _attribute, _declaring in _declaring_by_attribute.items():
+                        if not cls.protocol_name(_attribute): _family_bases[_attribute].update((_location_2.symbol for _location_2 in _declaring))
+                return cls(classes=_classes, modules=_module_locations, members={_attribute: MemberSpellings(attribute=_attribute, families=tuple(_families[_attribute]), family_bases=frozenset(_found), declared_by_keyword=_attribute in _keyword_attributes, slotted=_attribute in _slots, declared_at=(*_consumers.get(_attribute, ()), *_slots.get(_attribute, ()), *(_location_2 for __base, _group in _families[_attribute] for __value, _location_2 in _group))) for _attribute, _found in _family_bases.items()}, lookups=_lookups, bases=_bases, instance_attributes=_instance_attributes, class_names=_class_names, enumerators=_enumerators, enum_values=enum_values).with_family_values((*_explicit, *_class_names.derived_spellings()))
         class_names = ClassNameOwners.from_modules(modules)
         classes: dict[str, list[SourceLocation]] = defaultdict(list)
         module_locations: dict[str, SourceLocation] = {}
@@ -1070,99 +1143,20 @@ class DeclaredIdentities:
             for attribute, declaring in declaring_by_attribute.items():
                 if not cls.protocol_name(attribute): family_bases[attribute].update((location.symbol for location in declaring))
         built = cls(classes={name: tuple(found) for name, found in classes.items()}, modules=module_locations, members={attribute: MemberSpellings(attribute=attribute, families=tuple(families[attribute]), family_bases=frozenset(found), declared_by_keyword=attribute in keyword_attributes, slotted=attribute in slots, declared_at=(*consumers.get(attribute, ()), *slots.get(attribute, ()), *(location for _base, group in families[attribute] for _value, location in group))) for attribute, found in family_bases.items()}, lookups={name: tuple(sorted(found)) for name, found in lookups.items()}, bases={name: tuple(sorted(found)) for name, found in bases.items()}, instance_attributes={name: frozenset(found) for name, found in instance_attributes.items()}, class_names=class_names, enumerators={name: tuple(sorted(found)) for name, found in enumerators.items()}, enum_values=cls.enum_values_of(class_names)).with_family_values((*explicit, *class_names.derived_spellings()))
-        if ScanCache.active() is not None and len(modules) >= 20 and ((slot := _base_declared_identities_slot())[0] is None): slot[0] = _build_declared_identities_baseline(modules, built)
+        if ScanCache.active() is not None and len(modules) >= 20 and ((slot := _base_declared_identities_slot())[0] is None):
+            by_path: dict[str, ModuleDeclarations] = {}
+            path_order: dict[str, int] = {}
+            paths_by_name: dict[str, list[str]] = defaultdict(list)
+            for idx, mod in enumerate(modules):
+                by_path[mod.file_path] = mod
+                path_order[mod.file_path] = idx
+                seen_in_mod: set[str] = set()
+                for _declared in mod.classes:
+                    if _declared.name not in seen_in_mod:
+                        seen_in_mod.add(_declared.name)
+                        paths_by_name[_declared.name].append(mod.file_path)
+            slot[0] = _DeclaredIdentitiesBaseline(by_path=by_path, identities=built, path_order=path_order, paths_by_class_name={k: tuple(v) for k, v in paths_by_name.items()})
         return built
-    @classmethod
-    def _incremental_from_modules(cls, modules: tuple[ModuleDeclarations, ...], base_entry: _DeclaredIdentitiesBaseline, changed_mods: list[ModuleDeclarations], removed_paths: frozenset[str]) -> DeclaredIdentities:
-        base_id = base_entry.identities
-        base_by_path = base_entry.by_path
-        class_names = ClassNameOwners.from_modules(modules)
-        cur_by_path = {m.file_path: m for m in modules}
-        path_order = {m.file_path: idx for idx, m in enumerate(modules)}
-        members_may_change = bool(removed_paths)
-        affected_names: set[str] = {_item for path in removed_paths for _item in (declared.name for declared in base_by_path[path].classes)}
-        for mod in changed_mods:
-            if (old_mod := base_by_path.get(mod.file_path)) is None: members_may_change = True
-            else:
-                if len(old_mod.classes) != len(mod.classes) or any((oc.name != nc.name or oc.line != nc.line or oc.base_names != nc.base_names or (oc.keywords != nc.keywords) or (oc.consumed_keywords != nc.consumed_keywords) or (oc.slots != nc.slots) or (oc.constants != nc.constants) or (oc.unnamed_keywords != nc.unnamed_keywords) or (oc.origins != nc.origins) or (oc.top_level != nc.top_level) for oc, nc in zip(old_mod.classes, mod.classes, strict=True))):
-                    members_may_change = True
-                affected_names.update((declared.name for declared in old_mod.classes))
-            affected_names.update((declared.name for declared in mod.classes))
-        classes = dict(base_id.classes)
-        lookups = dict(base_id.lookups)
-        enumerators = dict(base_id.enumerators)
-        bases = dict(base_id.bases)
-        instance_attributes = dict(base_id.instance_attributes)
-        changed_by_name: dict[str, list[str]] = defaultdict(list)
-        for mod in changed_mods:
-            seen_local: set[str] = set()
-            for declared in mod.classes:
-                if declared.name not in seen_local:
-                    seen_local.add(declared.name)
-                    changed_by_name[declared.name].append(mod.file_path)
-        for cname in affected_names:
-            cand_paths: set[str] = {p for p in base_entry.paths_by_class_name.get(cname, ()) if p in cur_by_path}
-            cand_paths.update(changed_by_name.get(cname, ()))
-            c_locs: list[SourceLocation] = []
-            c_lookups: set[str] = set()
-            c_enums: set[str] = set()
-            c_bases: set[str] = set()
-            c_inst: set[str] = set()
-            for p in sorted(cand_paths, key=path_order.__getitem__):
-                mod = cur_by_path[p]
-                for declared in mod.classes:
-                    if declared.name == cname:
-                        c_locs.append(SourceLocation(mod.file_path, declared.line, declared.name))
-                        c_lookups.update(declared.lookups)
-                        c_enums.update(declared.enumerators)
-                        c_bases.update(declared.base_names)
-                        c_inst.update(declared.instance_attributes)
-            if c_locs:
-                classes[cname] = tuple(c_locs)
-                lookups[cname] = tuple(sorted(c_lookups))
-                enumerators[cname] = tuple(sorted(c_enums))
-                bases[cname] = tuple(sorted(c_bases))
-                instance_attributes[cname] = frozenset(c_inst)
-            else:
-                classes.pop(cname, None)
-                lookups.pop(cname, None)
-                enumerators.pop(cname, None)
-                bases.pop(cname, None)
-                instance_attributes.pop(cname, None)
-        module_locations = dict(base_id.modules)
-        for path in removed_paths: module_locations.pop(base_by_path[path].module_name, None)
-        for mod in changed_mods:
-            if (old_mod := base_by_path.get(mod.file_path)) is not None and old_mod.module_name != mod.module_name: module_locations.pop(old_mod.module_name, None)
-            module_locations[mod.module_name] = SourceLocation(mod.file_path, 1, mod.module_name)
-        enum_values = cls.enum_values_of(class_names)
-        if not members_may_change:
-            return cls(classes=classes, modules=module_locations, members=base_id.members, lookups=lookups, bases=bases, instance_attributes=instance_attributes, class_names=class_names, enumerators=enumerators, enum_values=enum_values)
-        siblings: dict[tuple[str, str, bool], list[tuple[str, SourceLocation]]] = defaultdict(list)
-        consumers: dict[str, list[SourceLocation]] = defaultdict(list)
-        slots: dict[str, list[SourceLocation]] = defaultdict(list)
-        explicit: list[tuple[str, str, SourceLocation]] = []
-        for module in modules:
-            for declared in module.classes:
-                if not declared.consumed_keywords and (not declared.slots) and (not declared.keywords) and (not declared.constants): continue
-                location = SourceLocation(module.file_path, declared.line, declared.name)
-                for keyword in declared.consumed_keywords: consumers[keyword].append(location)
-                for slot_name in declared.slots: slots[slot_name].append(location)
-                for by_keyword, spellings in ((True, declared.keywords), (False, declared.constants)):
-                    for attribute, value in spellings:
-                        explicit.append((attribute, value, location))
-                        for base in declared.base_names: siblings[attribute, base, by_keyword].append((value, location))
-        families: dict[str, list[tuple[str, tuple[tuple[str, SourceLocation], ...]]]] = defaultdict(list)
-        family_bases: dict[str, set[str]] = defaultdict(set)
-        keyword_attributes: set[str] = set(consumers)
-        for (attribute, base, by_keyword), group in siblings.items():
-            if len((values := [value for value, _location in group])) >= 2 and len(set(values)) == len(values) and (not cls.protocol_name(attribute)):
-                families[attribute].append((base, tuple(group)))
-                family_bases[attribute].add(base)
-                if by_keyword: keyword_attributes.add(attribute)
-        for declaring_by_attribute in (consumers, slots):
-            for attribute, declaring in declaring_by_attribute.items():
-                if not cls.protocol_name(attribute): family_bases[attribute].update((location.symbol for location in declaring))
-        return cls(classes=classes, modules=module_locations, members={attribute: MemberSpellings(attribute=attribute, families=tuple(families[attribute]), family_bases=frozenset(found), declared_by_keyword=attribute in keyword_attributes, slotted=attribute in slots, declared_at=(*consumers.get(attribute, ()), *slots.get(attribute, ()), *(location for _base, group in families[attribute] for _value, location in group))) for attribute, found in family_bases.items()}, lookups=lookups, bases=bases, instance_attributes=instance_attributes, class_names=class_names, enumerators=enumerators, enum_values=enum_values).with_family_values((*explicit, *class_names.derived_spellings()))
     @staticmethod
     def enum_values_of(owners: ClassNameOwners) -> dict[str, tuple[EnumMember, ...]]:
         found: dict[str, list[EnumMember]] = defaultdict(list)
@@ -1293,8 +1287,7 @@ class DeclaredIdentities:
         return ResolvedIdentity(f'the `{receiver}` member spelled {literal!r}', self.classes[declaring][:LISTED_DECLARATIONS])
     def resolve(self, site: RestatingSite) -> RestatingSite | None:
         position = IdentitySpelling.positions()[site.detail[0]]
-        resolved = position.resolve(site, self)
-        return None if resolved is None or self.class_names.crosses_dependency_boundary(site.file_path, (location.file_path for location in resolved.declared_at), is_module_spelling=position.respects_target_import_boundary) else resolved.restated_by(site)
+        return None if (resolved := position.resolve(site, self)) is None or self.class_names.crosses_dependency_boundary(site.file_path, (location.file_path for location in resolved.declared_at), is_module_spelling=position.respects_target_import_boundary) else resolved.restated_by(site)
     def with_carriers(self, sites: Sequence[RestatingSite]) -> DeclaredIdentities:
         positions = IdentitySpelling.positions()
         first: dict[str, RestatingSite] = {}

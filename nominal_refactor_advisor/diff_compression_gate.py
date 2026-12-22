@@ -379,25 +379,29 @@ def _expr_tail_name(node: ast.expr) -> str:
 def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:
     _result: list[tuple[str, int, str, int]] = [(node.name, node.lineno, kind, max(1, (node.end_lineno or node.lineno) - node.lineno + 1)) for node in iter_ast_nodes(root, ast.ClassDef) if node.name in target_names and (kind := ('protocol_or_generic_base' if {_expr_tail_name(base) for base in node.bases} & _ABSTRACTION_BASE_NAMES else next(('adapter_wrapper' for suffix in _ADAPTER_NAME_SUFFIXES if node.name.endswith(suffix)), '')))]
     return _result
-
-class _ConsumerCounterVisitor(ast.NodeVisitor):
-    def __init__(self, tracked_names: frozenset[str], module_key: str) -> None:
-        self._tracked = tracked_names
-        self._module_key = module_key
-        self._current_class = ''
-        self.consumers: dict[str, set[str]] = {name: set() for name in tracked_names}
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        prev = self._current_class
-        self._current_class = node.name
-        for base in node.bases:
-            if (bname := _expr_tail_name(base)) in self._tracked and node.name != bname: self.consumers[bname].add(f'{self._module_key}:{node.name}')
-        for stmt in node.body: self.visit(stmt)
-        self._current_class = prev
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._tracked and self._current_class != node.id: self.consumers[node.id].add(f'{self._module_key}:{self._current_class or self._module_key}')
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in self._tracked and self._current_class != node.attr: self.consumers[node.attr].add(f'{self._module_key}:{self._current_class or self._module_key}')
-        self.generic_visit(node)
+def _consumer_counter_visitor(_root, tracked_names: frozenset[str], module_key: str):
+    _s__current_class = ''
+    _s_consumers = {name: set() for name in tracked_names}
+    def _visit(_node):
+        nonlocal _s__current_class
+        match _node:
+            case ast.ClassDef() as node:
+                prev = _s__current_class
+                _s__current_class = node.name
+                for base in node.bases:
+                    if (bname := _expr_tail_name(base)) in tracked_names and node.name != bname: _s_consumers[bname].add(f'{module_key}:{node.name}')
+                for stmt in node.body: _visit(stmt)
+                _s__current_class = prev
+            case ast.Name() as node:
+                if node.id in tracked_names and _s__current_class != node.id: _s_consumers[node.id].add(f'{module_key}:{_s__current_class or module_key}')
+            case ast.Attribute() as node:
+                if node.attr in tracked_names and _s__current_class != node.attr: _s_consumers[node.attr].add(f'{module_key}:{_s__current_class or module_key}')
+                visit_children(node, _visit)
+            case _: visit_children(_node, _visit)
+    if isinstance(_root, ast.AST): _visit(_root)
+    else:
+        for _item in _root: _visit(_item)
+    return _s_consumers
 
 def _iter_sibling_py_trees(context_roots: Sequence[Path]) -> list[tuple[str, ast.Module]]:
     trees: list[tuple[str, ast.Module]] = []
@@ -425,13 +429,11 @@ def detect_generalization_tax(size_delta: ChangedCodeSizeDelta, *, repo_root: Pa
     consumers_by_name: dict[str, set[str]] = {name: set() for name in tracked}
     for mod in modules_list:
         if _is_test_relpath((rel := relative_posix_path(mod.resolved_file_path, repo_root))): continue
-        counter = _ConsumerCounterVisitor(tracked, rel)
-        counter.visit(mod.module)
-        for name, sites in counter.consumers.items(): consumers_by_name[name].update(sites)
+        _counter_consumers = _consumer_counter_visitor(mod.module, tracked, rel)
+        for name, sites in _counter_consumers.items(): consumers_by_name[name].update(sites)
     for sib_key, sib_tree in _iter_sibling_py_trees(context_roots):
-        counter = _ConsumerCounterVisitor(tracked, sib_key)
-        counter.visit(sib_tree)
-        for name, sites in counter.consumers.items(): consumers_by_name[name].update(sites)
+        _counter_consumers = _consumer_counter_visitor(sib_tree, tracked, sib_key)
+        for name, sites in _counter_consumers.items(): consumers_by_name[name].update(sites)
     return tuple((GeneralizationTaxRecord(rel_path=rel, line=lineno, symbol=cls_name, abstraction_kind=kind, class_loc=cls_loc, consumer_count=consumer_count, effective_loc_delta=effective_loc_delta) for rel, cls_name, lineno, kind, cls_loc in candidates if (consumer_count := len(consumers_by_name[cls_name])) <= 1))
 _THIN_LEAF_DENSE_FAMILY_MIN_SIBLINGS = 4
 _THIN_LEAF_MIN_THIN_SIBLINGS = 2
@@ -454,9 +456,7 @@ class _ClassShape:
     field_names: frozenset[str] = frozenset()
     non_trivial_method_count: int = 0
     is_abc: bool = False
-    def is_unsubclassed_candidate_sibling(self, *, added_keys: frozenset[tuple[str, str]], subclassed_names: set[str], needed_bases: frozenset[str]) -> bool:
-        loc = self.location
-        return False if (loc.file_path, (sym := loc.symbol)) in added_keys or sym in subclassed_names else any((base in needed_bases for base in self.non_excluded_bases))
+    def is_unsubclassed_candidate_sibling(self, *, added_keys: frozenset[tuple[str, str]], subclassed_names: set[str], needed_bases: frozenset[str]) -> bool: return False if ((loc := self.location).file_path, (sym := loc.symbol)) in added_keys or sym in subclassed_names else any((base in needed_bases for base in self.non_excluded_bases))
     @property
     def is_behavioral(self) -> bool: return self.is_abc or self.non_trivial_method_count > 0
 

@@ -14,30 +14,6 @@ def _find_declared_member(cls_rec: QueryClassRecord, member_name: str) -> ClassM
 def _member_row(index: RepositoryQueryIndex, cls_rec: QueryClassRecord, member: ClassMemberTuple, role: str) -> _ImpactMethodRow:
     return _ImpactMethodRow(role=role, class_fqn=cls_rec.fqn, class_short=cls_rec.short_name, file=index.relpath(index.module_source_path(cls_rec.owner_module)), line=member[2], signature=member[3], is_abstract=bool(member[4]))
 
-def _call_expr_lookup(index: RepositoryQueryIndex, member_name: str) -> dict[tuple[str, int], str]:
-    exprs: dict[tuple[str, int], str] = {}
-    for src_path, sites in index.call_sites_by_path.items():
-        for callee_leaf, _callee_dotted, lineno, _scope, _loop_depth, expr in sites:
-            if callee_leaf == member_name: exprs.setdefault((src_path, lineno), expr)
-    return exprs
-
-def _collect_typed_callers(index: RepositoryQueryIndex, target_cls: QueryClassRecord, member_name: str, subtrees: tuple[str, ...]) -> tuple[list[_ImpactCallerRow], int]:
-    call_exprs = _call_expr_lookup(index, member_name)
-    callers: list[_ImpactCallerRow] = []
-    seen: set[tuple[str, int, str]] = set()
-    unresolved = 0
-    for src_path, lineno, scope, _mode, owner_hint, _loop_depth, receiver_fqn in index.accesses_by_name(ReadAccess).get(member_name, ()):
-        if not matches_subtrees((rel_path := index.relpath(src_path)), subtrees): continue
-        if not receiver_fqn:
-            unresolved += 1
-            continue
-        if target_cls.fqn not in index.c3_mro(receiver_fqn) or (key := (rel_path, lineno, scope)) in seen: continue
-        seen.add(key)
-        expr = call_exprs.get((src_path, lineno), f'{owner_hint}.{member_name}')
-        callers.append(_ImpactCallerRow(file=rel_path, line=lineno, scope=scope, receiver_type=receiver_fqn, receiver_short=receiver_fqn.rsplit('.', 1)[-1], expr=expr))
-    callers.sort(key=lambda row: (row.file, row.line, row.scope))
-    return (callers, unresolved)
-
 class ImpactQueryVerb(SubtreeScoped):
     verb_name = 'impact'
     help_text = 'Pre-flight signature matrix: base + every subclass override and typed caller for Class.method'
@@ -68,7 +44,25 @@ class ImpactQueryVerb(SubtreeScoped):
             override_rows.append(_member_row(index, sub, sub_member, 'override'))
         override_rows.sort(key=lambda row: (row.file, row.line, row.class_fqn))
         method_rows = [*ancestor_rows, *base_rows, *override_rows]
-        callers, unresolved = _collect_typed_callers(index, target_cls, member_name, subtrees)
+        exprs: dict[tuple[str, int], str] = {}
+        for _src_path, sites in index.call_sites_by_path.items():
+            for callee_leaf, _callee_dotted, _lineno, _scope, __loop_depth, _expr in sites:
+                if callee_leaf == member_name: exprs.setdefault((_src_path, _lineno), _expr)
+        call_exprs = exprs
+        _callers: list[_ImpactCallerRow] = []
+        seen: set[tuple[str, int, str]] = set()
+        _unresolved = 0
+        for src_path, lineno, scope, _mode, owner_hint, _loop_depth, receiver_fqn in index.accesses_by_name(ReadAccess).get(member_name, ()):
+            if not matches_subtrees((rel_path := index.relpath(src_path)), subtrees): continue
+            if not receiver_fqn:
+                _unresolved += 1
+                continue
+            if target_cls.fqn not in index.c3_mro(receiver_fqn) or (key := (rel_path, lineno, scope)) in seen: continue
+            seen.add(key)
+            expr = call_exprs.get((src_path, lineno), f'{owner_hint}.{member_name}')
+            _callers.append(_ImpactCallerRow(file=rel_path, line=lineno, scope=scope, receiver_type=receiver_fqn, receiver_short=receiver_fqn.rsplit('.', 1)[-1], expr=expr))
+        _callers.sort(key=lambda row: (row.file, row.line, row.scope))
+        callers, unresolved = (_callers, _unresolved)
         affected_files = sorted({row.file for row in method_rows} | {row.file for row in callers})
         override_files = sorted({row.file for row in override_rows})
         lines: list[str] = [f"""IMPACT {target_cls.fqn}.{member_name}{(f" in {','.join(subtrees)}" if subtrees else '')} ({len(ancestor_rows)} ancestor, {len(base_rows)} base, {len(override_rows)} overrides across {len(override_files)} file(s), {len(callers)} typed callers, {inheriting_subclasses} inheriting subclasses)"""]

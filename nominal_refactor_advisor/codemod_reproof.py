@@ -1,5 +1,5 @@
 from __future__ import annotations
-from nominal_refactor_advisor.captured_reference import CapturedReferenceViolation, CapturedReferenceRejection
+from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from collections.abc import Callable

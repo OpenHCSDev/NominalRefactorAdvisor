@@ -80,8 +80,7 @@ class NamespaceReads(ParsedModuleSetFact):
         return False
     @staticmethod
     def imported_module_names(tree: ast.Module) -> frozenset[str]:
-        imported = {alias.asname or alias.name.partition('.')[0] for statement in tree.body if isinstance(statement, ast.Import) for alias in statement.names}
-        return frozenset() if not imported else frozenset(imported - {node.id for statement in tree.body if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in ast.walk(statement) if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))})
+        return frozenset() if not (imported := {alias.asname or alias.name.partition('.')[0] for statement in tree.body if isinstance(statement, ast.Import) for alias in statement.names}) else frozenset(imported - {node.id for statement in tree.body if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in ast.walk(statement) if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))})
     @staticmethod
     def reads_imported_module(read: ast.expr, parents: dict[ast.AST, ast.AST], imported_modules: frozenset[str]) -> bool:
         match read:
@@ -1201,7 +1200,7 @@ class RestatedOverrideDeletion:
             evaluated.extend((*statement.args.defaults, *(d for d in statement.args.kw_defaults if d)))
         elif isinstance(statement, ast.Assign): evaluated.append(statement.value)
         if any((isinstance(node, ast.Call) for value in evaluated for node in ast.walk(value))):
-            raise NeedsInput(f'`{overlap.qualname}` builds a value for `{min(_names(statement))}` with a call, once for each class body: NRA needs a proof that one value serves both', NeededInput.PROOF)
+            raise NeedsInput(f"`{overlap.qualname}` builds a value for `{min(frozenset((target.id for target in statement.targets if isinstance(target, ast.Name))) or frozenset(('?',)) if isinstance(statement, ast.Assign) else frozenset((getattr(statement, 'name', '?'),)))}` with a call, once for each class body: NRA needs a proof that one value serves both", NeededInput.PROOF)
     _RICH_REPR_AUTO_SENSITIVE = frozenset({'__rich_repr__', '__repr__', '__init__'})
     @staticmethod
     def require_plain_decorators(proof: ClassCreationProof, overlap: OverlapClass) -> None:
@@ -1212,8 +1211,6 @@ class RestatedOverrideDeletion:
         deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[self.overlap.file_path], node=self.overlap.node, file_path=self.overlap.file_path)
         return (*deletion.physical_edits(file_path=self.overlap.file_path, replacements=deletion.replacements_for_statements(tuple((statement for restatement, _inherited in self.restated for statement in restatement.written_statements))), rationale=rationale), *obsolete_import_edits(snapshot, self.overlap.file_path, tuple((statement for restatement, _inherited in self.restated for statement in restatement.statements)), rationale))
     def rationale(self) -> str: return ' '.join((f"Deletes `{self.overlap.qualname}.{name}`: `{inherited.rpartition('.')[2]}` declares it the same way." for restatement, inherited in self.restated for name in restatement.names))
-
-def _names(statement: ast.stmt) -> frozenset[str]: return frozenset((target.id for target in statement.targets if isinstance(target, ast.Name))) or frozenset(('?',)) if isinstance(statement, ast.Assign) else frozenset((getattr(statement, 'name', '?'),))
 
 DeleteRestatedOverridesOperation = declare_record('DeleteRestatedOverridesOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (deletion := RestatedOverrideDeletion.proved(snapshot, OverlapClass.require(snapshot, self.target))).edits(snapshot, self.rationale_text(deletion.rationale()))})
 

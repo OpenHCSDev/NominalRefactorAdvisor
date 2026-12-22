@@ -26,11 +26,9 @@ class SourceInsertionBoundary(AttributedStrEnum):
     def from_declaration_line(cls, source_line: str) -> 'SourceInsertionBoundary': return cls.ONE_BLANK_LINE if source_line[:len(source_line) - len(source_line.lstrip())] else cls.TWO_BLANK_LINES
     def coalesce_lines(self, preceding_lines: tuple[str, ...], inserted_lines: tuple[str, ...]) -> tuple[str, ...]:
         if self is SourceInsertionBoundary.PRESERVE: return (*preceding_lines, *inserted_lines)
-        preceding_content = _without_trailing_blank_lines(preceding_lines)
+        preceding_content = preceding_lines if (trailing_blank_line_count := next((_index for _index, _line in enumerate(reversed(preceding_lines)) if _line.strip()), len(preceding_lines))) == 0 else preceding_lines[:-trailing_blank_line_count]
         inserted_content = inserted_lines[next((index for index, line in enumerate(inserted_lines) if line.strip()), len(inserted_lines)):]
         return (*preceding_content, *inserted_content) if not preceding_content or not inserted_content else (*preceding_content, *('\n' for _ in range(self.required_blank_line_count)), *inserted_content)
-
-def _without_trailing_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]: return lines if (trailing_blank_line_count := next((index for index, line in enumerate(reversed(lines)) if line.strip()), len(lines))) == 0 else lines[:-trailing_blank_line_count]
 
 @dataclass(frozen=True)
 class DestinationInsertionSpacing:

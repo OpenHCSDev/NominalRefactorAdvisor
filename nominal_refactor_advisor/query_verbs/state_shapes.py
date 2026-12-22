@@ -21,7 +21,7 @@ from nominal_refactor_advisor.dataclass_projectors import CONSTRUCTOR_DATACLASS_
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
 from nominal_refactor_advisor.refactors.converter_chain import _build_module_default_context, _CachedModuleDefaultContext, _has_kw_splat, _is_class_only_local, _is_instance_method, _iter_named_keywords, _load_module_default_context, _LocalBindingCollector, _node_end_line, collect_class_body_field_facts, collect_loaded_names, collect_scope_rebindings, extract_annotation_base, extract_field_projection, extract_pure_attr_chain, iter_simple_ann_assigns, resolve_omitted_dataclass_field_defaults
-from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, matches_subtrees
+from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
 from nominal_refactor_advisor.query_verbs.shared_members import SharedDeclarations, _pascal_token
 _CAMEL_WORD = re.compile('[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+')
@@ -91,7 +91,6 @@ class StateSlotGroup:
         if self.writers: lifecycle += f"; written in {', '.join(self.writers[:4])}"
         if self.readers: lifecycle += f"; read in {', '.join(self.readers[:4])}"
         return f"    {('+' if self.key in new_keys else '-')} [{self.form.form_name}] {self.form.describe(self)} ({self.location}){lifecycle}"
-
 StateShapeCluster = declare_record('StateShapeCluster', [('token', 'str'), ('shared_words', 'tuple[str, ...]'), ('declared_owners', 'tuple[str, ...]'), ('owner_count', 'int'), ('members', 'tuple[str, ...]'), ('codemod_hint', 'str')], _bases=(QueryReportRow,), namespace={'slot_lines': lambda self, groups, new_keys=frozenset(): [f"""  [{self.token}_*] {self.owner_count} owners restate one state role; shared fields: {', '.join(self.shared_words)} |{(f"  existing owner: {', '.join(self.declared_owners)}" if self.declared_owners else '  no declared owner yet')}""", *(group.line_text(new_keys) for group in groups), f'    Next: {self.codemod_hint}']})
 
 @dataclass
@@ -113,33 +112,10 @@ class _SlotAccess(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None: ...
 
-class _DeclaredSlot(_SlotAccess):
-    mode_name = DeclareAccess.label
-    @classmethod
-    def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None:
-        if (receiver := index.resolve_access_receiver(site)) in classes_by_fqn: ledger.add_slot(receiver, site[0], f'{rel_file}:{site[1]}')
-
-class _WrittenSlot(_SlotAccess):
-    mode_name = WriteAccess.label
-    @classmethod
-    def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None:
-        if site[4] != 'self': return
-        if (receiver := index.resolve_access_receiver(site)) in classes_by_fqn:
-            ledger.add_slot(receiver, site[0], f'{rel_file}:{site[1]}')
-            ledger.writers[receiver, site[0]].add(site[2].rsplit('.', 1)[-1])
-
-class _ReadSlot(_SlotAccess):
-    mode_name = ReadAccess.label
-    @classmethod
-    def record_site(cls, ledger: _SlotLedger, index: RepositoryQueryIndex, classes_by_fqn: Mapping[str, object], site: tuple[str, int, str, str, str, int, str, str], rel_file: str) -> None:
-        if site[4] != 'self': return
-        if (receiver := index.resolve_access_receiver(site)) in classes_by_fqn: ledger.readers[receiver, site[0]].add(site[2].rsplit('.', 1)[-1])
-
 @dataclass(frozen=True)
 class _SlotCollector:
     index: RepositoryQueryIndex
     subtrees: tuple[str, ...]
-    def _in_scope(self, src_path: str) -> bool: return not self.subtrees or matches_subtrees(self.index.relpath(src_path), self.subtrees)
     def class_groups(self) -> Iterable[StateSlotGroup]:
         ledger = _SlotLedger()
         index = self.index
@@ -165,7 +141,7 @@ class _SlotCollector:
             for token, (form, token_slots) in groups.items():
                 yield StateSlotGroup.of(owner, form, token, token_slots, ledger.locations.get(owner, ''), ledger.methods(ledger.writers, owner, token_slots), ledger.methods(ledger.readers, owner, token_slots))
     def closure_groups(self) -> Iterable[StateSlotGroup]:
-        scoped = [(module.source_path, module.import_name) for module in self.index.modules if self._in_scope(module.source_path)]
+        scoped = [(module.source_path, module.import_name) for module in self.index.modules if not self.subtrees or matches_subtrees(self.index.relpath(module.source_path), self.subtrees)]
         facts_by_path = _load_file_ast_facts_batch(scoped)
         for src_path, _import_name in scoped:
             if not (nonlocal_facts := facts_by_path[src_path][0]): continue
@@ -484,39 +460,6 @@ def _record_file_ast_facts(key: tuple[str, str, int, int], facts: _FileAstFacts,
     _FILE_AST_FACTS_MEMO[key] = facts
     result[key[0]] = facts
 
-def _resolve_file_ast_fact_misses(conn: sqlite3.Connection, misses: Sequence[tuple[str, str, int, int]], result: dict[str, _FileAstFacts], chunk_size: int=500) -> tuple[list[tuple[str, str, int, int, bytes]], list[tuple[str, bytes]]]:
-    pending: list[tuple[tuple[str, str, int, int], str, bytes]] = []
-    for key in misses:
-        src_path, import_name, _mtime_ns, _size = key
-        try: raw_bytes = Path(src_path).read_bytes()
-        except OSError:
-            _record_file_ast_facts(key, ((), ()), result)
-            continue
-        pending.append((key, f"{import_name}\x00{('1' if Path(src_path).name == '__init__.py' else '0')}\x00{hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()}", raw_bytes))
-    content_rows: dict[str, bytes] = {}
-    unique_keys = list(dict.fromkeys((ckey for _, ckey, _ in pending)))
-    for offset in range(0, len(unique_keys), chunk_size):
-        chunk = unique_keys[offset:offset + chunk_size]
-        for ckey, blob in conn.execute(f"SELECT content_key, payload FROM content_facts WHERE content_key IN ({','.join(('?' for _ in chunk))})", chunk): content_rows[ckey] = blob
-    to_store_files: list[tuple[str, str, int, int, bytes]] = []
-    to_store_content: list[tuple[str, bytes]] = []
-    resolved_in_batch: dict[str, tuple[_FileAstFacts, bytes]] = {}
-    for key, ckey, raw_bytes in pending:
-        src_path, import_name, mtime_ns, size = key
-        if (cached_batch := resolved_in_batch.get(ckey)) is not None: facts, blob = cached_batch
-        else:
-            if (existing_blob := content_rows.get(ckey)) is not None:
-                facts = pickle.loads(existing_blob)
-                blob = existing_blob
-            else:
-                facts = _extract_file_ast_facts_from_bytes(src_path, import_name, raw_bytes)
-                blob = pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)
-                to_store_content.append((ckey, blob))
-            resolved_in_batch[ckey] = (facts, blob)
-        to_store_files.append((src_path, import_name, mtime_ns, size, blob))
-        _record_file_ast_facts(key, facts, result)
-    return (to_store_files, to_store_content)
-
 def _load_file_ast_facts_batch(modules: Sequence[tuple[str, str]]) -> dict[str, _FileAstFacts]:
     if not modules: return {}
     result: dict[str, _FileAstFacts] = {}
@@ -549,7 +492,37 @@ def _load_file_ast_facts_batch(modules: Sequence[tuple[str, str]]) -> dict[str, 
             if (db_row := db_rows.get(src_path)) is not None and db_row[:3] == (import_name, mtime_ns, size): _record_file_ast_facts(key, pickle.loads(db_row[3]), result)
             else: path_misses.append(key)
         if path_misses:
-            to_store_files, to_store_content = _resolve_file_ast_fact_misses(conn, path_misses, result, chunk_size=chunk_size)
+            pending: list[tuple[tuple[str, str, int, int], str, bytes]] = []
+            for _key in path_misses:
+                _src_path, _import_name, _mtime_ns, _size = _key
+                try: raw_bytes = Path(_src_path).read_bytes()
+                except OSError:
+                    _record_file_ast_facts(_key, ((), ()), result)
+                    continue
+                pending.append((_key, f"{_import_name}\x00{('1' if Path(_src_path).name == '__init__.py' else '0')}\x00{hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()}", raw_bytes))
+            content_rows: dict[str, bytes] = {}
+            unique_keys = list(dict.fromkeys((ckey for __, ckey, __ in pending)))
+            for _offset in range(0, len(unique_keys), chunk_size):
+                _chunk = unique_keys[_offset:_offset + chunk_size]
+                for ckey, _blob in conn.execute(f"SELECT content_key, payload FROM content_facts WHERE content_key IN ({','.join(('?' for __ in _chunk))})", _chunk): content_rows[ckey] = _blob
+            _to_store_files: list[tuple[str, str, int, int, bytes]] = []
+            _to_store_content: list[tuple[str, bytes]] = []
+            resolved_in_batch: dict[str, tuple[_FileAstFacts, bytes]] = {}
+            for _key, ckey, raw_bytes in pending:
+                _src_path, _import_name, _mtime_ns_2, _size_2 = _key
+                if (cached_batch := resolved_in_batch.get(ckey)) is not None: facts, _blob = cached_batch
+                else:
+                    if (existing_blob := content_rows.get(ckey)) is not None:
+                        facts = pickle.loads(existing_blob)
+                        _blob = existing_blob
+                    else:
+                        facts = _extract_file_ast_facts_from_bytes(_src_path, _import_name, raw_bytes)
+                        _blob = pickle.dumps(facts, protocol=pickle.HIGHEST_PROTOCOL)
+                        _to_store_content.append((ckey, _blob))
+                    resolved_in_batch[ckey] = (facts, _blob)
+                _to_store_files.append((_src_path, _import_name, _mtime_ns_2, _size_2, _blob))
+                _record_file_ast_facts(_key, facts, result)
+            to_store_files, to_store_content = (_to_store_files, _to_store_content)
             if to_store_content: conn.executemany('INSERT OR REPLACE INTO content_facts (content_key, payload) VALUES (?, ?)', to_store_content)
             if to_store_files: conn.executemany('INSERT OR REPLACE INTO file_facts (source_path, import_name, mtime_ns, size, payload) VALUES (?, ?, ?, ?, ?)', to_store_files)
             conn.commit()

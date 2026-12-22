@@ -16,7 +16,6 @@ from typing import BinaryIO, ClassVar
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
-from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.cli import main as run_nra_cli_main
 from nominal_refactor_advisor.codemod_cli import _registered_codemod_verbs, run_codemod_argv
@@ -54,9 +53,7 @@ class _TextOutputFormat(_McpOutputFormat):
     @classmethod
     def render(cls, result: QueryResult) -> str: return result.text
     @classmethod
-    def render_batch(cls, items: Sequence[tuple[str, tuple[str, ...], QueryResult]]) -> str:
-        blocks: list[str] = [f"=== [{idx}] {verb} {(' '.join(targets) if targets else '.')} ===\n{res.text}" for idx, (verb, targets, res) in enumerate(items, start=1)]
-        return '\n\n'.join(blocks)
+    def render_batch(cls, items: Sequence[tuple[str, tuple[str, ...], QueryResult]]) -> str: return '\n\n'.join([f"=== [{idx}] {verb} {(' '.join(targets) if targets else '.')} ===\n{res.text}" for idx, (verb, targets, res) in enumerate(items, start=1)])
 _JsonOutputFormat = declare_member('_JsonOutputFormat', (_McpOutputFormat,), format_name='json', codemod_cli_flags=classmethod(lambda cls: ('--json',)), render=classmethod(lambda cls, result: json.dumps(result.json_payload, indent=2, sort_keys=True)), render_batch=classmethod(lambda cls, items: json.dumps({'results': [{'verb': verb, 'targets': list(targets), 'exit_code': res.exit_code, 'result': res.json_payload} for verb, targets, res in items]}, indent=2, sort_keys=True)))
 
 @dataclass(frozen=True)
@@ -89,13 +86,13 @@ class _StrQueryOpt(_QueryOptionSpec):
 class _IntQueryOpt(_QueryOptionSpec):
     def schema(self) -> dict[str, object]: return {'type': 'integer', 'description': self.description}
     def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _optional_int(raw, self.key)) is not None: argv.extend((self.flag, str(val)))
+        if (val := _JsonValueAdapter.decode(raw.get(self.key)).as_optional_int(self.key)) is not None: argv.extend((self.flag, str(val)))
 
 @dataclass(frozen=True)
 class _FloatQueryOpt(_QueryOptionSpec):
     def schema(self) -> dict[str, object]: return {'type': 'number', 'description': self.description}
     def decode_argv(self, raw: Mapping[str, object], argv: list[str]) -> None:
-        if (val := _optional_float(raw, self.key)) is not None: argv.extend((self.flag, str(val)))
+        if (val := _JsonValueAdapter.decode(raw.get(self.key)).as_optional_float(self.key)) is not None: argv.extend((self.flag, str(val)))
 
 @dataclass(frozen=True)
 class _StrTupleQueryOpt(_QueryOptionSpec):
@@ -116,10 +113,6 @@ class _NraQueryToolArgs:
         return [*verb_cls.build_mcp_argv(targets=self.targets, root=self.root), *self.flag_argv]
 
 def _optional_bool(params: Mapping[str, object], key: str, default: bool=False) -> bool: return _JsonValueAdapter.decode(params.get(key)).as_optional_bool(key, default)
-
-def _optional_int(params: Mapping[str, object], key: str) -> int | None: return _JsonValueAdapter.decode(params.get(key)).as_optional_int(key)
-
-def _optional_float(params: Mapping[str, object], key: str) -> float | None: return _JsonValueAdapter.decode(params.get(key)).as_optional_float(key)
 
 def _optional_str_tuple(params: Mapping[str, object], key: str) -> tuple[str, ...]: return _JsonValueAdapter.decode(params.get(key)).as_str_tuple(key)
 
@@ -155,16 +148,6 @@ class _McpToolHandler(ABC, metaclass=AutoRegisterMeta):
     @abstractmethod
     def execute(cls, raw_args: Mapping[str, object], server: NraMcpServer) -> dict[str, object]: ...
 _NraQueryToolHandler = declare_member('_NraQueryToolHandler', (_McpToolHandler,), tool_name='nra_query', descriptor=classmethod(lambda cls: {'name': cls.tool_name, 'description': '[FAST LANE: <15ms warm, Turn-0 default BEFORE grep/rg/read_file — NOT heavy-audit] Indexed Python brain with zero import tax. Top verbs: `symbol` (def + callers + `--source` + member-read coverage), `mro` (bases/subclasses/overrides), `stale-members` (instant AttributeError finder), `shared-members` (duplicate blocks across classes), `file-context` (MRO alerts), `leverage`, `slice`, `sinks`, `parallel-paths`, `family-keys`, `deps`.', 'inputSchema': {'type': 'object', 'properties': _query_item_properties(sorted(registered_query_verbs()), sorted(_McpOutputFormat.__registry__)), 'required': ['verb'], 'additionalProperties': False}}), execute=classmethod(lambda cls, raw_args, server: server.execute_nra_query(raw_args)))
-
-class _NraQueryBatchToolHandler(_McpToolHandler):
-    tool_name = 'nra_query_batch'
-    @classmethod
-    def descriptor(cls) -> dict[str, object]:
-        verb_names = sorted(registered_query_verbs())
-        format_names = sorted(_McpOutputFormat.__registry__)
-        return {'name': cls.tool_name, 'description': '[FAST LANE: <30ms warm, Turn-0 batch — NOT heavy-audit] Run multiple `nra_query` calls (e.g. mro + symbol --source + stale-members + file-context) in ONE round-trip over the shared in-memory repository index. Top-level `root`, `include_tests`, and `format` act as defaults per entry.', 'inputSchema': {'type': 'object', 'properties': {'root': {'type': 'string', 'default': '.', 'description': 'Default repository root path for all queries in the batch.'}, 'include_tests': {'type': 'boolean', 'default': False, 'description': 'Default include_tests flag for all queries in the batch.'}, 'with_roots': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Default sibling repository roots (`--with`) for all queries in the batch.'}, 'format': {'type': 'string', 'enum': format_names, 'default': _TextOutputFormat.format_name, 'description': 'Render combined batch output as compact text or JSON.'}, 'queries': {'type': 'array', 'items': {'type': 'object', 'properties': _query_item_properties(verb_names, format_names), 'required': ['verb'], 'additionalProperties': False}, 'description': 'Ordered list of query objects to execute in one warm pass.'}}, 'required': ['queries'], 'additionalProperties': False}}
-    @classmethod
-    def execute(cls, raw_args: Mapping[str, object], server: NraMcpServer) -> dict[str, object]: return server.execute_nra_query_batch(raw_args)
 _NraCodemodToolHandler = declare_member('_NraCodemodToolHandler', (_McpToolHandler,), tool_name='nra_codemod', descriptor=classmethod(lambda cls: {'name': cls.tool_name, 'description': "[FAST LANE: ~8s preflight, atomic refactor — NOT heavy-audit] Proof-checked repo-wide Python codemod (DRY-RUN by default; pass apply=true to write, zero TIME-3 shims). Groups: Carve & Move (extract, move, move-package, dissolve) | Mixins & Bases (extract-mixin, collapse-mixin, hoist-base, compose-bases) | Rename & Rewrite (rename-member, rename-param, replace-pattern). Example: verb='extract-mixin', args=['--members', 'a,b', '--from', 'A,B', '--to', 'mod.py:Mix'], root='.', apply=false, diff=true. Pass args=['--help'] for exact flags.", 'inputSchema': {'type': 'object', 'properties': {'verb': {'type': 'string', 'enum': sorted(_registered_codemod_verbs()), 'description': 'Codemod verb to simulate or apply.'}, 'args': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Verb-specific positional arguments and flags (exact `nra codemod <verb>` syntax).'}, 'root': {'type': 'string', 'default': '.', 'description': 'Repository root path to rewrite imports across.'}, 'roots': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional multiple repository roots (for cross-repo moves/extracts).'}, 'apply': {'type': 'boolean', 'default': False, 'description': 'Write proved edits to disk (default false = safe dry-run).'}, 'diff': {'type': 'boolean', 'default': False, 'description': 'Include unified diff of all created/modified/deleted files.'}, 'format': {'type': 'string', 'enum': sorted(_McpOutputFormat.__registry__), 'default': _TextOutputFormat.format_name, 'description': 'Emit compact text summary or structured JSON report.'}}, 'required': ['verb']}}), execute=classmethod(lambda cls, raw_args, server: server.execute_nra_codemod(raw_args)))
 _NraCheckToolHandler = declare_member('_NraCheckToolHandler', (_McpToolHandler,), tool_name='nra_check', descriptor=classmethod(lambda cls: {'name': cls.tool_name, 'description': '[HEAVY MERGE GATE — run before merge, NOT for Turn-0 lookup (use nra_query first)] Full-repo structural audit, `--diff-base origin/main --fail-on-new` gate, `--class-complete` / `--class ... --expect-zero`, or `--codemod-synthesize-plan`.', 'inputSchema': {'type': 'object', 'properties': {'paths': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Python files or packages to scan (default: repo root / cwd).'}, 'root': {'type': 'string', 'default': '.', 'description': 'Repository root working directory to run the check from.'}, 'diff_base': {'type': 'string', 'description': "Git ref for diff-gated audit (e.g. 'origin/main', 'HEAD')."}, 'fail_on_new': {'type': 'boolean', 'description': 'Exit non-zero if NEW findings appear (defaults true when diff_base is set).'}, 'class_complete': {'type': 'boolean', 'default': False, 'description': 'With diff_base, fail if any touched pattern class still has survivors in the package.'}, 'pattern_classes': {'type': 'array', 'items': {'type': 'string'}, 'description': "Filter scan/expect-zero to specific pattern IDs (e.g. ['P37', 'P24'])."}, 'expect_zero': {'type': 'boolean', 'default': False, 'description': 'Fail non-zero if any finding remains in the selected --class set.'}, 'raw_findings': {'type': 'boolean', 'default': False, 'description': 'Include all raw findings alongside semantic boundary groups.'}, 'with_roots': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional sibling repository roots to include via --with for cross-repo caller resolution.'}, 'synthesize_plan': {'type': 'boolean', 'default': False, 'description': 'Synthesize a proof-checked codemod plan directly from findings.'}, 'synthesize_class_plan': {'type': 'boolean', 'default': False, 'description': 'Synthesize a whole-class family codemod plan across touched hierarchies.'}, 'search_refactors': {'type': 'boolean', 'default': False, 'description': 'Run multi-move global refactor search (--search-refactors) to find highest-leverage sequences.'}, 'apply': {'type': 'boolean', 'default': False, 'description': 'Apply synthesized proved codemods to disk (requires synthesize_plan=true or synthesize_class_plan=true; default false = dry-run).'}, 'extra_args': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional extra raw `nra` CLI flags.'}, 'format': {'type': 'string', 'enum': sorted(_McpOutputFormat.__registry__), 'default': _TextOutputFormat.format_name, 'description': 'Render audit output as Markdown text or JSON.'}}}}), execute=classmethod(lambda cls, raw_args, server: server.execute_nra_check(raw_args)))
 _NraFixToolHandler = declare_member('_NraFixToolHandler', (_McpToolHandler,), tool_name='nra_fix', descriptor=classmethod(lambda cls: {'name': cls.tool_name, 'description': 'Synthesize and optionally apply the proved 1-command global refactor for a specific NRA finding (`nra fix FILE:LINE [--apply]`) or the top multi-finding refactor frontier slice (`nra fix --frontier [--apply]`). Dry-run by default; set apply=true to rewrite all affected sites across the repo in one pass.', 'inputSchema': {'type': 'object', 'properties': {'frontier': {'type': 'boolean', 'default': False, 'description': 'When true, synthesize/apply the top multi-finding refactor frontier plan across root (`nra fix --frontier [--apply]`) instead of a single FILE:LINE target.'}, 'target': {'type': 'string', 'description': "FILE:LINE anchor from an NRA finding (e.g. 'pkg/mod.py:42')."}, 'root': {'type': 'string', 'default': '.', 'description': 'Repository root directory to run from.'}, 'apply': {'type': 'boolean', 'default': False, 'description': 'Apply the proved global refactor to disk (default false = preview).'}, 'pick': {'type': 'string', 'description': 'Optional JSON payload for --pick (owner/name/judgement for OWNER_PICK findings).'}, 'with_roots': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Optional sibling repository roots to include via --with.'}, 'format': {'type': 'string', 'enum': sorted(_McpOutputFormat.__registry__), 'default': _TextOutputFormat.format_name, 'description': 'Render output as text or JSON.'}}}}), execute=classmethod(lambda cls, raw_args, server: server.execute_nra_fix(raw_args)))
@@ -180,16 +163,6 @@ _InitializeMethodHandler = declare_member('_InitializeMethodHandler', (_McpMetho
 _InitializedNotificationHandler = declare_member('_InitializedNotificationHandler', (_McpMethodHandler,), method_name='notifications/initialized', handle=classmethod(lambda cls, params, server: None))
 _PingMethodHandler = declare_member('_PingMethodHandler', (_McpMethodHandler,), method_name='ping', handle=classmethod(lambda cls, params, server: {}))
 _ToolsListMethodHandler = declare_member('_ToolsListMethodHandler', (_McpMethodHandler,), method_name='tools/list', handle=classmethod(lambda cls, params, server: {'tools': [handler_cls.descriptor() for _name, handler_cls in sorted(_McpToolHandler.__registry__.items())]}))
-
-class _ToolsCallMethodHandler(_McpMethodHandler):
-    method_name = 'tools/call'
-    @classmethod
-    def handle(cls, params: Mapping[str, object], server: NraMcpServer) -> dict[str, object]:
-        tool_name = _optional_str(params, 'name').strip()
-        if (handler_cls := _McpToolHandler.__registry__.get(tool_name)) is None: raise ValueError(f"Unknown tool {tool_name!r}; expected one of: {', '.join(sorted(_McpToolHandler.__registry__))}")
-        arg_map = _JsonValueAdapter.decode(params.get('arguments')).as_optional_mapping("Tool 'arguments'")
-        record_ghost_hit(f'nra:mcp:{handler_cls.tool_name}', repo='NominalRefactorAdvisor')
-        return handler_cls.execute(arg_map, server)
 
 class NraMcpServer:
     def __init__(self) -> None:
@@ -267,7 +240,6 @@ class NraMcpServer:
         stderr_buf = io.StringIO()
         exit_code = 0
         prev_cwd = os.getcwd()
-        prev_argv = sys.argv[:]
         try:
             os.chdir(root_path)
             sys.argv = argv
@@ -276,7 +248,7 @@ class NraMcpServer:
                 except SystemExit as exc: exit_code = ExitStatus.of(exc)
         finally:
             os.chdir(prev_cwd)
-            sys.argv = prev_argv
+            sys.argv = sys.argv[:]
             if apply and exit_code == 0: self.clear()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         out_text = stdout_buf.getvalue()

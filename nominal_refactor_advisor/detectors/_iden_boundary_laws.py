@@ -1,5 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import visit_children, iter_ast_preorder, CallKeywords, ExpressionReference, LoadContextProbe, StatementValues, single_name_targets
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -56,8 +55,6 @@ def _is_untyped_str_mapping_annotation(annotation: ast.expr | None) -> bool:
     return False if not isinstance(annotation, ast.Subscript) or _base_simple_name(annotation.value) not in _MAPPING_TYPE_NAMES else False if not isinstance((slc := annotation.slice), ast.Tuple) or len(slc.elts) != 2 else _base_simple_name(slc.elts[0]) == 'str' and _base_simple_name(slc.elts[1]) in _UNTYPED_VALUE_NAMES
 
 def _bool_constant_value(expr: ast.expr | None) -> bool | None: return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, bool) else None
-
-def _is_none_constant(expr: ast.expr | None) -> bool: return isinstance(expr, ast.Constant) and expr.value is None
 
 def _string_constant_value(expr: ast.expr) -> str | None: return None if not isinstance(expr, ast.Constant) else val if isinstance((val := expr.value), str) and val else None
 
@@ -130,61 +127,60 @@ def _collect_emission_calls(fn: ast.FunctionDef | ast.AsyncFunctionDef, fn_nodes
     frozen_syms = frozenset(fn_symbols)
     return [RecordEmissionCallRecord(record_name=rec_name, function_name=fn.name, passed_kwargs=kw_names, function_symbols=frozen_syms, location=SourceLocation(file_path, lineno, rec_name)) for rec_name, kw_names, lineno in raw_calls]
 
-class _NameIdsByContext(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.loaded: set[str] = set()
-        self.stored: set[str] = set()
-        self._active_names: list[str] = []
-    def visit_Name(self, node: ast.Name) -> None:
-        self._active_names.append(node.id)
-        try: self.visit(node.ctx)
-        finally: self._active_names.pop()
-    def visit_Load(self, node: ast.Load) -> None:
-        if self._active_names: self.loaded.add(self._active_names[-1])
-    def visit_Store(self, node: ast.Store) -> None:
-        if self._active_names: self.stored.add(self._active_names[-1])
+def _name_ids_by_context(_root):
+    _s_loaded = set()
+    _s_stored = set()
+    _s__active_names = []
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node:
+                _s__active_names.append(node.id)
+                try: _visit(node.ctx)
+                finally: _s__active_names.pop()
+            case ast.Load() as node:
+                if _s__active_names: _s_loaded.add(_s__active_names[-1])
+            case ast.Store() as node:
+                if _s__active_names: _s_stored.add(_s__active_names[-1])
+            case _: visit_children(_node, _visit)
+    _visit(_root)
+    return (_s_loaded, _s_stored)
 
 def _loaded_name_ids(expr: ast.AST) -> set[str]:
-    collector = _NameIdsByContext()
-    collector.visit(expr)
-    return collector.loaded
+    _collector_loaded, _ = _name_ids_by_context(expr)
+    return _collector_loaded
 
 def _stored_name_ids(target: ast.AST) -> set[str]:
-    collector = _NameIdsByContext()
-    collector.visit(target)
-    return collector.stored
-
-def _decoder_flow_visitor_fn(_target: ast.AST) -> tuple[list[tuple[set[str], set[str]]], list[tuple[str, set[str]]]]:
-    assignment_deps: list[tuple[set[str], set[str]]] = []
-    class_calls: list[tuple[str, set[str]]] = []
-    for _ast_node in iter_ast_preorder(_target):
-        match _ast_node:
-            case ast.Assign() as node:
-                rhs_names = _loaded_name_ids(node.value)
-                if (lhs_names := {_item for target in node.targets for _item in _stored_name_ids(target)}) and rhs_names: assignment_deps.append((lhs_names, rhs_names))
-            case ast.AnnAssign() as node:
-                for value in StatementValues.of((node,)).values:
-                    lhs_names = _stored_name_ids(node.target)
-                    rhs_names = _loaded_name_ids(value)
-                    if lhs_names and rhs_names: assignment_deps.append((lhs_names, rhs_names))
-            case ast.comprehension() as node:
-                lhs_names = _stored_name_ids(node.target)
-                rhs_names = _loaded_name_ids(node.iter)
-                if lhs_names and rhs_names: assignment_deps.append((lhs_names, rhs_names))
-            case ast.For() as node:
-                lhs_names = _stored_name_ids(node.target)
-                rhs_names = _loaded_name_ids(node.iter)
-                if lhs_names and rhs_names: assignment_deps.append((lhs_names, rhs_names))
-            case ast.Call() as node:
-                if (stripped := (called := _base_simple_name(node.func)).lstrip('_')) and stripped[0].isupper():
-                    arg_names: set[str] = {_item for arg in node.args for _item in _loaded_name_ids(arg)}
-                    for kw in node.keywords: arg_names.update(_loaded_name_ids(kw.value))
-                    if arg_names: class_calls.append((called, arg_names))
-    return (assignment_deps, class_calls)
+    _, _collector_stored = _name_ids_by_context(target)
+    return _collector_stored
 
 def _decoded_into_classes_by_receiver(fn: ast.FunctionDef | ast.AsyncFunctionDef, receivers: Sequence[str]) -> dict[str, tuple[str, ...]]:
     if not receivers: return {}
-    _visitor_assignment_deps, _visitor_class_calls = _decoder_flow_visitor_fn(fn)
+    assignment_deps: list[tuple[set[str], set[str]]] = []
+    class_calls: list[tuple[str, set[str]]] = []
+    for _ast_node in iter_ast_preorder(fn):
+        match _ast_node:
+            case ast.Assign() as node:
+                _rhs_names = _loaded_name_ids(node.value)
+                if (_lhs_names := {_item for target in node.targets for _item in _stored_name_ids(target)}) and _rhs_names: assignment_deps.append((_lhs_names, _rhs_names))
+            case ast.AnnAssign() as node:
+                for value in StatementValues.of((node,)).values:
+                    _lhs_names = _stored_name_ids(node.target)
+                    _rhs_names = _loaded_name_ids(value)
+                    if _lhs_names and _rhs_names: assignment_deps.append((_lhs_names, _rhs_names))
+            case ast.comprehension() as node:
+                _lhs_names = _stored_name_ids(node.target)
+                _rhs_names = _loaded_name_ids(node.iter)
+                if _lhs_names and _rhs_names: assignment_deps.append((_lhs_names, _rhs_names))
+            case ast.For() as node:
+                _lhs_names = _stored_name_ids(node.target)
+                _rhs_names = _loaded_name_ids(node.iter)
+                if _lhs_names and _rhs_names: assignment_deps.append((_lhs_names, _rhs_names))
+            case ast.Call() as node:
+                if (stripped := (_called := _base_simple_name(node.func)).lstrip('_')) and stripped[0].isupper():
+                    _arg_names: set[str] = {_item for arg in node.args for _item in _loaded_name_ids(arg)}
+                    for kw in node.keywords: _arg_names.update(_loaded_name_ids(kw.value))
+                    if _arg_names: class_calls.append((_called, _arg_names))
+    _visitor_assignment_deps, _visitor_class_calls = (assignment_deps, class_calls)
     if not _visitor_class_calls: return {}
     result: dict[str, tuple[str, ...]] = {}
     for recv in receivers:
@@ -321,7 +317,7 @@ def _collect_class_info(stmt: ast.ClassDef, *, class_symbol: str, file_path: str
                 ann_types = _annotation_type_names(item.annotation)
                 field_type_names.extend(ann_types)
                 if len(ann_types) == 1: attr_types[name] = ann_types[0]
-                if _is_none_constant(item.value): optional_none_fields.add(name)
+                if isinstance(item.value, ast.Constant) and item.value.value is None: optional_none_fields.add(name)
         elif isinstance(item, ast.Assign) and len(item.targets) == 1:
             target = item.targets[0]
             bval = _bool_constant_value(item.value)

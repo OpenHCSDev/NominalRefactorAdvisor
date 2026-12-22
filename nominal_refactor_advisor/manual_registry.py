@@ -213,8 +213,7 @@ class DirectManualRegistryComponent(RegistryEntries):
         authority_name = next(iter(common_names))
         descendants = self.class_graph.descendants_of(authority_name)
         registered_names = frozenset(self.class_names)
-        if (unsafe_descendants := tuple((node.name for node in descendants if node.name not in registered_names and (any((self.class_graph.descends_from(node, registered_name) for registered_name in registered_names)) or _class_declares_non_null_name(node, DEFAULT_REGISTRY_KEY_ATTRIBUTE))))):
-            raise NeedsInput(f'Shared registry base {authority_name!r} has implicitly registered descendants {unsafe_descendants!r} outside the registry component', NeededInput.PROOF)
+        NeedsInput.fail_if((unsafe_descendants := tuple((node.name for node in descendants if node.name not in registered_names and (any((self.class_graph.descends_from(node, registered_name) for registered_name in registered_names)) or _class_declares_non_null_name(node, DEFAULT_REGISTRY_KEY_ATTRIBUTE))))), f'Shared registry base {authority_name!r} has implicitly registered descendants {unsafe_descendants!r} outside the registry component', NeededInput.PROOF)
         return class_nodes[authority_name]
     @property
     def generated_authority_name(self) -> str: return f'Registered{suffix}' if (suffix := CLASS_NAME_ALGEBRA.shared_declared_suffix(self.class_names)) else f'Registered{registry_suffix}' if (registry_suffix := CLASS_NAME_ALGEBRA.pascal_identifier(self.registry_name.lower())) else 'RegisteredRegistry'

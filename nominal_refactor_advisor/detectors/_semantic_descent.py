@@ -100,8 +100,7 @@ class SemanticMirrorWithoutDescentDetector(SemanticProjectionDetector, SemanticM
     compact_finding_chunk_size = 64
     class_key_source_resolver: ClassVar[SemanticMirrorClassKeySourceResolver] = SemanticMirrorClassKeySourceResolver()
     finding_spec = high_confidence_certified_spec(PatternId.NOMINAL_BOUNDARY, 'Semantic mirror should descend to its nominal authority', "A raw syntax surface enumerates facts that already have a nominal owner. The surface is a presentation-level mirror unless it is derived from the authority's registry, class family, enum, or schema declaration.", 'one descent path from the nominal authority to every presentation view', 'presentation-level syntax mirrors a semantic authority without derivation', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE, CapabilityTag.ENUMERATION, CapabilityTag.AUTHORITATIVE_MAPPING), (ObservationTag.CLASS_FAMILY, ObservationTag.MANUAL_SYNCHRONIZATION, ObservationTag.PROJECTION_DICT))
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]: return list(self._stream_findings_from_compact_projection_groups_context(projections_by_family, context, config))
-    def _stream_findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> CompactFindingStream: return self._finding_stream_from_repository(self._semantic_repository(projections_by_family, context))
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]: return list(self._finding_stream_from_repository(self._semantic_repository(projections_by_family, context)))
     def _finding_stream_from_repository(self, repository: CompactSemanticDescentRepository) -> CompactFindingStream:
         compact_resolution = repository.resolve()
         graph_space = compact_resolution.graph_space
@@ -208,8 +207,7 @@ class UnmodeledRecordShapeDetector(SemanticProjectionDetector, FindingRecipeSynt
         try:
             site_proofs = tuple((_prove_mapping_read_site(snapshot, spec, allow_conditional_required=True) for spec in unique_specs))
             _unify_multi_site_schema(site_proofs)
-            if sum((len(proof.scopes) for proof in site_proofs)) == 1:
-                raise NeedsInput(f"the record would be built at one site only, with every field typed `object`: it would restate that site's keys one-for-one ({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping through the family that owns its shape, or declare the shape's types", NeededInput.SOURCE_CHANGE)
+            NeedsInput.fail_if(sum((len(proof.scopes) for proof in site_proofs)) == 1, f"the record would be built at one site only, with every field typed `object`: it would restate that site's keys one-for-one ({PatternId.ERASED_DECODE_RECORD.display_name}); decode the mapping through the family that owns its shape, or declare the shape's types", NeededInput.SOURCE_CHANGE)
             declaring_file = _pick_declaring_file(snapshot, unique_specs)
             record_name = _pick_record_name(snapshot, declaring_file, site_proofs)
             operation = ExtractUnmodeledRecordOperation(target=SourceRewriteTarget(file_path=declaring_file), record_name=record_name, sites=unique_specs)

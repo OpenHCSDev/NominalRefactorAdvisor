@@ -1,5 +1,4 @@
 from __future__ import annotations
-from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
@@ -11,7 +10,7 @@ from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProje
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.severed_cooperative_super import FunctionNode, _is_abstract_method, _MethodBodyDefaultProbe
+from nominal_refactor_advisor.refactors.severed_cooperative_super import _is_abstract_method, _MethodBodyDefaultProbe
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -21,8 +20,6 @@ AbstractMethodShadowedSiblingMixinSite = declare_record('AbstractMethodShadowedS
 ClassMethodStubSite = declare_record('ClassMethodStubSite', [('class_symbol', 'str'), ('method_name', 'str'), ('is_abstract', 'bool'), ('is_noop_stub', 'bool'), ('is_raise_only', 'bool'), ('is_property', 'bool', False), ('is_default_literal_return', 'bool', False)], _bases=(RestatingSite,), namespace={'is_concrete_implementation': lambda self: not self.is_abstract and (not self.is_raise_only), 'is_shadowing_base_default': lambda self: True if self.is_noop_stub or self.is_raise_only else self.is_default_literal_return, 'is_shadowed_by_base_default': lambda self, winner: not self.is_raise_only if winner.is_raise_only else not self.is_shadowing_base_default()})
 ClassMethodStubModule = declare_record('ClassMethodStubModule', [('sites', 'tuple[ClassMethodStubSite, ...]')], _bases=(RestatingSiteModule,))
 _PROPERTY_DECORATOR_NAMES = frozenset({'property', 'cached_property'})
-
-def _is_property_method(func: FunctionNode) -> bool: return any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in func.decorator_list))
 
 class _ClassMethodStubCollector(ShallowMethodVisitor):
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -38,7 +35,7 @@ class _ClassMethodStubCollector(ShallowMethodVisitor):
         qualname = '.'.join(self._class_stack)
         class_symbol = f'{self._module.module_name}.{qualname}'
         is_noop_stub, is_raise_only, is_default_literal_return = _MethodBodyDefaultProbe().classify(node)
-        self.sites.append(ClassMethodStubSite(file_path=self._module.file_path, lineno=node.lineno, symbol=f'{class_symbol}.{node.name}', group=class_symbol, detail=(node.name,), class_symbol=class_symbol, method_name=node.name, is_abstract=_is_abstract_method(node), is_noop_stub=is_noop_stub, is_raise_only=is_raise_only, is_property=_is_property_method(node), is_default_literal_return=is_default_literal_return))
+        self.sites.append(ClassMethodStubSite(file_path=self._module.file_path, lineno=node.lineno, symbol=f'{class_symbol}.{node.name}', group=class_symbol, detail=(node.name,), class_symbol=class_symbol, method_name=node.name, is_abstract=_is_abstract_method(node), is_noop_stub=is_noop_stub, is_raise_only=is_raise_only, is_property=any((ast.unparse(dec).rsplit('.', 1)[-1] in _PROPERTY_DECORATOR_NAMES for dec in node.decorator_list)), is_default_literal_return=is_default_literal_return))
 
 class ClassMethodStubProjectionFamily(RestatingSiteFamily[ClassMethodStubModule]):
     item_type = ClassMethodStubModule
@@ -168,8 +165,7 @@ class BaseMethodShadowsSiblingMixinDetector(CompactClassIndexMultiProjectionDete
         return {} if not needed_symbols else {ClassMethodStubProjectionFamily: scope_context.module_names_for_symbols(needed_symbols)}
     module_projection_families = (ClassMethodStubProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.BASE_METHOD_SHADOWS_SIBLING_MIXIN, 'Base no-op hook shadows sibling mixin override in C3 MRO (IMPL-12)', "A multiple-inheritance class inherits a concrete no-op base method earlier in C3 MRO than a sibling mixin's real implementation, where the base does not inherit from the mixin or call `super()` — silently turning the sibling mixin's override into dead code.", "have the sibling mixin inherit from the base class (or place the mixin before the base) so C3 MRO resolves the mixin's override first", 'MI class whose C3 MRO resolves a concrete method to a base no-op stub ahead of a sibling mixin', (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE), (ObservationTag.CLASS_FAMILY,))
-    def _findings_from_sites(self, sites: Sequence[ShadowedSiblingMixinSite]) -> list[RefactorFinding]:
-        return [self.build_finding(site.describe(), (SourceLocation(site.subclass_file_path, site.subclass_line, f'{site.subclass_qualname}.{site.method_name}'), SourceLocation(site.base_file_path, site.base_method_line, f'{site.base_qualname}.{site.method_name}'), SourceLocation(site.mixin_file_path, site.mixin_method_line, f'{site.mixin_qualname}.{site.method_name}'))) for site in sites]
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_sites(_find_shadowed_sites_from_compact(CompactClassFamilyIndex.require(context), ClassMethodStubProjectionFamily.modules_in(projections_by_family)))
+        sites = _find_shadowed_sites_from_compact(CompactClassFamilyIndex.require(context), ClassMethodStubProjectionFamily.modules_in(projections_by_family))
+        return [self.build_finding(site.describe(), (SourceLocation(site.subclass_file_path, site.subclass_line, f'{site.subclass_qualname}.{site.method_name}'), SourceLocation(site.base_file_path, site.base_method_line, f'{site.base_qualname}.{site.method_name}'), SourceLocation(site.mixin_file_path, site.mixin_method_line, f'{site.mixin_qualname}.{site.method_name}'))) for site in sites]
 __all__ = ('AbstractMethodShadowedSiblingMixinSite', 'BaseMethodShadowsSiblingMixinDetector', 'ClassMethodStubModule', 'ClassMethodStubProjectionFamily', 'ClassMethodStubSite', 'FieldShadowedSiblingMixinSite', 'ShadowedSiblingMixinSite', 'find_base_methods_shadowing_sibling_mixins')

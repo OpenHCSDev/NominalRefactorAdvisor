@@ -13,14 +13,6 @@ from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_match import is_ast, name_id
 
-def _is_store_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, (ast.Store, ast.Del))
-
-def _is_load_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Load)
-
-def _is_nested_scope(_node: ast.AST) -> bool: return is_ast(_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-
-def _name_id(_node: ast.AST) -> str | None: return name_id(_node)
-
 def _call_target_name(node: ast.AST) -> str | None:
     match node:
         case ast.Name(): return node.id
@@ -37,7 +29,7 @@ def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
     while stack:
         current = stack.pop()
         yield current
-        if not _is_nested_scope(current): stack.extend(ast.iter_child_nodes(current))
+        if not is_ast(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)): stack.extend(ast.iter_child_nodes(current))
 
 def _collect_function_returns(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.Return, ...]:
     found: list[ast.Return] = []
@@ -71,19 +63,6 @@ def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> i
     _start, end = geometry.required_node_offsets(last_import)
     return end
 
-def _collect_name_events(node: ast.AST, stores: dict[str, list[int]], loads: list[ast.Name], all_names: set[str]) -> None:
-    match node:
-        case ast.Name():
-            all_names.add(node.id)
-            if _is_store_ctx(node.ctx): stores[node.id].append(node.lineno)
-            elif _is_load_ctx(node.ctx): loads.append(node)
-        case ast.ExceptHandler():
-            for exc_name in capture_names(node):
-                all_names.add(exc_name)
-                stores[exc_name].append(node.lineno)
-
-def _param_names(args: ast.arguments) -> set[str]: return {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args))}
-
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
     match node:
         case ast.Call(): return node if _call_target_name(node.func) == target_fn_name else None
@@ -95,7 +74,7 @@ def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign,
             if len(stmt.targets) != 1 or (call := _as_matching_call(stmt.value, target_fn_name)) is None or (elts := _tuple_elements(stmt.targets[0])) is None: return None
             names: list[str] = []
             for elt in elts:
-                if (ident := _name_id(elt)) is None: return None
+                if (ident := name_id(elt)) is None: return None
                 names.append(ident)
             return (stmt, tuple(names), call)
     return None
@@ -115,8 +94,17 @@ def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
     if not (unpacks := _collect_caller_unpacks(scope_node, target_fn_name)): return []
     stores: dict[str, list[int]] = defaultdict(list)
     loads: list[ast.Name] = []
-    all_names: set[str] = _param_names(scope_node.args)
-    for child in _walk_same_scope(scope_node): _collect_name_events(child, stores, loads, all_names)
+    all_names: set[str] = {arg.arg for arg in (*scope_node.args.posonlyargs, *scope_node.args.args, *scope_node.args.kwonlyargs, *variadic_parameters(scope_node.args))}
+    for child in _walk_same_scope(scope_node):
+        match child:
+            case ast.Name():
+                all_names.add(child.id)
+                if is_ast(child.ctx, (ast.Store, ast.Del)): stores[child.id].append(child.lineno)
+                elif is_ast(child.ctx, ast.Load): loads.append(child)
+            case ast.ExceptHandler():
+                for exc_name in capture_names(child):
+                    all_names.add(exc_name)
+                    stores[exc_name].append(child.lineno)
     replacements: list[SourceTextSpanReplacement] = []
     occupied = set(all_names)
     for assign_stmt, unpacked_names, call_node in unpacks:
@@ -150,21 +138,17 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     record_name: str
     field_names: tuple[str, ...]
     binding_name: str = ''
-    def _validate_inputs(self) -> tuple[str, tuple[str, ...]]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         NeedsInput.fail_if(not self.record_name.isidentifier(), f'record_name {self.record_name!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
         NeedsInput.fail_if(len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names), 'field_names must contain at least 2 distinct valid Python identifiers', NeededInput.SOURCE_CHANGE)
         for field in self.field_names: NeedsInput.fail_if(not field.isidentifier(), f'field name {field!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
-        return (self.binding_name.strip() or '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name)) or 'result', self.field_names)
-    def _target_function(self, snapshot: CodemodSourceSnapshot) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]:
-        if (module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None: raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
+        desired_stem, field_names = (self.binding_name.strip() or '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name)) or 'result', self.field_names)
+        if (_module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None: raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
         defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
-        _collect_func_defs(module, '', defs, None)
+        _collect_func_defs(_module, '', defs, None)
         if len((matches := [(fn, cls_node) for qual, fn, cls_node in defs if qual == self.target.qualname or fn.name == self.target.qualname])) != 1:
             raise NeedsInput(f'Expected one target function {self.target.qualname!r} in {self.target.file_path!r}, found {len(matches)}', NeededInput.SOURCE_CHANGE)
-        return matches[0]
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
-        desired_stem, field_names = self._validate_inputs()
-        fn_node, enclosing_cls = self._target_function(snapshot)
+        fn_node, enclosing_cls = matches[0]
         if not (returns := _collect_function_returns(fn_node)): raise NeedsInput(f'{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements', NeededInput.SOURCE_CHANGE)
         target_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.target.file_path])
         target_module = snapshot.module_nodes_by_file_path[self.target.file_path]
