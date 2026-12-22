@@ -583,6 +583,7 @@ class DeclaringReceiptPlacement(ABC):
 class ReplacingDeclaringReceiptMethod(DeclaringReceiptPlacement):
     declaring_method: FunctionNode
     signature_method = AliasProperty[FunctionNode]('declaring_method')
+    def signature_lines(self, declaring_source: str) -> list[str]: return declaring_source.splitlines(keepends=True)
     def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
         declaring_source = snapshot.sources_by_file_path[declaring.file_path]
         declaring_lines = declaring_source.splitlines(keepends=True)
@@ -606,6 +607,7 @@ class AppendingDeclaringReceiptMethod(DeclaringReceiptPlacement):
     exemplar_method: FunctionNode
     exemplar_source: str
     signature_method = AliasProperty[FunctionNode]('exemplar_method')
+    def signature_lines(self, declaring_source: str) -> list[str]: return self.exemplar_source.splitlines(keepends=True)
     def declaring_edits(self, snapshot: CodemodSourceSnapshot, declaring: OverlapClass, member_name: str, hook_name: str, method_kind: MethodKind, hook_target: DeclaringReceiptHookTarget, slot_plan: _SiblingReceiptSlotPlan, hoist_source: str, constructor_name: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
         exemplar_lines = self.exemplar_source.splitlines(keepends=True)
         body = ClassBodySourceAuthority(declaring.node, snapshot.sources_by_file_path[declaring.file_path])

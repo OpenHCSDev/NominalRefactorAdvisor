@@ -257,6 +257,9 @@ class _RelocatingUnpickler(pickle.Unpickler):
     def __init__(self, handle: BinaryIO, relocation: CheckoutRelocation) -> None:
         super().__init__(handle)
         self._relocation = relocation
+    def persistent_load(self, pid: object) -> object:
+        if not isinstance(pid, tuple) or len(pid) != 3: raise pickle.UnpicklingError('unknown persistent reference')
+        return self._relocation.restored(pid)
 
 def checkout_identity_text(path: Path | str) -> str: return str(path) if not Path(path).is_absolute() else str(path) if (checkout := CheckoutRelocation.containing(path)) is None else checkout.relative_text(path)
 

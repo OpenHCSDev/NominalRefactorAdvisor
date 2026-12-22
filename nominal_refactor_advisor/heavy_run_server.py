@@ -35,14 +35,14 @@ from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from importlib import import_module
 from multiprocessing.connection import Connection
 from typing import ClassVar
 from zmqruntime.execution import ExecutionServer
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
-from zmqruntime.messages import EndpointLaunch, ExecuteRequest, ExecuteResponse, ExecutionRecord, ProcessIdentity, ResponseType, TaskProgress
+from zmqruntime.messages import EndpointLaunch, ExecuteRequest, ExecuteResponse, ExecutionRecord, ExecutionStatus, ProcessIdentity, ResponseType, TaskProgress
 from zmqruntime.runner import serve_forever
 from nominal_refactor_advisor.ast_tools import release_process_heap_pages
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
@@ -101,6 +101,7 @@ def _serve_resident_fd(fd: int) -> None:
     run_resident_analyzer(Connection(fd), _run_in_resident_process, HeavyAnswer.failed, HeavyRunServer._warm_resident)
 
 # Entry points invoked via ChildSearchPath.isolated_argv strings in subprocess workers.
+_CHILD_PROCESS_ENTRYPOINTS = (_serve_zygote_fd, _serve_resident_fd)
 type _WorkerProcess = subprocess.Popen[bytes] | _ForkedResidentProcess
 
 class _ZygoteForkChannel:
@@ -703,6 +704,20 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
                 self._resolve_or_fail_exited_job(job.job_id, OtherNraCode(f'its {backend.name} (PID {pid}) {exit_detail}'))
                 return False
         return True
+    def _dispatch_run_job(self, job: RunJob[HeavyRequest, HeavyAnswer]) -> bool:
+        with self._cancel_lock:
+            if (waiting := self._waiting.get(job.job_id)) is None or waiting.done(): return True
+            if job.job_id in self._cancelled:
+                self._waiting.pop(job.job_id, None)
+                waiting.set_result(HeavyAnswer.failed(self._cancel_reasons.pop(job.job_id, '') or 'cancelled'))
+                return True
+        target: _WorkerTarget = job.admission_lane.select_backend(self)
+        with self._sending:
+            if self._stopping:
+                self._fail_waiting(job.job_id, OtherNraCode('heavy-run server is stopping'))
+                return False
+            target.dispatch(job)
+        return True
     def _dispatch_drain_resident(self) -> bool:
         with self._sending:
             if self._stopping: return False
@@ -847,6 +862,36 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         operation = OperationIdentity.parse(record.subject_id)
         ReceiptJournal.default().change(operation, lambda receipt: receipt.completed(record))
         super()._publish_terminal_record(record)
+    def execute_task(self, execution_id: str, request: ExecuteRequest) -> dict[str, object]:
+        heavy = HeavyRequest.from_source(request.pipeline_code)
+        admitted_receipt = ReceiptJournal.default().change(heavy.operation, lambda receipt: receipt.admitted(execution_id))
+        if heavy.code != code_identity(): raise OtherNraCode('it imported NRA code whose files have changed since it started; it answers when it next starts')
+        memory_identity = heavy.memory_workload_identity(lambda: admitted_receipt.inputs)
+        if heavy.cancels_on_caller_exit and heavy.caller_exited():
+            with self._cancel_lock:
+                self._cancelled.add(execution_id)
+                self._answers[execution_id] = HeavyAnswer.failed('cancelled: submitting client exited')
+            return {}
+        queue_deadline = heavy.queue_deadline_from(time.monotonic())
+        job: RunJob[HeavyRequest, HeavyAnswer] = RunJob(execution_id, heavy.resource_directory, heavy, memory_identity, heavy.admission_lane, heavy.caller if heavy.cancels_on_caller_exit else None, admitted_receipt.inputs.module_count, queue_deadline=queue_deadline, execution_timeout_seconds=heavy.execution_timeout_seconds)
+        with self._cancel_lock:
+            if execution_id in self._cancelled or ExecutionStatus(self.active_executions[execution_id].status).is_terminal: return {}
+            answer: Future[HeavyAnswer] = Future()
+            self._waiting[execution_id] = answer
+            self._commands.put(partial(self._dispatch_run_job, job))
+        try: resolved = answer.result()
+        except BaseException:
+            with self._cancel_lock: self._waiting.pop(execution_id, None)
+            raise
+        with self._cancel_lock:
+            if execution_id not in self._cancelled and (not ExecutionStatus(self.active_executions[execution_id].status).is_terminal): self._answers[execution_id] = resolved
+        self._last_finished = time.monotonic()
+        return {}
+    def finalize_execution_record(self, record: ExecutionRecord) -> None:
+        """Put the answer in the completed record, which is what the waiting client receives."""
+        record.results_summary = asdict(self._answers.pop(record.execution_id))
+        operation = OperationIdentity.parse(record.subject_id)
+        ReceiptJournal.default().change(operation, lambda receipt: receipt.reaped(record))
     def has_unfinished_work(self) -> bool: return self._lifetime.keep_alive(active=super().has_unfinished_work() or not self.progress_queue.empty(), lingering=time.monotonic() - self._last_finished < self.idle_seconds)
     def _stop_if_orphaned(self) -> None:
         self._lifetime = self._lifetime.refreshed()
