@@ -841,7 +841,7 @@ def _extract_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_
                     return ReturningStatementDispatchSite(subject=_first_test.subject, kind=_first_test.kind, arms=(_first_test.arm((ast.If(test=rest_expr, body=list(stmt.body), orelse=[]),), _first_test.exact, falls_through_to_default=True),), default_body=tail_tuple, is_whole_function=container is whole_fn_body and index == 0, test_nodes=(_first_test.test_node,), replaced_nodes=tuple(container[index:]))
                 hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *_tail)
                 arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, tail_tuple)
-                return _build_statement_site(_first_test, (TypeTestArm(_first_test.tested_exprs, arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (_first_test.test_node,))
+                return _build_statement_site(_first_test, (_first_test.arm(arm_body),), default_body, tuple(container[index:]), container is whole_fn_body and index == 0, (_first_test.test_node,))
             if container is whole_fn_body and _tail and _always_void_terminates(stmt.body) and (not _has_value_return(_tail)):
                 hit_body = (ast.If(test=rest_expr, body=list(stmt.body), orelse=[]), *_tail)
                 arm_body, default_body = _polarity_bodies(_first_test.negated, hit_body, tuple(_tail))

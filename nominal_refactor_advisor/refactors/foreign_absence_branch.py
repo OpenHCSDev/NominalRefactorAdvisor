@@ -864,14 +864,16 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
 @dataclass(frozen=True, kw_only=True)
 class PushForeignAbsenceBranchOperation(RepositorySourceReprovedOperation):
     test_line: int
-    owner: SourceRewriteTarget
+    owner: SourceRewriteTarget | None = None
     method_name: str
     docstring: str | None = None
     subject_source: str | None = None
     def __post_init__(self) -> None:
         if self.test_line < 1: raise ValueError('test_line must be a positive line number')
         if not self.method_name.isidentifier() or keyword_module.iskeyword(self.method_name): raise ValueError('method_name must be a Python identifier')
-    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (proof := ForeignAbsenceBranchProof.proved(snapshot, self.target, self.test_line, self.owner, self.method_name, self.docstring, subject_source=self.subject_source)).edits(snapshot, self.rationale_text(proof.rationale()))
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        if self.owner is None: raise ValueError('PushForeignAbsenceBranchOperation requires owner')
+        return (proof := ForeignAbsenceBranchProof.proved(snapshot, self.target, self.test_line, self.owner, self.method_name, self.docstring, subject_source=self.subject_source)).edits(snapshot, self.rationale_text(proof.rationale()))
 
 _AST_MODULE_NAMES = ('ast', '_ast')
 
