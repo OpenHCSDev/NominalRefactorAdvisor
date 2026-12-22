@@ -282,7 +282,8 @@ def _earlier_dataclass_base_blocks_inline(index: RepositoryQueryIndex, cls_rec: 
     return False
 
 def _is_class_statement_record(index: RepositoryQueryIndex, cls_rec: QueryClassRecord) -> bool:
-    try: lines = index.module_source_path(cls_rec.owner_module).read_text(encoding='utf-8').splitlines()
+    if not (src_path := index.module_source_path(cls_rec.owner_module)): return False
+    try: lines = Path(src_path).read_text(encoding='utf-8').splitlines()
     except OSError: return False
     if not (1 <= cls_rec.start_line <= len(lines)): return False
     return lines[cls_rec.start_line - 1].lstrip().startswith(('class ', '@'))
