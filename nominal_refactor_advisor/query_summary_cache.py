@@ -5,7 +5,6 @@ import hashlib
 import os
 import pickle
 import sqlite3
-import tempfile
 import threading
 import time
 import zlib
@@ -25,7 +24,7 @@ from nominal_refactor_advisor.query_records import QueryModuleRecord, query_cach
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput, _RootSyntaxStamps, _SourceSyntaxStamp, decode_pickle_record
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
-from nominal_refactor_advisor.cache_paths import open_wal_sqlite
+from nominal_refactor_advisor.cache_paths import atomic_dump_pickle, open_wal_sqlite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 _ENSURED_SHARD_DIRS: set[Path] = set()
 def _sharded_cache_path(directory: Path, bucket: str, cache_key: str) -> Path: return directory / bucket / cache_key[:2] / f'{cache_key}.pkl'
@@ -372,20 +371,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return raw
     def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
         CliProgress.phase(f'Publishing root cache: {root}')
-        path, payload, ensured_dirs = (self._root_path(root, include_tests), stamps, _ENSURED_SHARD_DIRS)
-        parent = path.parent
-        if ensured_dirs is None or parent not in ensured_dirs:
-            parent.mkdir(parents=True, exist_ok=True)
-            if ensured_dirs is not None: ensured_dirs.add(parent)
-        raw = pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)
-        temporary = tempfile.NamedTemporaryFile(dir=parent, prefix=path.name, suffix='.tmp', delete=False)
-        tmp_path = Path(temporary.name)
-        try:
-            with temporary: temporary.write(raw)
-            os.replace(tmp_path, path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        atomic_dump_pickle(self._root_path(root, include_tests), stamps)
     report_interval: ClassVar[float] = 1.0
     def observe(self, path: Path, started: float) -> None:
         now = time.perf_counter()

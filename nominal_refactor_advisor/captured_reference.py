@@ -19,7 +19,7 @@ from nominal_refactor_advisor.product_flow import CallResultValue, CompactAttrib
 from nominal_refactor_advisor.value_expression import LexicalValueReference, TargetResolutionT
 
 if TYPE_CHECKING:
-    from nominal_refactor_advisor.native_call import CallAuthority, NativeDefinitionApplicationAuthorityABC
+    from nominal_refactor_advisor.native_call import CallAuthority, NativeDataclassDefinitionApplication
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
     from nominal_refactor_advisor.source_entry import SourceModuleEntryPremise
     from nominal_refactor_advisor.source_execution import SourceAllocatedInstance, SourceClassCellResultCheck, SourceClassEntry, SourceCreatedClassCapture, SourceDefinitionDecoratorApplicationABC, SourceDefinitionFunctionActivation, SourceFreshCellCapture, SourceFunctionActivationABC, SourceInitializerActivation
@@ -44,7 +44,7 @@ class CapturedReferenceResolution(NativeScalarValueABC, ClassArgumentTransportAB
     def definition_application_activation(self, application: SourceDefinitionDecoratorApplicationABC) -> SourceFunctionActivationABC:
         self.require_closed()
         raise ValueError('Definition application callable remains unproved')
-    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDefinitionApplicationAuthorityABC:
+    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDataclassDefinitionApplication:
         self.require_closed()
         raise ValueError('Definition application semantics remain unproved')
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
@@ -195,7 +195,7 @@ class CapturedNativeObject(NativeTypeCapture):
     def call_authority(self, environment: NativeReferenceEnvironment, context: CompactFlowContext, call: CompactFunctionCall) -> CallAuthority:
         self.require_closed()
         return environment.native_call_authority(context, call)
-    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDefinitionApplicationAuthorityABC:
+    def definition_application_authority(self, application: SourceDefinitionDecoratorApplicationABC) -> NativeDataclassDefinitionApplication:
         self.require_closed()
         return application.native_definition_application_authority(self)
     @property
@@ -401,9 +401,10 @@ class SourceActivationAuthorityABC(ABC):
             raise ValueError('Operation condition requires its original activation cut')
 
 @dataclass(frozen=True, eq=False)
-class SourceOperationAuthority(SourceActivationAuthorityABC):
+class CompletedSourceOperation(OpaqueCapturedObjectOperations, SourceActivationAuthorityABC):
     environment: NativeReferenceEnvironment
     operation: SourceFlowOperation
+    violation = CapturedReferenceViolation.UNPROVED_ACCESS
     activation_context = AliasProperty[CompactFlowContext]('context')
     activation_position = AliasProperty[CompactFlowPosition]('operation.position')
     activation_prefix = AliasProperty['AdmittedExecutionPrefixABC']('prefix')
@@ -416,9 +417,6 @@ class SourceOperationAuthority(SourceActivationAuthorityABC):
     def prefix(self) -> AdmittedExecutionPrefixABC:
         if isinstance((prefix := self.environment.kernel._admitted_prefix(self.context, self.operation.position)), OpenCapturedReference): prefix.require_closed()
         return cast(AdmittedExecutionPrefixABC, prefix)
-
-class CompletedSourceOperation(OpaqueCapturedObjectOperations, SourceOperationAuthority):
-    violation = CapturedReferenceViolation.UNPROVED_ACCESS
     def result(self) -> CapturedReferenceResolution:
         self.require_original_operation()
         self.require_closed()

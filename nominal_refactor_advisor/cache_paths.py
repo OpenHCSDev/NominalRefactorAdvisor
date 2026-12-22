@@ -5,14 +5,52 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import pickle
 import sqlite3
 import subprocess
+import tempfile
 import threading
 from time import time
-from typing import ClassVar
+from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
+
+_PicklePayloadT = TypeVar('_PicklePayloadT')
+
+def atomic_write_bytes(path: Path, data: bytes, *, fsync: bool=False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.', suffix='.tmp')
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+            if fsync:
+                handle.flush()
+                os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        if fsync:
+            try: dir_fd = os.open(path.parent, os.O_RDONLY)
+            except OSError: return
+            try: os.fsync(dir_fd)
+            except OSError: pass
+            finally:
+                try: os.close(dir_fd)
+                except OSError: pass
+    except BaseException:
+        try: os.close(fd)
+        except OSError: pass
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+def atomic_dump_pickle(path: Path, payload: object, *, fsync: bool=False) -> None:
+    atomic_write_bytes(path, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL), fsync=fsync)
+
+def load_pickle_or_none(path: Path, payload_type: type[_PicklePayloadT]) -> _PicklePayloadT | None:
+    try:
+        with path.open('rb') as handle: payload = pickle.load(handle)
+    except (FileNotFoundError, OSError, pickle.PickleError, EOFError, AttributeError, ImportError, TypeError, ValueError): return None
+    return payload if isinstance(payload, payload_type) else None
 
 def open_wal_sqlite(db_path: Path, *, timeout: float=30.0, busy_timeout_ms: int=30000, isolation_level: str | None=None, synchronous: str='NORMAL', ensure_wal: bool=True) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,13 +93,9 @@ class SqliteSemanticHashStore(SemanticHashStore):
         connection = self._conns.get(key)
         try:
             if connection is None:
-                if create: self.cache_dir.mkdir(parents=True, exist_ok=True)
-                connection = sqlite3.connect(db_path, timeout=self._CONNECT_TIMEOUT_SECONDS, isolation_level=None)
-                connection.execute('PRAGMA busy_timeout=30000')
+                connection = open_wal_sqlite(db_path, timeout=self._CONNECT_TIMEOUT_SECONDS, busy_timeout_ms=30000, ensure_wal=create)
                 self._conns[key] = connection
             if create and key not in self._initialized_dbs:
-                if (mode_row := connection.execute('PRAGMA journal_mode').fetchone()) is None or str(mode_row[0]).lower() != 'wal': connection.execute('PRAGMA journal_mode=WAL')
-                connection.execute('PRAGMA synchronous=NORMAL')
                 connection.execute('CREATE TABLE IF NOT EXISTS semantic_hashes (source_signature TEXT NOT NULL, python_version TEXT NOT NULL, schema_version INTEGER NOT NULL, semantic_hash TEXT NOT NULL, PRIMARY KEY (source_signature, python_version, schema_version)) WITHOUT ROWID')
                 self._initialized_dbs.add(key)
         except (sqlite3.Error, OSError):

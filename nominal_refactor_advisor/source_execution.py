@@ -21,7 +21,7 @@ from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.native_compilation import CPythonClassConstructionField, ExactNativeClassCapture, ExactNativeClassPrologue, ExactNativeFunctionExecution, ModuleNativeFrameOrigin, NativeAttributeValue, NativeAnnotationNamespaceValue, NativeBindingTransfer, NativeBindingTransferResolverABC, NativeCallValue, NativeCaptureSite, NativeClassClosureValue, NativeLocalValue, NativeClassCaptureResolverABC, NativeClassPrologueResolverABC, NativeConstantStore, NativeDefinitionApplication, NativeCompletionResolverABC, NativeCreationBackend, NativeDiscardValue, NativeImportValue, NativeImportMemberValue, NativeItemStoreValue, NativeListValue, NativeEmptyDictionaryValue, NativeFrameOriginResolverABC, NativeFunctionExecution, NativeFunctionValue, NativeNameValue, NativeProducedValue, NativeReadValue, NativeReturn, NativeStackEffectABC, NativeSubscriptionValue, NativeTupleValue, NativeTypedValue, NativeValueResolverABC, NativeValueStore, GeneratedClassNativeFrameOrigin, OpenNativeClassCapture, OpenNativeClassPrologue, OpenNativeFrameOrigin, SourceNativeFrameOrigin
 from nominal_refactor_advisor.native_declarations import NativeConstantContentsABC, NativeDeclaration, NativeDeclarationFamily, NativeDictionaryKey, QualifiedDeclaration
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
-from nominal_refactor_advisor.native_call import NativeDecoratorContract, CallAuthority, DefaultObjectConstruction, NativeDefinitionApplicationAuthorityABC, NativeDescriptorArgumentABC, NativeDescriptorResult, NativePythonFunctionSource, SignatureCallAuthorityABC
+from nominal_refactor_advisor.native_call import NativeDecoratorContract, CallAuthority, DefaultObjectConstruction, NativeDataclassDefinitionApplication, NativeDescriptorArgumentABC, NativeDescriptorResult, NativePythonFunctionSource, SignatureCallAuthorityABC
 from nominal_refactor_advisor.product_flow import AttributeResultValue, CompactAttributeTarget, CompactBranchPredicateResolverABC, CompactBindingValueResolverABC, CompactBindingVisit, CompactCallableReferenceUse, CompactClassDeclaration, CompactCompilerOperandUse, CompactDefinitionResolverABC, CompactDefinitionSource, CompactDefinitionTarget, CompactDescriptorAccess, CompactEvaluatedAssignment, CompactEvaluatedResult, CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation, CompactImportTarget, CompactItemTarget, CompactLexicalBindingTargetABC, CompactMutation, CompactMutationResolverABC, CompactResultCompletionResolverABC, CompactNativeCapture, CompactPositionedReference, CompactSubscription, CompactTupleValue, CompactValueUse, CompactValueDestinationKind, CompilerOperandValue, CompilerStoredValue, FlowFrameResolverABC, ForwardedResultValue, InitialCompactParameterBinding, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection, SubscriptionResultValue, source_product_flow_projection
 from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority
 from nominal_refactor_advisor.source_entry import DeclaredNativeOperationBehavior, DeclaredOperationCompletion, DeclaredOperationCondition, SourceDefinitionAvailabilityABC, ImportedSourceModuleEntryPremise, SourceImportEffects, SourceMemberImportAuthorityABC, SourceExecutionEntryABC, SourceModuleEntryPremise
@@ -338,7 +338,7 @@ class SourceDefinitionDecoratorApplicationABC(
         self.execution.source_operation(context, self.decorator_use)
         return SourceNativeOperandJoin(self, CompactFlowValue(context, self.decorator_use)).require_join(native_value.callee)
     def function_activation(self) -> SourceFunctionActivationABC: return self.callee.definition_application_activation(self)
-    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC: raise ValueError('Native definition application semantics remain unproved')
+    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDataclassDefinitionApplication: raise ValueError('Native definition application semantics remain unproved')
     def require_native_installation(self, prefix: AdmittedExecutionPrefixABC) -> NativeBindingTransfer:
         self.require_available_in(prefix)
         if self is not self.creation.creation_results[-1]: raise ValueError('Only the final definition result has an installation')
@@ -1488,7 +1488,9 @@ class SourceClassBodyEntryABC(
     @classmethod
     def for_definition(cls, execution: SourceExecutionABC, node: ast.ClassDef) -> SourceClassBodyEntryABC:
         execution.definition_operation(node)
-        return SourceClassEntry(execution, node) if (operand := explicit_metaclass(node)) is None else NativeSourceClassEntryABC.select_from_capture(execution.capture_value(operand))(execution, node)
+        if (operand := explicit_metaclass(node)) is None: return SourceClassEntry(execution, node)
+        execution.capture_value(operand).require_native(AutoRegisterClassEntry.native_declarations)
+        return AutoRegisterClassEntry(execution, node)
     def _member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None: return self.initial_entries.get(key)
     @abstractmethod
     def _created_result(self) -> _CreatedResultT: raise NotImplementedError
@@ -1779,7 +1781,7 @@ class SourceClassDecoratorApplication(SourceDefinitionCapture, OpaqueCapturedObj
             if application.require_definition_argument() is not preceding: raise ValueError('Native class application differs from its stored predecessor chain')
             preceding = application
     @cached_property
-    def application_authority(self) -> NativeDefinitionApplicationAuthorityABC: return self.callee.definition_application_authority(self)
+    def application_authority(self) -> NativeDataclassDefinitionApplication: return self.callee.definition_application_authority(self)
     def require_closed(self) -> None:
         try: result = self.application_authority.result()
         except ValueError as error: raise ValueError('Class decorator result remains unproved') from error
@@ -1787,12 +1789,13 @@ class SourceClassDecoratorApplication(SourceDefinitionCapture, OpaqueCapturedObj
     def attribute_namespace(self, initial: InitialNativeIsland, attribute: str) -> NamespaceEvidenceABC | OpenCapturedReference:
         self.require_closed()
         return self.application_authority.attribute_namespace(initial, attribute)
-    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDefinitionApplicationAuthorityABC: return NativeDefinitionApplicationAuthorityABC.for_application(self, callee)
+    def native_definition_application_authority(self, callee: CapturedNativeObject) -> NativeDataclassDefinitionApplication: return NativeDataclassDefinitionApplication.for_application(self, callee)
     def require_plain_class_base(self, resolver: CapturedReferenceKernel, context: CompactFlowContext, position: CompactFlowPosition) -> type:
         self.require_closed()
         return self.application_authority.require_plain_class_base(resolver, context, position)
 
-class NativeSourceClassEntryABC(SourceClassBodyEntryABC, NativeDeclarationFamily):
+class AutoRegisterClassEntry(SourceClassBodyEntryABC, NativeDeclarationFamily):
+    native_declarations = (AutoRegisterClassAuthority.native_metaclass,)
     @property
     def constructor_source(self) -> NativePythonFunctionSource: return NativePythonFunctionSource.from_function(NativeClassMroDeclaration(self.metaclass_declaration.declaration).python_constructor())
     @cached_property
@@ -1807,28 +1810,16 @@ class NativeSourceClassEntryABC(SourceClassBodyEntryABC, NativeDeclarationFamily
         _ = self.metaclass_declaration
         return capture
     def require_native_preparation(self) -> None:
-        # Selection is an original header obligation; the exact type_prepare
-        # descriptor supplies only fresh native storage, not constructor effects.
-        NativeCreationBackend.current().require_fresh_class_namespace(
-            NativeClassMroDeclaration(
-                cast(type, self.metaclass_declaration.declaration)
-            )
-        )
-    @cached_property
-    def construction_admission(self) -> None:
-        self.require_construction_inputs()
-        _ = self.constructor_source.signature
-        raise ValueError('Native class construction over prepared inputs remains unproved')
-
-class AutoRegisterClassEntry(NativeSourceClassEntryABC):
-    native_declarations = (AutoRegisterClassAuthority.native_metaclass,)
+        NativeCreationBackend.current().require_fresh_class_namespace(NativeClassMroDeclaration(cast(type, self.metaclass_declaration.declaration)))
     def require_concrete_prepared_members(self) -> None:
         tail = self.native_tail
         for name in tail.names: tail.require_member(name).require_nonabstract_member(self.completion_prefix)
     @property
     def construction_admission(self) -> None:
         self.require_concrete_prepared_members()
-        return super().construction_admission
+        self.require_construction_inputs()
+        _ = self.constructor_source.signature
+        raise ValueError('Native class construction over prepared inputs remains unproved')
     def _created_result(self) -> SourceDefinitionResultABC: raise ValueError('Native registration class result remains unproved')
 
 @dataclass(eq=False)

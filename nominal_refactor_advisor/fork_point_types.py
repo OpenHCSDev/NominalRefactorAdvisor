@@ -25,7 +25,7 @@ from pathlib import Path
 from time import monotonic, perf_counter, time as wall_time
 from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
-from nominal_refactor_advisor.cache_paths import advisor_cache_layout
+from nominal_refactor_advisor.cache_paths import advisor_cache_layout, atomic_dump_pickle
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory, ResidentRepoStore
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
@@ -156,16 +156,7 @@ class ForkPointBaselineCache:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try: yield
             finally: fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    def _write_anchor(self, anchor: AnchorBaselineMeta) -> None:
-        path = self.anchor_meta_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f'.{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-        try:
-            tmp.write_bytes(pickle.dumps(anchor, protocol=pickle.HIGHEST_PROTOCOL))
-            os.replace(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+    def _write_anchor(self, anchor: AnchorBaselineMeta) -> None: atomic_dump_pickle(self.anchor_meta_path, anchor)
     def _resolve_seed_db(self) -> Path | None:
         try: resolved = self.seed_link_path.resolve(strict=True)
         except OSError: return None
@@ -266,32 +257,23 @@ class ForkPointBaselineCache:
             os.utime(self.errors_path)
         except OSError: pass
         return StoredForkPointBaseline(self.key, _remap_rel_errors_to_repo(record.rel_errors, Path(self.key.repo_root)), db_path, anchor_meta=record.usable_anchor())
-    def ensure_in_process(self, base: SourceState) -> StoredForkPointBaseline:
+    def _ensure(self, base: SourceState, *, in_child: bool) -> StoredForkPointBaseline:
         if (cached := self.load()) is not None: return cached
         with self._locked_lineage():
             if (cached := self.load()) is not None: return cached
             repo_root = Path(self.key.repo_root)
-            if (anchor := self._load_anchor()) is not None and (advanced := TypeErrors.advance_baseline_from_anchor(base, repo_root, anchor, max_changed=48, destination_db=self.db_path)) is not None:
+            advance_fn = TypeErrors.in_child_advance_from_anchor if in_child else TypeErrors.advance_baseline_from_anchor
+            if (anchor := self._load_anchor()) is not None and (advanced := advance_fn(base, repo_root, anchor, max_changed=48, destination_db=self.db_path)) is not None:
                 return self._store_advanced_anchor(base=base, repo_root=repo_root, anchor=anchor, advanced=advanced)
-            base_errors = TypeErrors.build_baseline_cache(base, self.db_path, namespace_scope=self.key.lineage_scope, seed_db=self._resolve_seed_db())
+            build_fn = TypeErrors.in_child_baseline if in_child else TypeErrors.build_baseline_cache
+            base_errors = build_fn(base, self.db_path, namespace_scope=self.key.lineage_scope, seed_db=self._resolve_seed_db())
             fresh_anchor = AnchorBaselineMeta.from_build(db_path=self.db_path, namespace_scope=self.key.lineage_scope, repo_root=repo_root, base=base, errors=base_errors)
             self._write_errors(base_errors, db_path=self.db_path, anchor_meta=fresh_anchor)
             self._write_anchor(fresh_anchor)
             self._update_seed_link()
             return StoredForkPointBaseline(self.key, base_errors, self.db_path, anchor_meta=fresh_anchor)
-    def ensure_in_child(self, base: SourceState) -> StoredForkPointBaseline:
-        if (cached := self.load()) is not None: return cached
-        with self._locked_lineage():
-            if (cached := self.load()) is not None: return cached
-            repo_root = Path(self.key.repo_root)
-            if (anchor := self._load_anchor()) is not None and (advanced := TypeErrors.in_child_advance_from_anchor(base, repo_root, anchor, max_changed=48, destination_db=self.db_path)) is not None:
-                return self._store_advanced_anchor(base=base, repo_root=repo_root, anchor=anchor, advanced=advanced)
-            base_errors = TypeErrors.in_child_baseline(base, self.db_path, namespace_scope=self.key.lineage_scope, seed_db=self._resolve_seed_db())
-            fresh_anchor = AnchorBaselineMeta.from_build(db_path=self.db_path, namespace_scope=self.key.lineage_scope, repo_root=repo_root, base=base, errors=base_errors)
-            self._write_errors(base_errors, db_path=self.db_path, anchor_meta=fresh_anchor)
-            self._write_anchor(fresh_anchor)
-            self._update_seed_link()
-            return StoredForkPointBaseline(self.key, base_errors, self.db_path, anchor_meta=fresh_anchor)
+    def ensure_in_process(self, base: SourceState) -> StoredForkPointBaseline: return self._ensure(base, in_child=False)
+    def ensure_in_child(self, base: SourceState) -> StoredForkPointBaseline: return self._ensure(base, in_child=True)
     def _store_advanced_anchor(self, *, base: SourceState, repo_root: Path, anchor: AnchorBaselineMeta, advanced: TypeErrors) -> StoredForkPointBaseline:
         if self.db_path.is_file():
             fresh_anchor = AnchorBaselineMeta.from_build(db_path=self.db_path, namespace_scope=anchor.namespace_scope, repo_root=repo_root, base=base, errors=advanced)
@@ -305,15 +287,7 @@ class ForkPointBaselineCache:
         self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
         return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
     def _write_errors(self, base_errors: TypeErrors, *, db_path: Path | None=None, anchor_meta: AnchorBaselineMeta | None=None) -> None:
-        self.errors_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = _PersistedBaselineRecord(digest=self.digest, rel_errors=_errors_to_rel_map(base_errors, Path(self.key.repo_root)), db_path=str(self.db_path if db_path is None else db_path), anchor_meta=anchor_meta)
-        tmp = self.errors_path.with_name(f'.{self.errors_path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-        try:
-            tmp.write_bytes(pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
-            os.replace(tmp, self.errors_path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        atomic_dump_pickle(self.errors_path, _PersistedBaselineRecord(digest=self.digest, rel_errors=_errors_to_rel_map(base_errors, Path(self.key.repo_root)), db_path=str(self.db_path if db_path is None else db_path), anchor_meta=anchor_meta))
 
 ForkPointSeed = declare_record('ForkPointSeed', [('key', 'ForkPointKey'), ('base', 'TextState'), ('inputs', 'PythonModuleInputs')])
 

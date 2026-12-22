@@ -5,33 +5,29 @@ import ast
 import hashlib
 import heapq
 import keyword
-import os
-import pickle
 import re
-import tempfile
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Flag, StrEnum, auto
-from functools import cached_property, lru_cache
+from functools import cached_property
 from itertools import groupby
 from pathlib import Path
-from typing import ClassVar, Generic, TypeAlias, TypeVar, cast
-from metaclass_registry import AutoRegisterMeta
+from typing import ClassVar, TypeAlias, TypeVar, cast
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference, CallKeywords
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ClassFamilyIndexBuilder, ModuleClassReferenceResolver
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
-from nominal_refactor_advisor.foreign_family import CallExpression, ElementDisplay, FunctionDefinition, NameExpression, NestedScope, ReturnStatement
+from nominal_refactor_advisor.foreign_family import CallExpression, FunctionDefinition, NameExpression, NestedScope, ReturnStatement
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation, CacheCheckoutPathError, checkout_relative_path, inferred_checkout_roots, presentation_root_texts, rebase_checkout_path
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamily, CollectedFamilyDemand, CompactModuleIdentity, ParsedModule, ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, python_module_path_identities_for_roots, suspend_cyclic_gc
-from nominal_refactor_advisor.cache_paths import default_semantic_descent_cache_dir
+from nominal_refactor_advisor.cache_paths import atomic_dump_pickle, default_semantic_descent_cache_dir, load_pickle_or_none
 from nominal_refactor_advisor.case_root import Case
-from nominal_refactor_advisor.class_index import ClassDeclaration, ClassDeclarationIndex, DefinedOrAbsent, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index
+from nominal_refactor_advisor.class_index import ClassDeclaration, DefinedOrAbsent, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
@@ -45,7 +41,7 @@ from nominal_refactor_advisor.models import FindingMetrics, MappingMetrics, Refa
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.record_checks import DeclaredTypeCheckModule
-from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority, class_name_registry_key
+from nominal_refactor_advisor.registry_identity import AutoRegisterClassAuthority
 from nominal_refactor_advisor.semantic_identity import SemanticRoleIdentityToken, semantic_identifier_token_projection_project
 from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -70,73 +66,61 @@ class SemanticAuthorityKind(AttributedStrEnum):
     reporting_capability_gap = AliasProperty('_reporting_capability_gap')
     mirrored_fact_label = AliasProperty('_mirrored_fact_label')
     missing_derivation_instruction = AliasProperty('_missing_derivation_instruction')
-    def _record_dataclass_authority_class_family(self, authority: SemanticAuthority, out: list[SemanticAuthority]) -> None: pass
-    def _record_dataclass_authority_dataclass_schema(self, authority: SemanticAuthority, out: list[SemanticAuthority]) -> None: out.append(authority)
-    def record_dataclass_authority(self, authority: SemanticAuthority, out: list[SemanticAuthority]) -> None:
-        {SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._record_dataclass_authority_class_family, SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._record_dataclass_authority_class_family, SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._record_dataclass_authority_dataclass_schema, SemanticAuthorityKind.ENUM: SemanticAuthorityKind._record_dataclass_authority_class_family, SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._record_dataclass_authority_class_family}[self](self, authority, out)
-    def _record_qualified_token_authority_id_class_family(self, authority_id: str, out: set[str]) -> None: out.add(authority_id)
-    def _record_qualified_token_authority_id_enum(self, authority_id: str, out: set[str]) -> None: pass
-    def record_qualified_token_authority_id(self, authority_id: str, out: set[str]) -> None:
-        {SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._record_qualified_token_authority_id_class_family, SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._record_qualified_token_authority_id_class_family, SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._record_qualified_token_authority_id_class_family, SemanticAuthorityKind.ENUM: SemanticAuthorityKind._record_qualified_token_authority_id_enum, SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._record_qualified_token_authority_id_class_family}[self](self, authority_id, out)
-    def _semantic_mirror_metrics_class_family(self, relation: SemanticMirrorMetricRelation) -> FindingMetrics: return RegistrationMetrics.from_class_names(registration_site_count=len(relation.fact_names), class_names=relation.fact_names, registry_name=relation.projection_name, class_key_pairs=relation.class_key_pairs)
-    def _semantic_mirror_metrics_dataclass_schema(self, relation: SemanticMirrorMetricRelation) -> FindingMetrics:
-        return MappingMetrics.from_field_names(mapping_site_count=max(2, len(relation.fact_names)), field_names=relation.fact_names, mapping_name=relation.projection_name, source_name=relation.authority_name, identity_field_names=relation.identity_field_names)
     def semantic_mirror_metrics(self, relation: SemanticMirrorMetricRelation) -> FindingMetrics:
-        return {SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._semantic_mirror_metrics_class_family, SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._semantic_mirror_metrics_class_family, SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._semantic_mirror_metrics_dataclass_schema, SemanticAuthorityKind.ENUM: SemanticAuthorityKind._semantic_mirror_metrics_dataclass_schema, SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._semantic_mirror_metrics_dataclass_schema}[self](self, relation)
-    def _token_names_fact_class_family(self, token: PresentationToken, fact: SemanticFact) -> bool: return False if not token.kind.is_string_literal else CLASS_NAME_ALGEBRA.names_several_words(token.written) if token.written == fact.name else token.written in fact.aliases
-    def _token_names_fact_dataclass_schema(self, token: PresentationToken, fact: SemanticFact) -> bool: return True
+        if self._is_class_family_like: return RegistrationMetrics.from_class_names(registration_site_count=len(relation.fact_names), class_names=relation.fact_names, registry_name=relation.projection_name, class_key_pairs=relation.class_key_pairs)
+        return MappingMetrics.from_field_names(mapping_site_count=max(2, len(relation.fact_names)), field_names=relation.fact_names, mapping_name=relation.projection_name, source_name=relation.authority_name, identity_field_names=relation.identity_field_names)
     def token_names_fact(self, token: PresentationToken, fact: SemanticFact) -> bool:
-        return {SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._token_names_fact_class_family, SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._token_names_fact_class_family, SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._token_names_fact_dataclass_schema, SemanticAuthorityKind.ENUM: SemanticAuthorityKind._token_names_fact_dataclass_schema, SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._token_names_fact_dataclass_schema}[self](self, token, fact)
-    def _edge_is_admissible_class_family(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> bool:
-        if candidate.projection.kind.is_mapping_read or candidate.projection.is_public_export_contract or len(candidate.match.tokens) < 2 or self.call_projection_is_inadmissible(context, candidate): return False
-        matched_tokens = frozenset(candidate.match.tokens)
-        matched_proj_tokens = tuple((token for token in candidate.projection.tokens if token.value in matched_tokens))
-        all_matched_dict_keys = bool(matched_proj_tokens) and all((token.role.is_dict_key for token in matched_proj_tokens))
-        has_class_ref = context.projection_semantics.has_matched_class_reference(candidate.projection, candidate.matched_facts)
-        has_affinity = context.projection_semantics.has_authority_affinity(candidate.projection, candidate.authority)
-        has_qualified = context.projection_semantics.has_qualified_authority_reference(candidate.projection, candidate.authority)
-        if len(candidate.match.tokens) < candidate.match.fact_count and (not (has_class_ref or has_qualified)): return False
-        cross_file = candidate.projection.location.file_path != candidate.authority.location.file_path
-        if cross_file and (not (has_class_ref or has_qualified or has_affinity)) and (not (candidate.projection.kind.is_call_literal and candidate.match.coverage_ratio == 1.0 and (matched_tokens == frozenset((token.value for token in candidate.projection.tokens if token.role is not PresentationTokenRole.CALL_TARGET)))) and candidate.match.fact_count <= 2 and candidate.projection.kind.cross_file_pair_affinity_required or (candidate.projection.kind.low_precision_cross_file_filter_applies and len((unique_proj_tokens := frozenset((token.value for token in candidate.projection.tokens)))) >= 20 and (len(matched_tokens) * 4 < len(unique_proj_tokens)))) or ((candidate.projection.kind.has_structured_key_source(has_key_value_pairs=True) or all_matched_dict_keys) and (not (has_class_ref or has_qualified)) and (not has_affinity and candidate.match.coverage_ratio < 1.0 and (candidate.match.fact_count <= 2) or context.dataclass_descent.matched_tokens_belong_to_co_located_dataclass_schema(candidate.authority, matched_tokens))):
-            return False
-        has_uniform_attr_roster = has_class_ref and candidate.projection.is_uniform_class_attribute_roster(frozenset((fact.name for fact in candidate.matched_facts)))
-        return False if (False if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL or has_class_ref or (not matched_proj_tokens) else all((token.role.is_call_value for token in matched_proj_tokens))) or self._is_low_coverage_cross_file_collection(candidate, cross_file=cross_file, has_qualified=has_qualified, has_uniform_attr_roster=has_uniform_attr_roster, has_affinity=has_affinity) else False if context.fact_specificity.matched_facts_are_reused_roles(candidate.matched_facts) and (not (has_uniform_attr_roster or has_affinity or has_qualified)) else not (candidate.projection.kind.low_coverage_authority_affinity_required and candidate.match.fact_count <= 2 and (not has_affinity))
-    def _edge_is_admissible_dataclass_schema(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> bool:
-        if candidate.projection.kind.is_mapping_read:
-            return False if candidate.projection.class_symbols and candidate.authority.authority_id not in candidate.projection.class_symbols or not set(candidate.projection.normalized_tokens) <= {fact.name for fact in candidate.facts} else not (False if candidate.match.fact_count > 2 or candidate.projection.location.file_path == candidate.authority.location.file_path or candidate.authority.authority_id in candidate.projection.class_symbols or context.projection_semantics.names_authority(candidate.projection, candidate.authority) else not context.projection_semantics.has_qualified_authority_reference(candidate.projection, candidate.authority))
-        names_authority = context.projection_semantics.names_authority(candidate.projection, candidate.authority)
-        has_qualified = context.projection_semantics.has_qualified_authority_reference(candidate.projection, candidate.authority)
-        has_declared_relation = has_qualified or context.dataclass_descent.projection_has_nominal_authority_relation(candidate.projection, candidate.authority, candidate.matched_facts)
-        if not (names_authority or has_declared_relation) or (not has_declared_relation and context.dataclass_descent.matched_facts_are_reused_roles(candidate.matched_facts)) or (not names_authority and candidate.match.coverage_ratio < 1.0 and (candidate.match.fact_count <= 2)) or (candidate.branch_like_projection and (not has_qualified) and (not context.projection_semantics.dataclass_branch_has_field_syntax(candidate.projection, frozenset(candidate.match.tokens)))) or context.dataclass_descent.projection_constructs_distinct_dataclass_authority(candidate.projection, candidate.authority):
-            return False
-        return not ((materializes_any_dataclass := context.dataclass_descent.projection_materializes_any_dataclass_authority(candidate.projection)) and (not (names_authority or has_qualified)) or (candidate.match.coverage_ratio < 1.0 and (materializes_any_dataclass or context.dataclass_descent.projection_descends_to_any_dataclass_authority(candidate.projection))))
-    def _edge_is_admissible_enum(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> bool:
-        return False if not context.projection_semantics.has_typed_authority_axis(candidate.projection, candidate.authority) else context.projection_semantics.enum_branch_has_case_syntax(candidate.projection, frozenset(candidate.match.tokens)) if candidate.branch_like_projection else context.projection_semantics.enum_projection_has_literal_syntax(candidate.projection, frozenset(candidate.match.tokens))
-    def _edge_is_admissible_finding_declared_authority(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> bool: return True
-    def edge_is_admissible(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> bool:
-        return {SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._edge_is_admissible_class_family, SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._edge_is_admissible_class_family, SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._edge_is_admissible_dataclass_schema, SemanticAuthorityKind.ENUM: SemanticAuthorityKind._edge_is_admissible_enum, SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._edge_is_admissible_finding_declared_authority}[self](self, context, candidate)
-    def classify(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> SemanticAuthorityProjectionResolution: return SemanticAuthorityProjectionResolution.suppressed() if candidate.selects or not self.edge_is_admissible(context, candidate) else self.classify_admissible(context, candidate)
-    def _classify_admissible_class_family(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> SemanticAuthorityProjectionResolution:
-        return SemanticAuthorityProjectionResolution.derived(candidate, (proof_edge,)) if (proof_edge := context.construction_resolver.family_member_proof_edge(candidate.projection, candidate.authority, candidate.matched_facts)) is not None else SemanticAuthorityProjectionResolution.mirrored(candidate)
-    def _classify_admissible_dataclass_schema(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> SemanticAuthorityProjectionResolution:
-        if candidate.projection.kind.is_mapping_read:
-            return SemanticAuthorityProjectionResolution.derived(candidate, (AuthorityProofEdge.from_location(candidate.authority, candidate.projection.location, AuthorityProofEdgeKind.OWNS_FIELD_SET, detail="mapping reads feed the resolved schema constructor's fields"),)) if candidate.authority.authority_id in candidate.projection.class_symbols else SemanticAuthorityProjectionResolution.mirrored(candidate)
-        return SemanticAuthorityProjectionResolution.derived(candidate, proof_edges) if (proof_edges := context.dataclass_descent.derivation_proof_edges(candidate.projection, candidate.authority, candidate.matched_facts)) else SemanticAuthorityProjectionResolution.suppressed() if context.dataclass_descent.projection_owner_constructs_dataclass_authority(candidate.projection, candidate.authority, candidate.matched_facts) else SemanticAuthorityProjectionResolution.mirrored(candidate)
-    def _classify_admissible_enum(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> SemanticAuthorityProjectionResolution: return SemanticAuthorityProjectionResolution.mirrored(candidate)
-    def classify_admissible(self, context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> SemanticAuthorityProjectionResolution:
-        return {SemanticAuthorityKind.CLASS_FAMILY: SemanticAuthorityKind._classify_admissible_class_family, SemanticAuthorityKind.AUTOREGISTER_FAMILY: SemanticAuthorityKind._classify_admissible_class_family, SemanticAuthorityKind.DATACLASS_SCHEMA: SemanticAuthorityKind._classify_admissible_dataclass_schema, SemanticAuthorityKind.ENUM: SemanticAuthorityKind._classify_admissible_enum, SemanticAuthorityKind.FINDING_DECLARED_AUTHORITY: SemanticAuthorityKind._classify_admissible_enum}[self](self, context, candidate)
+        if not self._is_class_family_like: return True
+        return False if not token.kind.is_string_literal else CLASS_NAME_ALGEBRA.names_several_words(token.written) if token.written == fact.name else token.written in fact.aliases
+    def edge_is_admissible(self, resolver: SemanticMirrorResolver, candidate: SemanticMirrorEdgeCandidate) -> bool:
+        proj, auth, m = candidate.projection, candidate.authority, candidate.match
+        if self._is_class_family_like:
+            if proj.kind.is_mapping_read or proj.is_public_export_contract or len(m.tokens) < 2 or self.call_projection_is_inadmissible(resolver, candidate): return False
+            matched_tokens = frozenset(m.tokens)
+            matched_proj_tokens = tuple((t for t in proj.tokens if t.value in matched_tokens))
+            all_matched_dict_keys = bool(matched_proj_tokens) and all((t.role.is_dict_key for t in matched_proj_tokens))
+            has_class_ref = _has_matched_class_reference(proj, candidate.matched_facts)
+            has_affinity = _has_projection_affinity(proj, auth)
+            has_qualified = _has_qualified_authority_reference(proj, auth)
+            if len(m.tokens) < m.fact_count and (not (has_class_ref or has_qualified)): return False
+            cross_file = proj.location.file_path != auth.location.file_path
+            if cross_file and (not (has_class_ref or has_qualified or has_affinity)) and (not (proj.kind.is_call_literal and m.coverage_ratio == 1.0 and (matched_tokens == frozenset((t.value for t in proj.tokens if t.role is not PresentationTokenRole.CALL_TARGET)))) and m.fact_count <= 2 and proj.kind.cross_file_pair_affinity_required or (proj.kind.low_precision_cross_file_filter_applies and len((unique_proj_tokens := frozenset((t.value for t in proj.tokens)))) >= 20 and (len(matched_tokens) * 4 < len(unique_proj_tokens)))) or ((proj.kind.has_structured_key_source(has_key_value_pairs=True) or all_matched_dict_keys) and (not (has_class_ref or has_qualified)) and (not has_affinity and m.coverage_ratio < 1.0 and (m.fact_count <= 2) or resolver.dataclass_descent.matched_tokens_belong_to_co_located_dataclass_schema(auth, matched_tokens))):
+                return False
+            has_uniform_attr_roster = has_class_ref and proj.is_uniform_class_attribute_roster(frozenset((fact.name for fact in candidate.matched_facts)))
+            return False if (False if proj.kind is not PresentationProjectionKind.COLLECTION_LITERAL or has_class_ref or (not matched_proj_tokens) else all((t.role.is_call_value for t in matched_proj_tokens))) or self._is_low_coverage_cross_file_collection(candidate, cross_file=cross_file, has_qualified=has_qualified, has_uniform_attr_roster=has_uniform_attr_roster, has_affinity=has_affinity) else False if resolver.fact_specificity_index.matched_facts_are_reused_roles(candidate.matched_facts) and (not (has_uniform_attr_roster or has_affinity or has_qualified)) else not (proj.kind.low_coverage_authority_affinity_required and m.fact_count <= 2 and (not has_affinity))
+        if self is SemanticAuthorityKind.DATACLASS_SCHEMA:
+            if proj.kind.is_mapping_read:
+                return False if proj.class_symbols and auth.authority_id not in proj.class_symbols or not set(proj.normalized_tokens) <= {fact.name for fact in candidate.facts} else not (False if m.fact_count > 2 or proj.location.file_path == auth.location.file_path or auth.authority_id in proj.class_symbols or _names_authority(proj, auth) else not _has_qualified_authority_reference(proj, auth))
+            names_auth = _names_authority(proj, auth)
+            has_qualified = _has_qualified_authority_reference(proj, auth)
+            has_declared_relation = has_qualified or resolver.dataclass_descent.projection_has_nominal_authority_relation(proj, auth, candidate.matched_facts)
+            if not (names_auth or has_declared_relation) or (not has_declared_relation and resolver.dataclass_descent.matched_facts_are_reused_roles(candidate.matched_facts)) or (not names_auth and m.coverage_ratio < 1.0 and (m.fact_count <= 2)) or (candidate.branch_like_projection and (not has_qualified) and (not any((t.kind.is_string_literal and t.value in frozenset(m.tokens) for t in proj.tokens)))) or resolver.dataclass_descent.projection_constructs_distinct_dataclass_authority(proj, auth):
+                return False
+            return not ((materializes_any_dataclass := resolver.dataclass_descent.projection_materializes_any_dataclass_authority(proj)) and (not (names_auth or has_qualified)) or (m.coverage_ratio < 1.0 and (materializes_any_dataclass or resolver.dataclass_descent.projection_descends_to_any_dataclass_authority(proj))))
+        if self is SemanticAuthorityKind.ENUM:
+            if auth.name not in proj.axis_type_names: return False
+            matched_set = frozenset(m.tokens)
+            return len({t.value for t in proj.tokens if t.kind.is_string_literal and t.value in matched_set}) >= 2 if candidate.branch_like_projection else any((t.kind.is_string_literal and t.value in matched_set for t in proj.tokens))
+        return True
+    def classify(self, resolver: SemanticMirrorResolver, candidate: SemanticMirrorEdgeCandidate) -> SemanticAuthorityProjectionResolution:
+        if candidate.selects or not self.edge_is_admissible(resolver, candidate): return SemanticAuthorityProjectionResolution.suppressed()
+        if self._is_class_family_like:
+            return SemanticAuthorityProjectionResolution.derived(candidate, (proof_edge,)) if (proof_edge := resolver.construction_resolver.family_member_proof_edge(candidate.projection, candidate.authority, candidate.matched_facts)) is not None else SemanticAuthorityProjectionResolution.mirrored(candidate)
+        if self is SemanticAuthorityKind.DATACLASS_SCHEMA:
+            if candidate.projection.kind.is_mapping_read:
+                return SemanticAuthorityProjectionResolution.derived(candidate, (AuthorityProofEdge.from_location(candidate.authority, candidate.projection.location, AuthorityProofEdgeKind.OWNS_FIELD_SET, detail="mapping reads feed the resolved schema constructor's fields"),)) if candidate.authority.authority_id in candidate.projection.class_symbols else SemanticAuthorityProjectionResolution.mirrored(candidate)
+            return SemanticAuthorityProjectionResolution.derived(candidate, proof_edges) if (proof_edges := resolver.dataclass_descent.derivation_proof_edges(candidate.projection, candidate.authority, candidate.matched_facts)) else SemanticAuthorityProjectionResolution.suppressed() if resolver.dataclass_descent.projection_owner_constructs_dataclass_authority(candidate.projection, candidate.authority, candidate.matched_facts) else SemanticAuthorityProjectionResolution.mirrored(candidate)
+        return SemanticAuthorityProjectionResolution.mirrored(candidate)
     @staticmethod
-    def call_projection_is_inadmissible(context: SemanticAuthorityProjectionResolutionContext, candidate: SemanticMirrorEdgeCandidate) -> bool:
+    def call_projection_is_inadmissible(resolver: SemanticMirrorResolver, candidate: SemanticMirrorEdgeCandidate) -> bool:
         matched_tokens = frozenset(candidate.match.tokens)
         matched_token_roles = frozenset((token.role for token in candidate.projection.tokens if token.value in matched_tokens))
-        has_matched_class_reference = context.projection_semantics.has_matched_class_reference(candidate.projection, candidate.matched_facts)
-        return candidate.projection.kind.class_family_call_policy_applies and (context.dataclass_descent.projection_constructs_any_dataclass_authority(candidate.projection) and (not has_matched_class_reference) or (candidate.match.coverage_ratio < 1.0 and matched_token_roles == frozenset((PresentationTokenRole.CALL_TARGET,)) and has_matched_class_reference))
+        has_matched_class_reference = _has_matched_class_reference(candidate.projection, candidate.matched_facts)
+        return candidate.projection.kind.class_family_call_policy_applies and (resolver.dataclass_descent.projection_constructs_any_dataclass_authority(candidate.projection) and (not has_matched_class_reference) or (candidate.match.coverage_ratio < 1.0 and matched_token_roles == frozenset((PresentationTokenRole.CALL_TARGET,)) and has_matched_class_reference))
     @staticmethod
     def _is_low_coverage_cross_file_collection(candidate: SemanticMirrorEdgeCandidate, *, cross_file: bool, has_qualified: bool, has_uniform_attr_roster: bool, has_affinity: bool) -> bool:
         if candidate.projection.kind is not PresentationProjectionKind.COLLECTION_LITERAL or not cross_file or candidate.match.coverage_ratio >= 0.5 or has_qualified or has_uniform_attr_roster: return False
-        if not has_affinity: return True
-        label_has_affinity = SemanticAuthorityAffinityPolicy(authority_name=candidate.authority.name, projection_label=candidate.projection.label, projection_owner_symbol='', projection_location_symbol='').has_authority_affinity()
-        return candidate.match.coverage_ratio < 0.35 and (not label_has_affinity)
+        return True if not has_affinity else candidate.match.coverage_ratio < 0.35 and (not _has_specific_token_affinity(candidate.authority.name, candidate.projection.label))
 
 SemanticFactKind = StrEnum('SemanticFactKind', {'CLASS_MEMBER': 'class_member', 'DATACLASS_FIELD': 'dataclass_field', 'ENUM_MEMBER': 'enum_member', 'FINDING_EVIDENCE': 'finding_evidence'}, module=__name__)
 
@@ -254,7 +238,7 @@ class SemanticDescentImplementationSignature:
     def current(cls) -> SemanticDescentImplementationSignature: return cls(source_hashes=tuple(((source.module_name, source.source_signature) for source in (ImplementationSource.from_module_name(module_name) for module_name in cls.module_names()))))
     @staticmethod
     @ScanCache.cached
-    def module_names() -> tuple[str, ...]: return implementation_module_names((SemanticDescentGraphBuildRequest, CompactSemanticDescentRepository, build_compact_semantic_descent_graph, CompactSemanticModuleProjectionFamily, CompactModuleClassProjectionFamily))
+    def module_names() -> tuple[str, ...]: return implementation_module_names((build_semantic_descent_graph, CompactSemanticDescentRepository, build_compact_semantic_descent_graph, CompactSemanticModuleProjectionFamily, CompactModuleClassProjectionFamily))
 
 SemanticDescentModuleFamilySignature = declare_record('SemanticDescentModuleFamilySignature', [('path', 'str'), ('parsed_import_name', 'str')])
 SemanticDescentModuleSignature = declare_record('SemanticDescentModuleSignature', [('source_hash', 'str')], _bases=(SemanticDescentModuleFamilySignature,), namespace={'family_signature': property(lambda self: SemanticDescentModuleFamilySignature(path=self.path, parsed_import_name=self.parsed_import_name)), 'from_module': classmethod(lambda cls, module, roots: cls(path=checkout_relative_path(module.path, roots), parsed_import_name=module.module_name, source_hash=hashlib.blake2s(module.source.encode('utf-8'), digest_size=semantic_descent_graph_cache_schema.digest_size).hexdigest())), 'from_path_identity': classmethod(lambda cls, identity, roots, *, source_hash_for_path=None: cls(path=checkout_relative_path(identity.path, roots), parsed_import_name=identity.import_name, source_hash=(_source_file_hash if source_hash_for_path is None else source_hash_for_path)(identity.path)))})
@@ -360,24 +344,17 @@ class PresentationKeyValuePair:
     @classmethod
     def from_nodes(cls, *, key: ast.AST, value: ast.AST, class_reference_resolver: ModuleClassReferenceResolver) -> PresentationKeyValuePair:
         value_class_symbols = class_reference_resolver.symbols_for_node(value)
-        return cls(key_source=ast.unparse(key), value_source=ast.unparse(value), value_tokens=sorted_tuple({token.value for token in PresentationTokenProjection.tokens_for_node(value, PresentationTokenRole.DICT_VALUE)} | _class_reference_normalized_tokens(class_reference_resolver.class_index, value_class_symbols)), value_class_symbols=value_class_symbols)
+        return cls(key_source=ast.unparse(key), value_source=ast.unparse(value), value_tokens=sorted_tuple({token.value for token in _tokens_for_node(value, PresentationTokenRole.DICT_VALUE)} | _class_reference_normalized_tokens(class_reference_resolver.class_index, value_class_symbols)), value_class_symbols=value_class_symbols)
 
 @dataclass(frozen=True)
-class MappingReadArgument(ABC):
+class MappingReadArgument:
     reference_parts: tuple[str, ...]
     key: str
-    @abstractmethod
-    def matches_fields(self, fields: tuple[str, ...]) -> bool: raise NotImplementedError
-
-@dataclass(frozen=True)
-class KeywordMappingReadArgument(MappingReadArgument):
-    field_name: str
-    def matches_fields(self, fields: tuple[str, ...]) -> bool: return False if self.field_name not in fields else self.key == self.field_name or (self.field_name == f'{self.key}_' and keyword.iskeyword(self.key))
-
-@dataclass(frozen=True)
-class PositionalMappingReadArgument(MappingReadArgument):
-    position: int
-    def matches_fields(self, fields: tuple[str, ...]) -> bool: return False if self.position >= len(fields) else (field_name := fields[self.position]) == self.key or (field_name == f'{self.key}_' and keyword.iskeyword(self.key))
+    target: str | int
+    def matches_fields(self, fields: tuple[str, ...]) -> bool:
+        if isinstance(self.target, int):
+            return self.target < len(fields) and ((fn := fields[self.target]) == self.key or (fn == f'{self.key}_' and keyword.iskeyword(self.key)))
+        return self.target in fields and (self.key == self.target or (self.target == f'{self.key}_' and keyword.iskeyword(self.key)))
 
 MappingReadConstructor = declare_record('MappingReadConstructor', [('reference_parts', 'tuple[str, ...]'), ('arguments', 'tuple[MappingReadArgument, ...]')], namespace={'schema_symbol': lambda self, resolve_class, class_index: None if (symbol := resolve_class(self.reference_parts)) is None else None if (fields := class_index.standard_dataclass_field_names(symbol)) is None else symbol if all((arg.matches_fields(fields) for arg in self.arguments)) else None})
 
@@ -454,22 +431,12 @@ def _collect_deferred_class_reference_parts(root: ast.AST, constructor_assignmen
     walk(root)
     return sorted_tuple(parts)
 
-ProjectionSuppressionIntent = StrEnum('ProjectionSuppressionIntent', {'EXCLUDE': 'exclude', 'EXCLUDED': 'excluded', 'GENERIC': 'generic', 'OPAQUE': 'opaque', 'STOP': 'stop', 'STOPWORD': 'stopword', 'STOPWORDS': 'stopwords', 'WEAK': 'weak'}, module=__name__)
-ProjectionSuppressionPolicy = declare_record('ProjectionSuppressionPolicy', [('label', 'str')], namespace={'label_tokens': cached_property(lambda self: token_set(self.label)), 'suppresses_semantic_projection': lambda self: any((intent.value in self.label_tokens for intent in ProjectionSuppressionIntent))})
+_SUPPRESSED_PROJECTION_TOKENS: frozenset[str] = frozenset(('exclude', 'excluded', 'generic', 'opaque', 'stop', 'stopword', 'stopwords', 'weak'))
 AuthorityProjectionNames = declare_record('AuthorityProjectionNames', [('authority_name', 'str'), ('projection_label', 'str'), ('projection_owner_symbol', 'str')], kw_only=True)
 
-@dataclass(frozen=True, kw_only=True)
-class SemanticAuthorityAffinityPolicy(AuthorityProjectionNames):
-    projection_location_symbol: str
-    @cached_property
-    def authority_tokens(self) -> frozenset[str]: return self._specific_tokens(self.authority_name)
-    @cached_property
-    def projection_tokens(self) -> frozenset[str]: return self._specific_tokens(' '.join((self.projection_label, self.projection_owner_symbol, self.projection_location_symbol)))
-    def has_authority_affinity(self) -> bool: return bool(self.authority_tokens & self.projection_tokens)
-    @staticmethod
-    def _specific_tokens(raw_name: str) -> frozenset[str]:
-        weak_tokens = SemanticRoleIdentityToken.authority_affinity_weak_values()
-        return frozenset((token for token in token_set(raw_name) if token not in weak_tokens))
+def _has_specific_token_affinity(authority_name: str, projection_text: str) -> bool:
+    weak = SemanticRoleIdentityToken.authority_affinity_weak_values()
+    return bool((token_set(authority_name) - weak) & (token_set(projection_text) - weak))
 
 @dataclass(frozen=True)
 class SemanticAuthorityMatch(DataclassJsonReport):
@@ -665,24 +632,15 @@ class FindingDescentCertificateAuthority:
             certificates_by_identity.setdefault(certificate.edge.identity, certificate)
         return ResolvedDescentCertificateSelection(graph=self.graph, certificates=tuple((ResolvedDescentCertificate.from_graph(self.graph, certificate) for certificate in sorted(certificates_by_identity.values(), key=lambda certificate: self.certificate_rank_by_relation_identity[certificate.edge.identity]))))
 
-SemanticDescentGraph = declare_record('SemanticDescentGraph', [('relations', 'tuple[SemanticAuthorityProjectionRelation, ...]'), ('supports_incremental_overlay', 'bool', False)], _bases=(SemanticDescentGraphSpace,), namespace={'certificates': property(lambda self: tuple((relation.certificate(self) for relation in self.relations))), 'missing_descent_relations': property(lambda self: tuple((missing_relation for relation in self.relations for missing_relation in relation.missing_descent_relations()))), 'missing_descent_certificates': property(lambda self: tuple((relation.certificate(self) for relation in self.missing_descent_relations))), 'from_resolution': classmethod(lambda cls, graph_space, resolution, *, supports_incremental_overlay=False: cls(authorities=graph_space.authorities, facts=graph_space.facts, projections=graph_space.projections, relations=resolution.relations, supports_incremental_overlay=supports_incremental_overlay)), 'as_incremental_predecessor': lambda self, identity, current_identity: None if not self.supports_incremental_overlay and identity.cache_token != current_identity.cache_token else self, 'overlay_if_supported': lambda self, modules, changed_modules: None if not self.supports_incremental_overlay else self.overlay_modules(modules, changed_modules), 'overlay_modules': lambda self, modules, changed_modules: self if not changed_modules or not self.supports_incremental_overlay else SemanticDescentGraphModuleOverlay(base_graph=self, modules=modules, changed_modules=changed_modules).graph()})
+def _overlay_semantic_descent_graph(base_graph: SemanticDescentGraph, modules: tuple[ParsedModule, ...], changed_modules: tuple[ParsedModule, ...]) -> SemanticDescentGraph:
+    class_index = ClassFamilyIndexBuilder(modules).build()
+    authority_catalog = _build_semantic_authorities(class_index)
+    changed_paths = frozenset((m.resolved_file_path for m in changed_modules))
+    projections = sorted_tuple((*(p for p in base_graph.projections if resolved_source_path_text(p.location.file_path) not in changed_paths), *SemanticProjectionCollector(changed_modules, class_index).collect()), key=lambda item: (item.location.file_path, item.location.line, item.label))
+    graph_space = SemanticDescentGraphSpace(authority_catalog.authorities, authority_catalog.facts, projections)
+    return SemanticDescentGraph.from_resolution(graph_space, SemanticMirrorResolver(graph_space.authorities, graph_space.facts, graph_space.projections, class_index).resolve(), supports_incremental_overlay=True)
 
-@dataclass(frozen=True)
-class SemanticDescentGraphModuleOverlay:
-    base_graph: SemanticDescentGraph
-    modules: tuple[ParsedModule, ...]
-    changed_modules: tuple[ParsedModule, ...]
-    def graph(self) -> SemanticDescentGraph:
-        class_index = self.merged_class_index()
-        authority_catalog = SemanticAuthorityBuilder.from_class_index(class_index).build()
-        return SemanticDescentGraph.from_resolution((graph_space := SemanticDescentGraphSpace(authority_catalog.authorities, authority_catalog.facts, self.merged_projections(class_index))), self.merged_resolution(graph_space, class_index), supports_incremental_overlay=True)
-    def merged_resolution(self, graph_space: SemanticDescentGraphSpace, class_index: ClassFamilyIndex) -> SemanticAuthorityProjectionResolution: return SemanticMirrorResolver(graph_space.authorities, graph_space.facts, graph_space.projections, class_index).resolve()
-    def merged_class_index(self) -> ClassFamilyIndex: return ClassFamilyIndexBuilder(self.modules).build()
-    def merged_projections(self, class_index: ClassFamilyIndex) -> tuple[PresentationProjection, ...]:
-        changed_path_texts = self.changed_path_texts
-        return sorted_tuple((*tuple((projection for projection in self.base_graph.projections if resolved_source_path_text(projection.location.file_path) not in changed_path_texts)), *SemanticProjectionCollector(self.changed_modules, class_index).collect()), key=lambda item: (item.location.file_path, item.location.line, item.label))
-    @cached_property
-    def changed_path_texts(self) -> frozenset[str]: return frozenset((module.resolved_file_path for module in self.changed_modules))
+SemanticDescentGraph = declare_record('SemanticDescentGraph', [('relations', 'tuple[SemanticAuthorityProjectionRelation, ...]'), ('supports_incremental_overlay', 'bool', False)], _bases=(SemanticDescentGraphSpace,), namespace={'certificates': property(lambda self: tuple((relation.certificate(self) for relation in self.relations))), 'missing_descent_relations': property(lambda self: tuple((missing_relation for relation in self.relations for missing_relation in relation.missing_descent_relations()))), 'missing_descent_certificates': property(lambda self: tuple((relation.certificate(self) for relation in self.missing_descent_relations))), 'from_resolution': classmethod(lambda cls, graph_space, resolution, *, supports_incremental_overlay=False: cls(authorities=graph_space.authorities, facts=graph_space.facts, projections=graph_space.projections, relations=resolution.relations, supports_incremental_overlay=supports_incremental_overlay)), 'as_incremental_predecessor': lambda self, identity, current_identity: None if not self.supports_incremental_overlay and identity.cache_token != current_identity.cache_token else self, 'overlay_if_supported': lambda self, modules, changed_modules: None if not self.supports_incremental_overlay else self.overlay_modules(modules, changed_modules), 'overlay_modules': lambda self, modules, changed_modules: self if not changed_modules or not self.supports_incremental_overlay else _overlay_semantic_descent_graph(self, modules, changed_modules)})
 
 SemanticDescentAuthorityKindCount = declare_record('SemanticDescentAuthorityKindCount', [('authority_kind', 'SemanticAuthorityKind'), ('count', 'int')], _bases=(SemanticRecord,))
 SemanticDescentProjectionKindCount = declare_record('SemanticDescentProjectionKindCount', [('projection_kind', 'PresentationProjectionKind'), ('count', 'int')], _bases=(SemanticRecord,))
@@ -735,23 +693,6 @@ def semantic_descent_finding_authority_id(finding: RefactorFinding) -> str: retu
 def semantic_descent_finding_projection_id(finding: RefactorFinding) -> str: return f'finding:{finding.stable_id}:projection'
 
 @dataclass(frozen=True)
-class FindingBackedSemanticDescentGraphRequest:
-    findings: tuple[RefactorFinding, ...]
-    @cached_property
-    def graph(self) -> SemanticDescentGraph:
-        authorities: list[SemanticAuthority] = []
-        facts: list[SemanticFact] = []
-        projections: list[PresentationProjection] = []
-        edges: list[MirrorEdge] = []
-        for finding in self.findings:
-            descent = FindingBackedSemanticDescent(finding)
-            authorities.append(descent.authority)
-            facts.extend(descent.facts)
-            projections.append(descent.projection)
-            edges.append(descent.edge)
-        return SemanticDescentGraph.from_resolution(SemanticDescentGraphSpace(authorities=sorted_tuple(authorities, key=lambda item: item.authority_id), facts=sorted_tuple(facts, key=lambda item: item.fact_id), projections=sorted_tuple(projections, key=lambda item: item.projection_id)), SemanticAuthorityProjectionResolution(relations=sorted_tuple(edges, key=lambda item: item.projection_id)))
-
-@dataclass(frozen=True)
 class FindingBackedSemanticDescent:
     finding: RefactorFinding
     @cached_property
@@ -795,7 +736,9 @@ class FindingBackedSemanticDescent:
     @classmethod
     def _symbol_owner_name(cls, symbol: str) -> str: return cls._authority_name_candidates(symbol.split(':', 1)[0])[0]
 
-def build_finding_backed_semantic_descent_graph(findings: tuple[RefactorFinding, ...]) -> SemanticDescentGraph: return FindingBackedSemanticDescentGraphRequest(findings).graph
+def build_finding_backed_semantic_descent_graph(findings: tuple[RefactorFinding, ...]) -> SemanticDescentGraph:
+    descents = tuple((FindingBackedSemanticDescent(finding) for finding in findings))
+    return SemanticDescentGraph.from_resolution(SemanticDescentGraphSpace(authorities=sorted_tuple((d.authority for d in descents), key=lambda item: item.authority_id), facts=sorted_tuple((fact for d in descents for fact in d.facts), key=lambda item: item.fact_id), projections=sorted_tuple((d.projection for d in descents), key=lambda item: item.projection_id)), SemanticAuthorityProjectionResolution(relations=sorted_tuple((d.edge for d in descents), key=lambda item: item.projection_id)))
 
 bag_delimiters: frozenset[str] = frozenset((',', '/', '|'))
 generic_tokens: frozenset[str] = SemanticRoleIdentityToken.identity_axis_values() | frozenset(('authority', 'candidate', 'generic', 'level', 'local', 'logic', 'mapping', 'projection', 'semantic', 'unknown'))
@@ -840,77 +783,13 @@ class SemanticDescentGraphCacheHit(SemanticDescentGraphCacheLookup):
 
 def _rebase_source_location(location: SourceLocation, source_roots: tuple[str, ...], target_roots: tuple[str, ...]) -> SourceLocation: return location if not location.file_path else replace(location, file_path=rebase_checkout_path(location.file_path, source_roots, target_roots))
 
-def rebase_semantic_descent_graph(
-    graph: SemanticDescentGraph,
-    source_roots: tuple[str, ...],
-    target_roots: tuple[str, ...],
-) -> SemanticDescentGraph:
-    if not source_roots or not target_roots:
-        raise CacheCheckoutPathError(
-            "semantic graph cache has no admitted presentation roots"
-        )
+def rebase_semantic_descent_graph(graph: SemanticDescentGraph, source_roots: tuple[str, ...], target_roots: tuple[str, ...]) -> SemanticDescentGraph:
+    if not source_roots or not target_roots: raise CacheCheckoutPathError('semantic graph cache has no admitted presentation roots')
     if source_roots == target_roots:
-        # Exact-cache publication and lookup do not relocate the graph.  Keep
-        # path admission validation, but perform it once per distinct path and
-        # retain the already immutable graph instead of rebuilding tens of
-        # thousands of duplicate source-bearing records.
-        file_paths = {
-            location.file_path
-            for location in (
-                *(authority.location for authority in graph.authorities),
-                *(fact.location for fact in graph.facts),
-                *(projection.location for projection in graph.projections),
-            )
-            if location.file_path
-        }
-        file_paths.update(
-            file_path
-            for relation in graph.relations
-            for file_path in relation.proof_file_paths()
-            if file_path
-        )
-        for file_path in file_paths: checkout_relative_path(file_path, source_roots)
+        paths = {loc.file_path for loc in (*(a.location for a in graph.authorities), *(f.location for f in graph.facts), *(p.location for p in graph.projections)) if loc.file_path} | {fp for r in graph.relations for fp in r.proof_file_paths() if fp}
+        for fp in paths: checkout_relative_path(fp, source_roots)
         return graph
-    return replace(
-        graph,
-        authorities=tuple(
-            replace(
-                authority,
-                location=_rebase_source_location(
-                    authority.location,
-                    source_roots,
-                    target_roots,
-                ),
-            )
-            for authority in graph.authorities
-        ),
-        facts=tuple(
-            replace(
-                fact,
-                location=_rebase_source_location(
-                    fact.location,
-                    source_roots,
-                    target_roots,
-                ),
-            )
-            for fact in graph.facts
-        ),
-        projections=tuple(
-            replace(
-                projection,
-                location=_rebase_source_location(
-                    projection.location,
-                    source_roots,
-                    target_roots,
-                ),
-            )
-            for projection in graph.projections
-        ),
-        relations=tuple(
-            relation.rebase_proof_paths(source_roots, target_roots)
-            for relation in graph.relations
-        ),
-    )
+    return replace(graph, authorities=tuple((replace(a, location=_rebase_source_location(a.location, source_roots, target_roots)) for a in graph.authorities)), facts=tuple((replace(f, location=_rebase_source_location(f.location, source_roots, target_roots)) for f in graph.facts)), projections=tuple((replace(p, location=_rebase_source_location(p.location, source_roots, target_roots)) for p in graph.projections)), relations=tuple((r.rebase_proof_paths(source_roots, target_roots) for r in graph.relations)))
 
 @dataclass(frozen=True)
 class SemanticDescentGraphCacheEntry:
@@ -929,34 +808,11 @@ SemanticDescentGraphCachePayloadT = TypeVar('SemanticDescentGraphCachePayloadT')
 class SemanticDescentGraphCache:
     storage_root: Path | None
     max_exact_entry_count: int = 4
-    def _load_typed_payload(
-        self,
-        cache_path: Path,
-        payload_type: type[SemanticDescentGraphCachePayloadT],
-    ) -> SemanticDescentGraphCachePayloadT | None:
-        scan_deadline_checkpoint("semantic_descent_cache_load")
-        try:
-            with suspend_cyclic_gc():
-                with cache_path.open("rb") as handle: payload = pickle.load(handle)
-        except FileNotFoundError: return None
-        except (
-            OSError,
-            pickle.PickleError,
-            EOFError,
-            AttributeError,
-            ImportError,
-            TypeError,
-            ValueError,
-        ):
-            # Cache entries are derived artifacts.  A process may have been
-            # interrupted while publishing an entry created by an older,
-            # non-atomic writer, or a Python/schema upgrade may make the
-            # pickle unreadable.  Neither condition is a source-analysis
-            # failure: verify it as a miss and rebuild from authoritative
-            # source instead.
-            return None
-        scan_deadline_checkpoint("semantic_descent_cache_validation")
-        return payload if isinstance(payload, payload_type) else None
+    def _load_typed_payload(self, cache_path: Path, payload_type: type[SemanticDescentGraphCachePayloadT]) -> SemanticDescentGraphCachePayloadT | None:
+        scan_deadline_checkpoint('semantic_descent_cache_load')
+        with suspend_cyclic_gc(): payload = load_pickle_or_none(cache_path, payload_type)
+        scan_deadline_checkpoint('semantic_descent_cache_validation')
+        return payload
     def load(self, identity: SemanticDescentGraphCacheIdentity) -> SemanticDescentGraphCacheLookup:
         if self.storage_root is None: return SemanticDescentGraphCacheDisabled()
         return SemanticDescentGraphCacheMiss() if (entry := self._load_typed_payload(self._entry_path(identity), SemanticDescentGraphCacheEntry)) is None else entry.lookup(identity)
@@ -971,40 +827,13 @@ class SemanticDescentGraphCache:
         return fallback if nearest_identity is None else self.load(nearest_identity.relocated_to(identity.presentation_roots))
     def _latest_identities(self) -> tuple[SemanticDescentGraphCacheIdentity, ...]:
         return () if self.storage_root is None else tuple((identity for latest_path in self.storage_root.glob('latest-*.pickle') if (pointer := self._load_typed_payload(latest_path, SemanticDescentGraphLatestPointer)) is not None if (identity := pointer.identity_for(pointer.family_identity)) is not None))
-    @staticmethod
-    def _store_typed_payload_atomic(cache_path: Path, payload: SemanticDescentGraphCachePayloadT) -> None:
-        file_descriptor, temporary_path_text = tempfile.mkstemp(dir=cache_path.parent, prefix=f'.{cache_path.name}.', suffix='.tmp')
-        temporary_path = Path(temporary_path_text)
-        try:
-            with os.fdopen(file_descriptor, 'wb') as handle:
-                pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary_path, cache_path)
-            SemanticDescentGraphCache._sync_directory_if_supported(cache_path.parent)
-        except BaseException:
-            try: os.close(file_descriptor)
-            except OSError: pass
-            try: temporary_path.unlink()
-            except FileNotFoundError: pass
-            raise
-    @staticmethod
-    def _sync_directory_if_supported(directory_path: Path) -> None:
-        try: directory_descriptor = os.open(directory_path, os.O_RDONLY)
-        except OSError: return
-        try: os.fsync(directory_descriptor)
-        except OSError: pass
-        finally:
-            try: os.close(directory_descriptor)
-            except OSError: pass
     def store(self, identity: SemanticDescentGraphCacheIdentity, graph: SemanticDescentGraph) -> None:
         if self.storage_root is None: return
         try:
             validated_graph = rebase_semantic_descent_graph(graph, identity.presentation_roots, identity.presentation_roots)
-            self.storage_root.mkdir(parents=True, exist_ok=True)
-            self._store_typed_payload_atomic(self._entry_path(identity), SemanticDescentGraphCacheEntry(identity, validated_graph))
+            atomic_dump_pickle(self._entry_path(identity), SemanticDescentGraphCacheEntry(identity, validated_graph), fsync=True)
             pointer = SemanticDescentGraphLatestPointer.from_identity(identity)
-            self._store_typed_payload_atomic(self._latest_path(pointer.family_identity), pointer)
+            atomic_dump_pickle(self._latest_path(pointer.family_identity), pointer, fsync=True)
             self._prune_exact_entries(self._entry_path(identity))
         except (OSError, CacheCheckoutPathError): return
     def _prune_exact_entries(self, protected_path: Path) -> None:
@@ -1021,111 +850,61 @@ class SemanticDescentGraphCache:
         if self.storage_root is None: raise ValueError('semantic descent graph cache directory is disabled')
         return self.storage_root / f'latest-{family_identity.cache_token}.pickle'
 
-@dataclass(frozen=True)
-class SemanticDescentGraphBuildRequest:
-    modules: ParsedModuleSet
-    @cached_property
-    def graph(self) -> SemanticDescentGraph:
-        scan_deadline_checkpoint('semantic_descent_class_index')
-        class_index = self.modules.fact(ClassFamilyIndex)
-        scan_deadline_checkpoint('semantic_descent_authorities')
-        authority_catalog = SemanticAuthorityBuilder.from_class_index(class_index).build()
-        scan_deadline_checkpoint('semantic_descent_projections')
-        projections = SemanticProjectionCollector(self.modules, class_index).collect()
-        scan_deadline_checkpoint('semantic_descent_mirror_edges')
-        resolution = SemanticMirrorResolver(authority_catalog.authorities, authority_catalog.facts, projections, class_index).resolve()
-        graph_space = SemanticDescentGraphSpace(authority_catalog.authorities, authority_catalog.facts, projections)
-        scan_deadline_checkpoint('semantic_descent_certificates')
-        return SemanticDescentGraph.from_resolution(graph_space, resolution, supports_incremental_overlay=True)
+def _build_uncached_semantic_descent_graph(modules: ParsedModuleSet) -> SemanticDescentGraph:
+    scan_deadline_checkpoint('semantic_descent_class_index')
+    class_index = modules.fact(ClassFamilyIndex)
+    scan_deadline_checkpoint('semantic_descent_authorities')
+    authority_catalog = _build_semantic_authorities(class_index)
+    scan_deadline_checkpoint('semantic_descent_projections')
+    projections = SemanticProjectionCollector(modules, class_index).collect()
+    scan_deadline_checkpoint('semantic_descent_mirror_edges')
+    resolution = SemanticMirrorResolver(authority_catalog.authorities, authority_catalog.facts, projections, class_index).resolve()
+    scan_deadline_checkpoint('semantic_descent_certificates')
+    return SemanticDescentGraph.from_resolution(SemanticDescentGraphSpace(authority_catalog.authorities, authority_catalog.facts, projections), resolution, supports_incremental_overlay=True)
 
 def build_semantic_descent_graph(modules: ParsedModuleSet, *, cache_dir: Path | None=None, use_cache: bool=True) -> SemanticDescentGraph:
-    request = SemanticDescentGraphBuildRequest(modules)
-    resolved_cache_dir = cache_dir if cache_dir is not None else semantic_descent_graph_cache_dir_authority_cache_dir(request.modules)
+    resolved_cache_dir = cache_dir if cache_dir is not None else (default_semantic_descent_cache_dir() if modules else None)
     if use_cache and resolved_cache_dir is not None:
-        identity = SemanticDescentGraphCacheIdentity.from_modules(request.modules)
-        return (cache := SemanticDescentGraphCache(resolved_cache_dir)).load(identity).resolve_or_store(request, identity, cache)
-    return request.graph
+        identity = SemanticDescentGraphCacheIdentity.from_modules(modules)
+        cache = SemanticDescentGraphCache(resolved_cache_dir)
+        if (lookup := cache.load(identity)).graph is not None: return lookup.graph
+        graph = _build_uncached_semantic_descent_graph(modules)
+        cache.store(identity, graph)
+        return graph
+    return _build_uncached_semantic_descent_graph(modules)
 
-def semantic_descent_graph_cache_dir_authority_cache_dir(modules: ParsedModuleSet) -> Path | None: return None if not modules else default_semantic_descent_cache_dir()
+def _provide_semantic_authority(indexed_class: ClassDeclaration, supplement: SemanticClassSupplement | None, class_facts_loader: Callable[[], tuple[SemanticFact, ...]] | None) -> tuple[SemanticAuthorityKind, tuple[SemanticFact, ...]] | None:
+    if PYTHON_ENUM_BASE_AUTHORITY.matches_any(indexed_class.declared_base_names) and supplement is not None and len((facts := tuple((SemanticFact.enum_member(indexed_class, name, line, string_value) for name, line, string_value in supplement.constant_assignments)))) >= 2:
+        return (SemanticAuthorityKind.ENUM, facts)
+    if (runtime_declaration := (dataclass_declaration := indexed_class.dataclass_declaration).runtime_declaration) is not None and runtime_declaration.is_dataclass_decorator and len((facts := tuple((SemanticFact.dataclass_field(indexed_class, f.name, f.line) for f in dataclass_declaration.fields if f.role.contributes_semantic_field)))) >= 2:
+        return (SemanticAuthorityKind.DATACLASS_SCHEMA, facts)
+    if class_facts_loader is not None and (class_facts := class_facts_loader()):
+        return (SemanticAuthorityKind.AUTOREGISTER_FAMILY if indexed_class.declares_autoregister_meta or (supplement is not None and supplement.declares_registry_shape) else SemanticAuthorityKind.CLASS_FAMILY, class_facts)
+    return None
 
-@dataclass(frozen=True)
-class SemanticAuthorityBuilder:
-    declarations: tuple[SemanticAuthorityDeclaration, ...]
-    @classmethod
-    def from_class_index(cls, class_index: ClassFamilyIndex) -> SemanticAuthorityBuilder:
-        context = AstSemanticAuthorityBuildContext(class_index)
-        return cls(tuple((context.declaration_for(indexed_class) for indexed_class in sorted_tuple(class_index.classes_by_symbol.values(), key=lambda item: item.symbol))))
-    @classmethod
-    def from_compact_class_index(cls, class_index: CompactClassFamilyIndex, supplements_by_symbol: Mapping[str, SemanticClassSupplement]) -> SemanticAuthorityBuilder:
-        with suspend_cyclic_gc():
-            context = CompactSemanticAuthorityBuildContext(class_index, supplements_by_symbol)
-            return cls(tuple((context.declaration_for(indexed_class) for indexed_class in sorted_tuple(class_index.classes_by_symbol.values(), key=lambda item: item.symbol))))
-    def build(self) -> SemanticAuthorityInventory:
-        with suspend_cyclic_gc():
-            authorities: list[SemanticAuthority] = []
-            facts: list[SemanticFact] = []
-            provider = SemanticAuthorityProvider()
-            for declaration in self.declarations:
-                if (provider_result := provider.provide(declaration)) is None: continue
-                indexed_class = declaration.indexed_class
-                authorities.append(SemanticAuthority(authority_id=indexed_class.symbol, kind=provider_result.kind, name=indexed_class.simple_name, location=SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname), fact_ids=tuple((fact.fact_id for fact in provider_result.facts))))
-                facts.extend(provider_result.facts)
-            return SemanticAuthorityInventory(authorities=sorted_tuple(authorities, key=lambda item: item.authority_id), facts=sorted_tuple(facts, key=lambda item: item.fact_id))
-
-SemanticAuthorityProviderResult = declare_record('SemanticAuthorityProviderResult', [('kind', 'SemanticAuthorityKind'), ('facts', 'tuple[SemanticFact, ...]')])
-
-@dataclass(frozen=True)
-class SemanticAuthorityBuildContext(ABC, Generic[IndexedClassDeclarationT]):
-    class_index: ClassDeclarationIndex[IndexedClassDeclarationT]
-    _aliases_by_symbol: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
-    def declaration_for(
-        self,
-        indexed_class: IndexedClassDeclarationT,
-    ) -> SemanticAuthorityDeclaration:
-        symbol = indexed_class.symbol
-        return SemanticAuthorityDeclaration(
-            indexed_class=indexed_class,
-            supplement=self.supplement_for(indexed_class),
-            _class_facts_loader=(
-                (lambda s=symbol: self.class_facts_for(s))  # type: ignore[misc]
-                if len(self.class_index.descendant_symbols(symbol)) >= 2
-                else None
-            ),
-        )
-    def _cached_aliases_for(self, indexed_class: IndexedClassDeclarationT) -> tuple[str, ...]:
-        if (cached := (cache := self._aliases_by_symbol).get((symbol := indexed_class.symbol))) is not None: return cached
-        computed = self.aliases_for(indexed_class)
-        cache[symbol] = computed
-        return computed
-    def class_facts_for(self, authority_symbol: str) -> tuple[SemanticFact, ...]:
-        descendant_symbols = self.class_index.descendant_symbols(authority_symbol)
-        return () if len(descendant_symbols) < 2 else tuple((SemanticFact.class_member(authority_symbol, descendant, self._cached_aliases_for(descendant)) for descendant_symbol in descendant_symbols if (descendant := self.class_index.class_for(descendant_symbol)) is not None))
-    @abstractmethod
-    def supplement_for(self, indexed_class: IndexedClassDeclarationT) -> SemanticClassSupplement | None: raise NotImplementedError
-    @abstractmethod
-    def aliases_for(self, indexed_class: IndexedClassDeclarationT) -> tuple[str, ...]: raise NotImplementedError
-
-AstSemanticAuthorityBuildContext = declare_record('AstSemanticAuthorityBuildContext', [('class_index', 'ClassFamilyIndex')], _bases=(SemanticAuthorityBuildContext[IndexedClass],), namespace={'supplement_for': lambda self, indexed_class: SemanticClassSupplement.from_class_declaration(indexed_class.symbol, indexed_class.node, constructed_type_names=()), 'aliases_for': lambda self, indexed_class: sorted_tuple([value.value for name, value in AutoRegisterClassAuthority(indexed_class.node).assignment_pairs if not name.startswith('__') if isinstance(value, ast.Constant) and isinstance(value.value, str) and PresentationTokenProjection.looks_like_semantic_literal(value.value)])})
-CompactSemanticAuthorityBuildContext = declare_record('CompactSemanticAuthorityBuildContext', [('class_index', 'CompactClassFamilyIndex'), ('supplements_by_symbol', 'Mapping[str, SemanticClassSupplement]')], _bases=(SemanticAuthorityBuildContext[CompactIndexedClass],), namespace={'supplement_for': lambda self, indexed_class: self.supplements_by_symbol.get(indexed_class.symbol), 'aliases_for': lambda self, indexed_class: tuple((value for name, value in indexed_class.direct_constant_string_assignments if not name.startswith('__') if PresentationTokenProjection.looks_like_semantic_literal(value)))})
-SemanticAuthorityDeclaration = declare_record('SemanticAuthorityDeclaration', [('indexed_class', 'ClassDeclaration'), ('supplement', 'SemanticClassSupplement | None'), ('_class_facts', 'tuple[SemanticFact, ...] | None', None), ('_class_facts_loader', 'Callable[[], tuple[SemanticFact, ...]] | None', None)], namespace={'class_facts': property(lambda self: self._class_facts if self._class_facts is not None else () if self._class_facts_loader is None else self._class_facts_loader()), 'is_enum': property(lambda self: PYTHON_ENUM_BASE_AUTHORITY.matches_any(self.indexed_class.declared_base_names))})
-
-class ClassFamilySemanticAuthorityProvider:
-    def provide(self, declaration: SemanticAuthorityDeclaration) -> SemanticAuthorityProviderResult | None:
-        if not (class_facts := declaration.class_facts): return None
-        supplement = declaration.supplement
-        return SemanticAuthorityProviderResult(SemanticAuthorityKind.AUTOREGISTER_FAMILY if declaration.indexed_class.declares_autoregister_meta or (supplement is not None and supplement.declares_registry_shape) else SemanticAuthorityKind.CLASS_FAMILY, class_facts)
-
-class DataclassSemanticAuthorityProvider(ClassFamilySemanticAuthorityProvider):
-    def provide(self, declaration: SemanticAuthorityDeclaration) -> SemanticAuthorityProviderResult | None:
-        if (runtime_declaration := (dataclass_declaration := (indexed_class := declaration.indexed_class).dataclass_declaration).runtime_declaration) is None or not runtime_declaration.is_dataclass_decorator:
-            return super().provide(declaration)
-        return SemanticAuthorityProviderResult(SemanticAuthorityKind.DATACLASS_SCHEMA, facts) if len((facts := tuple((SemanticFact.dataclass_field(indexed_class, field.name, field.line) for field in dataclass_declaration.fields if field.role.contributes_semantic_field)))) >= 2 else super().provide(declaration)
-
-class SemanticAuthorityProvider(DataclassSemanticAuthorityProvider):
-    def provide(self, declaration: SemanticAuthorityDeclaration) -> SemanticAuthorityProviderResult | None:
-        indexed_class = declaration.indexed_class
-        supplement = declaration.supplement
-        return SemanticAuthorityProviderResult(SemanticAuthorityKind.ENUM, facts) if declaration.is_enum and supplement is not None and (len((facts := tuple((SemanticFact.enum_member(indexed_class, name, line, string_value) for name, line, string_value in supplement.constant_assignments)))) >= 2) else super().provide(declaration)
+def _build_semantic_authorities(class_index: SemanticClassFamilyIndex, supplements_by_symbol: Mapping[str, SemanticClassSupplement] | None=None) -> SemanticAuthorityInventory:
+    with suspend_cyclic_gc():
+        aliases_by_symbol: dict[str, tuple[str, ...]] = {}
+        def _aliases_for(cls_decl: ClassDeclaration) -> tuple[str, ...]:
+            if (cached := aliases_by_symbol.get(cls_decl.symbol)) is not None: return cached
+            if isinstance(cls_decl, CompactIndexedClass):
+                computed = tuple((v for name, v in cls_decl.direct_constant_string_assignments if not name.startswith('__') and _looks_like_semantic_literal(v)))
+            else:
+                computed = sorted_tuple([v.value for name, v in AutoRegisterClassAuthority(cast(IndexedClass, cls_decl).node).assignment_pairs if not name.startswith('__') and isinstance(v, ast.Constant) and isinstance(v.value, str) and _looks_like_semantic_literal(v.value)])
+            aliases_by_symbol[cls_decl.symbol] = computed
+            return computed
+        authorities: list[SemanticAuthority] = []
+        facts: list[SemanticFact] = []
+        for indexed_class in sorted_tuple(class_index.classes_by_symbol.values(), key=lambda item: item.symbol):
+            sym = indexed_class.symbol
+            supp = supplements_by_symbol.get(sym) if supplements_by_symbol is not None else SemanticClassSupplement.from_class_declaration(sym, cast(IndexedClass, indexed_class).node, constructed_type_names=())
+            desc_syms = class_index.descendant_symbols(sym)
+            loader = (lambda s=sym, ds=desc_syms: tuple((SemanticFact.class_member(s, d, _aliases_for(d)) for dsym in ds if (d := class_index.class_for(dsym)) is not None))) if len(desc_syms) >= 2 else None  # type: ignore[misc]
+            if (provided := _provide_semantic_authority(indexed_class, supp, loader)) is None: continue
+            kind, auth_facts = provided
+            authorities.append(SemanticAuthority(authority_id=sym, kind=kind, name=indexed_class.simple_name, location=SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname), fact_ids=tuple((f.fact_id for f in auth_facts))))
+            facts.extend(auth_facts)
+        return SemanticAuthorityInventory(authorities=sorted_tuple(authorities, key=lambda item: item.authority_id), facts=sorted_tuple(facts, key=lambda item: item.fact_id))
 
 @dataclass(frozen=True)
 class SemanticProjectionCollector:
@@ -1282,19 +1061,25 @@ class CompactSemanticDescentRepository:
             for sym in direct_changed_symbols:
                 affected_symbols.update(base.class_index.ancestor_symbols(sym))
                 affected_symbols.update(self.class_index.ancestor_symbols(sym))
-            context = CompactSemanticAuthorityBuildContext(self.class_index, self._supplements_by_symbol)
-            provider = SemanticAuthorityProvider()
+            aliases_cache: dict[str, tuple[str, ...]] = {}
+            def _compact_aliases(d: CompactIndexedClass) -> tuple[str, ...]:
+                if (c := aliases_cache.get(d.symbol)) is None:
+                    c = aliases_cache[d.symbol] = tuple((v for name, v in d.direct_constant_string_assignments if not name.startswith('__') and _looks_like_semantic_literal(v)))
+                return c
             actually_changed: dict[str, tuple[SemanticAuthority | None, tuple[SemanticFact, ...]]] = {}
             for sym in affected_symbols:
                 if (indexed_class := self.class_index.classes_by_symbol.get(sym)) is None:
                     new_auth: SemanticAuthority | None = None
                     new_facts: tuple[SemanticFact, ...] = ()
-                elif (provider_result := provider.provide(context.declaration_for(indexed_class))) is None:
-                    new_auth = None
-                    new_facts = ()
                 else:
-                    new_auth = SemanticAuthority(authority_id=indexed_class.symbol, kind=provider_result.kind, name=indexed_class.simple_name, location=SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname), fact_ids=tuple((fact.fact_id for fact in provider_result.facts)))
-                    new_facts = tuple(sorted(provider_result.facts, key=lambda fact: (fact.name, fact.fact_id)))
+                    desc_syms = self.class_index.descendant_symbols(sym)
+                    loader = (lambda s=sym, ds=desc_syms: tuple((SemanticFact.class_member(s, d, _compact_aliases(d)) for dsym in ds if (d := self.class_index.class_for(dsym)) is not None))) if len(desc_syms) >= 2 else None  # type: ignore[misc]
+                    if (provided := _provide_semantic_authority(indexed_class, self._supplements_by_symbol.get(sym), loader)) is None:
+                        new_auth = None
+                        new_facts = ()
+                    else:
+                        new_auth = SemanticAuthority(authority_id=indexed_class.symbol, kind=provided[0], name=indexed_class.simple_name, location=SourceLocation(indexed_class.file_path, indexed_class.line, indexed_class.qualname), fact_ids=tuple((fact.fact_id for fact in provided[1])))
+                        new_facts = tuple(sorted(provided[1], key=lambda fact: (fact.name, fact.fact_id)))
                 if new_auth != base.authority_by_id.get(sym) or new_facts != base.facts_by_authority_id.get(sym, ()): actually_changed[sym] = (new_auth, new_facts)
             if not actually_changed: return base.inventory
             changed_aids = frozenset(actually_changed)
@@ -1319,7 +1104,7 @@ class CompactSemanticDescentRepository:
                     reused_affected_aids.update(aids_for_key)
             self.__dict__['_incremental_authority_delta'] = (actually_changed, frozenset(cur_reused_mut), frozenset(reused_affected_aids))
             return SemanticAuthorityInventory(authorities=merged_auths, facts=merged_facts)
-        return SemanticAuthorityBuilder.from_compact_class_index(self.class_index, self._supplements_by_symbol).build()
+        return _build_semantic_authorities(self.class_index, self._supplements_by_symbol)
     def resolved_class_symbols(self, *, module_name: str, reference_parts: tuple[tuple[str, ...], ...]) -> tuple[str, ...]: return sorted_tuple({symbol for parts in reference_parts if (symbol := self.class_reference_resolver.symbol_for(module_name=module_name, reference_parts=parts, allow_unique_unqualified=False)) is not None})
     def resolved_key_value_pair(self, module_name: str, pair: PresentationKeyValuePair) -> PresentationKeyValuePair:
         value_class_symbols = self.resolved_class_symbols(module_name=module_name, reference_parts=pair.value_class_reference_parts)
@@ -1601,8 +1386,8 @@ def _constructions_for_ancestors(parents: Sequence[ast.AST], key: str) -> set[Ma
     constructions: set[MappingReadArgument] = set()
     for index in range(len(parents) - 1):
         if not isinstance((ancestor := parents[index]), ast.Call) or not (parts := ExpressionReference.decoded(ancestor.func).attribute_chain): continue
-        if isinstance((child := parents[index + 1]), ast.keyword): constructions.update((KeywordMappingReadArgument(parts, key, keyword.name) for keyword in CallKeywords.of((child,)).named))
-        constructions.update((PositionalMappingReadArgument(parts, key, position) for position, argument in enumerate(ancestor.args) if argument is child))
+        if isinstance((child := parents[index + 1]), ast.keyword): constructions.update((MappingReadArgument(parts, key, keyword.name) for keyword in CallKeywords.of((child,)).named))
+        constructions.update((MappingReadArgument(parts, key, position) for position, argument in enumerate(ancestor.args) if argument is child))
     return constructions
 
 def by_function(parsed_module: ParsedModule) -> dict[ast.FunctionDef | ast.AsyncFunctionDef, dict[str, list[tuple[ast.AST, str, set[MappingReadArgument]]]]]:
@@ -1723,7 +1508,7 @@ def _augment_with_local_flow_and_kwargs(function: ast.FunctionDef | ast.AsyncFun
     for subject, read_list in reads_by_subject.items():
         kw_parts = starstar_calls.get(subject, ())
         for read_node, key, constructions in read_list:
-            constructions.update((KeywordMappingReadArgument(parts, key, key) for parts in kw_parts))
+            constructions.update((MappingReadArgument(parts, key, key) for parts in kw_parts))
             for var_name in read_node_to_vars.get(id(read_node), ()): constructions.update((replace(template, key=key) for template in var_call_templates.get(var_name, ())))
 
 ProjectionOwnerConstructionFrame = declare_record('ProjectionOwnerConstructionFrame', [('constructions', 'set[PresentationAuthorityConstruction]'), ('projection_indices', 'list[int]')], frozen=False)
@@ -1871,7 +1656,7 @@ class _ProjectionVisitor:
         if not self.include_presentations:
             self.generic_visit(node)
             return
-        tokens = tuple(PresentationTokenProjection.tokens_for_node(node.test, PresentationTokenRole.CONDITION))
+        tokens = tuple(_tokens_for_node(node.test, PresentationTokenRole.CONDITION))
         if len({token.value for token in tokens}) >= 2:
             self._append_projection(node, PresentationProjectionKind.BRANCH_LITERAL, PresentationProjectionSiteKind.BRANCH.label_for(self.qualname), tokens, axis_type_names=self._axis_type_names_for_node(node.test))
         self.generic_visit(node)
@@ -1879,7 +1664,7 @@ class _ProjectionVisitor:
         if not self.include_presentations:
             self.generic_visit(node)
             return
-        tokens: list[PresentationToken] = [_item for case in node.cases for _item in PresentationTokenProjection.tokens_for_node(case.pattern, PresentationTokenRole.MATCH_CASE)]
+        tokens: list[PresentationToken] = [_item for case in node.cases for _item in _tokens_for_node(case.pattern, PresentationTokenRole.MATCH_CASE)]
         if len({token.value for token in tokens}) >= 2:
             self._append_projection(node, PresentationProjectionKind.MATCH_LITERAL, PresentationProjectionSiteKind.MATCH.label_for(self.qualname), tuple(tokens), axis_type_names=self._axis_type_names_for_node(node.subject))
         self.generic_visit(node)
@@ -1890,7 +1675,7 @@ class _ProjectionVisitor:
     def visit_For(self, node: ast.For) -> None: self._visit_for_loop(node)
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None: self._visit_for_loop(node)
     def _collect_assignment_projection(self, node: ast.stmt, value: ast.AST, *, annotation: ast.expr | None=None) -> bool:
-        return False if (label := SingleAssignmentAndValueNameProjection.direct_name_for(node)) is None or ProjectionSuppressionPolicy(label).suppresses_semantic_projection() else self._collect_value_projection(node, value, label=label, allow_call_projection=self.current_function_name is None, annotation=annotation)
+        return False if (label := SingleAssignmentAndValueNameProjection.direct_name_for(node)) is None or bool(token_set(label) & _SUPPRESSED_PROJECTION_TOKENS) else self._collect_value_projection(node, value, label=label, allow_call_projection=self.current_function_name is None, annotation=annotation)
     def _collect_value_projection(self, node: ast.stmt, value: ast.AST, *, label: str, allow_call_projection: bool, annotation: ast.expr | None=None, include_return_axis: bool=False) -> bool:
         if (projection_kind := (PresentationProjectionKind.MAPPING_LITERAL if isinstance(value, ast.Dict) else (PresentationProjectionKind.COLLECTION_LITERAL if len(value.elts) >= 2 else None) if isinstance(value, ast.List | ast.Tuple | ast.Set) else PresentationProjectionKind.CALL_LITERAL if isinstance(value, ast.Call) and allow_call_projection else None)) is None:
             return False
@@ -1899,7 +1684,7 @@ class _ProjectionVisitor:
         self._record_owner_constructions(projection_constructions)
         class_symbols = () if self.class_reference_resolver is None else self.class_reference_resolver.collection_symbols_for_node(value) if projection_kind.supports_uniform_class_attribute_roster else self.class_reference_resolver.symbols_for_node(value)
         class_reference_parts = () if self.deferred_class_reference_collector is None else self.deferred_class_reference_collector.collection_reference_parts_for_node(value) if projection_kind.supports_uniform_class_attribute_roster else self.deferred_class_reference_collector.reference_parts_for_node(value)
-        tokens = tuple(PresentationTokenProjection.tokens_for_node(value, PresentationTokenRole.COLLECTION_ITEM))
+        tokens = tuple(_tokens_for_node(value, PresentationTokenRole.COLLECTION_ITEM))
         has_uniform_class_attrs = False
         if not projection_constructions:
             pascal_attr_qualifiers: dict[str, set[str]] = {}
@@ -1922,7 +1707,7 @@ class _ProjectionVisitor:
                 pairs.append(PresentationKeyValuePair.from_nodes(key=key, value=item_value, class_reference_resolver=self.class_reference_resolver))
                 continue
             if self.deferred_class_reference_collector is None: raise RuntimeError('deferred class-reference collector disappeared')
-            pairs.append(PresentationKeyValuePair(key_source=ast.unparse(key), value_source=ast.unparse(item_value), value_tokens=sorted_tuple({token.value for token in PresentationTokenProjection.tokens_for_node(item_value, PresentationTokenRole.DICT_VALUE)}), value_class_reference_parts=self.deferred_class_reference_collector.reference_parts_for_node(item_value)))
+            pairs.append(PresentationKeyValuePair(key_source=ast.unparse(key), value_source=ast.unparse(item_value), value_tokens=sorted_tuple({token.value for token in _tokens_for_node(item_value, PresentationTokenRole.DICT_VALUE)}), value_class_reference_parts=self.deferred_class_reference_collector.reference_parts_for_node(item_value)))
         return sorted_tuple(pairs, key=lambda item: (item.key_source, item.value_source))
     def _append_projection(self, node: ast.stmt, kind: PresentationProjectionKind, label: str, tokens: tuple[PresentationToken, ...], projection_constructions: tuple[PresentationAuthorityConstruction, ...]=(), key_value_pairs: tuple[PresentationKeyValuePair, ...]=(), class_symbols: tuple[str, ...]=(), class_reference_parts: tuple[tuple[str, ...], ...]=(), axis_type_names: tuple[str, ...]=(), mapping_read_constructors: tuple[MappingReadConstructor, ...]=()) -> None:
         line = node.lineno
@@ -1943,30 +1728,14 @@ _PROJECTION_VISITOR_DISPATCH: dict[type[ast.AST], Callable[[_ProjectionVisitor, 
     ast.AsyncFor: _ProjectionVisitor.visit_AsyncFor,  # type: ignore[dict-item]
 }
 
-SemanticMirrorPolicyCatalog = declare_record('SemanticMirrorPolicyCatalog', [('authority_catalog', 'SemanticAuthorityCatalog')], namespace={'policy_for_authority': lambda self, authority: authority.kind, 'policy_for_authority_id': lambda self, authority_id: self.policy_for_authority(self.authority_catalog.authority(authority_id))})
-
-@dataclass(frozen=True)
-class ProjectionSemanticAuthority:
-    @staticmethod
-    def has_authority_affinity(projection: PresentationProjection, authority: SemanticAuthority) -> bool: return len(token_set(authority.name) & token_set(f'{projection.label} {projection.owner_symbol} {projection.location.symbol}')) >= 2
-    @staticmethod
-    def names_authority(projection: PresentationProjection, authority: SemanticAuthority) -> bool:
-        projection_names = tuple((normalize(name) for name in (projection.label, projection.owner_symbol, projection.location.symbol)))
-        return any((f'_{authority_name}_' in f'_{projection_name}_' for authority_name in normalized_name_variants(authority.name) for projection_name in projection_names if authority_name and projection_name))
-    @staticmethod
-    def has_qualified_authority_reference(projection: PresentationProjection, authority: SemanticAuthority) -> bool: return any((token.kind.is_qualified_attribute and token.qualifier == authority.name for token in projection.tokens))
-    @staticmethod
-    def has_typed_authority_axis(projection: PresentationProjection, authority: SemanticAuthority) -> bool: return authority.name in projection.axis_type_names
-    @staticmethod
-    def has_matched_class_reference(projection: PresentationProjection, matched_facts: tuple[SemanticFact, ...]) -> bool:
-        referenced_class_names = frozenset((symbol.rpartition('.')[2] for symbol in projection.class_symbols))
-        return any((fact.location.symbol.rpartition('.')[2] in referenced_class_names for fact in matched_facts))
-    @staticmethod
-    def enum_branch_has_case_syntax(projection: PresentationProjection, matched_tokens: frozenset[str]) -> bool: return len({token.value for token in projection.tokens if token.kind.is_string_literal and token.value in matched_tokens}) >= 2
-    @staticmethod
-    def enum_projection_has_literal_syntax(projection: PresentationProjection, matched_tokens: frozenset[str]) -> bool: return any((token.kind.is_string_literal and token.value in matched_tokens for token in projection.tokens))
-    @staticmethod
-    def dataclass_branch_has_field_syntax(projection: PresentationProjection, matched_tokens: frozenset[str]) -> bool: return any((token.kind.is_string_literal and token.value in matched_tokens for token in projection.tokens))
+def _has_projection_affinity(projection: PresentationProjection, authority: SemanticAuthority) -> bool: return len(token_set(authority.name) & token_set(f'{projection.label} {projection.owner_symbol} {projection.location.symbol}')) >= 2
+def _names_authority(projection: PresentationProjection, authority: SemanticAuthority) -> bool:
+    projection_names = tuple((normalize(name) for name in (projection.label, projection.owner_symbol, projection.location.symbol)))
+    return any((f'_{authority_name}_' in f'_{projection_name}_' for authority_name in normalized_name_variants(authority.name) for projection_name in projection_names if authority_name and projection_name))
+def _has_qualified_authority_reference(projection: PresentationProjection, authority: SemanticAuthority) -> bool: return any((token.kind.is_qualified_attribute and token.qualifier == authority.name for token in projection.tokens))
+def _has_matched_class_reference(projection: PresentationProjection, matched_facts: tuple[SemanticFact, ...]) -> bool:
+    referenced_class_names = frozenset((symbol.rpartition('.')[2] for symbol in projection.class_symbols))
+    return any((fact.location.symbol.rpartition('.')[2] in referenced_class_names for fact in matched_facts))
 
 @dataclass(frozen=True)
 class ProjectionClassSymbolLineageIndex:
@@ -2068,14 +1837,10 @@ class DataclassProjectionDescentAuthority:
     authorities: tuple[SemanticAuthority, ...]
     projections: tuple[PresentationProjection, ...]
     fact_authority_index: SemanticFactAuthorityIndex
-    policy_catalog: SemanticMirrorPolicyCatalog
     projection_class_symbol_lineage: ProjectionClassSymbolLineageIndex
     construction_resolver: ConstructionAuthorityResolver
     @cached_property
-    def dataclass_authorities(self) -> tuple[SemanticAuthority, ...]:
-        selected: list[SemanticAuthority] = []
-        for authority in self.authorities: self.policy_catalog.policy_for_authority(authority).record_dataclass_authority(authority, selected)
-        return tuple(selected)
+    def dataclass_authorities(self) -> tuple[SemanticAuthority, ...]: return tuple((a for a in self.authorities if a.kind is SemanticAuthorityKind.DATACLASS_SCHEMA))
     @cached_property
     def dataclass_authority_ids(self) -> frozenset[str]: return frozenset((authority.authority_id for authority in self.dataclass_authorities))
     @cached_property
@@ -2160,16 +1925,10 @@ class DataclassProjectionDescentAuthority:
             if matched_tokens <= frozenset(construction.field_tokens): return True
         return matched_tokens <= frozenset(descended_field_tokens)
 
-SemanticAuthorityProjectionResolutionContext = declare_record('SemanticAuthorityProjectionResolutionContext', [('projection_semantics', 'ProjectionSemanticAuthority'), ('construction_resolver', 'ConstructionAuthorityResolver'), ('dataclass_descent', 'DataclassProjectionDescentAuthority'), ('fact_specificity', 'SemanticFactSpecificityIndex')])
-
 @dataclass(frozen=True)
 class SemanticMirrorResolver(SemanticDescentGraphSpace):
     class_index: SemanticClassFamilyIndex
     compact_class_supplements: tuple[SemanticClassSupplement, ...] = ()
-    @cached_property
-    def policy_catalog(self) -> SemanticMirrorPolicyCatalog: return SemanticMirrorPolicyCatalog(self.authority_catalog)
-    @cached_property
-    def projection_semantics(self) -> ProjectionSemanticAuthority: return ProjectionSemanticAuthority()
     @cached_property
     def projection_class_symbol_lineage(self) -> ProjectionClassSymbolLineageIndex: return ProjectionClassSymbolLineageIndex(self.class_index, self.projections)
     @cached_property
@@ -2177,9 +1936,7 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
         return ConstructionAuthorityResolver(class_index=self.class_index, authorities=self.authorities, projection_construction_type_names=frozenset((construction.type_name for projection in self.projections for construction in projection.owner_constructions)), compact_class_supplements_by_symbol={supplement.class_symbol: supplement for supplement in self.compact_class_supplements})
     @cached_property
     def dataclass_descent(self) -> DataclassProjectionDescentAuthority:
-        return DataclassProjectionDescentAuthority(authorities=self.authorities, projections=self.projections, fact_authority_index=self.fact_authority_index, policy_catalog=self.policy_catalog, projection_class_symbol_lineage=self.projection_class_symbol_lineage, construction_resolver=self.construction_resolver)
-    @cached_property
-    def resolution_context(self) -> SemanticAuthorityProjectionResolutionContext: return SemanticAuthorityProjectionResolutionContext(projection_semantics=self.projection_semantics, construction_resolver=self.construction_resolver, dataclass_descent=self.dataclass_descent, fact_specificity=self.fact_specificity_index)
+        return DataclassProjectionDescentAuthority(authorities=self.authorities, projections=self.projections, fact_authority_index=self.fact_authority_index, projection_class_symbol_lineage=self.projection_class_symbol_lineage, construction_resolver=self.construction_resolver)
     def resolve(self) -> SemanticAuthorityProjectionResolution: return SemanticAuthorityProjectionResolution.combine([_item for projection in self.projections for _item in self.resolutions_for_projection(projection)])
     def resolutions_for_projection(self, projection: PresentationProjection) -> list[SemanticAuthorityProjectionResolution]: return self._resolutions_for_matches(projection, self._matches_by_authority(projection))
     def resolutions_for_changed_authorities(self, projection: PresentationProjection, changed_token_map: Mapping[str, tuple[SemanticFact, ...]], changed_token_cache: dict[PresentationToken, tuple[SemanticFact, ...]], live_changed_aids: frozenset[str]) -> list[SemanticAuthorityProjectionResolution]:
@@ -2229,19 +1986,18 @@ class SemanticMirrorResolver(SemanticDescentGraphSpace):
             cache[token] = ()
             return ()
         if token.kind.is_qualified_attribute: refs = self._qualified_candidate_refs_for_token(token, refs)
-        policy_for = self.policy_catalog.policy_for_authority_id
-        filtered = tuple((ref for ref in refs if policy_for(ref.authority_id).token_names_fact(token, ref)))
+        by_id = self.authority_catalog.by_id
+        filtered = tuple((ref for ref in refs if by_id[ref.authority_id].kind.token_names_fact(token, ref)))
         cache[token] = filtered
         return filtered
     def _qualified_candidate_refs_for_token(self, token: PresentationToken, refs: tuple[SemanticFact, ...]) -> tuple[SemanticFact, ...]:
         if (qualifier := token.qualifier) is not None and self.authority_name_index.contains_name(qualifier):
-            allowed_authority_ids: set[str] = set()
-            for authority_id in self.authority_name_index.authority_ids_for_name(qualifier):
-                self.policy_catalog.policy_for_authority_id(authority_id).record_qualified_token_authority_id(authority_id, allowed_authority_ids)
-            return tuple((ref for ref in refs if ref.authority_id in allowed_authority_ids))
+            by_id = self.authority_catalog.by_id
+            allowed = {aid for aid in self.authority_name_index.authority_ids_for_name(qualifier) if by_id[aid].kind is not SemanticAuthorityKind.ENUM}
+            return tuple((ref for ref in refs if ref.authority_id in allowed))
         return ()
     def _resolution_for(self, projection: PresentationProjection, authority: SemanticAuthority, facts: tuple[SemanticFact, ...], matches_by_fact_id: dict[str, set[str]]) -> SemanticAuthorityProjectionResolution:
-        return SemanticAuthorityProjectionResolution.suppressed() if (match := SemanticAuthorityMatch.from_authority_matches(facts, matches_by_fact_id, self.fact_references_by_id, min_low_coverage_facts=2 if self._is_uniform_class_attribute_roster(projection, authority.authority_id, matches_by_fact_id) else 3)) is None else self.policy_catalog.policy_for_authority(authority).classify(self.resolution_context, SemanticMirrorEdgeCandidate(projection=projection, authority=authority, facts=facts, match=match))
+        return SemanticAuthorityProjectionResolution.suppressed() if (match := SemanticAuthorityMatch.from_authority_matches(facts, matches_by_fact_id, self.fact_references_by_id, min_low_coverage_facts=2 if self._is_uniform_class_attribute_roster(projection, authority.authority_id, matches_by_fact_id) else 3)) is None else authority.kind.classify(self, SemanticMirrorEdgeCandidate(projection=projection, authority=authority, facts=facts, match=match))
 
 @sheddable_lru_cache(maxsize=8192)
 def normalize_name_projection_variants(raw_name: str) -> tuple[str, ...]:
@@ -2263,105 +2019,39 @@ def _class_reference_normalized_tokens(class_index: SemanticClassFamilyIndex, cl
         if (indexed_class := class_index.class_for(class_symbol)) is not None: tokens.update(normalized_name_variants(indexed_class.simple_name))
     return frozenset(tokens)
 
-class PresentationTokenNodeProjector(ABC, metaclass=AutoRegisterMeta):
-    __registry_key__ = 'projector_id'
-    __key_extractor__ = staticmethod(class_name_registry_key)
-    __skip_if_no_key__ = True
-    node_type: ClassVar[type[ast.AST] | tuple[type[ast.AST], ...]]
-    @classmethod
-    def registered_projector_types(cls) -> tuple[type[PresentationTokenNodeProjector], ...]: return sorted_tuple(cls.__registry__.values(), key=lambda projector_type: projector_type.__name__)
-    @classmethod
-    def projector_for_node(cls, node: ast.AST) -> type[PresentationTokenNodeProjector] | None: return cls.projector_for_node_type(type(node))
-    @classmethod
-    @lru_cache(maxsize=None)
-    def projector_for_node_type(cls, node_type: type[ast.AST]) -> type[PresentationTokenNodeProjector] | None: return next((projector_type for projector_type in cls.registered_projector_types() if issubclass(node_type, projector_type.node_type)), None)
-    @classmethod
-    @abstractmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]: """Project one supported AST node into normalized semantic tokens."""
+def _looks_like_semantic_literal(value: str) -> bool: return value.strip() == value and bool(_SEMANTIC_STRING_LITERAL_PATTERN.fullmatch(value))
 
-PresentationTokenProjection = declare_member('PresentationTokenProjection', tokens_for_node=classmethod(lambda cls, node, role: () if (projector_type := PresentationTokenNodeProjector.projector_for_node(node)) is None else projector_type.tokens_for_node(node, role)), looks_like_semantic_literal=staticmethod(lambda value: False if value.strip() != value else bool(_SEMANTIC_STRING_LITERAL_PATTERN.fullmatch(value))))
-
-class IterChildPresentationTokenProjectorMixin(ABC):
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, cls.node_type): raise TypeError(f'Expected {cls.node_type!r}, got {type(node)!r}')
-        return tuple((_item for child in ast.iter_child_nodes(node) for _item in PresentationTokenProjection.tokens_for_node(child, role)))
-
-class ConstantPresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ast.Constant
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.Constant): raise TypeError(f'Expected ast.Constant, got {type(node)!r}')
-        return () if not isinstance(node.value, str) or not PresentationTokenProjection.looks_like_semantic_literal(node.value) else tuple((PresentationToken(value, PresentationTokenKind.STRING_LITERAL, role, written=node.value) for value in normalized_name_variants(node.value)))
-
-class NamePresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ast.Name
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.Name): raise TypeError(f'Expected ast.Name, got {type(node)!r}')
-        return tuple((PresentationToken(value, PresentationTokenKind.NAME_REFERENCE, role, written=node.id) for value in normalized_name_variants(node.id)))
-
-class AttributePresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ast.Attribute
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.Attribute): raise TypeError(f'Expected ast.Attribute, got {type(node)!r}')
-        if len((chain := (ExpressionReference.decoded(node).attribute_chain or ()))) >= 2:
-            qualifier = chain[-2]
-            tokens = [PresentationToken(value, PresentationTokenKind.QUALIFIED_ATTRIBUTE, role, written=chain[-1], qualifier=qualifier) for value in normalized_name_variants(chain[-1])]
-            if role.admits_attribute_qualifier_reference and qualifier[:1].isupper() and any((ch.islower() for ch in qualifier)):
-                tokens.extend((PresentationToken(value, PresentationTokenKind.NAME_REFERENCE, role, written=qualifier) for value in normalized_name_variants(qualifier)))
-            return tuple(tokens)
-        return tuple((PresentationToken(value, PresentationTokenKind.NAME_REFERENCE, role, written=node.attr) for value in normalized_name_variants(node.attr)))
-
-class DictPresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = (ast.Dict,)
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.Dict): raise TypeError(f'Expected ast.Dict, got {type(node)!r}')
-        tokens: list[PresentationToken] = [_item for key in node.keys if key is not None for _item in PresentationTokenProjection.tokens_for_node(key, PresentationTokenRole.DICT_KEY)]
-        for value in node.values: tokens.extend(PresentationTokenProjection.tokens_for_node(value, PresentationTokenRole.DICT_VALUE))
-        return tuple(tokens)
-
-class SequencePresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ElementDisplay.members
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.List | ast.Tuple | ast.Set): raise TypeError(f'Expected sequence literal, got {type(node)!r}')
-        return tuple((_item for item in node.elts for _item in PresentationTokenProjection.tokens_for_node(item, role)))
-
-class StarredPresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ast.Starred
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.Starred): raise TypeError(f'Expected ast.Starred, got {type(node)!r}')
-        return PresentationTokenProjection.tokens_for_node(node.value, role)
-
-class CallPresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ast.Call
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.Call): raise TypeError(f'Expected ast.Call, got {type(node)!r}')
-        tokens: list[PresentationToken] = []
-        tokens.extend(PresentationTokenProjection.tokens_for_node(node.func, PresentationTokenRole.CALL_TARGET))
-        for arg in node.args: tokens.extend(PresentationTokenProjection.tokens_for_node(arg, PresentationTokenRole.CALL_ARGUMENT))
-        for keyword in CallKeywords.of(node.keywords).entries:
-            for name in keyword.names: tokens.extend((PresentationToken(value, PresentationTokenKind.STRING_LITERAL, PresentationTokenRole.CALL_KEYWORD_NAME, written=name) for value in normalized_name_variants(name)))
-            tokens.extend(PresentationTokenProjection.tokens_for_node(keyword.value, PresentationTokenRole.CALL_KEYWORD_VALUE))
-        return tuple(tokens)
-
-ComparePresentationTokenProjector = declare_member('ComparePresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.Compare)
-BoolOpPresentationTokenProjector = declare_member('BoolOpPresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.BoolOp)
-
-class MatchValuePresentationTokenProjector(PresentationTokenNodeProjector):
-    node_type = ast.MatchValue
-    @classmethod
-    def tokens_for_node(cls, node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
-        if not isinstance(node, ast.MatchValue): raise TypeError(f'Expected ast.MatchValue, got {type(node)!r}')
-        return PresentationTokenProjection.tokens_for_node(node.value, role)
-
-MatchSequencePresentationTokenProjector = declare_member('MatchSequencePresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.MatchSequence)
-MatchOrPresentationTokenProjector = declare_member('MatchOrPresentationTokenProjector', (IterChildPresentationTokenProjectorMixin, PresentationTokenNodeProjector), node_type=ast.MatchOr)
+def _tokens_for_node(node: ast.AST, role: PresentationTokenRole) -> tuple[PresentationToken, ...]:
+    match node:
+        case ast.Constant(value=str() as s) if _looks_like_semantic_literal(s):
+            return tuple((PresentationToken(v, PresentationTokenKind.STRING_LITERAL, role, written=s) for v in normalized_name_variants(s)))
+        case ast.Name(id=name):
+            return tuple((PresentationToken(v, PresentationTokenKind.NAME_REFERENCE, role, written=name) for v in normalized_name_variants(name)))
+        case ast.Attribute(attr=attr):
+            if len((chain := (ExpressionReference.decoded(node).attribute_chain or ()))) >= 2:
+                qualifier = chain[-2]
+                tokens = [PresentationToken(v, PresentationTokenKind.QUALIFIED_ATTRIBUTE, role, written=chain[-1], qualifier=qualifier) for v in normalized_name_variants(chain[-1])]
+                if role.admits_attribute_qualifier_reference and qualifier[:1].isupper() and any((ch.islower() for ch in qualifier)):
+                    tokens.extend((PresentationToken(v, PresentationTokenKind.NAME_REFERENCE, role, written=qualifier) for v in normalized_name_variants(qualifier)))
+                return tuple(tokens)
+            return tuple((PresentationToken(v, PresentationTokenKind.NAME_REFERENCE, role, written=attr) for v in normalized_name_variants(attr)))
+        case ast.Dict(keys=keys, values=values):
+            return tuple((*(_item for k in keys if k is not None for _item in _tokens_for_node(k, PresentationTokenRole.DICT_KEY)), *(_item for v in values for _item in _tokens_for_node(v, PresentationTokenRole.DICT_VALUE))))
+        case ast.List(elts=elts) | ast.Tuple(elts=elts) | ast.Set(elts=elts):
+            return tuple((_item for item in elts for _item in _tokens_for_node(item, role)))
+        case ast.Starred(value=v) | ast.MatchValue(value=v):
+            return _tokens_for_node(v, role)
+        case ast.Call(func=func, args=args, keywords=keywords):
+            out: list[PresentationToken] = list(_tokens_for_node(func, PresentationTokenRole.CALL_TARGET))
+            for arg in args: out.extend(_tokens_for_node(arg, PresentationTokenRole.CALL_ARGUMENT))
+            for kw in CallKeywords.of(keywords).entries:
+                for name in kw.names: out.extend((PresentationToken(v, PresentationTokenKind.STRING_LITERAL, PresentationTokenRole.CALL_KEYWORD_NAME, written=name) for v in normalized_name_variants(name)))
+                out.extend(_tokens_for_node(kw.value, PresentationTokenRole.CALL_KEYWORD_VALUE))
+            return tuple(out)
+        case ast.Compare() | ast.BoolOp() | ast.MatchSequence() | ast.MatchOr():
+            return tuple((_item for child in ast.iter_child_nodes(node) for _item in _tokens_for_node(child, role)))
+        case _:
+            return ()
 def constructions_for_projection(node: ast.AST) -> tuple[PresentationAuthorityConstruction, ...]: return sorted_tuple(frozenset([_item for child in ast.walk(node) if isinstance(child, ast.Call) for _item in _constructions_for_call(child, minimum_field_count=1)]), key=lambda item: (item.type_name, item.field_tokens))
 
 
@@ -2382,6 +2072,6 @@ def constructor_field_tokens(node: ast.Call) -> tuple[str, ...]:
     return sorted_tuple((variant for field_name in field_names if field_name is not None for variant in normalized_name_variants(field_name)))
 
 def argument_field_name(node: ast.AST) -> str | None:
-    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else chain[-1] if isinstance(node, ast.Call) and (chain := ExpressionReference.decoded(node.func).attribute_chain) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) and PresentationTokenProjection.looks_like_semantic_literal(node.value) else None
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else chain[-1] if isinstance(node, ast.Call) and (chain := ExpressionReference.decoded(node.func).attribute_chain) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) and _looks_like_semantic_literal(node.value) else None
 
 def _source_file_hash(path: Path) -> str: return hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=semantic_descent_graph_cache_schema.digest_size).hexdigest()

@@ -15,7 +15,6 @@ from nominal_refactor_advisor.native_call import NativeDecoratorContract
 from nominal_refactor_advisor.product_flow import CompactCallableReferenceUse, CompactDefinitionTarget, CompactEvaluatedResult, CompactFlowPosition, CompactFunctionCall, CompactMutation, CompactSubscription, CompactValueUse, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects as LiteralExpressionEffects
-from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 PROMOTABLE_METHOD_DECORATOR_IDENTITIES = frozenset((native.qualified_name for native in NativeDecoratorContract.admitted_native_declarations()))
 
@@ -34,7 +33,7 @@ class ClassNamespaceEffect(ABC):
     @abstractmethod
     def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise NotImplementedError
 
-DecoratorClassNamespaceEffect = declare_member('DecoratorClassNamespaceEffect', (ClassNamespaceEffect, ABC), _annotations={'node': 'ast.expr'}, application_event_types=(CompactMutation,), native_declarations=NativeDecoratorContract.admitted_native_declarations(), operand=AliasProperty[ast.expr]('node'), require_closed=lambda self, environment: (environment.require_native(self.operand, self.native_declarations), None)[1])
+DecoratorClassNamespaceEffect = declare_member('DecoratorClassNamespaceEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.expr'}, application_event_types=(CompactMutation,), native_declarations=NativeDecoratorContract.admitted_native_declarations(), require_closed=lambda self, environment: (environment.require_native(self.node, self.native_declarations), None)[1])
 CallClassNamespaceEffect = declare_record('CallClassNamespaceEffect', [('node', 'ast.Call')], _bases=(ClassNamespaceEffect,), namespace={'application_event_types': (CompactFunctionCall,), 'require_closed': lambda self, environment: (environment.require_call(self.node), None)[1]})
 SubscriptionClassNamespaceEffect = declare_record('SubscriptionClassNamespaceEffect', [('node', 'ast.Subscript')], _bases=(ClassNamespaceEffect,), namespace={'application_event_types': (CompactSubscription,), 'require_closed': lambda self, environment: (environment.require_subscription(self.node), None)[1]})
 ReferenceAccessEffect = declare_member('ReferenceAccessEffect', (ClassNamespaceEffect,), _annotations={'node': 'ast.Attribute'}, application_event_types=(CompactCallableReferenceUse,), require_closed=lambda self, environment: (environment.capture(self.node).require_closed(), None)[1])

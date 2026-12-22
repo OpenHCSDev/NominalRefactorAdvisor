@@ -16,7 +16,7 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, SemanticMirrorFindingRecipeEvaluator
 from nominal_refactor_advisor.refactors.mapping_read_decode import ExtractUnmodeledRecordOperation, MappingReadSiteSpec, _pick_declaring_file, _pick_record_name, _prove_mapping_read_site, _unify_multi_site_schema
-from nominal_refactor_advisor.semantic_descent import CompactSemanticAuthorityModuleProjectionFamily, CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, MirrorEdge, PresentationProjection, ResolvedDescentCertificate, SemanticAuthorityKind, SemanticDescentGraph, SemanticDescentGraphCacheIdentity, SemanticFact, normalized_name_variants
+from nominal_refactor_advisor.semantic_descent import CompactSemanticAuthorityModuleProjectionFamily, CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, MirrorEdge, PresentationProjection, ResolvedDescentCertificate, SemanticAuthorityKind, SemanticDescentGraphCacheIdentity, SemanticFact, normalized_name_variants
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 def _mirror_key_pairs(facts: tuple[SemanticFact, ...], projection: PresentationProjection, matched_tokens: tuple[str, ...]) -> tuple[str, ...]:
@@ -77,10 +77,6 @@ class SemanticMirrorWithoutDescentDetector(SemanticProjectionDetector, SemanticM
                     chunk = []
             if chunk: yield tuple(chunk)
         return CompactFindingStream(len(queue), _chunks())
-    def _collect_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]: return [self._finding_for_resolved_certificate(ResolvedDescentCertificate.from_graph(graph, c)) for c in graph.missing_descent_certificates]
-    def _collect_focused_findings_from_graph(self, graph: SemanticDescentGraph, modules: ParsedModuleSet, config: DetectorConfig, *, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        resolved = [ResolvedDescentCertificate.from_graph(graph, c) for c in graph.missing_descent_certificates]
-        return [self._finding_for_resolved_certificate(r) for r in resolved if any((includes_path(Path(e.file_path)) for e in r.evidence))]
     def _finding_for_resolved_certificate(self, resolved: ResolvedDescentCertificate) -> RefactorFinding:
         cert, auth, proj, names = (resolved.certificate, resolved.authority, resolved.projection, resolved.matched_names)
         edge = cert.edge

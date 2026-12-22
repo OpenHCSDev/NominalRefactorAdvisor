@@ -2,7 +2,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from .models import RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding
 _TYPE_AND_NAME_DETECTORS: frozenset[str] = frozenset({'new_type_error_written', 'unresolved_name_written'})
 _MYPY_MISSING_NAME_RE = re.compile('Name "([^"]+)" is not defined')
 _RUFF_UNDEFINED_NAME_RE = re.compile('Undefined name `([^`]+)`')

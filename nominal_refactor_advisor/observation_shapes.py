@@ -102,7 +102,7 @@ SymbolOwnerMixin = declare_member('SymbolOwnerMixin', (ABC,), _annotations={'sym
 LineSymbolObservationMixin = declare_member('LineSymbolObservationMixin', (LineObservationMixin, SymbolOwnerMixin), _annotations={'file_path': 'str'}, nominal_witness=property(lambda self: cast(Any, self).symbol))
 LinenoSymbolObservationMixin = declare_member('LinenoSymbolObservationMixin', (LinenoObservationMixin, SymbolOwnerMixin), _annotations={'file_path': 'str'})
 @dataclass(frozen=True)
-class FunctionBodyCallLikeShape(FunctionBodyExecutionMixin, LinenoSymbolObservationMixin, StructuralObservationTemplate):
+class BuilderCallShape(FunctionBodyExecutionMixin, LinenoSymbolObservationMixin, StructuralObservationTemplate):
     class_name: str | None
     function_name: str | None
     lineno: int
@@ -110,19 +110,26 @@ class FunctionBodyCallLikeShape(FunctionBodyExecutionMixin, LinenoSymbolObservat
     source_arity: int
     source_name: str | None
     identity_field_names: tuple[str, ...]
+    callee_name: str
+    field_names: tuple[str, ...]
+    OBSERVATION_KIND: ClassVar[ObservationKind] = ObservationKind.BUILDER_CALL
+    observed_name: ClassVar[AliasProperty[str]] = AliasProperty('callee_name')
     @property
     def owner_prefix(self) -> str:
         owner = self.function_name or '<module>'
-        if self.class_name: owner = f'{self.class_name}.{owner}'
-        return owner
+        return f'{self.class_name}.{owner}' if self.class_name else owner
     @property
-    def nominal_witness(self) -> str: return self.class_name or self.function_name or cast(Any, self).symbol
-ClassNameNominalWitnessMixin = declare_member('ClassNameNominalWitnessMixin', (ABC,), _annotations={'class_name': 'str'}, nominal_witness=AliasProperty[str]('class_name'))
-FieldObservation = declare_record('FieldObservation', [('class_name', 'str'), ('field_name', 'str'), ('lineno', 'int'), ('execution_level', 'StructuralExecutionLevel'), ('origin_kind', 'FieldOriginKind'), ('is_dataclass_family', 'bool'), ('value_fingerprint', 'str | None', None), ('annotation_text', 'str | None', None), ('annotation_fingerprint', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name'))], _bases=(ExecutionLevelObservationMixin, LinenoObservationMixin, SymbolOwnerMixin, ClassNameNominalWitnessMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.FIELD, 'symbol': property(lambda self: f'{self.class_name}.{self.field_name}')})
+    def nominal_witness(self) -> str: return self.class_name or self.function_name or self.symbol
+    @property
+    def symbol(self) -> str: return f'{self.owner_prefix}:{self.callee_name}'
+    @property
+    def is_nominal_owner_projection(self) -> bool: return self.class_name == self.callee_name
+    @property
+    def fiber_key(self) -> str: return f'{self.callee_name}:{self.field_names}:{self.value_fingerprint}'
+FieldObservation = declare_record('FieldObservation', [('class_name', 'str'), ('field_name', 'str'), ('lineno', 'int'), ('execution_level', 'StructuralExecutionLevel'), ('origin_kind', 'FieldOriginKind'), ('is_dataclass_family', 'bool'), ('value_fingerprint', 'str | None', None), ('annotation_text', 'str | None', None), ('annotation_fingerprint', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('field_name')), ('nominal_witness', 'ClassVar[AliasProperty[str]]', AliasProperty('class_name'))], _bases=(ExecutionLevelObservationMixin, LinenoObservationMixin, SymbolOwnerMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.FIELD, 'symbol': property(lambda self: f'{self.class_name}.{self.field_name}')})
 LiteralDispatchObservation = declare_record('LiteralDispatchObservation', [('line', 'int'), ('symbol', 'str'), ('axis_fingerprint', 'str'), ('literal_cases', 'tuple[str, ...]'), ('literal_kind', 'LiteralKind'), ('execution_level', 'StructuralExecutionLevel'), ('branch_lines', 'tuple[int, ...]', ()), ('scope_owner', 'str | None', None), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('dispatch_axis_expression'))], _bases=(ExecutionLevelObservationMixin, LineObservationMixin, SymbolOwnerMixin, DispatchAxisExpression, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.LITERAL_DISPATCH, 'nominal_witness': property(lambda self: self.scope_owner or self.symbol), 'fiber_key': property(lambda self: f'{self.literal_kind}:{self.axis_fingerprint}')})
 SentinelTypeObservation = declare_record('SentinelTypeObservation', [('line', 'int'), ('symbol', 'str'), ('sentinel_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('sentinel_name'))], _bases=(StaticExecutionLevelMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_EXECUTION_LEVEL': StructuralExecutionLevel.MODULE_BODY, 'OBSERVATION_KIND': ObservationKind.SENTINEL_TYPE})
 DynamicMethodInjectionObservation = declare_record('DynamicMethodInjectionObservation', [('line', 'int'), ('symbol', 'str'), ('mutator_name', 'str'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name')), ('fiber_key', 'ClassVar[AliasProperty[str]]', AliasProperty('mutator_name'))], _bases=(FunctionBodyExecutionMixin, LineSymbolObservationMixin, StructuralObservationTemplate), namespace={'OBSERVATION_KIND': ObservationKind.DYNAMIC_METHOD_INJECTION})
-BuilderCallShape = declare_record('BuilderCallShape', [('callee_name', 'str'), ('field_names', 'tuple[str, ...]'), ('observed_name', 'ClassVar[AliasProperty[str]]', AliasProperty('callee_name'))], _bases=(FunctionBodyCallLikeShape,), namespace={'OBSERVATION_KIND': ObservationKind.BUILDER_CALL, 'symbol': property(lambda self: f'{self.owner_prefix}:{self.callee_name}'), 'is_nominal_owner_projection': property(lambda self: self.class_name == self.callee_name), 'fiber_key': property(lambda self: f'{self.callee_name}:{self.field_names}:{self.value_fingerprint}')})
 ModuleExpressionShape = declare_record('ModuleExpressionShape', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('expression_key', 'str'), ('expression_text', 'str')], _bases=(LinenoSymbolObservationMixin,))
 RestatingSite = declare_record('RestatingSite', [('file_path', 'str'), ('lineno', 'int'), ('symbol', 'str'), ('group', 'str'), ('detail', 'tuple[str, ...]')], _bases=(LinenoSymbolObservationMixin,), namespace={'location': property(lambda self: SourceLocation(self.file_path, self.lineno, self.symbol))})
 class DetailNamedSite:

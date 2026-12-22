@@ -93,11 +93,5 @@ def _display_name(indexed_class: IndexedClass, class_index: ClassFamilyIndex) ->
     simple = indexed_class.simple_name
     return simple if len(class_index.symbols_by_simple_name.get(simple, ())) <= 1 else indexed_class.symbol
 
-def _display_names(indexed_classes: tuple[IndexedClass, ...], class_index: ClassFamilyIndex) -> tuple[str, ...]:
-    return sorted_tuple((_display_name(cls, class_index) for cls in indexed_classes))
-
-def _descendant_classes(class_index: ClassFamilyIndex, base_symbol: str) -> tuple[IndexedClass, ...]:
-    return tuple((cls for sym in class_index.descendant_symbols(base_symbol) if (cls := class_index.class_for(sym)) is not None))
-
 def _is_private_symbol_name(name: str) -> bool: return name.startswith('_') and (not (name.startswith('__') and name.endswith('__')))
-__all__ = ('_camel_case', '_constant_string', 'is_docstring_statement', 'statements_without_docstring', '_is_dataclass_decorator', '_declared_base_names', '_direct_assignments', '_class_methods', '_method_named', '_is_abstract_class', '_is_abstract_method', '_is_dataclass_class', '_selector_attribute_name', 'CLASS_NAME_ALGEBRA', '_IGNORED_BASE_NAMES', '_IGNORED_ANCESTOR_NAMES', '_module_class_defs_by_name', '_descendant_names', '_display_name', '_display_names', '_descendant_classes', '_is_private_symbol_name', '_class_ancestor_name_map')
+__all__ = ('_camel_case', '_constant_string', 'is_docstring_statement', 'statements_without_docstring', '_is_dataclass_decorator', '_declared_base_names', '_direct_assignments', '_class_methods', '_method_named', '_is_abstract_class', '_is_abstract_method', '_is_dataclass_class', '_selector_attribute_name', 'CLASS_NAME_ALGEBRA', '_IGNORED_BASE_NAMES', '_IGNORED_ANCESTOR_NAMES', '_module_class_defs_by_name', '_descendant_names', '_display_name', '_is_private_symbol_name', '_class_ancestor_name_map')

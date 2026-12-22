@@ -19,7 +19,7 @@ from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpec
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector, TargetSetExpressionSelector
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactGroupedShapeIssueDetector, CompactMultiModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, PerModuleIssueDetector, RequireAnyTargetProjectionMixin, _typed_family_items, finding_spec_template
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, ContextualGlobalCacheContract, DetectorConfig, FocusedCompactScopeContext, IssueDetector, PerModuleIssueDetector, RequireAnyTargetProjectionMixin, _contextual_global_rows_digest, _stable_context_signature_payload, _typed_family_items, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, GroupMembershipEscapeDetector, ScanJoinedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.foreign_family import AttributeAccess, ClassDefinition, FunctionDefinition, NameExpression
@@ -444,32 +444,35 @@ class RepeatedLiteralRosterLeadDetector(RepeatedLiteralRosterFindingRecipeSynthe
             sites = tuple((loc for loc, _, _ in entries))
             findings.append(self.build_finding(f'{module.path} repeats {kind} literals {literals} at original source lines {tuple((s.line for s in sites))}; classify as family, capability, schema or unrelated and collapse into one declared owner or constant.', sites, metrics=RepeatedLiteralRosterMetrics(site_count=len(sites), module_name=module.module_name, container_kind=kind, literals=literals)))
         return findings
-class RepeatedModuleExpressionLeadDetector(RequireAnyTargetProjectionMixin, RepeatedModuleExpressionFindingRecipeSynthesizer, CompactGroupedShapeIssueDetector[ModuleExpressionShape, str]):
+class RepeatedModuleExpressionLeadDetector(RequireAnyTargetProjectionMixin, RepeatedModuleExpressionFindingRecipeSynthesizer, CompactModuleProjectionDetectorMixin[ModuleExpressionShape], ContextualGlobalCacheContract):
     module_projection_family = ModuleExpressionShapeFamily
     supports_focused_report_scope = True
     finding_spec = finding_spec_template(PatternId.SOURCE_BACKED_MODULE_EXPRESSION_LEAD, 'Repeated module expression duplicates one owned value across sites', 'An expression computed only from imported modules and constants, written out at several sites, restates one value each time. Hoist it to one named declaration owned by the domain concept.', 'hoist repeated module expression to one shared declaration', 'one maximal expression over imported-module attributes and constants at or above the configured site count across the scanned modules', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_shapes = tuple((s for s in scope_context.target_items_by_family.get(ModuleExpressionShapeFamily, ()) if isinstance(s, ModuleExpressionShape)))
-        if not target_shapes: return {}
+        if not (target_shapes := tuple((s for s in scope_context.target_items_by_family.get(ModuleExpressionShapeFamily, ()) if isinstance(s, ModuleExpressionShape)))): return {}
         token_groups = tuple((tuple(dict.fromkeys(_EXPRESSION_KEY_TOKEN_RE.findall(k))) for k in frozenset((s.expression_key for s in target_shapes))))
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
             if mod_name not in req_mods and any((tokens and all((tok in source for tok in tokens)) for tokens in token_groups)): req_mods.add(mod_name)
         return {ModuleExpressionShapeFamily: frozenset(req_mods)}
 
-    def _collect_shapes(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[ModuleExpressionShape]:
-        return [s for m in modules for s in _typed_family_items(m, ModuleExpressionShapeFamily, ModuleExpressionShape)]
+    @classmethod
+    def context_signature(cls, modules: ParsedModuleSet, config: DetectorConfig) -> str:
+        shapes = tuple((s for m in modules for s in _typed_family_items(m, ModuleExpressionShapeFamily, ModuleExpressionShape)))
+        return _contextual_global_rows_digest(cls, sorted(((repr(_stable_context_signature_payload(s.expression_key)), repr(_stable_context_signature_payload(s))) for s in shapes)))
 
-    def _group_key(self, shape: ModuleExpressionShape) -> str:
-        return shape.expression_key
-
-    def _finding_from_group(self, shapes: tuple[ModuleExpressionShape, ...], config: DetectorConfig) -> RefactorFinding | None:
-        if len(shapes) < config.min_repeated_module_expression_sites: return None
-        sites = sorted(shapes, key=lambda s: (s.file_path, s.lineno))
-        modules = {s.file_path for s in sites}
-        return self.build_finding(f'`{sites[0].expression_text}` is written out at {len(sites)} sites in {len(modules)} module(s); declare one shared owner for this value and import it instead of repeating the expression.', tuple((SourceLocation(s.file_path, s.lineno, s.symbol) for s in sites)), metrics=RepeatedModuleExpressionMetrics(site_count=len(sites), expression_key=sites[0].expression_key, module_count=len(modules)))
+    def _findings_from_compact_projections(self, projections: Sequence[ModuleExpressionShape], config: DetectorConfig) -> list[RefactorFinding]:
+        groups: dict[str, list[ModuleExpressionShape]] = defaultdict(list)
+        for shape in projections: groups[shape.expression_key].append(shape)
+        findings: list[RefactorFinding] = []
+        for shapes in groups.values():
+            if len(shapes) < config.min_repeated_module_expression_sites: continue
+            sites = sorted(shapes, key=lambda s: (s.file_path, s.lineno))
+            modules = {s.file_path for s in sites}
+            findings.append(self.build_finding(f'`{sites[0].expression_text}` is written out at {len(sites)} sites in {len(modules)} module(s); declare one shared owner for this value and import it instead of repeating the expression.', tuple((SourceLocation(s.file_path, s.lineno, s.symbol) for s in sites)), metrics=RepeatedModuleExpressionMetrics(site_count=len(sites), expression_key=sites[0].expression_key, module_count=len(modules))))
+        return findings
 @dataclass(frozen=True)
 class ForeignTypeCohortMetrics(ForeignTypeSwitchMetrics):
     type_names: tuple[str, ...]

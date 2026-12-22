@@ -256,14 +256,14 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
         return (ArchitectureGuardRule(rule_id=f'{target.qualname}-no-residual-compatibility-uses', constraints=tuple((constraint for constraint in (ForbiddenAttributeArchitectureGuardConstraint(self.forbidden_attribute_names), ForbiddenCallArchitectureGuardConstraint(call_names)) if constraint.names)), reason=self.rationale or 'Erase the dead compatibility path and reject residual uses.'),)
 
 @dataclass(frozen=True, kw_only=True)
-class SelectedTargetsOperation(RefactorRecipeOperation):
+class DeleteSelectedTargetsOperation(RefactorRecipeOperation):
     selector: CodemodTargetSelector
     selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
     def selected_target_ids(self, context: CodemodSelectorContext) -> tuple[str, ...]:
         target_ids = self.selector.target_ids(context)
         self.selection_count.require_actual_count(len(target_ids))
         return target_ids
-DeleteSelectedTargetsOperation = declare_record('DeleteSelectedTargetsOperation', _bases=(SelectedTargetsOperation,), kw_only=True, namespace={'source_edits': lambda self, context: deleted_targets_with_their_imports(context, self.selected_target_ids(context), rationale=self.rationale)})
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: return deleted_targets_with_their_imports(context, self.selected_target_ids(context), rationale=self.rationale)
 
 def _collect_private_helper_references(modules: Iterable[ast.AST], target_names: frozenset[str]) -> set[str]:
     referenced: set[str] = set()

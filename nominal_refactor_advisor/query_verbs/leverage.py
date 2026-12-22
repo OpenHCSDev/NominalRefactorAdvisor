@@ -1134,7 +1134,7 @@ def _find_pure_forwarders(ctx: _LeverageContext, subtrees: Sequence[str]) -> lis
     for ffqn, (target, fb) in index.answered_from.items():
         if fb != 'no fallback (an alias)' or '.' not in ffqn: continue
         cfqn, mname = ffqn.rsplit('.', 1)
-        if mname.startswith('__') or (cr := index.classes_by_fqn.get(cfqn)) is None or index.method_owner(cfqn, mname, skip_self=True) is not None or _class_has_opaque_external_base(index, cr) or (cfqn, mname) in sib_over: continue
+        if mname.startswith('__') or (cr := index.classes_by_fqn.get(cfqn)) is None or cr.is_dynamic_factory or index.method_owner(cfqn, mname, skip_self=True) is not None or _class_has_opaque_external_base(index, cr) or (cfqn, mname) in sib_over: continue
         if any(af != cfqn and (ar := index.classes_by_fqn.get(af)) is not None and any(m[0] == mname for m in ar.members) for s in index.all_subclasses(cfqn) for af in index.c3_mro(s.fqn)): continue
         ap = str(index.module_source_path(cr.owner_module))
         rel = index.relpath(ap)
@@ -1652,7 +1652,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
                     is_ad = dv == 'adopt-mixin'
                     _add(2, ds, dv, -((len(dto.classes) - 1) * max(len(dto.shared_fields), 3) - (0 if is_ad else 3)), 0 if is_ad else 1, 10 if is_ad else 4)
         if wants_hoist:
-            scls = [r for r in index.classes_by_fqn.values() if not norm_sub or matches_subtrees(index.relpath(index.module_source_path(r.owner_module)), norm_sub)]
+            scls = [r for r in index.classes_by_fqn.values() if not r.is_dynamic_factory and (not norm_sub or matches_subtrees(index.relpath(index.module_source_path(r.owner_module)), norm_sub))]
             hfloor = -max(min_loc, 1)
             for kind, min_m in ((MemberKind, 2), (MethodKind, 1)):
                 grid = SharedDeclarations(index, kind, scls)
@@ -1665,7 +1665,7 @@ class LeverageQueryVerb(PlanEmittingQueryMixin, SubtreeScoped, _RootOnlyQueryVer
         for dm in (_find_dead_private_methods(ctx, norm_sub, dead_module_names=frozenset(d.module_name for d in dead_mods), excluded_specs=frozenset()) if 'delete-member' in allowed else ()):
             if f'{dm.file_path}:{dm.local_qualname}' not in dropped: _add(3, dm.step, 'delete-member', dm.estimated_net_loc, 0, 8)
         for zr in zero_callers:
-            if not zr.unresolved_external_bases and (cr := index.classes_by_fqn.get(zr.capability_fqn)) is not None:
+            if not zr.unresolved_external_bases and (cr := index.classes_by_fqn.get(zr.capability_fqn)) is not None and not cr.is_dynamic_factory:
                 _add(3, ('delete-member', str(index.module_source_path(cr.owner_module)), cr.local_qualname, zr.method), 'delete-member', -8, 0)
         for fw in (_find_pure_forwarders(ctx, norm_sub) if 'inline-forwarder' in allowed else ()): _add(4, fw.step, 'inline-forwarder', fw.estimated_net_loc, 0)
         cands.sort(key=lambda it: (it[2], it[3], -it[1], it[0], it[5]))

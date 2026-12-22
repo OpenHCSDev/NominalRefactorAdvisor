@@ -835,22 +835,17 @@ NativeEntryReturn = declare_member('NativeEntryReturn', (NativeReturn,), require
 NativeOperandObservation = declare_member('NativeOperandObservation', (ABC,), _annotations={'code': 'CodeType | None'}, operands=cached_property(lambda self: NativeOperandStack(code=self.code)))
 
 @dataclass(eq=False)
-class NativeValueStoreWindow(NativeOperandObservation):
+class NativeEntryValueWindow(NativeOperandObservation):
     code: CodeType
     operations: dict[int, NativePrimitiveOperation]
     load: NativeInstructionSite | None = None
     store: NativeInstructionSite | None = None
     closed: bool = False
-    receipt_type: ClassVar[type[NativeValueStore]] = NativeValueStore
     creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
     def capture_instruction(self, instruction: dis.Instruction) -> None:
         if (operation := self.operations.get(instruction.opcode)) is not None and operation.terminates_prefix: raise ValueError('Native operand window reached its transfer boundary')
         if (context := self.creation_context) is not None and context.code is not self.code: raise ValueError('Native operand window has no original creation context')
         self.operands.capture_instruction(instruction, operation, context)
-    def require_production(self, value: NativeProducedValue) -> None: """Operand observation retains provenance; source value and effects stay separate."""
-    def require_store(self, store: NativeInstructionSite) -> None:
-        if self.load is None or self.load.source_span is None: raise ValueError('Native store requires complete production and target spans')
-        store.require_source_span()
     def observe(self, instruction: dis.Instruction) -> None:
         if self.closed: return
         if instruction.is_jump_target or (self.load is not None and instruction.offset <= self.load.instruction.offset):
@@ -865,31 +860,25 @@ class NativeValueStoreWindow(NativeOperandObservation):
             if len(self.operands.bindings) != 1 or self.operands.stack or (value := self.operands.bindings[0].value) is None: return
             store = NativeInstructionSite(self.code, instruction)
             try:
-                self.require_store(store)
+                if self.load is None or self.load.source_span is None: raise ValueError('Native store requires complete production and target spans')
+                store.require_source_span()
+                if self.load.source_span != store.source_span: raise ValueError('Native entry documentation requires one source span')
                 reachable = {id(production) for production in value.productions()}
             except ValueError: return
             if reachable != {id(production) for production in self.operands.values}: return
             self.store = store
         elif self.operands.values and self.operands.values[-1].instruction_offset == instruction.offset:
-            try: self.require_production(self.operands.values[-1])
+            try:
+                if self.load is not None: raise ValueError('Native entry documentation requires a single production')
+                self.operands.values[-1].require_scalar_store_value().require_native_text()
             except ValueError:
                 self.closed = True
                 return
             self.load = NativeInstructionSite(self.code, instruction)
-    def receipt(self, frame: NativeFrameOrigin, continuation: NativeReturn | None=None) -> NativeValueStore | None:
+    def receipt(self, frame: NativeFrameOrigin, continuation: NativeReturn | None=None) -> NativeConstantStore | None:
         if self.store is None: return None
         assert self.load is not None
-        return self.receipt_type(frame, cast(SourceByteSpan, self.load.source_span), self.operands.bindings[0], continuation=continuation if continuation is not None and continuation.continues(self.operands.bindings[0]) else None)
-
-class NativeEntryValueWindow(NativeValueStoreWindow):
-    receipt_type = NativeConstantStore
-    def require_production(self, value: NativeProducedValue) -> None:
-        if self.load is not None: raise ValueError('Native entry documentation requires a single production')
-        value.require_scalar_store_value().require_native_text()
-    def require_store(self, store: NativeInstructionSite) -> None:
-        super().require_store(store)
-        assert self.load is not None
-        if self.load.source_span != store.source_span: raise ValueError('Native entry documentation requires one source span')
+        return NativeConstantStore(frame, cast(SourceByteSpan, self.load.source_span), self.operands.bindings[0], continuation=continuation if continuation is not None and continuation.continues(self.operands.bindings[0]) else None)
 
 @dataclass
 class NativeContinuationWindow(NativeOperandObservation):
@@ -913,20 +902,24 @@ class NativeContinuationWindow(NativeOperandObservation):
         return None if value is None or offset is None else receipt_type(frame, offset, value, tuple(self.operands.bindings), tuple(self.stores.values()), values=tuple(self.operands.values))
 
 @dataclass
-class NativeStoreStream:
+class NativeValueStoreStream:
     code: CodeType
     operations: dict[int, NativePrimitiveOperation]
     continuation: NativeContinuationWindow | None = field(default=None, init=False)
     creation_context: NativeDeclarationObservation | None = field(default=None, kw_only=True)
+    segments: list[NativeContinuationWindow] = field(default_factory=list)
     def new_continuation(self) -> NativeContinuationWindow:
         if (context := self.creation_context) is not None and context.code is not self.code: raise ValueError('Native stream has no original creation context')
-        return NativeContinuationWindow(code=self.code, creation_context=context)
+        segment = NativeContinuationWindow(code=self.code, creation_context=context)
+        self.segments.append(segment)
+        return segment
     def record_store(self, binding: NativeBindingTransfer) -> NativeBindingTransfer:
         if self.continuation is None: self.continuation = self.new_continuation()
         return self.continuation.record_store(binding)
-    @property
-    def receipt_type(self) -> type[NativeReturn]: return NativeReturn
-    def return_receipt(self, frame: NativeFrameOrigin) -> NativeReturn | None: return None if self.continuation is None else self.continuation.receipt(frame, self.receipt_type)
+    def return_receipt(self, frame: NativeFrameOrigin) -> NativeReturn | None:
+        if self.continuation is None: return None
+        receipt_type = NativeEntryReturn if len(self.segments) == 1 and self.continuation is self.segments[0] else NativeReturn
+        return self.continuation.receipt(frame, receipt_type)
     @cached_property
     def backend(self) -> NativeCreationBackend: return NativeCreationBackend.current()
     def observe(self, instruction: dis.Instruction) -> None:
@@ -944,16 +937,6 @@ class NativeStoreStream:
             self.continuation = continuation
         try: continuation.observe(instruction, operation)
         except (ValueError, TypeError): self.continuation = None
-
-@dataclass
-class NativeValueStoreStream(NativeStoreStream):
-    segments: list[NativeContinuationWindow] = field(default_factory=list)
-    @property
-    def receipt_type(self) -> type[NativeReturn]: return NativeEntryReturn if len(self.segments) == 1 and self.continuation is self.segments[0] else super().receipt_type
-    def new_continuation(self) -> NativeContinuationWindow:
-        segment = super().new_continuation()
-        self.segments.append(segment)
-        return segment
     def receipts(self, frame: NativeFrameOrigin, continuation: NativeReturn | None) -> tuple[NativeValueStore, ...]:
         return tuple((NativeValueStore(frame, binding.value.source_span, binding, continuation=continuation if continuation is not None and continuation.continues(binding) else None) for segment in self.segments for binding in segment.stores.values() if binding.value is not None and binding.value.source_span is not None and (binding.source_span is not None)))
 
